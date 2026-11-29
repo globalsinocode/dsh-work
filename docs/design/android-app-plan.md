@@ -113,7 +113,7 @@ Android 代码全部由 Agent 开发、用户真机验收，合计约 4.5～5.5 
 | 公网入口 | M0 | `/api/workbench/` 已放行；补 `/auth/workbench/mobile/login`、`/auth/workbench/page-views`、`client-errors`，加 `limit_conn`；若改 443 需改部署脚本并对齐 `X-Forwarded-Host` |
 | 下载响应 | v0.1 | 已有 RFC 5987 文件名，补 ASCII `filename=` 回退 |
 | 设备注册、推送投递与偏好 | v0.2 | `POST/DELETE /devices`；投递器与 DT-S2 共建，来源包括 `user_notifications` 与群组新消息合并，只推名称级信息，发送前复核权限 |
-| App 版本检查 | v0.2 | 最新版、最低可用版、下载地址、SHA-256；APK 放对象存储或独立静态托管，不压 Mac mini 带宽 |
+| App 版本检查 | 已实现 | 最新版、最低可用版、下载地址、SHA-256；APK 由服务端从 GitHub 预发布同步后提供（安装包约十几 MB、内部人数有限，先不另设静态托管），见 [android-distribution.md](android-distribution.md) |
 | 管理端设备列表与远程撤销 | v0.2 | 配合长会话 |
 | `page-views` 容器标识 | v1.0 | 现在多传字段会 422，需扩展以区分 App 与浏览器 |
 | 文档 | 持续 | 功能规则、架构总览第 10 节、`e2e/catalog/` |

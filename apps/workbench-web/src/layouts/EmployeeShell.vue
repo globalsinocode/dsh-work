@@ -8,6 +8,7 @@ import {
   Delete as DeleteIcon,
   Download,
   Grid,
+  Iphone,
   HomeFilled,
   Menu,
   Monitor,
@@ -24,6 +25,8 @@ import { AppLogo } from '@dsh-work/ui-core'
 import ModeSwitchMenu from '@/components/ModeSwitchMenu.vue'
 import NotificationCenter from '@/components/NotificationCenter.vue'
 import { useWorkbenchBootstrap } from '@/composables/useWorkbenchBootstrap'
+import { isAndroidAppContainer } from '@/container/android'
+import { isDingTalkContainer } from '@/container/dingtalk'
 import { roleLabels, useAuthStore } from '@/stores/auth'
 import { useContentStore } from '@/stores/content'
 import { useNotificationStore } from '@/stores/notifications'
@@ -80,8 +83,16 @@ function siblingApplicationUrl(configured: string | undefined, port: string) {
   return url.origin
 }
 
+// 手机 App 下载页：App 和钉钉里不显示（已经在手机上用）。
+const showAppDownload = !isAndroidAppContainer() && !isDingTalkContainer()
+
+function openAppDownload() {
+  window.open(router.resolve('/app/android').href, '_blank', 'noopener')
+}
+
 function onAccountCommand(command: string | number | object) {
   const value = String(command)
+  if (value === 'app-download') return openAppDownload()
   if (value === 'user-center') navigate('/settings')
   if (value === 'admin') openAdmin()
   if (value === 'logout') authStore.logout()
@@ -270,6 +281,10 @@ useWorkbenchBootstrap()
               <el-dropdown-item command="user-center">
                 <el-icon><Setting /></el-icon>
                 个人资料与设置
+              </el-dropdown-item>
+              <el-dropdown-item v-if="showAppDownload" command="app-download">
+                <el-icon><Iphone /></el-icon>
+                下载手机 App
               </el-dropdown-item>
               <el-dropdown-item v-if="authStore.canAccessAdmin" divided command="admin">
                 <el-icon><Monitor /></el-icon>

@@ -144,6 +144,8 @@ import { PostgresErrorRecordsService } from './modules/observability/postgres-er
 import { installProcessFailureHandlers, serverFailureRecord } from './modules/observability/server-failure-records.ts'
 import { createSourceMapStackResolver } from './modules/observability/source-map-resolver.ts'
 import { registerClientErrorRoutes } from './http/client-error-routes.ts'
+import { registerMobileAppRoutes } from './http/mobile-app-routes.ts'
+import { AndroidReleaseStore, AndroidReleaseSync } from './modules/mobile-app/android-releases.ts'
 import { registerErrorRecordsRoutes } from './http/admin/error-records-routes.ts'
 import { registerPlatformConfigRoutes } from './http/admin/platform-config-routes.ts'
 import { PostgresPlatformSettingsService } from './modules/platform-settings/postgres-platform-settings-service.ts'
@@ -290,6 +292,14 @@ async function start() {
   const builtinSkills = loadBuiltinSkillCatalog(resolve(projectRoot, 'server/config/builtin-skills'))
   // Agent 预置定义同样随代码发布，缺失或格式错误属于发布缺陷，服务不启动（功能规则 5.6）。
   const skillCreatorPreset = loadSkillCreatorPreset(resolve(projectRoot, 'server/config/agent-presets'))
+  // Android 内部分发：安装包放在数据目录下，GitHub 预发布（android-v*）定时同步过来；
+  // DSH_WORK_ANDROID_RELEASE_SYNC=false 时只提供手工放入的版本。
+  const androidReleases = new AndroidReleaseStore(resolve(dataRoot, 'mobile-app/android'))
+  registerMobileAppRoutes(router, androidReleases)
+  const androidRepository = process.env.DSH_WORK_ANDROID_RELEASE_REPOSITORY ?? process.env.DSH_WORK_GITHUB_REPOSITORY
+  const androidReleaseSync = androidRepository && process.env.DSH_WORK_ANDROID_RELEASE_SYNC !== 'false'
+    ? new AndroidReleaseSync({ repository: androidRepository, store: androidReleases, log: message => console.warn(message) }).start()
+    : null
   const skillArtifacts = new SkillArtifactStore(new LocalObjectStorage(resolve(dataRoot, 'skills'), { fileMode: 0o400 }))
   await migrateSkillFilesToFileSystem(database, skillArtifacts)
   // Database migrations and identity initialization above stay fail-closed.
@@ -849,6 +859,7 @@ async function start() {
         if (notificationRetentionSweep) clearInterval(notificationRetentionSweep)
         await notificationRetentionRun
         clearInterval(errorRetentionSweep)
+        if (androidReleaseSync) clearInterval(androidReleaseSync)
         await errorRetentionRun
         if (workspaceSweep) clearInterval(workspaceSweep)
         if (automationSweep) await automationSweep.close()

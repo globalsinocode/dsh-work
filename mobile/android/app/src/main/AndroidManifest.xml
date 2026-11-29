@@ -2,6 +2,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- 应用内更新：把下载好的新版安装包交给系统安装器（员工需在系统设置里允许一次）。 -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <!-- 拍照交给系统相机（不申请相机权限）；Android 11+ 需要声明才能查到相机应用。 -->
     <queries>
@@ -30,7 +32,7 @@
             </intent-filter>
         </activity>
 
-        <!-- 拍照输出与诊断日志分享（res/xml/file_paths.xml）。 -->
+        <!-- 拍照输出、诊断日志分享与更新安装包（res/xml/file_paths.xml）。 -->
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.files"

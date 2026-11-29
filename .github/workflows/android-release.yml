@@ -1,0 +1,178 @@
+name: Android release
+
+# Android 内部分发（docs/design/android-distribution.md）：手动触发，用固定的 release 签名构建 APK，
+# 发布为 GitHub 预发布 android-vX.Y.Z（带 android-release.json 清单）。服务端定时同步最新一版，
+# 员工从员工端下载页安装，App 内检查更新。预发布不会成为“最新发布”，不影响 Mac mini 的服务端发布监视器。
+"on":
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 版本号 X.Y.Z，必须比上一版大（例如 0.2.0）
+        required: true
+        type: string
+      notes:
+        description: 更新说明（显示在 App 更新提示和下载页）
+        required: false
+        type: string
+        default: ''
+      required:
+        description: 强制更新（低于这一版的 App 必须先更新才能继续使用）
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build and publish signed APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Require the main branch
+        env:
+          SELECTED_REF: ${{ github.ref }}
+        run: test "${SELECTED_REF}" = "refs/heads/main" || { echo "只能从 main 发布" >&2; exit 1; }
+
+      - name: Require signing secrets
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          missing=()
+          [ -n "$KEYSTORE_BASE64" ] || missing+=(ANDROID_KEYSTORE_BASE64)
+          [ -n "$KEYSTORE_PASSWORD" ] || missing+=(ANDROID_KEYSTORE_PASSWORD)
+          [ -n "$KEY_ALIAS" ] || missing+=(ANDROID_KEY_ALIAS)
+          [ -n "$KEY_PASSWORD" ] || missing+=(ANDROID_KEY_PASSWORD)
+          if [ ${#missing[@]} -gt 0 ]; then
+            echo "缺少签名机密：${missing[*]}（见 docs/design/android-distribution.md）" >&2
+            exit 1
+          fi
+
+      - name: Check version against earlier releases
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          REQUIRED: ${{ inputs.required }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] || { echo "版本号必须是 X.Y.Z：$VERSION" >&2; exit 1; }
+          major=${BASH_REMATCH[1]}; minor=${BASH_REMATCH[2]}; patch=${BASH_REMATCH[3]}
+          (( minor < 1000 && patch < 1000 && major < 2000 )) || { echo "版本号超出范围：$VERSION" >&2; exit 1; }
+          code=$(( major * 1000000 + minor * 1000 + patch ))
+          tag="android-v$VERSION"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
+            || [ -n "$(git ls-remote --tags --refs "https://github.com/${GITHUB_REPOSITORY}.git" "refs/tags/$tag")" ]; then
+            echo "$tag 已存在，请换一个更大的版本号" >&2
+            exit 1
+          fi
+          # 上一版：已发布的 android-v* 里版本最大的。新版本号必须更大；强制更新的门槛向后继承。
+          previous=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName,isDraft \
+            --jq '.[] | select(.isDraft | not) | .tagName | select(test("^android-v[0-9]+\\.[0-9]+\\.[0-9]+$"))' \
+            | sed 's/^android-v//' | sort -V | tail -n 1)
+          min_supported=0
+          if [ -n "$previous" ]; then
+            IFS=. read -r pmajor pminor ppatch <<< "$previous"
+            previous_code=$(( pmajor * 1000000 + pminor * 1000 + ppatch ))
+            (( code > previous_code )) || { echo "版本号 $VERSION 必须大于上一版 $previous" >&2; exit 1; }
+            gh release download "android-v$previous" --repo "$GITHUB_REPOSITORY" -p android-release.json -O "$RUNNER_TEMP/previous.json"
+            min_supported=$(jq -r '.minSupportedVersionCode // 0' "$RUNNER_TEMP/previous.json")
+          fi
+          if [ "$REQUIRED" = "true" ]; then min_supported=$code; fi
+          echo "上一版：${previous:-无}；本次 versionCode=$code，最低可用 versionCode=$min_supported"
+          {
+            echo "code=$code"
+            echo "tag=$tag"
+            echo "min_supported=$min_supported"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Checkout repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+
+      - name: Unit tests and lint
+        working-directory: mobile/android
+        run: ./gradlew --no-daemon testDebugUnitTest lintDebug
+
+      - name: Build signed release APK
+        working-directory: mobile/android
+        env:
+          DSH_ANDROID_BASE_URL: ${{ vars.DSH_ANDROID_BASE_URL }}
+          DSH_ANDROID_VERSION_CODE: ${{ steps.version.outputs.code }}
+          DSH_ANDROID_VERSION_NAME: ${{ inputs.version }}
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          DSH_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          DSH_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          DSH_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          keystore="$RUNNER_TEMP/release.jks"
+          trap 'rm -f "$keystore"' EXIT
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$keystore"
+          DSH_ANDROID_KEYSTORE_PATH="$keystore" ./gradlew --no-daemon assembleRelease
+
+      - name: Verify signature and write the release manifest
+        env:
+          VERSION: ${{ inputs.version }}
+          CODE: ${{ steps.version.outputs.code }}
+          MIN_SUPPORTED: ${{ steps.version.outputs.min_supported }}
+          NOTES: ${{ inputs.notes }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          apk="dist/dsh-work-android-$VERSION.apk"
+          cp mobile/android/app/build/outputs/apk/release/app-release.apk "$apk"
+          apksigner="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)/apksigner"
+          "$apksigner" verify --print-certs "$apk" | tee dist/signature.txt
+          grep -q 'Signer #1 certificate SHA-256 digest' dist/signature.txt
+          jq -n \
+            --argjson versionCode "$CODE" \
+            --arg versionName "$VERSION" \
+            --argjson minSupportedVersionCode "$MIN_SUPPORTED" \
+            --arg apkFile "$(basename "$apk")" \
+            --arg sha256 "$(sha256sum "$apk" | cut -d' ' -f1)" \
+            --argjson size "$(stat -c %s "$apk")" \
+            --arg releaseNotes "$NOTES" \
+            --arg publishedAt "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            '{versionCode: $versionCode, versionName: $versionName, minSupportedVersionCode: $minSupportedVersionCode, apkFile: $apkFile, sha256: $sha256, size: $size, releaseNotes: $releaseNotes, publishedAt: $publishedAt}' \
+            > dist/android-release.json
+          cat dist/android-release.json
+
+      - name: Publish GitHub pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+          VERSION: ${{ inputs.version }}
+          NOTES: ${{ inputs.notes }}
+        run: |
+          set -euo pipefail
+          printf 'dsh-work Android %s（commit %s）\n\n%s\n' "$VERSION" "$GITHUB_SHA" "${NOTES:-无更新说明}" > dist/notes.md
+          gh release create "$TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --draft \
+            --prerelease \
+            --latest=false \
+            --target "$GITHUB_SHA" \
+            --title "dsh-work Android $VERSION" \
+            --notes-file dist/notes.md
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" "dist/dsh-work-android-$VERSION.apk" dist/android-release.json
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease --latest=false
+          echo "已发布 $TAG。服务端约 15 分钟内同步，员工端下载页和 App 内更新随后可见。" >> "$GITHUB_STEP_SUMMARY"

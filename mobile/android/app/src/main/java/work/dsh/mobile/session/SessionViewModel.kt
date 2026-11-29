@@ -19,6 +19,8 @@ import work.dsh.mobile.net.DshApi
 import work.dsh.mobile.net.SessionUser
 import work.dsh.mobile.net.SharedCookieJar
 import work.dsh.mobile.net.WebViewCookieStore
+import work.dsh.mobile.update.HttpUpdateSource
+import work.dsh.mobile.update.UpdateController
 import java.io.IOException
 
 sealed interface AppState {
@@ -68,6 +70,14 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
     private fun createApi() = DshApi(server, SharedCookieJar(cookies), authListener = authListener).also {
         it.onFailure = { method, path, status, code -> diagnostics.log("api", "$method $path -> $status $code") }
     }
+
+    /** 应用内更新：始终问当前填写的服务器（登录前也能检查，强制更新时不登录也能升级）。 */
+    val updates = UpdateController(
+        currentVersionCode = BuildConfig.VERSION_CODE,
+        cacheDir = application.cacheDir,
+        scope = viewModelScope,
+        source = { HttpUpdateSource(server) },
+    )
 
     init {
         refresh()

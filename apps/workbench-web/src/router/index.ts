@@ -16,6 +16,8 @@ const router = createRouter({
   scrollBehavior: () => ({ top: 0 }),
   routes: [
     { path: '/login', name: 'local-login', component: () => import('@/views/LocalLoginView.vue'), meta: { title: '登录', public: true } },
+    // Android App 下载页（无需登录，扫码打开）。
+    { path: '/app/android', name: 'android-download', component: () => import('@/views/AndroidDownloadView.vue'), meta: { title: '下载手机 App', public: true } },
     { path: '/change-password', name: 'change-password', component: () => import('@/views/LocalLoginView.vue'), meta: { title: '修改密码', public: true } },
     { path: '/', redirect: '/workbench' },
     {

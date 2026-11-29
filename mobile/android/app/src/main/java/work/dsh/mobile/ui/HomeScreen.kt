@@ -103,6 +103,7 @@ fun HomeScreen(
     diagnostics: DiagnosticLog,
     conversationCache: File,
     onLogout: () -> Unit,
+    onCheckUpdate: () -> Unit,
     onAuthExpired: () -> Unit,
     onPasswordChangeRequired: () -> Unit,
 ) {
@@ -269,7 +270,7 @@ fun HomeScreen(
                     // 顶栏自己处理状态栏留白，这里只留出底部导航。
                     modifier = Modifier.padding(bottom = padding.calculateBottomPadding()).fillMaxSize(),
                 )
-                HomeTab.Me -> ProfilePane(user, origin, diagnostics, onLogout, Modifier.padding(padding).fillMaxSize())
+                HomeTab.Me -> ProfilePane(user, origin, diagnostics, onLogout, onCheckUpdate, Modifier.padding(padding).fillMaxSize())
                 else -> key(tab) {
                     val view = webViewFor(tabKey, tab.path!!)
                     AndroidView(
@@ -283,7 +284,14 @@ fun HomeScreen(
 }
 
 @Composable
-private fun ProfilePane(user: SessionUser, origin: String, diagnostics: DiagnosticLog, onLogout: () -> Unit, modifier: Modifier) {
+private fun ProfilePane(
+    user: SessionUser,
+    origin: String,
+    diagnostics: DiagnosticLog,
+    onLogout: () -> Unit,
+    onCheckUpdate: () -> Unit,
+    modifier: Modifier,
+) {
     val context = LocalContext.current
     Column(modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(user.name, style = MaterialTheme.typography.headlineSmall)
@@ -292,6 +300,7 @@ private fun ProfilePane(user: SessionUser, origin: String, diagnostics: Diagnost
         }
         Text("服务器：$origin", style = MaterialTheme.typography.bodySmall)
         Text("版本：${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.bodySmall)
+        OutlinedButton(onClick = onCheckUpdate, modifier = Modifier.fillMaxWidth()) { Text("检查更新") }
         OutlinedButton(onClick = { exportDiagnostics(context, diagnostics, origin) }, modifier = Modifier.fillMaxWidth()) { Text("导出诊断日志") }
         Text("遇到问题时导出日志发给管理员。日志不含消息内容、文件名、账号或密码。", style = MaterialTheme.typography.bodySmall)
         Box(Modifier.padding(top = 12.dp)) {

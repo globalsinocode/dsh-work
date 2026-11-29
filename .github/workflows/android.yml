@@ -21,8 +21,8 @@ concurrency:
   cancel-in-progress: true
 
 # 移动端方案 M0：Android 代码全部由 Agent 开发，单元测试（含 Robolectric）、lint 与 APK 构建都在这里跑。
-# 签名：仓库机密 ANDROID_KEYSTORE_BASE64 / ANDROID_KEYSTORE_PASSWORD / ANDROID_KEY_ALIAS / ANDROID_KEY_PASSWORD
-# 齐全时产出签名的 release APK；缺少时（含来自分叉的 PR）只产出 debug APK。
+# 这里只产出 debug APK（每次签名不同，只用于测试）；给员工安装的正式版由手动触发的 android-release.yml
+# 用固定签名构建并发布，见 docs/design/android-distribution.md。
 # 默认服务器地址取仓库变量 DSH_ANDROID_BASE_URL（App 登录页仍可修改）。
 jobs:
   build:
@@ -60,29 +60,12 @@ jobs:
       - name: Build debug APK
         run: ./gradlew --no-daemon assembleDebug
 
-      - name: Build signed release APK
-        env:
-          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          DSH_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          DSH_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          DSH_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: |
-          if [ -z "$KEYSTORE_BASE64" ]; then
-            echo "未配置签名机密，跳过 release APK。"
-            exit 0
-          fi
-          keystore="$RUNNER_TEMP/release.jks"
-          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$keystore"
-          DSH_ANDROID_KEYSTORE_PATH="$keystore" ./gradlew --no-daemon assembleRelease
-          rm -f "$keystore"
-
       - name: Upload APKs
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dsh-work-android-${{ github.run_number }}
           path: |
             mobile/android/app/build/outputs/apk/debug/*.apk
-            mobile/android/app/build/outputs/apk/release/*.apk
           if-no-files-found: error
           retention-days: 14
 

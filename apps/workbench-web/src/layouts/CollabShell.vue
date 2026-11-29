@@ -8,6 +8,7 @@ import {
   Collection,
   Document,
   Grid,
+  Iphone,
   Monitor,
   Notebook,
   Setting,
@@ -20,6 +21,8 @@ import DingTalkFlashBanner from '@/components/DingTalkFlashBanner.vue'
 import ModeSwitchMenu from '@/components/ModeSwitchMenu.vue'
 import NotificationCenter from '@/components/NotificationCenter.vue'
 import { useWorkbenchBootstrap } from '@/composables/useWorkbenchBootstrap'
+import { isAndroidAppContainer } from '@/container/android'
+import { isDingTalkContainer } from '@/container/dingtalk'
 import { roleLabels, useAuthStore } from '@/stores/auth'
 import { useCollabConversationStore } from '@/stores/collab-conversations'
 import { useKnowledgeStore } from '@/stores/knowledge'
@@ -65,8 +68,16 @@ function siblingApplicationUrl(configured: string | undefined, port: string) {
   return url.origin
 }
 
+// 手机 App 下载页：App 和钉钉里不显示（已经在手机上用）。
+const showAppDownload = !isAndroidAppContainer() && !isDingTalkContainer()
+
+function openAppDownload() {
+  window.open(router.resolve('/app/android').href, '_blank', 'noopener')
+}
+
 function onAccountCommand(command: string | number | object) {
   const value = String(command)
+  if (value === 'app-download') return openAppDownload()
   if (value === 'admin') openAdmin()
   else if (value === 'logout') authStore.logout()
   else if (value.startsWith('/')) navigate(value)
@@ -132,6 +143,10 @@ onMounted(() => {
               <el-dropdown-item command="/history">
                 <el-icon><Clock /></el-icon>
                 历史对话
+              </el-dropdown-item>
+              <el-dropdown-item v-if="showAppDownload" command="app-download">
+                <el-icon><Iphone /></el-icon>
+                下载手机 App
               </el-dropdown-item>
               <el-dropdown-item v-if="authStore.canAccessAdmin" divided command="admin">
                 <el-icon><Monitor /></el-icon>
