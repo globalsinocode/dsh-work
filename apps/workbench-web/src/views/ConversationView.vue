@@ -361,6 +361,8 @@ const {
   canOperate: canOperateRun,
   onRetried: async next => { await router.replace(conversationPath(next.id)) },
 })
+// 模板里内联 .map 每次渲染都会给成果卡片一个新数组；缓存成 computed。
+const referencedArtifactFileIds = computed(() => referencedArtifacts.value.map(item => item.fileId))
 
 function openSessionRun(runId: string) {
   void router.push(conversationPath(runId))
@@ -772,14 +774,9 @@ async function loadConversationTarget(id: string): Promise<SessionThread | null>
   contentSyncedAt.value = new Date().toISOString()
   let runError: unknown
   try {
-    // 会话 ID 以 session- 开头（服务端统一生成）：先按 Session 加载，省掉一次注定 404 的
-    // GET /runs/:sessionId。Session 不存在时仍回落到下面的 Run 解析，保持原有判定。
-    if (id.startsWith('session-')) {
-      const thread = await loadSessionMode(id)
-      if (thread) return thread
-      threadMissing.value = false
-      targetUnavailable.value = false
-    }
+    // 会话 ID 以 session- 开头、Run ID 以 run- 开头（都由服务端生成）：session- 只按 Session 加载。
+    // 不存在或暂时不可用时直接按 Session 的结果判定，不再去查注定 404 的 GET /runs/:id、再查一遍 Session。
+    if (id.startsWith('session-')) return await loadSessionMode(id)
     const run = await taskStore.refreshRun(id).catch((error: unknown) => { runError = error; return null }) ?? taskStore.getTask(id) ?? null
     if (run) return null
     // 不是 Run 时按 Session 加载；Run 接口暂时不可用时同样先试 Session，两者都没能确认才判定。
@@ -995,7 +992,7 @@ watch(
                   <RunArtifactCards
                     :artifacts="threadArtifactsFor(item.message)"
                     :can-continue-editing="canContinueEditingInThread"
-                    :referenced-file-ids="referencedArtifacts.map(reference => reference.fileId)"
+                    :referenced-file-ids="referencedArtifactFileIds"
                     :preview-key="previewKey"
                     @preview="openPreview"
                     @download="download"
@@ -1218,7 +1215,7 @@ watch(
             :is-own="isOwnMessage"
             :can-follow-up="canFollowUp"
             :can-retry="canRetry"
-            :referenced-file-ids="referencedArtifacts.map(item => item.fileId)"
+            :referenced-file-ids="referencedArtifactFileIds"
             :preview-key="previewKey"
             @preview="openPreview"
             @download="download"

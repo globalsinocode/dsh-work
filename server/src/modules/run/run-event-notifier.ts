@@ -7,27 +7,46 @@ import { EventEmitter } from 'node:events'
  * 的低频兜底轮询补上。
  */
 const emitter = new EventEmitter()
-// 每个打开的运行流各挂一个一次性监听；数量随在线流增长，不设上限告警。
+// 每个打开的运行流挂一个监听；数量随在线流增长，不设上限告警。
 emitter.setMaxListeners(0)
 
 export function notifyRunEvent(runId: string): void {
   emitter.emit(runId)
 }
 
-/** 等到该 Run 有新事件信号或超时（两者先到为准）；`signal` 中止时立即返回。 */
-export function waitForRunEvent(runId: string, timeoutMs: number, signal?: AbortSignal): Promise<void> {
-  return new Promise(resolve => {
-    if (signal?.aborted) return resolve()
-    const done = () => {
-      clearTimeout(timer)
-      emitter.off(runId, done)
-      signal?.removeEventListener('abort', done)
-      resolve()
-    }
-    const timer = setTimeout(done, timeoutMs)
-    emitter.once(runId, done)
-    signal?.addEventListener('abort', done, { once: true })
-  })
+/**
+ * 在读库之前挂上监听：读库与开始等待之间落库的事件也会被记住，下一次 `wait` 立即返回，
+ * 不必干等兜底轮询。每轮读库前调用 `reset()`；流结束时 `dispose()` 摘除监听。
+ */
+export function armRunEventWaiter(runId: string, signal?: AbortSignal) {
+  let signaled = false
+  let wake: (() => void) | undefined
+  const onEvent = () => {
+    signaled = true
+    wake?.()
+  }
+  emitter.on(runId, onEvent)
+  return {
+    reset() { signaled = false },
+    wait(timeoutMs: number): Promise<void> {
+      return new Promise(resolve => {
+        if (signaled || signal?.aborted) return resolve()
+        const done = () => {
+          clearTimeout(timer)
+          wake = undefined
+          signal?.removeEventListener('abort', done)
+          resolve()
+        }
+        const timer = setTimeout(done, timeoutMs)
+        wake = done
+        signal?.addEventListener('abort', done, { once: true })
+      })
+    },
+    dispose() {
+      emitter.off(runId, onEvent)
+      wake?.()
+    },
+  }
 }
 
 /** 测试用：当前等待中的监听数。 */

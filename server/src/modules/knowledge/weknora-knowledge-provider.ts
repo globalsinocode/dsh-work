@@ -409,13 +409,19 @@ export class WeKnoraKnowledgeProvider implements KnowledgeProvider {
     const last = this.lastRecordedSuccess
     if (last && now - last.at < successRecordIntervalMs && (rerankOutcome === null || rerankOutcome === last.rerankOutcome)) return
     this.lastRecordedSuccess = { at: now, rerankOutcome: rerankOutcome ?? last?.rerankOutcome ?? null }
-    await this.database`
-      update external_knowledge_connections
-         set last_success_at = now(),
-             last_rerank_outcome = coalesce(${rerankOutcome}, last_rerank_outcome),
-             last_rerank_at = case when ${rerankOutcome}::text is null then last_rerank_at else now() end
-       where tenant_id = ${tenantId} and id = ${this.connectionId}
-    `
+    // 只是管理端的健康状态：写不进去不能让已经取回知识的对话失败，下次成功再补写。
+    try {
+      await this.database`
+        update external_knowledge_connections
+           set last_success_at = now(),
+               last_rerank_outcome = coalesce(${rerankOutcome}, last_rerank_outcome),
+               last_rerank_at = case when ${rerankOutcome}::text is null then last_rerank_at else now() end
+         where tenant_id = ${tenantId} and id = ${this.connectionId}
+      `
+    } catch (error) {
+      this.lastRecordedSuccess = last
+      console.warn('WeKnora success status write failed', error)
+    }
   }
 
   private async recordFailure(reason: WeKnoraFailureReason) {

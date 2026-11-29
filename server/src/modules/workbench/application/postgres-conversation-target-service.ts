@@ -138,7 +138,7 @@ export class PostgresConversationTargetService implements ConversationTargetStor
             left join runs r on r.tenant_id = m.tenant_id and r.id = m.run_id
             left join run_attempts ra on ra.tenant_id = r.tenant_id and ra.id = r.current_attempt_id
             left join agent_versions mav on mav.tenant_id = m.tenant_id
-              and mav.id = coalesce(ra.manifest ->> 'agent_version_id', ms.agent_version_id)
+              and mav.id = coalesce(ra.manifest_agent_version_id, ms.agent_version_id)
             left join agents mag on mag.tenant_id = mav.tenant_id and mag.id = mav.agent_id
             left join users su on su.tenant_id = m.tenant_id and su.id = coalesce(m.sender_user_id, r.requested_by, ms.created_by)
            where ${targetMessageScope(sql, input.userId)}

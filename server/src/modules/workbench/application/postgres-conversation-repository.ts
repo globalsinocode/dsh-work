@@ -964,7 +964,7 @@ export class PostgresConversationRepository {
         left join users stopper on stopper.tenant_id = r.tenant_id and stopper.id = r.cancel_requested_by
         left join run_attempts ra on ra.tenant_id = r.tenant_id and ra.id = r.current_attempt_id
         left join agent_versions av on av.tenant_id = s.tenant_id
-          and av.id = coalesce(ra.manifest ->> 'agent_version_id', s.agent_version_id)
+          and av.id = coalesce(ra.manifest_agent_version_id, s.agent_version_id)
         left join agents ag on ag.tenant_id = av.tenant_id and ag.id = av.agent_id
         left join workspaces w on w.tenant_id = s.tenant_id and w.id = s.workspace_id
         left join skill_versions selected_skill
@@ -999,7 +999,7 @@ export class PostgresConversationRepository {
         left join users stopper on stopper.tenant_id = r.tenant_id and stopper.id = r.cancel_requested_by
         left join run_attempts ra on ra.tenant_id = r.tenant_id and ra.id = r.current_attempt_id
         left join agent_versions av on av.tenant_id = s.tenant_id
-          and av.id = coalesce(ra.manifest ->> 'agent_version_id', s.agent_version_id)
+          and av.id = coalesce(ra.manifest_agent_version_id, s.agent_version_id)
         left join agents ag on ag.tenant_id = av.tenant_id and ag.id = av.agent_id
         left join workspaces w on w.tenant_id = s.tenant_id and w.id = s.workspace_id
         left join skill_versions selected_skill
@@ -1228,7 +1228,7 @@ export class PostgresConversationRepository {
         left join run_attempts ra on ra.tenant_id = r.tenant_id and ra.id = r.current_attempt_id
         left join sessions ms on ms.tenant_id = m.tenant_id and ms.id = m.session_id
         left join agent_versions av on av.tenant_id = m.tenant_id
-          and av.id = coalesce(ra.manifest ->> 'agent_version_id', ms.agent_version_id)
+          and av.id = coalesce(ra.manifest_agent_version_id, ms.agent_version_id)
         left join agents ag on ag.tenant_id = av.tenant_id and ag.id = av.agent_id
        where m.tenant_id = ${tenantId}
          and m.role in ('user', 'assistant')

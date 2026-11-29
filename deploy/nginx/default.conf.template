@@ -1,6 +1,8 @@
+# Plain requests send an empty Connection header so the upstream keepalive pool is actually reused;
+# "close" here would make nginx open a new connection to the server for every request.
 map $http_upgrade $connection_upgrade {
   default upgrade;
-  '' close;
+  '' '';
 }
 
 # Browser caching for the two SPAs. index.html (the entry page and the fallback for every client

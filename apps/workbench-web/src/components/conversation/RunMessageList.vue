@@ -73,13 +73,16 @@ const lastAssistantMessageId = computed(() => lastAssistantIdByRun.value.get(tas
 const firstAssistantMessageId = computed(() =>
   task.value.messages.find(message => message.role === 'assistant' && belongsToCurrentRun(message))?.id)
 
+/** 大多数消息下没有卡片：返回同一个空数组，父组件重渲染时不让每条历史消息的卡片组件都拿到“新”属性。 */
+const NONE: never[] = []
+
 function belongsToCurrentRun(message: ChatMessage) {
   return message.runId === task.value.id
 }
 
 function artifactsForMessage(message: ChatMessage) {
-  if (message.role !== 'assistant' || !message.runId) return []
-  if (lastAssistantIdByRun.value.get(message.runId) !== message.id) return []
+  if (message.role !== 'assistant' || !message.runId) return NONE
+  if (lastAssistantIdByRun.value.get(message.runId) !== message.id) return NONE
   return displayArtifacts.value.filter(artifact =>
     artifact.runId === message.runId
     || (!artifact.runId && message.runId === task.value.id),
@@ -88,15 +91,15 @@ function artifactsForMessage(message: ChatMessage) {
 
 /** 推荐卡片与成果卡同一规则：挂在该 Run 最后一条助手回复下。 */
 function recommendationsForMessage(message: ChatMessage) {
-  if (message.role !== 'assistant' || !message.runId) return []
-  if (lastAssistantIdByRun.value.get(message.runId) !== message.id) return []
+  if (message.role !== 'assistant' || !message.runId) return NONE
+  if (lastAssistantIdByRun.value.get(message.runId) !== message.id) return NONE
   return (task.value.recommendations ?? []).filter(item => item.runId === message.runId)
 }
 
 /** Skill 草稿卡片同样挂在该 Run 最后一条助手回复下（功能规则 5.6）。 */
 function skillDraftsForMessage(message: ChatMessage) {
-  if (message.role !== 'assistant' || !message.runId) return []
-  if (lastAssistantIdByRun.value.get(message.runId) !== message.id) return []
+  if (message.role !== 'assistant' || !message.runId) return NONE
+  if (lastAssistantIdByRun.value.get(message.runId) !== message.id) return NONE
   return (task.value.skillDrafts ?? []).filter(item => item.runId === message.runId)
 }
 
@@ -112,7 +115,7 @@ function openRecommendedAgent(recommendation: AgentRecommendation) {
 
 /** 执行隔离 2b-2：本轮 output 中未登记为成果的文件及原因，列在本轮最后一条回复下。 */
 function skippedArtifactsForMessage(message: ChatMessage) {
-  if (message.id !== lastAssistantMessageId.value || !belongsToCurrentRun(message) || !isTerminalRun.value) return []
+  if (message.id !== lastAssistantMessageId.value || !belongsToCurrentRun(message) || !isTerminalRun.value) return NONE
   return task.value.result.pendingItems.filter(item => item.kind === 'artifact_skipped').map(item => item.message)
 }
 

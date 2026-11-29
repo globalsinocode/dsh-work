@@ -198,7 +198,7 @@ export class PostgresControlledMemoryService {
         from run_attempts ra
         join runs r on r.tenant_id = ra.tenant_id and r.id = ra.run_id
         join tasks t on t.tenant_id = r.tenant_id and t.id = r.task_id
-        join agent_versions av on av.tenant_id = ra.tenant_id and av.id = ra.manifest->>'agent_version_id'
+        join agent_versions av on av.tenant_id = ra.tenant_id and av.id = ra.manifest_agent_version_id
         join execution_principals ep on ep.tenant_id = av.tenant_id and ep.agent_id = av.agent_id and ep.kind = 'agent'
        where ra.tenant_id = ${tenantId} and ra.id = ${manifest.attempt_id}
     `
@@ -285,13 +285,13 @@ export class PostgresControlledMemoryService {
       agentVersionId: string | null; agentId: string | null; roleIds: unknown; agentStatus: string | null
     }[]>`
       select r.id as "runId", r.requested_by as "requestedBy", t.workspace_id as "workspaceId",
-             ra.status as "attemptStatus", ra.manifest->>'agent_version_id' as "agentVersionId",
+             ra.status as "attemptStatus", ra.manifest_agent_version_id as "agentVersionId",
              ra.manifest->'user_context'->'role_ids' as "roleIds", av.status as "agentStatus",
              av.agent_id as "agentId"
         from run_attempts ra
         join runs r on r.tenant_id = ra.tenant_id and r.id = ra.run_id
         join tasks t on t.tenant_id = r.tenant_id and t.id = r.task_id
-        left join agent_versions av on av.tenant_id = ra.tenant_id and av.id = ra.manifest->>'agent_version_id'
+        left join agent_versions av on av.tenant_id = ra.tenant_id and av.id = ra.manifest_agent_version_id
        where ra.tenant_id = ${tenantId} and ra.id = ${input.attemptId}
     `
     if (!source || source.requestedBy !== input.userId) throw authorizationDenied('来源 Attempt 不存在或不属于当前用户')

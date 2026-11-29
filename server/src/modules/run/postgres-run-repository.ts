@@ -489,6 +489,20 @@ export class PostgresRunRepository implements RunRepository {
          where tenant_id = ${tenantId} and id = ${attemptId} and status = 'queued'
       `
       if (!pending) return false
+      // Run 已结束（员工停止与后台派发同时发生时，Run 先被取消而 Attempt 刚建好）：不再领取，
+      // 把这个 Attempt 一并收为 cancelled，否则它会停在 running 一直占着 Worker 容量。
+      const [parent] = await transaction<{ status: RunState }[]>`
+        select r.status from run_attempts a
+          join runs r on r.tenant_id = a.tenant_id and r.id = a.run_id
+         where a.tenant_id = ${tenantId} and a.id = ${attemptId}
+      `
+      if (parent && (parent.status === 'cancelled' || parent.status === 'failed' || parent.status === 'succeeded')) {
+        await transaction`
+          update run_attempts set status = 'cancelled', ended_at = coalesce(ended_at, now())
+           where tenant_id = ${tenantId} and id = ${attemptId} and status = 'queued'
+        `
+        return false
+      }
       // AC-24：cancel_requested 的 Attempt 尚未释放 Worker，仍计入占用。
       const [usage] = await transaction<{ active: number }[]>`
         select count(*)::integer as active from run_attempts
@@ -647,9 +661,12 @@ export class PostgresRunRepository implements RunRepository {
         `
         if (attempt.count === 0) return false
       }
+      // 指针也要与预读一致：员工对话的知识检索在后台进行（审核 36），预读时还没有 Attempt、
+      // 随后后台派发刚建好 Attempt 的话，只取消 Run 会留下一个 queued Attempt 被调度器领走。
       const updated = await transaction`
         update runs set status = 'cancelled', updated_at = now()
          where tenant_id = ${tenantId} and id = ${runId} and status = 'queued'
+           and current_attempt_id is not distinct from ${peek.currentAttemptId}
       `
       return updated.count > 0
     }

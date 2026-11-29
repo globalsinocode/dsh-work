@@ -24,7 +24,7 @@ import {
   type Router,
 } from '../router.ts'
 import { invalidRequest } from '../../domain/request-errors.ts'
-import { waitForRunEvent } from '../../modules/run/run-event-notifier.ts'
+import { armRunEventWaiter } from '../../modules/run/run-event-notifier.ts'
 
 const basePath = '/api/workbench/v1'
 const tenantId = 'tenant-dsh-work'
@@ -512,8 +512,18 @@ async function attachListRoles(
     }
     return pending
   }
+  // 同一空间的读权限只查一次：50 个任务多在少数几个空间里，逐条查会多出几十条 SQL。
+  const readCache = new Map<string, Promise<boolean>>()
+  const canRead = (task: TaskRun) => {
+    let pending = readCache.get(task.workspaceId)
+    if (!pending) {
+      pending = authorizeTeamTaskRead(authorization, task, userId)
+      readCache.set(task.workspaceId, pending)
+    }
+    return pending
+  }
   const visible = await Promise.all(tasks.map(async (task): Promise<TaskRun | null> =>
-    (await authorizeTeamTaskRead(authorization, task, userId))
+    (await canRead(task))
       ? { ...task, currentUserRole: await roleOf(task.workspaceId) }
       : null,
   ))
@@ -618,62 +628,69 @@ export async function streamRunEvents(
     }
   }
 
-  while (!closed) {
-    const events = await runs.readEventsAfterEvent(tenantId, runId, cursor)
-    if (events.length > 0 && !(await canDeliver())) break
-    for (const event of events) {
-      cursor = event.id
-      // 迟到事件（平台已结束的 Attempt 发来的终态等）只留在日志里，不推给页面。
-      if (event.safeMetadata['late'] === true) continue
-      response.write(`id: ${event.id}\n`)
-      response.write(`event: ${event.eventType}\n`)
-      response.write(`data: ${JSON.stringify({
-        event_id: event.id,
-        run_id: event.runId,
-        attempt_id: event.attemptId,
-        sequence: event.sequence,
-        event_type: event.eventType,
-        occurred_at: event.occurredAt,
-        display_message: event.displayMessage,
-        safe_metadata: event.safeMetadata,
-        trace_id: event.traceId,
-      })}\n\n`)
+  // 读库前就挂上监听：读库到开始等待之间（中间还要查一次 Run）落库的事件不会漏掉唤醒。
+  const waiter = armRunEventWaiter(runId, closeSignal.signal)
+  try {
+    while (!closed) {
+      waiter.reset()
+      const events = await runs.readEventsAfterEvent(tenantId, runId, cursor)
+      if (events.length > 0 && !(await canDeliver())) break
+      for (const event of events) {
+        cursor = event.id
+        // 迟到事件（平台已结束的 Attempt 发来的终态等）只留在日志里，不推给页面。
+        if (event.safeMetadata['late'] === true) continue
+        response.write(`id: ${event.id}\n`)
+        response.write(`event: ${event.eventType}\n`)
+        response.write(`data: ${JSON.stringify({
+          event_id: event.id,
+          run_id: event.runId,
+          attempt_id: event.attemptId,
+          sequence: event.sequence,
+          event_type: event.eventType,
+          occurred_at: event.occurredAt,
+          display_message: event.displayMessage,
+          safe_metadata: event.safeMetadata,
+          trace_id: event.traceId,
+        })}\n\n`)
+      }
+      const run = await runs.getRun(tenantId, runId)
+      // 没有 Attempt 就结束的 Run（发消息后在后台准备执行时失败或被停止，审核报告 2.4.4）没有任何运行事件
+      // （run_events 以 Attempt 为外键）。补发一条不落库的终态事件，页面才会结束等待，而不是反复重连。
+      if (run && !run.currentAttemptId && !cursor && events.length === 0 && (run.status === 'failed' || run.status === 'cancelled')) {
+        if (!(await canDeliver())) break
+        const failed = run.status === 'failed'
+        response.write(`event: run.${run.status}\n`)
+        response.write(`data: ${JSON.stringify({
+          event_id: `event-undispatched-${run.id}`,
+          run_id: run.id,
+          attempt_id: null,
+          sequence: 0,
+          event_type: `run.${run.status}`,
+          occurred_at: run.updatedAt,
+          display_message: failed ? '执行没有开始：准备执行时出错，请重试' : '执行已停止',
+          safe_metadata: { reason: 'undispatched' },
+          trace_id: `trace-${run.id}`,
+        })}\n\n`)
+        break
+      }
+      if (run && ['succeeded', 'failed', 'cancelled'].includes(run.status) && events.length === 0) {
+        emptyTerminalPolls += 1
+        if (emptyTerminalPolls >= 2) break
+      } else {
+        emptyTerminalPolls = 0
+      }
+      if (Date.now() - heartbeatAt >= heartbeatIntervalMs) {
+        // Check the interval first: the heartbeat authorization probe is the only
+        // extra query here, so do not pay for it on every poll.
+        if (!(await canDeliver())) break
+        response.write(`: heartbeat ${Date.now()}\n\n`)
+        heartbeatAt = Date.now()
+      }
+      // 新事件落库后立即被唤醒；pollIntervalMs 只是漏信号时的兜底轮询间隔。
+      await waiter.wait(pollIntervalMs)
     }
-    const run = await runs.getRun(tenantId, runId)
-    // 没有 Attempt 就结束的 Run（发消息后在后台准备执行时失败或被停止，审核报告 2.4.4）没有任何运行事件
-    // （run_events 以 Attempt 为外键）。补发一条不落库的终态事件，页面才会结束等待，而不是反复重连。
-    if (run && !run.currentAttemptId && !cursor && events.length === 0 && (run.status === 'failed' || run.status === 'cancelled')) {
-      if (!(await canDeliver())) break
-      const failed = run.status === 'failed'
-      response.write(`event: run.${run.status}\n`)
-      response.write(`data: ${JSON.stringify({
-        event_id: `event-undispatched-${run.id}`,
-        run_id: run.id,
-        attempt_id: null,
-        sequence: 0,
-        event_type: `run.${run.status}`,
-        occurred_at: run.updatedAt,
-        display_message: failed ? '执行没有开始：准备执行时出错，请重试' : '执行已停止',
-        safe_metadata: { reason: 'undispatched' },
-        trace_id: `trace-${run.id}`,
-      })}\n\n`)
-      break
-    }
-    if (run && ['succeeded', 'failed', 'cancelled'].includes(run.status) && events.length === 0) {
-      emptyTerminalPolls += 1
-      if (emptyTerminalPolls >= 2) break
-    } else {
-      emptyTerminalPolls = 0
-    }
-    if (Date.now() - heartbeatAt >= heartbeatIntervalMs) {
-      // Check the interval first: the heartbeat authorization probe is the only
-      // extra query here, so do not pay for it on every poll.
-      if (!(await canDeliver())) break
-      response.write(`: heartbeat ${Date.now()}\n\n`)
-      heartbeatAt = Date.now()
-    }
-    // 新事件落库后立即被唤醒；pollIntervalMs 只是漏信号时的兜底轮询间隔。
-    await waitForRunEvent(runId, pollIntervalMs, closeSignal.signal)
+  } finally {
+    waiter.dispose()
   }
   if (!closed) response.end()
 }

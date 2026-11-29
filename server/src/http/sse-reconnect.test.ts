@@ -433,7 +433,7 @@ test('a persisted-event signal wakes the run stream without waiting for the fall
   }
   // 兜底轮询设为 60 秒：只有信号能让流在测试超时前读到新事件。
   const streaming = streamRunEvents(response, undefined, 'run-wake', runs, 60_000, 600_000)
-  while (runEventWaiterCount('run-wake') === 0) await new Promise(resolve => setImmediate(resolve))
+  while (runEventWaiterCount('run-wake') === 0 || reads === 0) await new Promise(resolve => setImmediate(resolve))
   assert.equal(reads, 1)
   pending = [{
     id: 'event-wake', tenantId: 'tenant-dsh-work', runId: 'run-wake', attemptId: 'attempt-wake', sequence: 1,
@@ -447,4 +447,41 @@ test('a persisted-event signal wakes the run stream without waiting for the fall
   response.emit('close')
   await streaming
   assert.equal(runEventWaiterCount('run-wake'), 0)
+})
+
+test('an event signalled while the stream is between reading and waiting is not missed', { timeout: 3000 }, async () => {
+  const response = new MemorySseResponse()
+  let reads = 0
+  let pending: StoredRunEvent[] = []
+  let status: 'running' | 'succeeded' = 'running'
+  const runs = {
+    async readEventsAfterEvent() {
+      reads++
+      const events = pending
+      pending = []
+      return events
+    },
+    async getRun() {
+      // 第一轮读库之后、开始等待之前落库并发信号：以前这个信号会丢，要干等兜底轮询。
+      if (reads === 1 && status === 'running') {
+        pending = [{
+          id: 'event-gap', tenantId: 'tenant-dsh-work', runId: 'run-gap', attemptId: 'attempt-gap', sequence: 1,
+          eventType: 'run.completed', displayMessage: '完成', safeMetadata: {}, traceId: 'trace-gap', occurredAt: '2026-08-30T00:00:01.000Z',
+        }]
+        status = 'succeeded'
+        notifyRunEvent('run-gap')
+      }
+      return {
+        id: 'run-gap', tenantId: 'tenant-dsh-work', taskId: 'task-gap', sessionId: 'session-gap',
+        requestedBy: 'U00001', idempotencyKey: 'idempotency-gap', status,
+        currentAttemptId: 'attempt-gap', createdAt: '2026-08-30T00:00:00.000Z', updatedAt: '2026-08-30T00:00:00.000Z',
+      }
+    },
+  }
+  // 兜底轮询 60 秒：只有记住了那次信号，流才能在测试超时前读到事件。
+  const streaming = streamRunEvents(response, undefined, 'run-gap', runs, 60_000, 600_000)
+  while (!response.body.includes('id: event-gap')) await new Promise(resolve => setImmediate(resolve))
+  response.emit('close')
+  await streaming
+  assert.equal(runEventWaiterCount('run-gap'), 0)
 })

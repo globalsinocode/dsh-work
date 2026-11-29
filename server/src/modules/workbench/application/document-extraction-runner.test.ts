@@ -52,3 +52,18 @@ test('工作线程里的解析错误带回原错误码', async () => {
 test('纯文本仍在主线程解析', async () => {
   assert.equal((await extractDocumentOffThread('a.txt', Buffer.from('你好'))).text, '你好')
 })
+
+test('解析超时结束工作线程并返回 FILE_EXTRACTION_TIMEOUT', async () => {
+  const docx = zip({ 'word/document.xml': '<w:document><w:body><w:p><w:r><w:t>超时</w:t></w:r></w:p></w:body></w:document>' })
+  // 1 毫秒内工作线程还没启动完，必然超时。
+  await assert.rejects(extractDocumentOffThread('超时.docx', docx, { timeoutMs: 1 }), (error: Error & { code?: string }) => error.code === 'FILE_EXTRACTION_TIMEOUT')
+  // 超时释放了槽位，后续解析照常进行。
+  const result = await extractDocumentOffThread('超时.docx', docx)
+  assert.match(result.text, /超时/)
+})
+
+test('超过并发上限的解析排队完成，结果各自正确', async () => {
+  const files = Array.from({ length: 5 }, (_, index) => zip({ 'word/document.xml': `<w:document><w:body><w:p><w:r><w:t>第${index}份</w:t></w:r></w:p></w:body></w:document>` }))
+  const results = await Promise.all(files.map((file, index) => extractDocumentOffThread(`第${index}份.docx`, file)))
+  results.forEach((result, index) => assert.match(result.text, new RegExp(`第${index}份`)))
+})

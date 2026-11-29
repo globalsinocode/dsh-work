@@ -131,6 +131,8 @@ const {
   canOperate,
   onRetried: () => reloadNewest(),
 })
+// 模板里内联 .map 每次渲染都会给成果卡片一个新数组；缓存成 computed。
+const referencedArtifactFileIds = computed(() => referencedArtifacts.value.map(item => item.fileId))
 
 /** EX-ARTIFACT-08：点击成果在右栏预览；宽屏（≥1280px）作为第三栏，否则为抽屉。换 AI 同事时关闭。 */
 const previewArtifact = ref<Artifact | null>(null)
@@ -279,6 +281,12 @@ async function focusSession(sessionId: string, current: number) {
   else await scrollToBottom('auto')
 }
 
+/** 用户已上翻阅读历史（离底部超过 180px）时不自动贴底，与单聊页一致。 */
+function isNearBottom() {
+  const target = scroller.value
+  return !target || target.scrollHeight - target.scrollTop - target.clientHeight <= 180
+}
+
 async function scrollToBottom(behavior: 'auto' | 'smooth' = 'smooth') {
   await nextTick()
   const target = scroller.value
@@ -359,10 +367,16 @@ watch(() => props.focusSessionId, (sessionId) => {
   if (sessionId && !loading.value) void focusSession(sessionId, generation)
 })
 // 最近一段的回复到达或执行结束：滚到最新，执行结束后更新列表预览。
+// 回调在 DOM 更新前执行，此时量到的是新内容到达前的位置：原本在底部才跟随。
 watch(() => [latestTask.value?.messages.length, latestTask.value?.status] as const, (next, previous) => {
   if (!previous[1]) return
-  void scrollToBottom()
+  if (isNearBottom()) void scrollToBottom()
   if (next[1] !== previous[1] && ['succeeded', 'failed', 'cancelled'].includes(next[1] ?? '')) void conversations.refresh()
+})
+// 流式回答在同一条消息上追加文本（条数不变），也要跟随到底部；连续增长用瞬时滚动。
+watch(() => latestTask.value?.messages.at(-1)?.content.length, (length, previous) => {
+  if (!length || !previous || length <= previous) return
+  if (isNearBottom()) void scrollToBottom('auto')
 })
 </script>
 
@@ -419,7 +433,7 @@ watch(() => [latestTask.value?.messages.length, latestTask.value?.status] as con
                 :is-own="isOwn"
                 :can-follow-up="canFollowUp(segment)"
                 :can-retry="canRetry(segment)"
-                :referenced-file-ids="referencedArtifacts.map(item => item.fileId)"
+                :referenced-file-ids="referencedArtifactFileIds"
                 :preview-key="previewKey"
                 @preview="previewArtifact = $event"
                 @download="download"

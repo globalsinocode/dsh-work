@@ -681,6 +681,65 @@ test('cancelQueuedRun 与领取竞态：Attempt 被先锁走时不取消', async
   assert.equal(runRow?.status, 'running')
 })
 
+test('cancelQueuedRun：预读后后台派发刚建好 Attempt 时不只取消 Run（审核 36 竞态）', async () => {
+  const { userId, workspaceId, versionId } = await seedOwner('cancel-dispatch-race')
+  const session = await conversations.createSession({
+    userId, title: '取消与后台派发', workspaceId, agentVersionId: versionId,
+  })
+  const run = await runs.createRun({
+    tenantId, sessionId: session.id, requestedBy: userId, idempotencyKey: randomUUID(),
+  })
+  const attempt = await runs.createAttempt({
+    attemptId: `attempt-${randomUUID()}`,
+    tenantId,
+    runId: run.id,
+    runtimeId: 'runtime-local-01',
+    manifest: testAttemptManifest(run.taskId, run.id),
+    manifestSha256: 'test-manifest-sha',
+    modelRouteSnapshot: {},
+  })
+  // 回到“无 Attempt 的 queued”：后台知识检索还没结束时的样子。
+  await database`update runs set current_attempt_id = null where tenant_id = ${tenantId} and id = ${run.id}`
+
+  // tx 模拟后台派发：持 runs 行锁，取消方预读到“没有 Attempt”后阻塞在 update 上；
+  // 派发提交后指针已变，取消必须判定失败，交给调用方按最新状态收尾。
+  let cancelPromise: Promise<boolean> | null = null
+  await database.begin(async (tx) => {
+    await tx`select id from runs where tenant_id = ${tenantId} and id = ${run.id} for update`
+    cancelPromise = runs.cancelQueuedRun(tenantId, run.id)
+    await new Promise(resolve => setTimeout(resolve, 200))
+    await tx`update runs set current_attempt_id = ${attempt.id} where tenant_id = ${tenantId} and id = ${run.id}`
+  })
+  assert.equal(await cancelPromise!, false)
+  const [runRow] = await database<{ status: string }[]>`
+    select status from runs where tenant_id = ${tenantId} and id = ${run.id}
+  `
+  assert.equal(runRow?.status, 'queued')
+})
+
+test('claimAttempt：Run 已取消时不领取，并把排队的 Attempt 收为 cancelled', async () => {
+  const { userId, workspaceId, versionId } = await seedOwner('claim-cancelled-run')
+  const session = await conversations.createSession({
+    userId, title: '已取消的 Run', workspaceId, agentVersionId: versionId,
+  })
+  const run = await runs.createRun({
+    tenantId, sessionId: session.id, requestedBy: userId, idempotencyKey: randomUUID(),
+  })
+  const attempt = await runs.createAttempt({
+    attemptId: `attempt-${randomUUID()}`,
+    tenantId,
+    runId: run.id,
+    runtimeId: 'runtime-local-01',
+    manifest: testAttemptManifest(run.taskId, run.id),
+    manifestSha256: 'test-manifest-sha',
+    modelRouteSnapshot: {},
+  })
+  await database`update runs set status = 'cancelled' where tenant_id = ${tenantId} and id = ${run.id}`
+
+  assert.equal(await runs.claimAttempt(tenantId, attempt.id, 'runtime-local-01'), false)
+  assert.equal((await runs.getAttempt(tenantId, attempt.id))?.status, 'cancelled')
+})
+
 test('sweep close 完整释放 advisory lock（无重入计数残留）', async () => {
   const probe = new AutomationTriggerSweep(database, automations, service, defaultAutomationConfig)
   assert.equal(await probe.start(), true)

@@ -202,7 +202,12 @@ export class AttemptScheduler {
       // 一次当前状态，避免对被取消的 run 仍然调用 Runtime（AC-09 取消与完成竞态）。
       // 收敛方已负责 attempt 与 run 的共同收敛，这里只跳过执行、不重复改写终态。
       const current = await this.deps.runs.getRun(tenantId, run.id)
-      if (!current || current.currentAttemptId !== manifest.attempt_id || !['queued', 'running'].includes(current.status)) return
+      if (!current || current.currentAttemptId !== manifest.attempt_id || !['queued', 'running'].includes(current.status)) {
+        // 收敛方通常已把 Attempt 一并收尾；只取消了 Run 的竞态下（员工停止恰逢后台派发建好
+        // Attempt），本次领取的 Attempt 仍是 running，不收尾就会一直占着 Worker 容量。
+        await this.releaseUnexecutedAttempt(manifest.attempt_id)
+        return
+      }
       const handle = await this.deps.runtime.execute(manifest)
       const unsubscribe = this.deps.runtime.subscribe(run.id, (event) => this.events.record(run, event))
       try {
@@ -241,6 +246,12 @@ export class AttemptScheduler {
       await this.events.release(run.id, manifest.attempt_id)
       if (!this.closing) this.triggerPump()
     }
+  }
+
+  /** 领取后决定不执行的 Attempt：仍为 running 时收为 cancelled，释放占用的 Worker 容量。 */
+  private async releaseUnexecutedAttempt(attemptId: string) {
+    const attempt = await this.deps.runs.getAttempt(tenantId, attemptId)
+    if (attempt?.status === 'running') await this.deps.runs.transitionAttempt(tenantId, attemptId, 'cancelled')
   }
 
   /**

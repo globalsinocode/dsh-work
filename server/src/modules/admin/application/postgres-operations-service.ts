@@ -301,7 +301,9 @@ export class PostgresOperationsService {
         total: number; active: number; awaitingApproval: number; failed: number
       }[]>`
         select count(*)::integer as total,
-               count(*) filter (where coalesce(latest.status, 'queued') in ('queued', 'running'))::integer as active,
+               -- “活动 Session”只数真有排队或执行中 Run 的未归档会话；还没发过消息的空会话（没有 Run）
+               -- 和已归档会话不算。
+               count(*) filter (where s.status = 'active' and latest.status in ('queued', 'running'))::integer as active,
                count(*) filter (where coalesce(latest.status, 'queued') = 'waiting')::integer as "awaitingApproval",
                count(*) filter (where coalesce(latest.status, 'queued') = 'failed')::integer as failed
           from sessions s

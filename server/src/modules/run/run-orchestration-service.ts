@@ -558,7 +558,23 @@ export class RunOrchestrationService {
     const result = await this.deps.runtime.cancel(runId, userId)
     await this.deps.operations?.appendAudit(userId, 'run.cancel.request', runId, 'success', `trace-${runId}`, '员工请求取消当前 Attempt')
     if (!result.accepted && run.status === 'queued') {
-      if (run.currentAttemptId) await this.deps.runs.transitionAttempt(tenantId, run.currentAttemptId, 'cancelled')
+      // 原子取消：Run 与 Attempt 指针都与预读一致才取消（同事务）。
+      if (await this.deps.runs.cancelQueuedRun(tenantId, runId)) return this.deps.runs.getRun(tenantId, runId)
+      // 开头读到的快照已过时：员工对话的知识检索在后台进行（审核 36），停止恰逢后台派发
+      // 刚建好 Attempt，或调度器刚领取。按最新指针收尾 Attempt 再取消 Run，不能沿用旧快照里
+      // 的「没有 Attempt」，否则 Attempt 会被领取后停在 running，一直占着 Worker 容量。
+      const latest = await this.deps.runs.getRun(tenantId, runId)
+      if (!latest || !['queued', 'running'].includes(latest.status)) return latest
+      // 已被领取并可能已交给 Runtime：先走 Runtime 取消，由它的终态事件收尾。
+      if (latest.status === 'running' && (await this.deps.runtime.cancel(runId, userId)).accepted) {
+        return this.deps.runs.getRun(tenantId, runId)
+      }
+      if (latest.currentAttemptId) {
+        const attempt = await this.deps.runs.getAttempt(tenantId, latest.currentAttemptId)
+        if (attempt && !['failed', 'cancelled', 'succeeded'].includes(attempt.status)) {
+          await this.deps.runs.transitionAttempt(tenantId, latest.currentAttemptId, 'cancelled')
+        }
+      }
       return this.deps.runs.transitionRun(tenantId, runId, 'cancelled')
     }
     return this.deps.runs.getRun(tenantId, runId)
