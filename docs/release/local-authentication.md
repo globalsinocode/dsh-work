@@ -53,11 +53,10 @@ DSH_WORK_COOKIE_SECURE=false
 接口见 `server/src/http/local-auth-routes.ts`、`server/src/http/session-routes.ts` 与 `server/src/http/admin/`。独立认证沿用 `0077_local_identity.sql` 的凭据、初始化账本、限流表和会话提供方字段，`0078_local_login_accounts.sql` 扩展账号字段约束以支持邮箱与手机号，保留已有用户名、身份和授权；`0117_dingtalk_account_bindings.sql` 新增钉钉绑定、待绑定/代绑确认凭证与会话 `binding_id`，并把会话来源扩展为 `dingtalk`；`0129_remove_ai_hub_login.sql` 删除 AI Hub 会话来源、令牌列和相关表，`users.identity_provider` 只允许 `local`。`0141_mobile_app_sessions.sql` 增加 `mobile-app` 会话来源与会话上的 `device_id`、`device_name`。
 
 ```bash
-pnpm test:local-auth
-pnpm test:local-auth:integration
-pnpm test:e2e:local-auth
-pnpm test:e2e:login-options
-pnpm test:identity
+pnpm test:unit src/modules/identity
+pnpm test:integration src/modules/identity
+pnpm exec playwright test --project=local-auth
+pnpm exec playwright test --project=login-options
 ```
 
 数据库与浏览器集成测试使用专用可丢弃测试库与合成账号，验证默认能力、残留旧配置只警告、账号隔离和绑定入口移除；不执行真实 Agent 或模型。生产 TLS、代理、凭据交付和部署恢复仍须另行验收。

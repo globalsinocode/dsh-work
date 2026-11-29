@@ -52,27 +52,27 @@ pnpm test:e2e
 | 改动范围 | 主要验证命令 |
 | --- | --- |
 | 完整本地质量门禁 | `pnpm ci:check` |
-| 服务端单元测试（全部或按目录） | `pnpm test:unit`、`pnpm test:unit src/modules/run` |
-| 服务端集成测试（全部或按目录） | `pnpm test:integration`、`pnpm test:integration src/http` |
+| 服务端单元测试（全部、按目录或文件） | `pnpm test:unit`、`pnpm test:unit src/modules/run`、`pnpm test:unit src/http/sse-reconnect.test.ts` |
+| 服务端集成测试（全部、按目录或文件） | `pnpm test:integration`、`pnpm test:integration src/http`、`pnpm test:integration src/infrastructure/postgres/m5-capacity.integration.test.ts` |
 | 文档、契约与架构 | `pnpm verify`、`pnpm check:architecture` |
 | 类型、UI 与代码规范 | `pnpm typecheck`（含 `scripts/` 下的 TypeScript 脚本，见 `server/tsconfig.scripts.json`）、`pnpm lint` |
-| 前端组件、Store 和 API 体验 | `pnpm test:m5:frontend`、`pnpm test:m5:api` |
-| Runtime 与模型治理 | `pnpm test:m1`、`pnpm test:m2` |
-| 身份 | `pnpm test:identity`、`pnpm test:local-auth`、`pnpm test:local-auth:integration`；独立账号浏览器旅程运行 `pnpm test:e2e:local-auth`，登录入口与员工授权列表运行 `pnpm test:e2e:login-options` |
-| 权限与安全 | `pnpm test:m5:security`、`pnpm test:m5:security:integration` |
-| 故障与恢复 | `pnpm test:m5:faults`、`pnpm test:m5:faults:integration` |
-| 容量 | `pnpm test:m5:capacity:integration` |
+| 前端组件、Store 和 API 体验 | `pnpm test:m5:frontend`、`pnpm test:unit src/http` |
+| Runtime 与模型治理 | `pnpm test:m1`、`pnpm test:unit src/modules/run src/modules/model` |
+| 身份 | `pnpm test:unit src/modules/identity`、`pnpm test:integration src/modules/identity`；独立账号浏览器旅程运行 `pnpm exec playwright test --project=local-auth`，登录入口与员工授权列表运行 `pnpm exec playwright test --project=login-options` |
+| 权限与安全 | `pnpm test:unit src/security config/dsh`、`pnpm test:integration src/infrastructure/postgres/m5-security-regression.integration.test.ts` |
+| 故障与恢复 | `pnpm test:unit src/http/sse-reconnect.test.ts`、`pnpm test:integration src/infrastructure/postgres/m5-runtime-faults.integration.test.ts` |
+| 容量 | `pnpm test:integration src/infrastructure/postgres/m5-capacity.integration.test.ts` |
 | 执行容器（真实 Docker 与真实 DSH，opt-in，不进 CI） | `DSH_WORK_EXECUTION_E2E_IMAGE=<执行镜像引用> pnpm --filter @dsh-work/server test:execution-container:e2e`；需要 `DSH_RUNTIME_HOME`、本机 Docker 与 `DSH_WORK_TEST_DATABASE_URL`，镜像用[执行镜像工作流](../../.github/workflows/execution-image.yml)产出的引用（先按摘要拉取）。其中成果解析用例（2b-3）只需要镜像与 Docker。DSH 要求 Node 22.19+ 或 24+，更低版本会在建会话时报 `no adapter registered for provider` |
-| 钉钉接入（DT-S1） | 钉钉开放平台测试替身覆盖的单元与集成测试随 `pnpm test:local-auth`、`pnpm test:local-auth:integration` 运行（`dingtalk.test.ts`、`dingtalk-auth.integration.test.ts`、`dingtalk-admin.integration.test.ts`）。浏览器旅程 `pnpm test:e2e:dingtalk`（P1，需要 `DSH_WORK_TEST_DATABASE_URL`）：夹具 `scripts/testing/dingtalk-browser.ts` 启动真实应用、可丢弃数据库与假钉钉 HTTP 服务，生产实现经 `DSH_WORK_DINGTALK_API_BASE_URL` 访问；钉钉容器用钉钉 User-Agent 与页面注入的 `window.dd` 模拟。本地手动预演可单独运行该夹具（`node --env-file-if-exists=.env --experimental-strip-types scripts/testing/dingtalk-browser.ts`，端口 4691/4681/4675 与 `playwright.config.ts` 中的 `dingtalk` 套件一致，账号见夹具）。这些都不能代替真实钉钉验收（验收目录 `DT-P2`）。本地接真实钉钉应用：在 `.env` 配置 `DSH_CREDENTIAL_MASTER_KEY` 后，在管理端“钉钉集成 › 应用配置”填写（`DSH_WORK_DINGTALK_*` 只作初始配置，见 `.env.example`）；钉钉客户端只能打开公网受信证书的地址 |
+| 钉钉接入（DT-S1） | 钉钉开放平台测试替身覆盖的单元与集成测试随 `pnpm test:unit src/modules/identity`、`pnpm test:integration src/modules/identity` 运行（`dingtalk.test.ts`、`dingtalk-auth.integration.test.ts`、`dingtalk-admin.integration.test.ts`）。浏览器旅程 `pnpm exec playwright test --project=dingtalk`（P1，需要 `DSH_WORK_TEST_DATABASE_URL`）：夹具 `scripts/testing/dingtalk-browser.ts` 启动真实应用、可丢弃数据库与假钉钉 HTTP 服务，生产实现经 `DSH_WORK_DINGTALK_API_BASE_URL` 访问；钉钉容器用钉钉 User-Agent 与页面注入的 `window.dd` 模拟。本地手动预演可单独运行该夹具（`node --env-file-if-exists=.env --experimental-strip-types scripts/testing/dingtalk-browser.ts`，端口 4691/4681/4675 与 `playwright.config.ts` 中的 `dingtalk` 套件一致，账号见夹具）。这些都不能代替真实钉钉验收（验收目录 `DT-P2`）。本地接真实钉钉应用：在 `.env` 配置 `DSH_CREDENTIAL_MASTER_KEY` 后，在管理端“钉钉集成 › 应用配置”填写（`DSH_WORK_DINGTALK_*` 只作初始配置，见 `.env.example`）；钉钉客户端只能打开公网受信证书的地址 |
 | 模型网关与路由生效（P1，受控 DSH） | opt-in，不进 CI：`pnpm --filter @dsh-work/server test:model-gateway:e2e`。需要 `.env` 的 `DSH_RUNTIME_HOME` 指向锁定版本的 DSH；真实 DSH 经平台模型网关调用本地记录请求的假上游（不连接真实厂商），覆盖路由生效、共享 settings.yaml 隔离、401/400/402 不重试、429 与 5xx 重试后分类、联网搜索经网关，以及工具目录探测与 MCP 连接检查不发出模型请求（探测用的默认 Provider 指向假上游，并以不经网关的正式执行作对照；只拦这一个 Provider）。升级 DSH 或修改每 Attempt patch、网关转发时必须跑 |
 | 模型用量计量（MR-S3，P1，受控 DSH） | opt-in，不进 CI：`pnpm --filter @dsh-work/server test:model-usage:e2e`。需要 `.env` 的 `DSH_RUNTIME_HOME`、`DSH_WORK_EXECUTION_IMAGE`（已按摘要拉取）与回环地址的 `DSH_WORK_TEST_DATABASE_URL`；一次性库中经员工对话启动 Run，真实 DSH 经模型网关调用返回缓存用量的假上游，一次 503 重试加联网搜索时核对用量记录、“模型用量”执行明细与预算结算都等于网关记录之和，实际模型取厂商成功返回的请求；厂商 401 失败时核对一次失败请求、零 token 与预算结算；另核对 DeepSeek 官方路由的对话请求开启思考、`reasoning_effort` 为 `high`、输出上限以 `max_tokens` 发送 256,000（与 DSH 自带 DeepSeek 适配器一致）；另覆盖 MR-S2 的路由时机：停用默认路由后进行中 Attempt 的联网搜索与下一轮对话仍按固定路由放行并完成（之后新建的运行被拒绝），更换默认路由后重试的新 Attempt 使用新路由。执行容器启动检查会清扫遗留的 `dsh-exec-*` 容器，不要在本机服务有运行中的任务时执行。修改网关计量、用量写入、预算结算、路由解析时机或升级 DSH 时必须跑 |
 | 读取网页（P1，受控 DSH） | opt-in，不进 CI：`pnpm --filter @dsh-work/server test:web-fetch:e2e`。需要 `.env` 的 `DSH_RUNTIME_HOME`、`DSH_WORK_EXECUTION_IMAGE`（已按摘要拉取）与回环地址的 `DSH_WORK_TEST_DATABASE_URL`；一次性库中开启联网搜索与读取网页的 AI 同事经员工对话运行，真实 DSH 经模型网关调用按脚本先搜索、再读取网址的假上游，核对搜索结果条目与员工消息中的网址交给 DSH 取页、只在搜索文字中的网址与含个人信息的网址被平台拒绝（原因不回显网址）。DSH 拒绝非公网地址，放行后的真实取页不在本层验证（读取网页方案第 7 节第 5 项）。执行容器启动检查会清扫遗留的 `dsh-exec-*` 容器，不要在本机服务有运行中的任务时执行。修改读取网页复核、搜索结果网址收集、工具策略或升级 DSH 时必须跑 |
 | 外部应用调用上下文（EA-S1，P1，受控 DSH） | opt-in，不进 CI：`pnpm --filter @dsh-work/server test:ea:e2e`。需要 `.env` 的 `DSH_RUNTIME_HOME`、`DSH_WORK_EXECUTION_IMAGE`（已按摘要拉取）与回环地址的 `DSH_WORK_TEST_DATABASE_URL`；一次性库中经平台真实入口（个人/项目空间对话、定时任务、主动任务、发布验证）启动 Run，真实 DSH 经模型网关调用按脚本发起 MCP 调用的假上游，假外部应用记录线路上实际收到的 `X-DSH-Work-*` 请求头。执行容器启动检查会清扫遗留的 `dsh-exec-*` 容器，不要在本机服务有运行中的任务时执行。修改调用上下文计算、MCP 请求头注入或升级 DSH 时必须跑 |
 | 企业知识库（WeKnora） | 测试替身覆盖的单元与集成测试随 `pnpm test:unit`、`pnpm test:integration` 运行。真实 WeKnora 契约测试（opt-in，不进 CI，升级 WeKnora、更换嵌入模型或启用重排序前必须跑）：在 `.env` 配置 `WEKNORA_CONTRACT_URL`、`WEKNORA_CONTRACT_API_KEY`（能力 `retrieve`、`ingest`、`manage_kbs`）、`WEKNORA_CONTRACT_EMBEDDING_MODEL_ID` 后执行 `cd server && node --env-file-if-exists=../.env --experimental-strip-types --test src/modules/knowledge/weknora-contract.test.ts`，含最低相关度校准用例，并断言平台新建的知识库没有摘要模型、检索响应带重排序结果。Key 须按上述三项能力单独创建，不要用全权限或带 `manage_models` 等多余能力的 Key，否则测不出能力不足。启用重排序后复核最低相关度前，先确认管理端健康状态的“最近重排序”不是降级。本机代理若把外部域名解析到 198.18.0.0/15 等虚拟 IP，WeKnora 的 SSRF 检查会拦截在线嵌入模型、文档解析失败，须把模型主机加入 WeKnora 的 `SSRF_WHITELIST` |
 | 浏览器冒烟 | `pnpm exec playwright install chromium`、`pnpm test:e2e` |
-| Agent 验证与发布（冻结、后台并行验证、判定、发布、回滚、重启收敛与车道容量；隔离 PostgreSQL） | `pnpm test:agent-release:integration` |
-| Agent 独立执行身份 P1 浏览器集成 | `pnpm test:e2e:agent-principal`（专用可丢弃 PostgreSQL 与受控服务，不并入 P0 冒烟） |
-| Agent 定义与默认工具、MCP 范围 | `pnpm test:agent-draft-policy`、`pnpm test:agent-release:integration`、`pnpm test:mcp:integration`、`pnpm test:e2e:agent-capabilities`（后者使用专用可丢弃 PostgreSQL 与合成 MCP） |
+| Agent 验证与发布（冻结、后台并行验证、判定、发布、回滚、重启收敛与车道容量；隔离 PostgreSQL） | `pnpm test:integration src/infrastructure/postgres/agent-release-governance.integration.test.ts` |
+| Agent 独立执行身份 P1 浏览器集成 | `pnpm exec playwright test --project=agent-principal`（专用可丢弃 PostgreSQL 与受控服务，不并入 P0 冒烟） |
+| Agent 定义与默认工具、MCP 范围 | `pnpm test:unit src/modules/agent src/modules/tool`、`pnpm test:integration src/infrastructure/postgres/agent-release-governance.integration.test.ts`、`pnpm test:mcp:integration`、`pnpm exec playwright test --project=agent-capabilities`（后者使用专用可丢弃 PostgreSQL 与合成 MCP） |
 
 `pnpm verify` 统一运行四组静态检查，也可用 `pnpm verify contracts runtime` 选择范围：
 
@@ -81,7 +81,7 @@ pnpm test:e2e
 - `runtime`：版本锁、环境模板、生产兼容限制与探针入口。
 - `security`：身份与授权边界、子进程凭据隔离及安全迁移约束。
 
-历史 `verify:m*` 命令已替换为这个入口；函数名、页面文案等重复字符串校验由对应行为测试覆盖。原有 `test:m*` 等具名测试命令继续保留，便于针对性运行；CI 统一使用按文件名归类的 `test:unit` 与 `test:integration`，不再逐个登记。静态检查不代表行为测试成功；`pnpm test:scripts` 验证检查器的拒绝场景和探针流程，不连接数据库或真实模型。
+历史 `verify:m*` 命令已替换为这个入口；函数名、页面文案等重复字符串校验由对应行为测试覆盖。里程碑与评审批次的具名测试命令（`test:m4:*`、`test:m5:*`、`test:review:*` 等）已于 2026-11-29 删除，针对性运行改用 `pnpm test:unit <目录或文件>`、`pnpm test:integration <目录或文件>`；只保留 PF-07 能力矩阵引用的 `test:m1`、`test:m2:integration`、`test:m3:integration`、`test:mcp:integration`、`test:pf05:integration`、`test:e2e:mcp-admin`。CI 统一使用按文件名归类的 `test:unit` 与 `test:integration`，不再逐个登记。静态检查不代表行为测试成功；`pnpm test:scripts` 验证检查器的拒绝场景和探针流程，不连接数据库或真实模型。
 
 ### scripts 目录约定
 
@@ -99,15 +99,15 @@ pnpm test:e2e
 PostgreSQL 集成测试必须使用专用可丢弃测试库，禁止使用开发业务库或生产库。测试脚本统一经 `--env-file-if-exists=../.env` 读取 `.env` 中的 `DSH_WORK_TEST_DATABASE_URL`（本地指向 `dsh-work-postgres-local` 的 `postgres` 维护库即可，各套件自建一次性库）；也可在命令行显式覆盖：
 
 ```bash
-DSH_WORK_TEST_DATABASE_URL='postgres://<test-user>:<test-password>@127.0.0.1:5432/dsh_work_test' pnpm test:local-auth:integration
+DSH_WORK_TEST_DATABASE_URL='postgres://<test-user>:<test-password>@127.0.0.1:5432/dsh_work_test' pnpm test:integration src/modules/identity
 ```
 
-`pnpm test:integration [目录...]` 与其他 `test:*:integration` 使用同一测试变量，按修改模块选择；集成测试逐个文件串行执行。CI 用 `pnpm test:integration --shard=<序号>/<总数>` 把文件分到多台机器：按各文件的用例数（加 1 计建库开销）贪心分配，每个文件只在一个分片运行。`pnpm ci:check` 不包含 PostgreSQL 集成测试和浏览器 E2E；GitHub Actions 在 `integration` 与 `browser` 两个 Job 中各自启动 PostgreSQL Service 运行它们。全部浏览器套件写在一份 [playwright.config.ts](../../playwright.config.ts) 里，每个套件是一个 Playwright project（`p0` 与各 P1 套件），各有自己的后端、Vite 与可丢弃数据库、端口互不重叠；`browser` Job 分四台机器：`p0` 用 Playwright 分片在两台机器上运行 `pnpm test:e2e --shard=1/2` 与 `--shard=2/2`（按测试文件切分，每台各起一份冒烟服务与 Vite，套件内仍串行）；`p1` 按耗时分两组，`pnpm test:e2e:p1:workbench`（个人工作台、团队空间、自动化）与 `pnpm test:e2e:p1:admin`（本地账号、登录选项、钉钉、MCP 与 Agent 管理、Skill 审核）各一台，两组合起来等于本地的 `pnpm test:e2e:p1`；组内套件之间在不同 worker 上并行（CI 最多 3 个），套件内部仍串行；本地一次跑完全部套件用 `pnpm test:e2e:all`。本地单跑一个套件用 `pnpm test:e2e:<套件>`，或 `pnpm exec playwright test --project=<套件> [spec]`；配置只启动 `--project` 选中套件的服务，不带 `--project` 时启动全部（P1 套件需要 `DSH_WORK_TEST_DATABASE_URL`）。新增套件时在 `suites` 中加一项并选未占用的端口，`scripts/testing/playwright-p0-config.test.mjs` 会检查端口不重叠。`browser` Job 中任一套件失败时，上传制品 `browser-test-results-<p0-<矩阵序号>|p1-<workbench|admin>>-<重跑序号>`（取 `github.run_attempt`，首次运行为 1），保留 14 天。失败用例的 trace 与截图在 `test-results/` 下，目录名带套件名后缀；`playwright-report/` 是该机器上全部套件的 HTML 报告，可按 project 筛选。失败摘要看 Job 日志。下载后先解压，再用 `pnpm exec playwright show-trace <trace.zip>` 查看点击前后的页面、网络请求与控制台。偶发失败先看 trace，再决定修复还是重跑。仓库是公开的，制品在保留期内任何登录 GitHub 的用户都能下载，trace 含完整的请求与响应；因此 `browser` Job 只能使用测试夹具数据，不得引入真实密钥。
+`pnpm test:integration [目录...]` 与其他 `test:*:integration` 使用同一测试变量，按修改模块选择；集成测试逐个文件串行执行。CI 用 `pnpm test:integration --shard=<序号>/<总数>` 把文件分到多台机器：按各文件的用例数（加 1 计建库开销）贪心分配，每个文件只在一个分片运行。`pnpm ci:check` 不包含 PostgreSQL 集成测试和浏览器 E2E；GitHub Actions 在 `integration` 与 `browser` 两个 Job 中各自启动 PostgreSQL Service 运行它们。全部浏览器套件写在一份 [playwright.config.ts](../../playwright.config.ts) 里，每个套件是一个 Playwright project（`p0` 与各 P1 套件），各有自己的后端、Vite 与可丢弃数据库、端口互不重叠；`browser` Job 分四台机器：`p0` 用 Playwright 分片在两台机器上运行 `pnpm test:e2e --shard=1/2` 与 `--shard=2/2`（按测试文件切分，每台各起一份冒烟服务与 Vite，套件内仍串行）；`p1` 按耗时分两组，`pnpm test:e2e:p1:workbench`（个人工作台、团队空间、自动化）与 `pnpm test:e2e:p1:admin`（本地账号、登录选项、钉钉、MCP 与 Agent 管理、Skill 审核）各一台，两组合起来等于本地的 `pnpm test:e2e:p1`；组内套件之间在不同 worker 上并行（CI 最多 3 个），套件内部仍串行；本地一次跑完全部套件用 `pnpm test:e2e:all`。本地单跑一个套件用 `pnpm exec playwright test --project=<套件> [spec]`；配置只启动 `--project` 选中套件的服务，不带 `--project` 时启动全部（P1 套件需要 `DSH_WORK_TEST_DATABASE_URL`）。新增套件时在 `suites` 中加一项并选未占用的端口，`scripts/testing/playwright-p0-config.test.mjs` 会检查端口不重叠。`browser` Job 中任一套件失败时，上传制品 `browser-test-results-<p0-<矩阵序号>|p1-<workbench|admin>>-<重跑序号>`（取 `github.run_attempt`，首次运行为 1），保留 14 天。失败用例的 trace 与截图在 `test-results/` 下，目录名带套件名后缀；`playwright-report/` 是该机器上全部套件的 HTML 报告，可按 project 筛选。失败摘要看 Job 日志。下载后先解压，再用 `pnpm exec playwright show-trace <trace.zip>` 查看点击前后的页面、网络请求与控制台。偶发失败先看 trace，再决定修复还是重跑。仓库是公开的，制品在保留期内任何登录 GitHub 的用户都能下载，trace 含完整的请求与响应；因此 `browser` Job 只能使用测试夹具数据，不得引入真实密钥。
 
 PF-03 MCP Connector 治理使用 `pnpm test:mcp:integration`，在一次性数据库中验证平台生成标识、Bearer Token 加密存储/运行时解析/轮换、整体发现、按 Agent 选定解析、能力变更待确认与确认后摘要变化、取消租户容量上限、逐调用审计以及停用和删除门禁；该命令使用合成 Runtime，不替代真实 Streamable HTTP MCP 与目标 DSH 的 P2 验收。
 
 
-PF-07 使用 `pnpm test:pf07:matrix` 校验版本化能力矩阵，`pnpm test:pf07:p1` 执行门禁内能力（PF-01、PF-02、PF-03、PF-05）的隔离 PostgreSQL 服务回归；真实环境证据与门禁按 [PF-07 验收手册](pf07-platform-acceptance.md) 单独记录。矩阵静态检查或 P1 绿灯不表示 P2 通过，PF-07 通过也不代表任何目标环境已验收。PF-04 持久化等待不属于 PF-07，它的集成套件（`pnpm test:pf04:integration`，CI 经 `pnpm test:integration` 运行）只作代码回归。
+PF-07 使用 `pnpm test:pf07:matrix` 校验版本化能力矩阵，`pnpm test:pf07:p1` 执行门禁内能力（PF-01、PF-02、PF-03、PF-05）的隔离 PostgreSQL 服务回归；真实环境证据与门禁按 [PF-07 验收手册](pf07-platform-acceptance.md) 单独记录。矩阵静态检查或 P1 绿灯不表示 P2 通过，PF-07 通过也不代表任何目标环境已验收。PF-04 持久化等待不属于 PF-07，它的集成套件（`pnpm test:integration src/infrastructure/postgres/pf04-persistent-wait.integration.test.ts`，CI 经 `pnpm test:integration` 运行）只作代码回归。
 
 默认 `pnpm test:e2e` 始终新建上述 P0 冒烟服务，不连接开发数据库，也不复用已登录的开发实例。数据库和真实权限旅程使用各自的 `test:e2e:*` P1 配置与专用可丢弃测试库；P0 通过不表示真实 DSH 验收通过。HTTP/登录测试需要临时监听本机端口；`listen EPERM` 表示执行环境限制，应在允许本地监听的环境重跑。
 
@@ -127,7 +127,7 @@ PF-07 使用 `pnpm test:pf07:matrix` 校验版本化能力矩阵，`pnpm test:pf
 
 测试时间用带时区 ISO 8601，业务 ID 尽量稳定；不提交真实员工、业务正文、凭据或敏感二进制附件。真实模型探针及升级验证命令统一见 Runtime 指南。
 
-跨空间输入、执行前复核和试运行证据隔离的规则见[功能规则](feature-rules.md#1-跨功能约束)，回归入口为 `pnpm test:review:unit` 与 `pnpm test:review:integration`（后者需要 `DSH_WORK_TEST_DATABASE_URL`）。
+跨空间输入、执行前复核和试运行证据隔离的规则见[功能规则](feature-rules.md#1-跨功能约束)，回归入口为 `pnpm test:unit` 与 `pnpm test:integration`（后者需要 `DSH_WORK_TEST_DATABASE_URL`）。
 
 ## 发布与业务验收条件
 
@@ -146,4 +146,4 @@ PF-07 使用 `pnpm test:pf07:matrix` 校验版本化能力矩阵，`pnpm test:pf
 
 ### 个人工作闭环增量
 
-规则见[功能规则第 2 节](feature-rules.md#2-个人工作区与内容)。运行 `pnpm test:review:batch03:integration`；浏览器分别运行 `pnpm test:e2e` 与带专用测试库的 `pnpm test:e2e:personal`。项目空间 P1 旅程运行 `pnpm test:e2e:project-space`（专用可丢弃 PostgreSQL + 合成 Runtime）。浏览器受策略阻塞时必须记录失败，不得换成 Mock 页面后声称通过。
+规则见[功能规则第 2 节](feature-rules.md#2-个人工作区与内容)。运行 `pnpm test:integration src/infrastructure/postgres`（`review-b3`～`review-b5`、`review-d12` 与 `review-batch3-closure` 几个文件）；浏览器分别运行 `pnpm test:e2e` 与带专用测试库的 `pnpm exec playwright test --project=personal`。项目空间 P1 旅程运行 `pnpm exec playwright test --project=project-space`（专用可丢弃 PostgreSQL + 合成 Runtime）。浏览器受策略阻塞时必须记录失败，不得换成 Mock 页面后声称通过。

@@ -39,7 +39,6 @@ function fixture(t) {
     'apps/admin-web/src/views/CapabilityManagementView.vue', 'apps/admin-web/scripts/validate-ui-contract.mjs',
     'packages/ui-core/src/components/AssistantMessageContent.vue', 'packages/ui-core/src/components/MetricCard.vue',
     'scripts/check-architecture.mjs', 'scripts/checks/project.mjs', 'scripts/checks/server-dependencies.mjs',
-    'scripts/checks/team-workspace-1a.mjs',
   ]) {
     mkdirSync(dirname(join(root, path)), { recursive: true })
     cpSync(join(projectRoot, path), join(root, path), { recursive: true })
@@ -117,14 +116,14 @@ test('project checks reject dangling docs and tests disconnected from CI', t => 
   assert.match(failures(root, 'project'), /test:integration 未接入 GitHub CI/)
   assert.match(failures(root, 'project'), /test:e2e:p1 未接入 GitHub CI/)
   assert.match(failures(root, 'project'), /test:e2e:all 未接入 GitHub CI/)
-  assert.match(failures(root, 'project'), /test:e2e:personal 未接入 GitHub CI/)
+  assert.match(failures(root, 'project'), /test:e2e:p1:workbench 未接入 GitHub CI/)
   assert.match(failures(root, 'project'), /CI 的 actions\/upload-artifact 必须固定带版本注释的 Commit SHA/)
 })
 
 test('project checks reject browser suite commands that name a missing Playwright project', t => {
   const root = fixture(t)
-  editJson(root, 'package.json', pkg => { pkg.scripts['test:e2e:personal'] = 'playwright test --project=no-such-suite' })
-  assert.match(failures(root, 'project'), /test:e2e:personal 引用的浏览器套件 no-such-suite 不在 playwright\.config\.ts 中/)
+  editJson(root, 'package.json', pkg => { pkg.scripts['test:e2e:mcp-admin'] = 'playwright test --project=no-such-suite' })
+  assert.match(failures(root, 'project'), /test:e2e:mcp-admin 引用的浏览器套件 no-such-suite 不在 playwright\.config\.ts 中/)
 })
 
 test('project checks reject duplicate migration numbers and database tests outside the integration job', t => {

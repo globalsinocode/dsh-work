@@ -70,7 +70,7 @@ A 工作模式与 B 协作模式：模式切换、协作壳层、对话列表、
 **角色：** 员工 A、员工 B（受控测试身份）
 **运行层级：** 专用可丢弃 PostgreSQL（服务端集成测试，经 HTTP 路由）
 **前置数据：** 迁移后的空库
-**spec：** `server/src/http/user-preferences-api.integration.test.ts`（`pnpm test:s5:preferences:integration`）
+**spec：** `server/src/http/user-preferences-api.integration.test.ts`（`pnpm test:integration src/http/user-preferences-api.integration.test.ts`）
 
 1. 从未保存过偏好的员工 `GET /api/workbench/v1/me/preferences`：返回 `uiMode = work`。
 2. `PUT` `{ "uiMode": "collab" }` 后再 `GET`：返回 `collab` 与更新时间；重复 `PUT` 同值幂等。
@@ -114,7 +114,7 @@ S5b 把消息列表、执行结果卡片、执行状态与输入区从 `Conversa
 
 **优先级：** P0（展示）+ P1（续写与自动开启会话）
 **角色：** 员工（P0 冒烟测试身份；P1 受控测试身份，专用可丢弃 PostgreSQL + 合成 Runtime）
-**运行层级：** P0 冒烟服务（`e2e/collab-mode.spec.ts`，展示与版本变化提示）；P1 `e2e/personal-integration/collab-chat.spec.ts`（`pnpm test:e2e:personal`，续写与自动开启会话；版本变化由仅在可丢弃夹具注册的测试钩子 `POST /api/workbench/v1/test/collab/agents/:agentId/stale-latest-session` 构造）
+**运行层级：** P0 冒烟服务（`e2e/collab-mode.spec.ts`，展示与版本变化提示）；P1 `e2e/personal-integration/collab-chat.spec.ts`（`pnpm exec playwright test --project=personal`，续写与自动开启会话；版本变化由仅在可丢弃夹具注册的测试钩子 `POST /api/workbench/v1/test/collab/agents/:agentId/stale-latest-session` 构造）
 **前置数据：** P1：同一 AI 同事的两段历史会话，其中较早一段使用旧 Agent 版本
 
 1. 打开与某 AI 同事的单聊：头部显示 AI 同事名称与岗位说明；聊天区按时间连续显示该 AI 同事的多段会话，段首以“话题 · 时间”分隔；Agent 回复的成果以卡片展示，可下载。
@@ -146,7 +146,7 @@ S5b 把消息列表、执行结果卡片、执行状态与输入区从 `Conversa
 **角色：** 员工 A、员工 B（受控测试身份）
 **运行层级：** 专用可丢弃 PostgreSQL（服务端集成测试，经 HTTP 路由）
 **前置数据：** A 与两个 AI 同事各有个人会话（其中一段为旧版本）；A 是一个活动项目空间和一个已归档项目空间的成员；B 有自己的个人会话
-**spec：** `server/src/http/conversation-targets-api.integration.test.ts`（`pnpm test:s5:conversation-targets:integration`）
+**spec：** `server/src/http/conversation-targets-api.integration.test.ts`（`pnpm test:integration src/http/conversation-targets-api.integration.test.ts`）
 
 1. `GET /me/conversation-targets`：A 的个人会话按 AI 同事聚合，每个 AI 同事一行；A 所在的活动项目空间各一行；按最近活动排序；含最后一条消息预览与时间；不含 B 的会话、已移除的会话、A 不是成员的空间；`query` 按名称过滤；分页游标不重复不遗漏。
 2. 被移出项目空间后，该群组不再返回。

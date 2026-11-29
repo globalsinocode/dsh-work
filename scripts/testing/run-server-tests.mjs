@@ -1,15 +1,15 @@
 #!/usr/bin/env node
 // Runs server tests selected by file name and directory instead of hand-maintained file lists.
-//   node scripts/testing/run-server-tests.mjs unit [dir...]
-//   node scripts/testing/run-server-tests.mjs integration [dir...]
+//   node scripts/testing/run-server-tests.mjs unit [dir|file...]
+//   node scripts/testing/run-server-tests.mjs integration [dir|file...]
 //   node scripts/testing/run-server-tests.mjs integration --shard=1/2   (CI splits files across machines)
-// Directories are relative to server/ (e.g. src/modules/run). Integration suites need
+// Directories and files are relative to server/ (e.g. src/modules/run, src/http/sse-reconnect.test.ts). Integration suites need
 // DSH_WORK_TEST_DATABASE_URL and run one file at a time against throwaway databases.
 // A test file whose leaked child or handle keeps it alive never finishes, and node:test then
 // prints nothing for it or any later file. A run that outlives DSH_WORK_TEST_WATCHDOG_MINUTES
 // (unit 10, integration 25) lists the processes still running under the runner and is stopped.
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
@@ -48,10 +48,14 @@ export function listServerTests(serverRoot, kind, directories = serverTestRoots)
     const absolute = resolve(serverRoot, directory)
     const inside = serverTestRoots.some(root => `${absolute}${sep}`.startsWith(`${resolve(serverRoot, root)}${sep}`))
     if (!inside) {
-      throw new Error(`只能选择 server/src 或 server/config 下的目录：${directory}`)
+      throw new Error(`只能选择 server/src 或 server/config 下的目录或文件：${directory}`)
     }
-    if (!existsSync(absolute)) throw new Error(`目录不存在：server/${directory}`)
-    walk(absolute)
+    if (!existsSync(absolute)) throw new Error(`目录或文件不存在：server/${directory}`)
+    if (statSync(absolute).isFile()) {
+      const file = relative(serverRoot, absolute).split('\\').join('/')
+      if (classifyServerTest(file) !== kind) throw new Error(`不是 ${kind} 测试文件：server/${directory}`)
+      files.push(file)
+    } else walk(absolute)
   }
   return [...new Set(files)].sort()
 }
@@ -93,7 +97,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   const shardArgument = rest.find(argument => argument.startsWith('--shard='))
   const directories = rest.filter(argument => argument !== shardArgument)
   if (kind !== 'unit' && kind !== 'integration') {
-    console.error('用法：run-server-tests.mjs <unit|integration> [server 相对目录...]')
+    console.error('用法：run-server-tests.mjs <unit|integration> [server 相对目录或测试文件...]')
     process.exit(2)
   }
   const serverRoot = resolve(import.meta.dirname, '../../server')

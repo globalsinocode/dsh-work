@@ -22,7 +22,7 @@
 **角色：** 成员（member，周衡）、负责人（owner，林岚）、只读成员（viewer，苏晚），各自独立 browser context
 **运行层级：** P1 集成用户旅程（专用可丢弃 PostgreSQL + 合成 Runtime；P0 冒烟服务无会话持久化，不可达）
 **前置数据：** “P1 项目空间”含负责人、成员、只读成员与唯一可发起的 Agent 成员“项目空间助手”；“P1 已归档空间”中只读成员为苏晚
-**spec：** `e2e/project-space.integration.spec.ts`（`pnpm test:e2e:project-space`）；API 契约另由 `server/src/http/team-workspace-discussion-api.integration.test.ts` 固化
+**spec：** `e2e/project-space.integration.spec.ts`（`pnpm exec playwright test --project=project-space`）；API 契约另由 `server/src/http/team-workspace-discussion-api.integration.test.ts` 固化
 
 1. 成员在空间「对话 › 新对话」发首条消息：空间只有一个可发起的 Agent 时自动预选（输入区上方显示“本次对话使用 Agent 成员：项目空间助手”），创建会话并执行，回复标注“由 周衡 发起”（功能规则 3.4）。
 2. 成员在该会话中不 @ 任何人发普通消息：作为全员可见的讨论出现，提示“讨论消息已发送，如需 Agent 处理请 @ 对应成员”，不产生新执行。
@@ -38,7 +38,7 @@
 **角色：** 成员（member，周衡）
 **运行层级：** P1 集成用户旅程（专用可丢弃 PostgreSQL + 合成 Runtime；P0 冒烟服务无会话持久化，不可达）
 **前置数据：** 同 TW-E2E-10
-**spec：** `e2e/project-space.integration.spec.ts`（`pnpm test:e2e:project-space`）；组件行为另由 `WorkspaceDetailView`/`ConversationView` 单测固化
+**spec：** `e2e/project-space.integration.spec.ts`（`pnpm exec playwright test --project=project-space`）；组件行为另由 `WorkspaceDetailView`/`ConversationView` 单测固化
 
 1. 成员在空间「对话 › 新对话」发送消息：不离开空间上下文，地址进入 `/workspaces/:id/conversations/:target`，空间页签行与右栏“工作空间信息”保持可见。
 2. 在对话视图内点「返回」：回到所属空间的「对话 › 历史对话」，刚才的会话在列表中（协作模式下回到群聊）。
@@ -54,7 +54,7 @@
 **角色：** 负责人（owner，林岚，数据范围：华东区域、华南区域）、成员（member，周衡，同上）、待加入员工（顾远，只有华东区域）
 **运行层级：** P1 集成用户旅程（专用可丢弃 PostgreSQL + 合成 Runtime；P0 冒烟服务无授权计算，不可达）
 **前置数据：** “P1 数据范围空间”含负责人、成员与 Agent 成员“区域数据助手”，后者的 Agent 授权包含华东区域、华南区域
-**spec：** `e2e/project-space.integration.spec.ts`（`pnpm test:e2e:project-space`）
+**spec：** `e2e/project-space.integration.spec.ts`（`pnpm exec playwright test --project=project-space`）
 **方案：** [项目空间方案第 3 节](../../docs/design/project-space-plan.md#3-团队交付边界s0)
 
 1. 负责人打开空间信息中的「管理 Agent」：区域数据助手显示“本空间可交付数据范围：华东区域、华南区域”。
@@ -106,7 +106,7 @@
 **角色：** 成员 A（周衡）、负责人 B（林岚），各自独立 browser context
 **运行层级：** P1 集成用户旅程（专用可丢弃 PostgreSQL + 合成 Runtime；P0 冒烟服务无执行链路）
 **前置数据：** “P1 项目空间”含可用 Agent 成员“项目空间助手”、一版简报与已解析成功的共享文件“P1-共享文件.txt”；合成 Runtime 为输入内容带 `P1-成果达成` 的执行登记一个文本成果（只看本次执行的输入，不看任务标题；测试夹具，非真实 DSH 产出）
-**spec：** `e2e/project-space.integration.spec.ts`（`pnpm test:e2e:project-space`）；任务与执行契约另由服务端集成测试固化
+**spec：** `e2e/project-space.integration.spec.ts`（`pnpm exec playwright test --project=project-space`）；任务与执行契约另由服务端集成测试固化
 
 1. 成员 A 新建任务，负责人选 Agent，引用共享文件“P1-共享文件.txt（V1）”，选“保存并立即执行”：在任务详情内打开任务对话，任务信息显示该引用文件，启动消息下附带该文件；状态为“进行中”（S4：执行成功不改任务状态，由人标记完成）。
 2. 执行成功后：成果出现在“成果”页签，卡片标注所属任务、承接 Agent 及版本与发起人（“任务「标题」· 项目空间助手 版本 · 周衡 发起”）。
@@ -128,7 +128,7 @@
 **角色：** 只读成员（viewer）、负责人，各自独立 browser context
 **运行层级：** P1 集成用户旅程
 **前置数据：** 专用可丢弃 PostgreSQL；项目空间含简报与若干任务；另有一个已归档空间
-**spec：** `e2e/project-space.integration.spec.ts`（`pnpm test:e2e:project-space`）
+**spec：** `e2e/project-space.integration.spec.ts`（`pnpm exec playwright test --project=project-space`）
 
 1. 只读成员打开任务页签：可查看任务与简报，不显示“新建任务”“编辑简报”和任务线程输入框。
 2. 负责人打开已归档空间：任务和简报只读，全部写入口隐藏。
@@ -161,7 +161,7 @@
 **角色：** 成员、只读成员，各自独立 browser context
 **运行层级：** P1 集成用户旅程（受控 Runtime/Worker）
 **前置数据：** 专用可丢弃 PostgreSQL；项目空间含一个可用 Agent 成员、一版简报
-**spec：** `e2e/project-space.integration.spec.ts`（`pnpm test:e2e:project-space`）；档案员与读取契约另由服务端集成测试固化
+**spec：** `e2e/project-space.integration.spec.ts`（`pnpm exec playwright test --project=project-space`）；档案员与读取契约另由服务端集成测试固化
 
 1. 成员完成一个员工任务并填写完成说明：受控 Runtime 收到一次 `project-archive` 运行，输入含该说明；运行成功后“档案”页签出现档案员生成的新版本。
 2. 档案员运行期间成员手动修改档案：本次输出被丢弃，基于最新版本重新整理，人工条目保留。
@@ -179,7 +179,7 @@
 **角色：** 成员（受控测试身份 U00002）
 **运行层级：** P1 集成用户旅程（受控 Runtime/Worker）
 **前置数据：** 专用可丢弃 PostgreSQL；项目空间含一个可用 Agent 成员
-**spec：** `e2e/project-space.integration.spec.ts`（`pnpm test:e2e:project-space`）
+**spec：** `e2e/project-space.integration.spec.ts`（`pnpm exec playwright test --project=project-space`）
 **方案：** [项目空间方案第 10 节](../../docs/design/project-space-plan.md)
 
 1. 成员新建一个由自己承接的员工任务并打开：任务详情内显示任务对话，没有“交给 Agent”，提示发言不会触发 Agent，状态为“待办”。
@@ -201,7 +201,7 @@
 **角色：** 成员（受控测试身份 U00002）
 **运行层级：** P1 集成用户旅程（受控 Runtime/Worker；到点由仅在可丢弃夹具注册的测试钩子 `POST /api/workbench/v1/test/project-tasks/:taskId/fire-schedule` 拨动时间点并跑一轮调度）
 **前置数据：** 专用可丢弃 PostgreSQL；项目空间含一个可用 Agent 成员
-**spec：** `e2e/project-space.integration.spec.ts`（`pnpm test:e2e:project-space`）
+**spec：** `e2e/project-space.integration.spec.ts`（`pnpm exec playwright test --project=project-space`）
 **方案：** [项目空间方案第 11 节](../../docs/design/project-space-plan.md)
 
 1. 新建任务，负责人选 Agent：弹窗出现“执行规则”，默认“每天 09:00”；改选“工作日”，点“保存并立即执行”：进入任务对话，任务信息显示“工作日 09:00”，第一次执行完成后任务保持“进行中”。
@@ -217,7 +217,7 @@
 
 **优先级：** P1（工具与权限）+ P0（结果卡片展示）
 **角色：** 群组成员 roy（非只读）、只读成员、开启“项目任务管理”的 Agent 成员（dsh-work 助手）
-**运行层级：** 服务端集成测试 `pnpm test:s6:project-task-tools:integration`（`project-task-tools.integration.test.ts`：工具处理器、复核、权限、归因，专用可丢弃 PostgreSQL）；P0 冒烟（`e2e/collab-mode.spec.ts` MODE-E2E-09，结果卡片展示「经 dsh-work Assistant」）。合成 Runtime 不能驱动真实工具调用，真实 DSH 中 Agent 选择并调用工具属于 P2，单独留证。
+**运行层级：** 服务端集成测试 `pnpm test:integration src/http/project-task-tools.integration.test.ts`（工具处理器、复核、权限、归因，专用可丢弃 PostgreSQL）；P0 冒烟（`e2e/collab-mode.spec.ts` MODE-E2E-09，结果卡片展示「经 dsh-work Assistant」）。合成 Runtime 不能驱动真实工具调用，真实 DSH 中 Agent 选择并调用工具属于 P2，单独留证。
 **前置数据：** 一个活动群组，含员工成员、只读成员与开启开关的 Agent 成员；若干项目任务
 
 1. 群聊中 @Agent 查询任务：Agent 用 `project_tasks_list` / `project_task_get` 读到本群任务（标题、负责人、状态、截止、最近执行）与可指派成员，不读任务对话内容。

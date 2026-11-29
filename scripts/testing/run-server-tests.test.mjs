@@ -28,7 +28,10 @@ test('server tests are selected by kind and directory', t => {
   assert.deepEqual(listServerTests(root, 'integration'), ['src/modules/run/b.integration.test.ts'])
   assert.deepEqual(listServerTests(root, 'unit', ['src/modules/run']), ['src/modules/run/a.test.ts'])
   assert.throws(() => listServerTests(root, 'unit', ['dist']), /只能选择 server\/src 或 server\/config/)
-  assert.throws(() => listServerTests(root, 'unit', ['src/missing']), /目录不存在/)
+  assert.throws(() => listServerTests(root, 'unit', ['src/missing']), /目录或文件不存在/)
+  assert.deepEqual(listServerTests(root, 'unit', ['src/http/c.test.ts', 'src/modules/run']), ['src/http/c.test.ts', 'src/modules/run/a.test.ts'])
+  assert.deepEqual(listServerTests(root, 'integration', ['src/modules/run/b.integration.test.ts']), ['src/modules/run/b.integration.test.ts'])
+  assert.throws(() => listServerTests(root, 'unit', ['src/modules/run/b.integration.test.ts']), /不是 unit 测试文件/)
 })
 
 test('shards split files by weight so every file runs exactly once', () => {

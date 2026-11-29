@@ -14,20 +14,20 @@
 
 ---
 
-## 0. 处理进度（截至 2026-11-28）
+## 0. 处理进度（截至 2026-11-29）
 
 对照 `main` `4481392`（含 #185～#198）逐项核对。报告正文拆成 45 项（拆分粒度为核对时自定），状态分为：已修复、实测低优、不做、暂缓、未处理。2026-11-28 起“工程减负”（可维护性、CI、架构简化）也纳入目标，原暂缓的阶段三减负项因此大多转为未处理。正文保留原始分析，已处理的条目另加“已处理”注记。
 
 | 状态 | 数量 | 编号 |
 | :--- | ---: | :--- |
-| 已修复 | 28 | 1～22、32、36～40 |
+| 已修复 | 29 | 1～22、32、33、36～40 |
 | 实测低优 | 4 | 23～26 |
 | 不做 | 1 | 27 |
 | 暂缓 | 2 项 + 35 的一部分 | 28、34、35（管理助手账本与低收益账本） |
-| 未处理：工程减负 | 4 项 + 35 的一部分 | 33、31、29、30、35（撤权轮询） |
+| 未处理：工程减负 | 3 项 + 35 的一部分 | 31、29、30、35（撤权轮询） |
 | 未处理：性能与数据 | 5 | 41～45 |
 
-### 0.1 已修复（28 项）
+### 0.1 已修复（29 项）
 
 | # | 问题（报告章节） | PR |
 | ---: | :--- | :--- |
@@ -54,6 +54,7 @@
 | 21 | 持久化审批未开放却空转（4-1） | #190（`DSH_WORK_PERSISTENT_APPROVALS` 默认关闭） |
 | 22 | CI 串行冷启动 12 套 Playwright（4-4） | #194、#195（墙钟 7m35s→4m20s） |
 | 32 | 18,691 行手写 OpenAPI（4-4） | #196：接口不对外、H5 无外部开发方，删除 4 份手写 JSON 与管理端两页，原覆盖测试改为 `route-registration.test.ts`；不做 Schema 自动生成 |
+| 33 | 批次脚本与脆弱字面量检查（4-4） | 根脚本 120→46 条、服务端 86→17 条（只留 PF-07 矩阵引用与 opt-in 真实链路脚本），`test:unit` / `test:integration` 可按目录或文件运行；删除 `team-workspace-1a.mjs`，两端 `validate-ui-contract.mjs` 只留 Token 与页面骨架规则 |
 | 36 | 发消息时知识检索在 202 前同步执行（2.4-4） | #198 |
 | 37 | 202 前空查结果证据表、检索成功每次写连接表（2.4-4） | #198（连接表每分钟最多写一次） |
 | 38 | `AssistantMessageContent` 块 `:key="index"`，贴底不跟随流式内容（2.6-1） | #197 |
@@ -84,7 +85,6 @@
 
 | # | 问题 | 说明 |
 | ---: | :--- | :--- |
-| 33 | 清理批次脚本与脆弱字面量检查（4-4） | 根 `package.json` 120 条、服务端 86 条脚本，各约 50 条是评审批次 / 里程碑脚本；`validate-ui-contract.mjs`、`team-workspace-1a.mjs` 仍按字面量锁源码。改动最小，是 30 的前置 |
 | 31 | `packages` 收拢、抽双端共享 HTTP 客户端（4-3） | 两端 `client.ts` 共 1,366 行重复，`domain.ts` 共 2,589 行；前后端类型可在此一并处理 |
 | 29 | `main.ts` 7 个 `Ref` 盒子改事件总线（3-1） | 只改装配，靠集成测试验证初始化顺序 |
 | 30 | 拆两千行级组件与 Service（3-3） | 33 之后逐文件分批拆 |
@@ -341,7 +341,7 @@ flowchart TD
 4. **18,691 行手写 OpenAPI JSON、201 条 npm scripts 与 12 套串行冷启动 E2E**
    - **手写 OpenAPI 投入产出倒挂**：`docs/development/openapi-*.json` 合计 **18,691 行手写 JSON**（其中 `openapi-mobile-h5.json` 还是 `openapi-workbench.json` 的手工拷贝子集），但 `openapi-coverage.test.ts`（2026-11-28 已随手写文档删除） **只核对 HTTP Method 与擦除参数名后的路径，完全不校验实际请求/响应 Schema**，也未用于生成前端类型；
    - **CI 浏览器任务 12 次重复冷启动**（已处理，2026-11-28：#194 合并为一份 Playwright 配置并行运行，#195 把 P0 冒烟、P1 与集成测试各分两台机器，CI 墙钟 7m35s→4m20s）：[ci.yml](../../.github/workflows/ci.yml#L147-L182) 在单个 Job 中串行运行 12 个 `playwright*.config.ts`（其中 `agent-capabilities`、`agent-principal`、`agent-routines` 3 个 7 行配置文件完全复用同一后端与 Vite，只改了 `testMatch`），单次 CI 串行启停销毁 **12 次后端 + 16 次 Vite Dev Server**；同时在 `server/src/testing/p0-smoke/` 平行维护了 4,718 行内存版业务后端；
-   - **脚本堆砌与脆弱字面量门禁**：根 [package.json](../../package.json)（115 条）与服务端 `package.json`（86 条）残留大量历史里程碑与评审批次脚本（`test:review:batch02`、`test:review:8b` 等）；管理端 [validate-ui-contract.mjs](../../apps/admin-web/scripts/validate-ui-contract.mjs) 与 [team-workspace-1a.mjs](../../scripts/checks/team-workspace-1a.mjs) 通过 `String.includes` 锁死源码内部函数名与中文文案，阻碍正常的组件拆分与重构。
+   - **脚本堆砌与脆弱字面量门禁**：根 [package.json](../../package.json)（115 条）与服务端 `package.json`（86 条）残留大量历史里程碑与评审批次脚本（`test:review:batch02`、`test:review:8b` 等）；管理端 [validate-ui-contract.mjs](../../apps/admin-web/scripts/validate-ui-contract.mjs) 与 `team-workspace-1a.mjs`（2026-11-29 已删除） 通过 `String.includes` 锁死源码内部函数名与中文文案，阻碍正常的组件拆分与重构。
 
 ---
 

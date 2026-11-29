@@ -53,7 +53,7 @@
 
 **优先级：** P1 · **角色：** 平台管理员、提交员工 · **运行层级：** 一次性 PostgreSQL、真实审核与发布门禁、合成严格试运行证据（不调用模型）、真实 HTTP 接口与浏览器<br>
 **前置数据：** 两条待审核提交：一条含脚本（试运行写入激活与 Python 退出码 0 证据），一条纯指令（试运行停在运行中）<br>
-**spec：** `e2e/skill-submission-review.integration.spec.ts`（`pnpm test:e2e:skill-review`）、`server/src/infrastructure/postgres/skill-submission-review.integration.test.ts`、`apps/admin-web/src/components/SkillSubmissionReviewPanel.test.ts`；P0 列表与内容查看见 `e2e/mvp-smoke.spec.ts`
+**spec：** `e2e/skill-submission-review.integration.spec.ts`（`pnpm exec playwright test --project=skill-review`）、`server/src/infrastructure/postgres/skill-submission-review.integration.test.ts`、`apps/admin-web/src/components/SkillSubmissionReviewPanel.test.ts`；P0 列表与内容查看见 `e2e/mvp-smoke.spec.ts`
 
 1. 管理员打开 Skill 管理的“待审核”，看到两条提交，显示提交人、来源“对话创建”、是否含脚本、试运行状态与提交时间。
 2. 打开含脚本的提交：可分别查看 SKILL.md 与脚本源码；未试运行时“通过并发布”不可用并说明原因。点“开始试运行”（以本人身份运行），通过后显示试运行结果。
