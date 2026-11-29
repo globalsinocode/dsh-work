@@ -16,7 +16,8 @@
 | 代码级已实施（MR-S1～S3），P1 受控 DSH 通过，本机与 Mac mini 人工验收通过，P2 已于 2026-11-23 决定删除：平台路由决定实际模型、模型网关与用量 | [模型路由方案](../design/model-routing-plan.md) |
 | 代码级已实施（DLP-S1～S3），P2 已于 2026-11-23 以本机真实厂商验收结项（未按 PF-07 留证）：发往模型的敏感值遮盖与还原、密钥拦截 | [发往模型的数据防护方案](../design/model-data-protection-plan.md) |
 | DT-S1 账号绑定与钉钉内免登已实施到代码级，真实钉钉验收（P2）未做；DT-S2 工作通知与群组提醒未实施 | [钉钉接入方案](../design/dingtalk-integration-plan.md) |
-| 已定稿，M0 进行中：Android App 混合架构（Compose 高频页 + WebView 员工端）、里程碑与待确认事项 | [移动端方案（Android 优先）](../design/android-app-plan.md) |
+| M0、v0.1、内部分发已合并，待部署内测：Android App 混合架构（Compose 高频页 + WebView 员工端）、当前进度、里程碑与待确认事项 | [移动端方案（Android 优先）](../design/android-app-plan.md) |
+| 已实施（android-v0.1.0 已发布），正式服务器未部署：Android 固定签名发布、员工端下载页、App 内更新 | [Android 内部分发](../design/android-distribution.md) |
 | EA-S1 已实施（发送员工身份、调用上下文请求头），未真实验收：外部业务应用经 MCP 接入所需的调用上下文 | [外部业务应用接入方案](../design/external-app-integration-plan.md) |
 | 草案，未执行：完整 dsh-work 与 DeepSeek Harness 应用在办公场景上的效果对比，以及治理与安全行为对比 | [产品对比测评方案](../design/product-comparison-evaluation-plan.md) |
 | 平台基线真实验收（PF-07） | [PF-07 验收手册](../development/pf07-platform-acceptance.md) |
