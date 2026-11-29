@@ -20,14 +20,14 @@
 
 | 状态 | 数量 | 编号 |
 | :--- | ---: | :--- |
-| 已修复 | 31 | 1～22、29、31～33、36～40 |
+| 已修复 | 32 | 1～22、29～33、36～40 |
 | 实测低优 | 4 | 23～26 |
 | 不做 | 1 | 27 |
 | 暂缓 | 2 项 + 35 的一部分 | 28、34、35（管理助手账本与低收益账本） |
-| 未处理：工程减负 | 1 项 + 35 的一部分 | 30、35（撤权轮询） |
+| 未处理：工程减负 | 35 的一部分 | 35（撤权轮询） |
 | 未处理：性能与数据 | 5 | 41～45 |
 
-### 0.1 已修复（31 项）
+### 0.1 已修复（32 项）
 
 | # | 问题（报告章节） | PR |
 | ---: | :--- | :--- |
@@ -55,6 +55,7 @@
 | 22 | CI 串行冷启动 12 套 Playwright（4-4） | #194、#195（墙钟 7m35s→4m20s） |
 | 32 | 18,691 行手写 OpenAPI（4-4） | #196：接口不对外、H5 无外部开发方，删除 4 份手写 JSON 与管理端两页，原覆盖测试改为 `route-registration.test.ts`；不做 Schema 自动生成 |
 | 29 | `main.ts` 7 个 `Ref` 盒子与可空 `orchestration`（3-1） | 改为一个 `LateBindings` 端口表（`server/src/infrastructure/late-bindings.ts`）：每个端口只登记一次，开始监听前核对全部已登记，漏装配在启动时失败。没有改成事件总线：这些回调都要同步取回结果（MCP 连接、权限决定、工具返回值），不是“发出即忘”的事件；构造环来自 Runtime Adapter 先于依赖它的服务构造，属于真实依赖。模块内部的 `set*` / `attach*` 注入保持不变 |
+| 30 | 拆两千行级组件与 Service（3-3） | 按职责拆出子组件、组合式函数与独立模块，对外入口不变：`WorkspaceDetailView.vue` 2,385→1,600 行（文件页签、成果页签，动态、用量两个组合式函数）；`ConversationView.vue` 2,091→1,760 行（对话详情抽屉、任务对话时间线、会话知识库）；`ProjectTaskPanel.vue` 1,573→1,290 行（新建 / 编辑、标记完成两个对话框）；`CapabilityManagementView.vue` 1,271→1,046 行（Skill 严格试运行弹窗）；`postgres-content-service.ts` 2,600→2,256 行（Run 输入文件的准备、复核与挂载拆为 `runtime-input-files.ts`）；`dsh-acp-runtime-adapter.ts` 2,549→2,202 行（提示词渲染拆为 `dsh-prompt-rendering.ts`）。之后再拆按改动顺手进行，不另立项 |
 | 31 | `packages` 收拢、抽双端共享 HTTP 客户端（4-3） | `packages/` 4 个包收为 `ui-core` 1 个：`AdminShell` 回管理端、`TaskComposer` / `WorkspaceInfoPanel` 回员工端、Token 并入 `ui-core`，删零引用的 `MetricCard`；请求封装、信封解包、错误类与 401 跳登录抽到 `ui-core/http.ts`。核对后两端 `domain.ts` 只重名 1 个类型（`RunStatus`），并非重复定义，不合并 |
 | 33 | 批次脚本与脆弱字面量检查（4-4） | 根脚本 120→46 条、服务端 86→17 条（只留 PF-07 矩阵引用与 opt-in 真实链路脚本），`test:unit` / `test:integration` 可按目录或文件运行；删除 `team-workspace-1a.mjs`，两端 `validate-ui-contract.mjs` 只留 Token 与页面骨架规则 |
 | 36 | 发消息时知识检索在 202 前同步执行（2.4-4） | #198 |
@@ -87,7 +88,6 @@
 
 | # | 问题 | 说明 |
 | ---: | :--- | :--- |
-| 30 | 拆两千行级组件与 Service（3-3） | 33 之后逐文件分批拆 |
 | 35（部分） | 撤权每 2s 轮询改进程内触发（4-2） | 须保留时间到期类撤权的兜底 |
 
 性能与数据：

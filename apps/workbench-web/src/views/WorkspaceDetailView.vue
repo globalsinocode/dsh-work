@@ -12,32 +12,22 @@ import {
   InfoFilled,
   List,
   Notebook,
-  Plus,
 } from '@element-plus/icons-vue'
 
-import { ArtifactCard } from '@dsh-work/ui-core'
 import { useAuthStore } from '@/stores/auth'
 import { useContentStore } from '@/stores/content'
 import { workbenchApi } from '@/api/client'
 import type {
-  Artifact,
   TeamMemberRole,
   Workspace,
-  WorkspaceActivityItem,
   WorkspaceFile,
-  WorkspaceFileVersion,
-  WorkspaceNotificationState,
-  WorkspaceUsageRange,
-  WorkspaceUsageTotals,
 } from '@/types/domain'
-import ArtifactContentDialog from '@/components/ArtifactContentDialog.vue'
-import ArtifactPreviewDialog from '@/components/ArtifactPreviewDialog.vue'
-import { artifactPreview } from '@/utils/artifact-preview'
 import ConversationStarter from '@/components/ConversationStarter.vue'
 import ProjectBriefCard from '@/components/ProjectBriefCard.vue'
 import ProjectArchivePanel from '@/components/ProjectArchivePanel.vue'
 import ProjectTaskPanel from '@/components/ProjectTaskPanel.vue'
-import WorkspaceFileVersionsDialog from '@/components/WorkspaceFileVersionsDialog.vue'
+import WorkspaceFilesTab from '@/components/WorkspaceFilesTab.vue'
+import WorkspaceArtifactsTab from '@/components/WorkspaceArtifactsTab.vue'
 import WorkspaceAgentMemberDialog from '@/components/WorkspaceAgentMemberDialog.vue'
 import WorkspaceMemberDialog from '@/components/WorkspaceMemberDialog.vue'
 import AddGroupMembersDialog from '@/components/AddGroupMembersDialog.vue'
@@ -45,12 +35,11 @@ import WorkspaceSessionHistory from '@/components/WorkspaceSessionHistory.vue'
 import WorkspaceSettingsDialog from '@/components/WorkspaceSettingsDialog.vue'
 import WorkspaceUsageDialog from '@/components/WorkspaceUsageDialog.vue'
 import WorkspaceInfoPanel from '@/components/WorkspaceInfoPanel.vue'
-import { describeWorkspaceActivity } from '@/utils/workspace-activity-copy'
-import { downloadArtifactFile, notifyActionFailure } from '@/utils/feedback'
-import { buildActivityDisplayItems } from '@/utils/workspace-activity'
+import { notifyActionFailure } from '@/utils/feedback'
 import { useProjectSpace } from '@/composables/useProjectSpace'
+import { useWorkspaceActivity } from '@/composables/useWorkspaceActivity'
+import { useWorkspaceUsage } from '@/composables/useWorkspaceUsage'
 import { spaceView, useSpaceRoutes } from '@/composables/space-routes'
-import { describeVersionParseStatus, formatFileVersionLabel, toVersionFileReference } from '@/utils/workspace-file-versions'
 
 type WorkspaceTab = 'tasks' | 'conversation' | 'files' | 'artifacts' | 'archive'
 const WORKSPACE_TABS: WorkspaceTab[] = ['tasks', 'conversation', 'files', 'artifacts', 'archive']
@@ -110,95 +99,10 @@ onBeforeUnmount(() => wideQuery?.removeEventListener?.('change', onWideChange))
 /** 任务详情的标题（面包屑），由任务面板读取任务后回传。 */
 const taskDetailTitle = ref('')
 const mobileInfoOpen = ref(false)
-const uploadInput = ref<HTMLInputElement>()
-const uploading = ref(false)
-
-/**
- * TW-07 / 3-T9 文件版本 UI。版本列表与历史下载属读取轨（归档空间仍可用）；上传新
- * 版本属执行轨（归档与只读成员都没有入口，服务端同样 403）。个人空间不渲染任何
- * 版本 UI，也不发版本请求（AC-23）。
- */
-const versionDialogOpen = ref(false)
-const versionDialogFile = ref<{ logicalFileId: string; name: string } | null>(null)
-/** 触发「版本」入口的元素：对话框关闭后把焦点还给它（design §4）。 */
-const versionTrigger = ref<HTMLElement | null>(null)
-const versionUploadInput = ref<HTMLInputElement>()
-/** 已经点开上传、等待用户选文件的逻辑文件 id（`change` 事件里消费）。 */
-const pendingVersionUploadId = ref<string | null>(null)
-/** 正在上传的逻辑文件 id（用于行内 loading，直到请求结束）。 */
-const versionUploadingId = ref<string | null>(null)
-/** 最近一次上传失败的逻辑文件与原因；行内说明「原版本未受影响」。 */
-const versionUploadError = ref<{ logicalFileId: string; message: string } | null>(null)
-
 const memberDialogOpen = ref(false)
 const agentDialogOpen = ref(false)
 const addMembersDialogOpen = ref(false)
 const settingsDialogOpen = ref(false)
-/** HTML 成果预览：读取轨，归档空间与个人空间同样可预览（与下载同口径）。 */
-const previewOpen = ref(false)
-const previewArtifact = ref<Artifact | null>(null)
-
-/** 摘要固定取最新 3 条；抽屉分页 20 条（design §2.9 / TW-08）。 */
-const ACTIVITY_SUMMARY_LIMIT = 3
-const ACTIVITY_PAGE_SIZE = 20
-/** 最近动态摘要（服务端 limit=3）；个人空间不请求（AC-23）。 */
-const activitySummary = ref<WorkspaceActivityItem[]>([])
-const activityLoading = ref(false)
-const activityError = ref(false)
-/** 调用者本人的未读与静音状态；null 表示尚未加载或加载失败。 */
-const notificationState = ref<WorkspaceNotificationState | null>(null)
-const notificationError = ref(false)
-const activityDrawerOpen = ref(false)
-const activityDrawerItems = ref<WorkspaceActivityItem[]>([])
-const activityDrawerCursor = ref<string | null>(null)
-const activityDrawerLoading = ref(false)
-const activityDrawerLoadingMore = ref(false)
-const activityDrawerError = ref(false)
-/** 触发「查看全部」的元素：抽屉关闭后把焦点还给它（design §4）。 */
-const activityTrigger = ref<HTMLElement | null>(null)
-
-/**
- * 空间用量（TW-09 / 4-T2，口径 §1）：仅团队 + 负责人/管理员可见。摘要固定按 7 天
- * 窗口加载；普通成员／只读成员、角色未解析（名册请求失败）与个人空间一律不渲染、
- * 零请求（AC-30 / AC-23，沿用「宁可漏开不可误开」）。
- */
-const USAGE_SUMMARY_RANGE: WorkspaceUsageRange = '7d'
-const usageSummary = ref<WorkspaceUsageTotals | null>(null)
-const usageLoading = ref(false)
-const usageError = ref(false)
-const usageDialogOpen = ref(false)
-/** 触发「查看详情」的元素：弹窗关闭后把焦点还给它（design §4）。 */
-const usageTrigger = ref<HTMLElement | null>(null)
-
-/**
- * 动态相关请求的世代号（摘要／通知状态／抽屉三条流各自独立）。异步回写前必须同时
- * 比对世代号与发起时的空间 id：切换空间或连续重试时，晚到的旧响应否则会把上一个
- * 空间的动态、未读数与静音标签写进当前视图（评审 P1-2 实测）。
- */
-let summaryRequestSeq = 0
-let notificationRequestSeq = 0
-let drawerRequestSeq = 0
-/**
- * 空间用量摘要请求的世代号（与 3-T8/3-T9 同一模式）：回写前必须同时比对世代号与
- * 发起时的空间 id，切换空间或连续重试时晚到的旧响应不得写进当前视图。
- */
-let usageRequestSeq = 0
-type ActivityStream = 'summary' | 'notification' | 'drawer'
-
-function currentRequestSeq(stream: ActivityStream) {
-  return stream === 'summary' ? summaryRequestSeq : stream === 'notification' ? notificationRequestSeq : drawerRequestSeq
-}
-
-function isCurrentActivityRequest(seq: number, workspaceId: string, stream: ActivityStream) {
-  return seq === currentRequestSeq(stream) && workspaceId === (workspace.value?.id ?? '')
-}
-
-/** 空间切换时作废所有在途动态请求（即使切回同一个空间也不会落回旧响应）。 */
-function invalidateActivityRequests() {
-  summaryRequestSeq += 1
-  notificationRequestSeq += 1
-  drawerRequestSeq += 1
-}
 
 /**
  * 项目空间 S1：项目空间默认进入“任务”页签，个人空间仍默认“对话”。空间类型在
@@ -285,6 +189,38 @@ const {
   refreshTeamMembers,
   resetMembers,
 } = useProjectSpace({ workspaceId, roleOverride: () => props.currentUserRole })
+const {
+  activitySummaryItems,
+  activityLoading,
+  activityError,
+  activityUnread,
+  activityMuted,
+  notificationError,
+  activityDrawerOpen,
+  activityDrawerItems,
+  activityDrawerRows,
+  activityDrawerCursor,
+  activityDrawerLoading,
+  activityDrawerLoadingMore,
+  activityDrawerError,
+  loadActivitySummary,
+  loadNotificationState,
+  retryActivity,
+  markActivityRead,
+  toggleActivityMute,
+  openActivityDrawer,
+  loadActivityPage,
+  loadMoreActivity,
+  reset: resetActivity,
+} = useWorkspaceActivity({ workspace, isTeam, files: activityFiles })
+const {
+  usageSummary,
+  usageLoading,
+  usageError,
+  usageDialogOpen,
+  retryUsage,
+  openUsageDialog,
+} = useWorkspaceUsage({ workspace, workspaceId, canViewUsage })
 // B 群组默认“对话”页签（D30）；A 的项目空间默认“任务”。
 const defaultTab = computed<WorkspaceTab>(() => (isTeam.value && !collab.value ? 'tasks' : 'conversation'))
 
@@ -300,23 +236,6 @@ function fromQueryTab(raw: unknown): string {
 const showConversationStarter = computed(() => !isArchived.value)
 const showConversationViewSwitch = computed(() => isTeam.value && !isArchived.value)
 const showSessionHistory = computed(() => isTeam.value && (conversationView.value === 'history' || isArchived.value))
-const activitySummaryItems = computed(() => buildActivityDisplayItems(activitySummary.value, activityFiles.value))
-/** 未读计数；静音时按服务端口径视为 0（面板侧再兜一层）。 */
-const activityUnread = computed(() => (notificationState.value?.muted ? 0 : notificationState.value?.unreadCount ?? 0))
-const activityMuted = computed(() => notificationState.value?.muted ?? false)
-/** 「查看全部」抽屉行：文案同样只由 kind + safeMetadata + 演员名生成。 */
-const activityDrawerRows = computed(() => activityDrawerItems.value.map((item) => {
-  const [display] = buildActivityDisplayItems([item], activityFiles.value)
-  return {
-    ...display!,
-    description: describeWorkspaceActivity({
-      kind: item.kind,
-      actorDisplayName: item.actorDisplayName,
-      safeMetadata: item.safeMetadata,
-      fileName: display?.fileName,
-    }),
-  }
-}))
 const workspaceTabs = computed(() => [
   ...(isTeam.value ? [{
     id: 'tasks' as const,
@@ -442,155 +361,6 @@ async function useWorkspaceFile(file: WorkspaceFile) {
   }
 }
 
-function uploadFile() {
-  uploadInput.value?.click()
-}
-
-async function onUploadSelected(event: Event) {
-  const input = event.target as HTMLInputElement
-  const file = input.files?.[0]
-  if (!file || !workspace.value) return
-  uploading.value = true
-  try {
-    await contentStore.uploadWorkspaceFile(workspace.value.id, file)
-    ElMessage.success(`已上传“${file.name}”并通过基础安全门禁`)
-  } catch (error) {
-    notifyActionFailure('文件上传', `工作空间“${workspace.value.name}”中的文件“${file.name}”`, error, '按支持的格式和 20 MB 限制调整文件后重新上传。')
-  } finally {
-    uploading.value = false
-    input.value = ''
-  }
-}
-
-/** 文件行是否渲染 TW-07 版本 UI：仅团队逻辑文件（个人空间恒 false，AC-23）。 */
-function showFileVersions(file: WorkspaceFile) {
-  return isTeam.value && Boolean(file.logicalFileId)
-}
-
-/**
- * 文件行的版本标记文案：只有服务端真的给出正整数版本号时才渲染（旧夹具/边界数据
- * 可能只有 logicalFileId 而没有 versionNo，否则会出现空白徽标——评审 nit）。
- */
-function fileVersionLabel(file: WorkspaceFile) {
-  if (!showFileVersions(file)) return ''
-  return formatFileVersionLabel(file)
-}
-
-/** 打开版本列表（读取轨）：归档空间仍可查看历史版本（服务端 allowArchived）。 */
-function openVersionDialog(file: WorkspaceFile, event?: MouseEvent) {
-  if (!file.logicalFileId) return
-  versionTrigger.value = (event?.currentTarget as HTMLElement | null) ?? null
-  versionDialogFile.value = { logicalFileId: file.logicalFileId, name: file.name }
-  versionDialogOpen.value = true
-}
-
-/** 对话框关闭后把焦点还给「版本」触发按钮（design §4）。 */
-watch(versionDialogOpen, (open) => {
-  if (open) return
-  void nextTick(() => {
-    const trigger = versionTrigger.value
-    if (trigger?.isConnected) trigger.focus()
-  })
-})
-
-/**
- * 按版本引用到新对话：`ConversationStarter.useWorkspaceFile(file)` 用传入对象的
- * `id` 作为引用的不可变对象 id，因此这里必须传该版本的 `fileId`
- * （`toVersionFileReference`），历史 Run 才能追溯实际输入版本。
- */
-function referenceFileVersion(version: WorkspaceFileVersion) {
-  if (!canReferenceFileVersion.value) return
-  versionDialogOpen.value = false
-  useWorkspaceFile(toVersionFileReference(version))
-}
-
-/** 「上传新版本」入口（执行轨）：先选文件，再询问可选的更新说明。 */
-function uploadNewVersion(file: WorkspaceFile) {
-  if (!canUploadFileVersions.value || versionUploadingId.value || !file.logicalFileId) return
-  pendingVersionUploadId.value = file.logicalFileId
-  versionUploadInput.value?.click()
-}
-
-/**
- * 新版本上传：更新说明 ≤500 且留空时不发送 `X-File-Note`（服务端存 `null`）。
- * 只有上传成功才刷新文件列表，使服务端判定的新版本成为当前版本；失败时保留原
- * 有列表与 `current`，只在行内说明「原版本未受影响」（AC-13：解析失败不破坏旧版）。
- */
-async function onVersionUploadSelected(event: Event) {
-  const input = event.target as HTMLInputElement
-  const selected = input.files?.[0]
-  // 无论结果如何都清空 input，否则同一个文件无法再次触发 change。
-  input.value = ''
-  const logicalFileId = pendingVersionUploadId.value
-  pendingVersionUploadId.value = null
-  const current = workspace.value
-  if (!selected || !logicalFileId || !current || !canUploadFileVersions.value) return
-
-  let note = ''
-  try {
-    const result = await ElMessageBox.prompt(
-      '可填写本次更新说明，便于团队识别升级内容；留空则不记录说明。',
-      '上传新版本',
-      {
-        confirmButtonText: '上传',
-        cancelButtonText: '取消',
-        inputType: 'textarea',
-        inputPlaceholder: '更新说明（可选，最多 500 字）',
-        inputValue: '',
-        inputValidator: (value: string) => !value || value.length <= 500 || '更新说明不能超过 500 字',
-      },
-    )
-    note = String(result.value ?? '')
-  } catch {
-    // 用户取消：不发起上传，也不改变任何既有状态。
-    return
-  }
-
-  versionUploadError.value = null
-  versionUploadingId.value = logicalFileId
-  let uploaded: Awaited<ReturnType<typeof workbenchApi.uploadWorkspaceFileVersion>>
-  try {
-    uploaded = await workbenchApi.uploadWorkspaceFileVersion(current.id, logicalFileId, selected, note)
-  } catch (error) {
-    versionUploadingId.value = null
-    versionUploadError.value = {
-      logicalFileId,
-      message: error instanceof Error ? error.message : '上传新版本失败',
-    }
-    notifyActionFailure('上传新版本', `工作空间“${current.name}”中的文件`, error, '修正文件内容或更新说明后重新上传；原版本仍可继续使用。')
-    return
-  }
-  versionUploadingId.value = null
-  ElMessage.success(`已上传“${selected.name}”的 V${uploaded.versionNo} 版本`)
-  try {
-    // 上传已成功，刷新失败不能反过来把这次上传说成失败。
-    await contentStore.refresh()
-  } catch (error) {
-    notifyActionFailure('刷新文件列表', `工作空间“${current.name}”`, error, '刷新页面查看最新版本。')
-  }
-}
-
-function download(item: Artifact) {
-  void downloadArtifactFile(item)
-}
-
-/** 项目空间成果的来源说明：所属任务、承接 Agent 及版本、发起人（项目空间方案第 6 节）。 */
-function artifactOrigin(item: Artifact): string | undefined {
-  const origin = item.origin
-  if (!origin) return undefined
-  const parts = [
-    origin.projectTask ? `任务「${origin.projectTask.title}」` : null,
-    origin.agent ? `${origin.agent.name} ${origin.agent.version}` : null,
-    origin.initiatedBy ? `${origin.initiatedBy} 发起` : null,
-  ].filter((part): part is string => Boolean(part))
-  return parts.length ? parts.join(' · ') : undefined
-}
-
-function openArtifactPreview(item: Artifact) {
-  previewArtifact.value = item
-  previewOpen.value = true
-}
-
 watch(
   () => [fromQueryTab(route.query.tab), isTeam.value, isConversationThreadRoute.value, taskDetailId.value] as const,
   ([tab, , isThread]) => {
@@ -614,210 +384,6 @@ watch(
   },
   { immediate: true },
 )
-
-/**
- * 最近动态摘要（服务端 limit=3）。只在团队分支调用，个人空间不产生任何动态
- * 请求（AC-23）。失败时就地显示错误与「重试」，不清空右栏其它区块。
- */
-async function loadActivitySummary(workspaceId = workspace.value?.id ?? '') {
-  if (!workspaceId || !isTeam.value) return
-  const seq = ++summaryRequestSeq
-  activityLoading.value = true
-  try {
-    const page = await workbenchApi.listWorkspaceActivity(workspaceId, { limit: ACTIVITY_SUMMARY_LIMIT })
-    if (!isCurrentActivityRequest(seq, workspaceId, 'summary')) return
-    const items = Array.isArray(page.items) ? page.items : []
-    activitySummary.value = items.slice(0, ACTIVITY_SUMMARY_LIMIT)
-    activityError.value = false
-  } catch (error) {
-    if (!isCurrentActivityRequest(seq, workspaceId, 'summary')) return
-    activityError.value = true
-    activitySummary.value = []
-    notifyActionFailure('加载最近动态', `工作空间“${workspace.value?.name ?? workspaceId}”`, error, '稍后点击「重试」；若仍失败，请联系工作空间管理员。')
-  } finally {
-    if (isCurrentActivityRequest(seq, workspaceId, 'summary')) activityLoading.value = false
-  }
-}
-
-/** 未读计数与静音状态；未读条目本身由抽屉的 activity feed 提供，这里只要状态。 */
-async function loadNotificationState(workspaceId = workspace.value?.id ?? '') {
-  if (!workspaceId || !isTeam.value) return
-  const seq = ++notificationRequestSeq
-  try {
-    const state = await workbenchApi.getWorkspaceNotifications(workspaceId, { limit: 1 })
-    if (!isCurrentActivityRequest(seq, workspaceId, 'notification')) return
-    notificationState.value = state
-    notificationError.value = false
-  } catch (error) {
-    if (!isCurrentActivityRequest(seq, workspaceId, 'notification')) return
-    // 保留旧值/空值并显式进入错误态：不把「加载失败」渲染成「没有未读」。
-    notificationError.value = true
-    notifyActionFailure('加载提醒状态', `工作空间“${workspace.value?.name ?? workspaceId}”`, error, '稍后点击「重试」；若仍失败，请联系工作空间管理员。')
-  }
-}
-
-/** 摘要加载失败后的原地重试（同时重取提醒状态）。 */
-function retryActivity() {
-  void loadActivitySummary()
-  void loadNotificationState()
-}
-
-/** 用量请求是否仍属于当前空间且未被更新的请求取代。 */
-function isCurrentUsageRequest(seq: number, workspaceId: string) {
-  return seq === usageRequestSeq && workspaceId === (workspace.value?.id ?? '')
-}
-
-/** 空间切换时作废在途用量请求（即使切回同一个空间也不会落回旧响应）。 */
-function invalidateUsageRequests() {
-  usageRequestSeq += 1
-}
-
-/**
- * 空间用量摘要（固定 7 天窗口）。只在角色门禁内调用；失败时清空摘要并进入错误态，
- * 绝不把失败渲染成「零消耗」（design §2.10）。
- */
-async function loadWorkspaceUsage(workspaceId = workspace.value?.id ?? '') {
-  if (!workspaceId || !canViewUsage.value) return
-  const seq = ++usageRequestSeq
-  usageLoading.value = true
-  try {
-    const usage = await workbenchApi.listWorkspaceUsage(workspaceId, { range: USAGE_SUMMARY_RANGE })
-    if (!isCurrentUsageRequest(seq, workspaceId)) return
-    usageSummary.value = usage.totals
-    usageError.value = false
-  } catch (error) {
-    if (!isCurrentUsageRequest(seq, workspaceId)) return
-    usageSummary.value = null
-    usageError.value = true
-    notifyActionFailure('加载空间用量', `工作空间“${workspace.value?.name ?? workspaceId}”`, error, '稍后点击「重试」；若仍失败，请联系工作空间管理员。')
-  } finally {
-    if (isCurrentUsageRequest(seq, workspaceId)) usageLoading.value = false
-  }
-}
-
-/** 用量摘要加载失败后的原地重试（真的重新请求）。 */
-function retryUsage() {
-  void loadWorkspaceUsage()
-}
-
-/** 打开用量详情弹窗，并记住触发元素用于关闭后恢复焦点（design §4）。 */
-function openUsageDialog(event?: MouseEvent) {
-  usageTrigger.value = (event?.currentTarget as HTMLElement | null) ?? null
-  usageDialogOpen.value = true
-}
-
-/** 弹窗关闭后把焦点还给「查看详情」（design §4）。 */
-watch(usageDialogOpen, (open) => {
-  if (open) return
-  void nextTick(() => {
-    const trigger = usageTrigger.value
-    if (trigger?.isConnected) trigger.focus()
-  })
-})
-
-/**
- * 标记全部已读：归档空间同样可用（只写调用者本人的通知状态，属读取轨）。
- * 成功后未读徽标归零并重新渲染。
- */
-async function markActivityRead() {
-  const current = workspace.value
-  if (!current || !isTeam.value) return
-  const seq = ++notificationRequestSeq
-  try {
-    const state = await workbenchApi.markWorkspaceNotificationsRead(current.id)
-    if (!isCurrentActivityRequest(seq, current.id, 'notification')) return
-    notificationState.value = state
-    notificationError.value = false
-  } catch (error) {
-    if (!isCurrentActivityRequest(seq, current.id, 'notification')) return
-    notifyActionFailure('标记全部已读', `工作空间“${current.name}”的项目动态`, error, '稍后重试；若仍失败，请联系工作空间管理员。')
-  }
-}
-
-/** 关闭／恢复提醒；静音只影响徽标，绝不过滤动态列表。 */
-async function toggleActivityMute() {
-  const current = workspace.value
-  if (!current || !isTeam.value) return
-  const muted = notificationState.value?.muted ?? false
-  const seq = ++notificationRequestSeq
-  try {
-    const state = muted
-      ? await workbenchApi.unmuteWorkspaceNotifications(current.id)
-      : await workbenchApi.muteWorkspaceNotifications(current.id)
-    if (!isCurrentActivityRequest(seq, current.id, 'notification')) return
-    notificationState.value = state
-    notificationError.value = false
-  } catch (error) {
-    if (!isCurrentActivityRequest(seq, current.id, 'notification')) return
-    notifyActionFailure(muted ? '恢复提醒' : '关闭提醒', `工作空间“${current.name}”的项目动态`, error, '稍后重试；若仍失败，请联系工作空间管理员。')
-  }
-}
-
-/** 打开「查看全部」抽屉：首次打开加载第一页，并记住触发元素用于焦点恢复。 */
-function openActivityDrawer(event?: MouseEvent) {
-  activityTrigger.value = (event?.currentTarget as HTMLElement | null) ?? null
-  activityDrawerOpen.value = true
-  if (!activityDrawerItems.value.length && !activityDrawerLoading.value) void loadActivityPage()
-}
-
-/** 抽屉关闭后把焦点还给「查看全部」（design §4）。 */
-watch(activityDrawerOpen, (open) => {
-  if (open) return
-  void nextTick(() => {
-    const trigger = activityTrigger.value
-    if (trigger?.isConnected) trigger.focus()
-  })
-})
-
-/** 抽屉第一页：`limit=20`，游标分页跟随服务端 `nextCursor`。 */
-async function loadActivityPage(workspaceId = workspace.value?.id ?? '') {
-  if (!workspaceId || !isTeam.value) return
-  const seq = ++drawerRequestSeq
-  activityDrawerLoading.value = true
-  try {
-    const page = await workbenchApi.listWorkspaceActivity(workspaceId, { limit: ACTIVITY_PAGE_SIZE })
-    if (!isCurrentActivityRequest(seq, workspaceId, 'drawer')) return
-    const items = Array.isArray(page.items) ? page.items : []
-    activityDrawerItems.value = items
-    // 空首页即使带游标也视为到底：否则会出现「空列表 + 可加载更多」的死角，点下去还是空页。
-    activityDrawerCursor.value = items.length > 0 ? page.nextCursor ?? null : null
-    activityDrawerError.value = false
-  } catch (error) {
-    if (!isCurrentActivityRequest(seq, workspaceId, 'drawer')) return
-    activityDrawerError.value = true
-    activityDrawerItems.value = []
-    activityDrawerCursor.value = null
-    notifyActionFailure('加载全部动态', `工作空间“${workspace.value?.name ?? workspaceId}”`, error, '稍后点击「重试」；若仍失败，请联系工作空间管理员。')
-  } finally {
-    if (isCurrentActivityRequest(seq, workspaceId, 'drawer')) activityDrawerLoading.value = false
-  }
-}
-
-/** 追加下一页；失败时保留已加载行与游标，可再次点击「加载更多」。 */
-async function loadMoreActivity() {
-  const workspaceId = workspace.value?.id ?? ''
-  const cursor = activityDrawerCursor.value
-  if (!workspaceId || !isTeam.value || !cursor || activityDrawerLoadingMore.value) return
-  // 不递增世代号：这是对当前页的追加，必须与当前页同世代；但首页重新加载会让它作废。
-  const seq = drawerRequestSeq
-  activityDrawerLoadingMore.value = true
-  try {
-    const page = await workbenchApi.listWorkspaceActivity(workspaceId, { cursor, limit: ACTIVITY_PAGE_SIZE })
-    if (!isCurrentActivityRequest(seq, workspaceId, 'drawer')) return
-    const incoming = Array.isArray(page.items) ? page.items : []
-    const known = new Set(activityDrawerItems.value.map(item => item.id))
-    const fresh = incoming.filter(item => !known.has(item.id))
-    activityDrawerItems.value = [...activityDrawerItems.value, ...fresh]
-    const next = page.nextCursor ?? null
-    // 服务端重复给出同一游标、或本页没有新条目时视为到底：既避免重复渲染，也避免无限翻页。
-    activityDrawerCursor.value = next && fresh.length > 0 && next !== cursor ? next : null
-  } catch (error) {
-    if (!isCurrentActivityRequest(seq, workspaceId, 'drawer')) return
-    notifyActionFailure('加载更多动态', `工作空间“${workspace.value?.name ?? workspaceId}”`, error, '稍后点击「加载更多」重试。')
-  } finally {
-    if (isCurrentActivityRequest(seq, workspaceId, 'drawer')) activityDrawerLoadingMore.value = false
-  }
-}
 
 /**
  * 恢复空间（design §2.7，负责人-only）：恢复不重新添加已移除成员、不扩大授权，
@@ -890,35 +456,13 @@ watch(workspace, (value) => {
   if (nextId && nextId === loadedWorkspaceId) return
   loadedWorkspaceId = nextId || null
   // 先作废在途请求，再清空本地状态：否则旧响应会在清空之后落回来（评审 P1-2）。
-  invalidateActivityRequests()
-  invalidateUsageRequests()
+  resetActivity()
+  // 用量状态由 useWorkspaceUsage 在空间或角色门禁变化时自行作废与重载。
   // 名册/Agent 成员同样作废（评审 M7）：旧空间的迟到响应不得覆盖新空间状态。
   resetMembers()
   memberDialogOpen.value = false
   agentDialogOpen.value = false
   settingsDialogOpen.value = false
-  activitySummary.value = []
-  activityLoading.value = false
-  activityError.value = false
-  notificationState.value = null
-  notificationError.value = false
-  activityDrawerOpen.value = false
-  activityDrawerItems.value = []
-  activityDrawerCursor.value = null
-  activityDrawerError.value = false
-  activityDrawerLoading.value = false
-  activityDrawerLoadingMore.value = false
-  versionDialogOpen.value = false
-  versionDialogFile.value = null
-  versionTrigger.value = null
-  pendingVersionUploadId.value = null
-  versionUploadingId.value = null
-  versionUploadError.value = null
-  usageSummary.value = null
-  usageLoading.value = false
-  usageError.value = false
-  usageDialogOpen.value = false
-  usageTrigger.value = null
   if (value?.type === 'team') {
     void loadAgentMembers(value.id)
     void loadWorkspaceMembers(value.id)
@@ -927,29 +471,6 @@ watch(workspace, (value) => {
     void loadNotificationState(value.id)
   }
 }, { immediate: true })
-
-/**
- * 空间用量在「角色门禁 + 空间」任一变化时重新判定：先作废在途请求并清空本地状态，
- * 只有 `canViewUsage` 为 true 才加载。角色未解析出来（名册请求仍在途或失败）时这里
- * 拿到的是 false，**不发请求**；名册返回后 computed 变化会自动触发一次加载。
- * 个人空间、成员与只读成员因此天然零请求（AC-30 / AC-23）。
- *
- * 注册在主 workspace watcher 之后，保证切换空间时先走上面的状态重置（含作废世代号）。
- */
-watch(
-  () => [canViewUsage.value, workspaceId.value] as const,
-  ([allowed, id]) => {
-    invalidateUsageRequests()
-    usageSummary.value = null
-    usageLoading.value = false
-    usageError.value = false
-    usageDialogOpen.value = false
-    usageTrigger.value = null
-    if (!allowed || !id) return
-    void loadWorkspaceUsage(id)
-  },
-  { immediate: true },
-)
 
 // collab：信息栏由宿主的“群信息”按钮控制；宽屏为右栏，窄屏为抽屉。收起后回传给宿主。
 watch(() => props.infoOpen, (open) => {
@@ -1204,109 +725,15 @@ const chatScope = computed(() => ({
           role="tabpanel"
           aria-labelledby="workspace-tab-files"
         >
-          <!-- 列表为空时由空状态提供“上传第一个文件”，页头不再重复上传入口。 -->
-          <header v-if="!isArchived && workspace.files.length" class="workspace-tab-pane__header">
-            <el-button
-              data-testid="workspace-upload"
-              type="primary"
-              :icon="Plus"
-              :loading="uploading"
-              @click="uploadFile"
-            >
-              上传文件
-            </el-button>
-          </header>
-          <input ref="uploadInput" class="visually-hidden" type="file" accept=".pdf,.docx,.xlsx,.csv,.txt,.md" @change="onUploadSelected" />
-          <!-- 执行轨：上传新版本入口只在「团队 + 活跃 + 非只读成员」时存在。 -->
-          <input
-            v-if="canUploadFileVersions"
-            ref="versionUploadInput"
-            data-testid="workspace-file-upload-input"
-            class="visually-hidden"
-            type="file"
-            accept=".pdf,.docx,.xlsx,.csv,.txt,.md"
-            @change="onVersionUploadSelected"
+          <WorkspaceFilesTab
+            :workspace="workspace"
+            :is-team="isTeam"
+            :is-personal="isPersonal"
+            :is-archived="isArchived"
+            :can-upload-file-versions="canUploadFileVersions"
+            :can-reference-file-version="canReferenceFileVersion"
+            @use-file="useWorkspaceFile"
           />
-
-          <div v-if="workspace.files.length" class="workspace-file-list panel">
-            <article v-for="file in workspace.files" :key="file.id" class="workspace-file-row">
-              <span class="workspace-file-row__icon"><el-icon><Files /></el-icon></span>
-              <div class="workspace-file-row__copy">
-                <strong class="workspace-file-row__name">
-                  <span class="workspace-file-row__name-text">{{ file.name }}</span>
-                  <span
-                    v-if="fileVersionLabel(file)"
-                    data-testid="workspace-file-version"
-                    class="workspace-file-row__version"
-                  >{{ fileVersionLabel(file) }}</span>
-                </strong>
-                <span class="workspace-file-row__meta">
-                  {{ file.size }} · {{ file.uploadedBy }}上传 · {{ file.uploadedAt }}
-                  <!--
-                    评审低1：展示版本的解析状态与安全扫描分列——失败/处理中的版本
-                    不再静默显示为「可引用」，状态不靠颜色单独传达。
-                  -->
-                  <span
-                    v-if="file.parseStatus && file.parseStatus !== 'succeeded'"
-                    data-testid="workspace-file-parse-status"
-                    class="workspace-file-row__status"
-                  > · {{ describeVersionParseStatus(file.parseStatus) }}</span>
-                </span>
-                <span
-                  v-if="versionUploadError && versionUploadError.logicalFileId === file.logicalFileId"
-                  data-testid="workspace-file-upload-error"
-                  class="workspace-file-row__error"
-                  role="alert"
-                >
-                  上传新版本失败：{{ versionUploadError.message }}。原版本未受影响，仍显示 {{ formatFileVersionLabel(file) }}。
-                </span>
-              </div>
-              <span class="workspace-file-row__type">{{ file.type }}</span>
-              <div class="workspace-file-row__actions">
-                <el-button
-                  v-if="showFileVersions(file)"
-                  data-testid="workspace-file-versions"
-                  plain
-                  @click="openVersionDialog(file, $event)"
-                >
-                  版本
-                </el-button>
-                <el-button
-                  v-if="canUploadFileVersions && file.logicalFileId"
-                  data-testid="workspace-file-upload-version"
-                  plain
-                  :loading="versionUploadingId === file.logicalFileId"
-                  :disabled="versionUploadingId !== null"
-                  @click="uploadNewVersion(file)"
-                >
-                  上传新版本
-                </el-button>
-                <!--
-                  评审低1：团队文件必须服务端显式 canReference === true 才可引用；
-                  个人空间无解析管线，缺省字段维持可引用（AC-23）。
-                -->
-                <el-button
-                  v-if="!isArchived && (isTeam ? file.canReference === true : file.canReference !== false)"
-                  data-testid="workspace-file-reference"
-                  plain
-                  @click="useWorkspaceFile(file)"
-                >引用到对话</el-button>
-              </div>
-            </article>
-          </div>
-
-          <el-empty v-else :description="isPersonal ? '我的空间暂无文件' : '当前工作空间暂无共享文件'">
-            <el-button
-              v-if="!isArchived"
-              data-testid="workspace-upload-empty"
-              type="primary"
-              :icon="Plus"
-              :loading="uploading"
-              @click="uploadFile"
-            >
-              上传第一个文件
-            </el-button>
-          </el-empty>
         </section>
 
         <section
@@ -1316,23 +743,7 @@ const chatScope = computed(() => ({
           role="tabpanel"
           aria-labelledby="workspace-tab-artifacts"
         >
-          <header class="workspace-tab-pane__header">
-            <span class="workspace-tab-pane__count">{{ workspaceArtifacts.length }} 个已加载成果</span>
-          </header>
-
-          <div v-if="workspaceArtifacts.length" class="workspace-artifact-grid">
-            <ArtifactCard
-              v-for="artifact in workspaceArtifacts"
-              :key="artifact.id"
-              :artifact="artifact"
-              :origin="artifactOrigin(artifact)"
-              :previewable="artifactPreview(artifact).kind !== null"
-              :preview-note="artifactPreview(artifact).note"
-              @download="download(artifact)"
-              @preview="openArtifactPreview(artifact)"
-            />
-          </div>
-          <el-empty v-else description="当前工作空间暂无成果文件" />
+          <WorkspaceArtifactsTab :artifacts="workspaceArtifacts" />
         </section>
       </div>
     </main>
@@ -1604,20 +1015,6 @@ const chatScope = computed(() => ({
       />
 
       <!--
-        版本列表与历史下载属读取轨：归档空间仍可打开；「引用此版本」随执行轨
-        （归档隐藏）。个人空间不渲染本组件，因此没有任何版本请求路径（AC-23）。
-      -->
-      <WorkspaceFileVersionsDialog
-        v-if="versionDialogFile"
-        v-model:open="versionDialogOpen"
-        :workspace-id="workspace.id"
-        :logical-file-id="versionDialogFile.logicalFileId"
-        :file-name="versionDialogFile.name"
-        :can-reference="canReferenceFileVersion"
-        @reference="referenceFileVersion"
-      />
-
-      <!--
         空间用量详情（4-T2）：只在负责人/管理员时挂载，普通成员／只读成员与角色未
         解析时连组件都不存在（零请求）；个人空间外层 isTeam 已排除（AC-30 / AC-23）。
       -->
@@ -1629,17 +1026,6 @@ const chatScope = computed(() => ({
       />
     </template>
 
-    <!-- 成果预览属读取轨，个人空间与归档空间同样可用，因此不放在 isTeam 分支里。 -->
-    <ArtifactPreviewDialog
-      v-if="previewArtifact?.type === 'html'"
-      v-model:open="previewOpen"
-      :artifact="previewArtifact"
-    />
-    <ArtifactContentDialog
-      v-else-if="previewArtifact"
-      v-model:open="previewOpen"
-      :artifact="previewArtifact"
-    />
   </div>
 </template>
 
@@ -2034,139 +1420,6 @@ const chatScope = computed(() => ({
   background: #f8faf8;
 }
 
-.workspace-tab-pane__header {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  width: 100%;
-  gap: 24px;
-  margin-bottom: 20px;
-}
-
-.workspace-tab-pane__count {
-  flex: 0 0 auto;
-  padding-bottom: 4px;
-  color: #8b918c;
-  font-size: var(--dsh-font-size-badge);
-}
-
-.workspace-file-list {
-  width: 100%;
-  overflow: hidden;
-  box-shadow: none;
-}
-
-.workspace-file-row {
-  display: grid;
-  grid-template-columns: 44px minmax(0, 1fr) 64px auto;
-  align-items: center;
-  gap: 13px;
-  min-height: 74px;
-  padding: 12px 15px;
-  border-bottom: 1px solid #e8ebe8;
-  background: #fff;
-}
-
-.workspace-file-row:last-child {
-  border-bottom: 0;
-}
-
-.workspace-file-row__icon {
-  display: grid;
-  width: 42px;
-  height: 42px;
-  place-items: center;
-  border-radius: 10px;
-  color: #23715b;
-  background: #eaf6f1;
-  font-size: var(--dsh-font-size-section);
-}
-
-.workspace-file-row__copy {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-}
-
-.workspace-file-row__copy strong {
-  overflow: hidden;
-  color: #303530;
-  font-size: var(--dsh-font-size-caption);
-  font-weight: 630;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.workspace-file-row__meta {
-  margin-top: 5px;
-  color: #909691;
-  font-size: var(--dsh-font-size-micro);
-}
-
-.workspace-file-row__name {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  gap: 7px;
-  overflow: hidden;
-}
-
-.workspace-file-row__name-text {
-  overflow: hidden;
-  min-width: 0;
-  color: #303530;
-  font-size: var(--dsh-font-size-caption);
-  font-weight: 630;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.workspace-file-row__version {
-  flex: 0 0 auto;
-  padding: 2px 7px;
-  border-radius: 999px;
-  color: #155e4b;
-  background: #e7f4ee;
-  font-size: var(--dsh-font-size-micro);
-  font-weight: 650;
-}
-
-.workspace-file-row__error {
-  overflow-wrap: anywhere;
-  color: #8c3226;
-  font-size: var(--dsh-font-size-micro);
-  line-height: 1.6;
-}
-
-.workspace-file-row__status {
-  color: #a4642a;
-  font-weight: 600;
-}
-
-.workspace-file-row__actions {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
-}
-
-.workspace-file-row__type {
-  justify-self: center;
-  padding: 3px 7px;
-  border-radius: 5px;
-  color: #66706b;
-  background: #f0f2f0;
-  font-size: var(--dsh-font-size-micro);
-  font-weight: 700;
-}
-
-.workspace-artifact-grid {
-  display: grid;
-  width: 100%;
-  grid-template-columns: repeat(auto-fit, minmax(390px, 1fr));
-  gap: 12px;
-}
-
 :deep(.workspace-context-drawer .el-drawer__body) {
   padding: 0;
 }
@@ -2350,25 +1603,6 @@ const chatScope = computed(() => ({
   .workspace-conversation-pane__viewbar {
     margin: 10px 14px 0;
   }
-
-  .workspace-file-row {
-    grid-template-columns: 42px minmax(0, 1fr) auto;
-  }
-
-  .workspace-file-row__type {
-    display: none;
-  }
-
-  .workspace-file-row__actions {
-    grid-column: 2 / -1;
-    flex-wrap: wrap;
-    justify-content: flex-start;
-  }
-
-  .workspace-artifact-grid {
-    grid-template-columns: 1fr;
-  }
-
 }
 
 @media (max-width: 520px) {

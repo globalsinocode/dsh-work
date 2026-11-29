@@ -10,38 +10,45 @@ import {
   ArrowLeft,
   CopyDocument,
   DataLine,
-  Document,
   RefreshRight,
 } from '@element-plus/icons-vue'
 
-import { AssistantMessageContent, RunTimeline, StatusTag } from '@dsh-work/ui-core'
+import { AssistantMessageContent, StatusTag } from '@dsh-work/ui-core'
 import { workbenchApi } from '@/api/client'
 import { isMissingResource } from '@/utils/missing-resource'
 import { useAuthStore } from '@/stores/auth'
 import { useContentStore } from '@/stores/content'
 import { useTaskStore } from '@/stores/tasks'
-import type { Artifact, ProjectTask, ProjectTaskEvent, SessionThread, SessionThreadMessage, TaskSource, TeamMemberRole, WorkspaceAgentMember } from '@/types/domain'
+import type { Artifact, ProjectTask, SessionThread, SessionThreadMessage, TeamMemberRole, WorkspaceAgentMember } from '@/types/domain'
 import { notifyActionFailure } from '@/utils/feedback'
 import { continueChoice, type ContinueChoice } from '@/utils/continue-intent'
 import { colleagueMentionOptions, mentionsUser, splitMentions, type MentionOption } from '@/utils/mentions'
-import { scheduleLabel, scheduleReasonLabel } from '@/utils/project-task-schedule'
+import {
+  ACTIVE_RUN_STATUSES,
+  buildTaskTimeline,
+  describeRunRecord,
+  describeTaskEvent as eventText,
+  formatTimelineTime,
+  runRecordTone,
+  scheduledRunIdsOf,
+  type SessionRunRecord,
+} from '@/utils/task-conversation-timeline'
 import ArtifactPreviewPanel from '@/components/conversation/ArtifactPreviewPanel.vue'
 import ConversationMessageItem from '@/components/conversation/ConversationMessageItem.vue'
 import RunApprovalNotice from '@/components/conversation/RunApprovalNotice.vue'
 import RunArtifactCards from '@/components/conversation/RunArtifactCards.vue'
 import RunComposer from '@/components/conversation/RunComposer.vue'
+import RunDetailsDrawer from '@/components/conversation/RunDetailsDrawer.vue'
 import RunMessageList from '@/components/conversation/RunMessageList.vue'
 import RunProgressCard from '@/components/conversation/RunProgressCard.vue'
 import RunStepsDisclosure from '@/components/conversation/RunStepsDisclosure.vue'
 import SessionDiscussionList from '@/components/conversation/SessionDiscussionList.vue'
 import { useMediaQuery } from '@/composables/useMediaQuery'
 import { useRunActions } from '@/composables/useRunActions'
-import { resultOutcomeLabels } from '@/composables/useRunProgress'
 import '@/styles/conversation-thread.css'
 import KnowledgeBaseChips from '@/components/knowledge/KnowledgeBaseChips.vue'
 import KnowledgeBasePicker from '@/components/knowledge/KnowledgeBasePicker.vue'
-import { useKnowledgeStore } from '@/stores/knowledge'
-import type { SessionKnowledgeBase } from '@/types/knowledge'
+import { useSessionKnowledge } from '@/composables/useSessionKnowledge'
 import { runAgentName } from '@/utils/run-agent-name'
 
 const route = useRoute()
@@ -213,34 +220,10 @@ const currentSessionId = computed(() => task.value?.sessionId ?? sessionThread.v
  * 企业知识库（功能规则第 11 节，WK17）：个人空间对话中添加的知识库在整个会话内有效，
  * 添加、移除只影响之后的提问。一期团队空间不显示入口；只有发起人能修改自己的会话。
  */
-const knowledge = useKnowledgeStore()
-const sessionKnowledge = ref<SessionKnowledgeBase[]>([])
-const showKnowledge = computed(() => knowledge.enabled && Boolean(task.value) && !isTeamSession.value && isRequester.value)
-let knowledgeToken = 0
-watch([currentSessionId, showKnowledge], async ([sessionId, show]) => {
-  const token = ++knowledgeToken
-  sessionKnowledge.value = []
-  if (!sessionId || !show) return
-  try {
-    const items = await workbenchApi.getSessionKnowledgeBases(sessionId)
-    if (token === knowledgeToken) sessionKnowledge.value = items
-  } catch {
-    // 读取失败时不显示标签；执行时仍按服务端保存的选择检索。
-  }
-}, { immediate: true })
-async function saveSessionKnowledge(items: SessionKnowledgeBase[]) {
-  const sessionId = currentSessionId.value
-  if (!sessionId) return
-  try {
-    sessionKnowledge.value = await workbenchApi.setSessionKnowledgeBases(sessionId, items.map(item => item.id))
-  } catch (cause) {
-    notifyActionFailure('更新知识库', '当前对话', cause, '请稍后重试。')
-  }
-}
-function removeSessionKnowledge(id: string) {
-  void saveSessionKnowledge(sessionKnowledge.value.filter(item => item.id !== id))
-}
-onMounted(() => { void knowledge.ensureLoaded() })
+const { sessionKnowledge, showKnowledge, saveSessionKnowledge, removeSessionKnowledge } = useSessionKnowledge({
+  sessionId: currentSessionId,
+  eligible: computed(() => Boolean(task.value) && !isTeamSession.value && isRequester.value),
+})
 /** 追问会换到新 Run 的地址但仍是同一对话：只在换到别的会话时关闭成果预览。 */
 let previewSessionId: string | null = null
 watch(currentSessionId, (sessionId) => {
@@ -334,14 +317,6 @@ watch([currentSessionId, isTeamSession, mentionsOfMeInView], async ([sessionId, 
   }
 }, { immediate: true })
 
-const sourceTypeLabels: Record<TaskSource['type'], string> = {
-  knowledge: '企业知识',
-  erp: '业务系统',
-  mes: '生产系统',
-  file: '上传文件',
-}
-
-
 function goBack() {
   // 任务详情内的执行详情：返回任务对话（会话视图）。
   if (isTaskThreadRoute.value) {
@@ -404,7 +379,6 @@ const isAgentTaskConversation = computed(() => inTaskConversation.value && conve
 const isEmployeeTaskConversation = computed(() => inTaskConversation.value && conversationTask.value?.assignee.type === 'employee')
 const taskAgentLabel = computed(() =>
   conversationTask.value?.assignee.type === 'agent' ? conversationTask.value.assignee.name : 'Agent')
-const ACTIVE_RUN_STATUSES = ['queued', 'running', 'awaiting_approval', 'waiting', 'cancel_requested']
 const threadHasActiveRun = computed(() =>
   (sessionThread.value?.runs ?? []).some(run => ACTIVE_RUN_STATUSES.includes(run.status)))
 /** 尚未执行过的 Agent 任务：“交给 Agent”经任务启动（带上任务引用的文件）。 */
@@ -429,111 +403,16 @@ const taskComposerPlaceholder = computed(() => {
   return taskNotStarted.value ? `补充要求，交给 ${taskAgentLabel.value} 开始执行…` : `继续交代，交给 ${taskAgentLabel.value} 处理…`
 })
 
-const runStatusLabels: Record<string, string> = {
-  queued: '排队中',
-  running: '执行中',
-  waiting: '等待中',
-  awaiting_approval: '等待确认',
-  cancel_requested: '正在停止',
-  succeeded: '执行完成',
-  failed: '执行失败',
-  cancelled: '已停止',
-}
-const taskStatusLabels: Record<string, string> = { todo: '待办', in_progress: '进行中', done: '已完成' }
-
-type SessionRunRecord = SessionThread['runs'][number]
-type TimelineItem =
-  | { kind: 'message'; key: string; at: string; message: SessionThreadMessage; quiet?: boolean }
-  | { kind: 'run'; key: string; at: string; run: SessionRunRecord }
-  | { kind: 'event'; key: string; at: string; event: ProjectTaskEvent }
-
-/**
- * 任务对话时间线：消息按原顺序；每次执行的记录紧跟在发起它的那条消息之后；其余执行记录与
- * 任务事件（员工任务的状态推进、完成、改派）按时间插入。
- */
 /** S4：定时执行发起的 Run（由 scheduled_run 事件登记）。 */
-const scheduledRunIds = computed(() => new Set((taskDetail?.events.value ?? [])
-  .filter(event => event.kind === 'scheduled_run' && event.metadata.runId)
-  .map(event => String(event.metadata.runId))))
+const scheduledRunIds = computed(() => scheduledRunIdsOf(taskDetail?.events.value ?? []))
 
-const taskTimeline = computed<TimelineItem[]>(() => {
-  const thread = sessionThread.value
-  if (!thread) return []
-  const runs = new Map(thread.runs.map(run => [run.runId, run]))
-  const scheduled = scheduledRunIds.value
-  const placed = new Set<string>()
-  const items: TimelineItem[] = []
-  for (const message of thread.messages) {
-    // 定时执行的固定提示不是成员发言，由“定时执行”记录代替；没有新进展的回复折叠为一行。
-    if (message.role === 'user' && message.runId && scheduled.has(message.runId)) continue
-    const quiet = message.role !== 'user' && Boolean(message.runId && scheduled.has(message.runId))
-      && message.content.trim().startsWith('无变化')
-    items.push({ kind: 'message', key: message.id, at: message.sentAt ?? '', message, quiet })
-    const run = message.role === 'user' && message.runId ? runs.get(message.runId) : undefined
-    if (run && !placed.has(run.runId)) {
-      placed.add(run.runId)
-      items.push({ kind: 'run', key: `run-${run.runId}`, at: run.createdAt, run })
-    }
-  }
-  const extras: TimelineItem[] = [
-    ...thread.runs.filter(run => !placed.has(run.runId))
-      .map(run => ({ kind: 'run' as const, key: `run-${run.runId}`, at: run.createdAt, run })),
-    ...(taskDetail?.events.value ?? [])
-      .filter(event => event.kind !== 'scheduled_run')
-      .filter(event => !event.sessionId || event.sessionId === thread.sessionId)
-      .map(event => ({ kind: 'event' as const, key: event.id, at: event.createdAt, event })),
-  ].sort((left, right) => left.at.localeCompare(right.at))
-  for (const extra of extras) {
-    const index = items.findIndex(item => item.at !== '' && item.at > extra.at)
-    if (index < 0) items.push(extra)
-    else items.splice(index, 0, extra)
-  }
-  return items
-})
+/** 任务对话时间线：规则见 utils/task-conversation-timeline。 */
+const taskTimeline = computed(() => sessionThread.value
+  ? buildTaskTimeline(sessionThread.value, taskDetail?.events.value ?? [], scheduledRunIds.value)
+  : [])
 
 function runRecordText(run: SessionRunRecord) {
-  const status = runStatusLabels[run.status] ?? run.status
-  const stopped = run.status === 'cancelled' && run.stoppedByName ? `（${run.stoppedByName} 停止）` : ''
-  if (scheduledRunIds.value.has(run.runId)) return `定时执行 · ${status}${stopped}`
-  return `${run.requesterName} 交给 ${taskAgentLabel.value} 执行 · ${status}${stopped}`
-}
-
-function runRecordTone(run: SessionRunRecord) {
-  if (run.status === 'succeeded') return 'success'
-  if (run.status === 'failed') return 'danger'
-  if (ACTIVE_RUN_STATUSES.includes(run.status)) return 'active'
-  return 'muted'
-}
-
-function viaSuffix(event: ProjectTaskEvent) {
-  const name = event.metadata.via?.agentName
-  return name ? ` · 经 ${name}` : ''
-}
-
-function eventText(event: ProjectTaskEvent) {
-  if (event.kind === 'completed') return `${event.actor.displayName} 标记完成${viaSuffix(event)}`
-  // S4：执行规则与定时执行的系统记录；定时类记录的 actor 只是归因人，不展示。
-  if (event.kind === 'schedule_changed') return `${event.actor.displayName} 将执行规则改为${scheduleLabel(event.metadata.schedule ?? null)}`
-  if (event.kind === 'schedule_resumed') return `${event.actor.displayName} 恢复了定时执行`
-  if (event.kind === 'schedule_paused') return `定时执行已暂停：${scheduleReasonLabel(event.metadata.reason ?? null)}`
-  if (event.kind === 'schedule_stopped') return `定时执行已停止：${scheduleReasonLabel(event.metadata.reason ?? null)}`
-  if (event.kind === 'execution_skipped') {
-    return event.metadata.reason === 'busy' ? '定时执行跳过：上一次执行尚未结束' : '定时执行跳过：未能受理，下次到点再试'
-  }
-  if (event.kind === 'execution_missed') return `错过 ${event.metadata.count ?? 1} 次定时执行（服务未运行），不补跑`
-  if (event.kind === 'edited') return `${event.actor.displayName} 修改了任务${viaSuffix(event)}`
-  if (event.kind === 'reassigned') {
-    return `${event.actor.displayName} 将负责人从 ${event.metadata.from || '—'} 改为 ${event.metadata.to || '—'}${viaSuffix(event)}`
-  }
-  const to = taskStatusLabels[event.metadata.to ?? ''] ?? event.metadata.to ?? ''
-  return event.metadata.auto
-    ? `${event.actor.displayName} 更新了进度，任务进入${to}${viaSuffix(event)}`
-    : `${event.actor.displayName} 将状态改为${to}${viaSuffix(event)}`
-}
-
-function formatTimelineTime(value: string) {
-  const date = new Date(value)
-  return Number.isNaN(date.getTime()) ? '' : date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
+  return describeRunRecord(run, { scheduled: scheduledRunIds.value.has(run.runId), agentLabel: taskAgentLabel.value })
 }
 
 /** D37：每次执行的最后一条回复下挂该次执行登记的成果、执行步骤与复制。 */
@@ -675,7 +554,6 @@ async function submitTaskConversation(
     notifyActionFailure('发送', `任务“${title}”`, error, '检查输入后重试；已有对话内容不会丢失。')
   }
 }
-
 
 /**
  * EX-02「继续」的语义：只发一句“继续”时先问清楚是重新执行上一轮、继续修改成果，
@@ -1420,94 +1298,12 @@ watch(
         </div>
       </div>
 
-      <el-drawer
-        v-model="detailsOpen"
-        class="conversation-drawer"
-        title="对话详情"
-        size="420px"
-      >
-        <section class="drawer-section">
-          <h2>当前执行</h2>
-          <dl class="run-facts">
-            <div v-if="currentWorkspace?.type === 'team'"><dt>团队归属</dt><dd>{{ currentWorkspace.name }}</dd></div>
-            <div><dt>会话</dt><dd class="mono">{{ task.sessionId }}</dd></div>
-            <div><dt>运行</dt><dd class="mono">{{ task.id }}</dd></div>
-            <div><dt>Agent</dt><dd class="mono">{{ task.agentVersion }}</dd></div>
-          </dl>
-        </section>
-
-        <section class="drawer-section" data-testid="run-result-section">
-          <h2>结果核验</h2>
-          <div class="result-verification">
-            <p class="result-verification__head">
-              <StatusTag :status="task.result.outcome" :label="resultOutcomeLabels[task.result.outcome]" dot />
-              <StatusTag :status="task.result.execution === 'cancel_requested' ? 'running' : task.result.execution === 'waiting' ? 'awaiting_approval' : task.result.execution" />
-            </p>
-            <p>{{ task.result.summary }}</p>
-            <ul v-if="task.result.pendingItems.length" class="result-pending">
-              <li v-for="item in task.result.pendingItems" :key="item.kind">{{ item.message }}</li>
-            </ul>
-            <dl v-if="task.result.receipts.length" class="result-receipts">
-              <div v-for="receipt in task.result.receipts" :key="`${receipt.kind}-${receipt.ref ?? receipt.label}`">
-                <dt><StatusTag :status="receipt.status" /></dt>
-                <dd>{{ receipt.label }}<code v-if="receipt.ref" class="mono">{{ receipt.ref }}</code></dd>
-              </div>
-            </dl>
-            <dl class="run-facts">
-              <div><dt>声明成果</dt><dd>{{ task.result.evidence.artifactsClaimed ?? '未上报' }}</dd></div>
-              <div><dt>登记成果</dt><dd>{{ task.result.evidence.artifactsRegistered }}</dd></div>
-              <div v-if="task.result.evidence.toolCalls !== null"><dt>工具调用</dt><dd data-testid="tool-call-facts">{{ task.result.evidence.toolCalls }}<template v-if="task.result.evidence.toolFailures">（失败 {{ task.result.evidence.toolFailures }}，原因见执行步骤）</template></dd></div>
-              <div v-if="task.result.evidence.inputTokens !== null || task.result.evidence.outputTokens !== null">
-                <dt>Token</dt>
-                <dd>{{ task.result.evidence.inputTokens ?? 0 }} 入 / {{ task.result.evidence.outputTokens ?? 0 }} 出</dd>
-              </div>
-            </dl>
-          </div>
-        </section>
-
-        <section class="drawer-section">
-          <h2>本轮执行步骤</h2>
-          <RunTimeline :steps="task.steps" />
-        </section>
-
-        <section class="drawer-section">
-          <h2>数据来源</h2>
-          <div v-if="task.result.sources.length" class="source-list">
-            <article v-for="source in task.result.sources" :key="source.id">
-              <span>{{ sourceTypeLabels[source.type] }}</span>
-              <strong>{{ source.title }}</strong>
-              <small v-if="source.type === 'knowledge' && (source.knowledgeBaseName || source.updatedAt)">
-                <template v-if="source.knowledgeBaseName">{{ source.knowledgeBaseName }}</template>
-                <template v-if="source.fileName"> · {{ source.fileName }}</template>
-                <template v-if="source.updatedAt"> · 更新于 {{ source.updatedAt }}</template>
-              </small>
-              <small v-else-if="source.version || source.effectiveAt">
-                <template v-if="source.version">v{{ source.version }}</template>
-                <template v-if="source.effectiveAt"> · {{ source.effectiveAt }} 生效</template>
-                <template v-if="source.dataScope"> · {{ source.dataScope }}</template>
-              </small>
-              <p>{{ source.description }}</p>
-            </article>
-          </div>
-          <el-empty v-else :image-size="56" description="本轮暂未产生来源记录" />
-        </section>
-
-        <section class="drawer-section">
-          <h2>成果文件</h2>
-          <div v-if="task.result.artifacts.length" class="drawer-artifacts">
-            <button
-              v-for="artifact in task.result.artifacts"
-              :key="artifact.id"
-              type="button"
-              @click="download(artifact)"
-            >
-              <el-icon><Document /></el-icon>
-              <span><strong>{{ artifact.name }}</strong><small>{{ artifact.size }}</small></span>
-            </button>
-          </div>
-          <el-empty v-else :image-size="56" description="本轮暂未生成成果" />
-        </section>
-      </el-drawer>
+      <RunDetailsDrawer
+        v-model:open="detailsOpen"
+        :task="task"
+        :workspace="currentWorkspace"
+        @download="download"
+      />
 
       <ArtifactPreviewPanel
         class="conversation-preview"
@@ -1932,129 +1728,6 @@ watch(
   cursor: pointer;
   font-size: var(--dsh-font-size-micro);
   pointer-events: auto;
-}
-
-.drawer-section + .drawer-section {
-  margin-top: 28px;
-}
-
-.drawer-section h2 {
-  margin: 0 0 12px;
-  color: #272a27;
-  font-size: var(--dsh-font-size-body);
-}
-
-.run-facts {
-  margin: 0;
-  padding: 3px 12px;
-  border: 1px solid #e5e7e4;
-  border-radius: 10px;
-  background: #fafbfa;
-}
-
-.run-facts div {
-  display: flex;
-  justify-content: space-between;
-  gap: 14px;
-  padding: 10px 0;
-  border-bottom: 1px solid #eceeeb;
-}
-
-.run-facts div:last-child {
-  border-bottom: 0;
-}
-
-.run-facts dt,
-.run-facts dd {
-  margin: 0;
-  font-size: var(--dsh-font-size-badge);
-}
-
-.run-facts dt {
-  color: #8a8f8a;
-}
-
-.run-facts dd {
-  color: #424742;
-  text-align: right;
-}
-
-.source-list {
-  display: grid;
-  gap: 8px;
-}
-
-.source-list article {
-  padding: 11px;
-  border: 1px solid #e5e7e4;
-  border-radius: 9px;
-}
-
-.source-list article > span {
-  color: #4c806f;
-  font-size: var(--dsh-font-size-micro);
-  font-weight: 650;
-}
-
-.source-list strong {
-  display: block;
-  margin-top: 4px;
-  color: #343834;
-  font-size: var(--dsh-font-size-badge);
-}
-
-.source-list small {
-  display: block;
-  margin-top: 4px;
-  color: var(--color-text-muted);
-  font-size: var(--dsh-font-size-micro);
-  line-height: 1.5;
-}
-
-.source-list p {
-  margin: 5px 0 0;
-  color: #828782;
-  font-size: var(--dsh-font-size-micro);
-  line-height: 1.5;
-}
-
-.drawer-artifacts {
-  display: grid;
-  gap: 8px;
-}
-
-.drawer-artifacts button {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  padding: 10px;
-  border: 1px solid #e5e7e4;
-  border-radius: 9px;
-  color: #48695e;
-  background: #fff;
-  cursor: pointer;
-  text-align: left;
-}
-
-.drawer-artifacts button > span {
-  display: flex;
-  min-width: 0;
-  flex: 1;
-  flex-direction: column;
-}
-
-.drawer-artifacts strong {
-  overflow: hidden;
-  color: #343834;
-  font-size: var(--dsh-font-size-badge);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.drawer-artifacts small {
-  margin-top: 3px;
-  color: #929692;
-  font-size: var(--dsh-font-size-micro);
 }
 
 @media (max-width: 720px) {

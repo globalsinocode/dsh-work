@@ -632,7 +632,11 @@ test('Runtime 停用的内置工具不进入新 Attempt，执行中的 Attempt �
   trialRuntime.hold('执行中停用')
   try {
     const started = await validation.startValidation(agentId, ADMIN)
-    const running = await waitFor(agentId, started.validation!.id, value => value.cases[0]?.status === 'running', '案例未开始运行')
+    // 案例状态先于 Runtime 收到 Manifest 变为 running，两者都到位再取固定的 Manifest（CI 偶发竞态）。
+    const running = await waitFor(agentId, started.validation!.id, value => {
+      const runId = value.cases[0]?.status === 'running' ? value.cases[0].runId : undefined
+      return Boolean(runId && trialRuntime.manifest(runId))
+    }, '案例未开始运行')
     const pinned = trialRuntime.manifest(running.cases[0]!.runId!)!
     assert.ok(pinned.tools.some(tool => tool.id === 'web_search'))
     await orchestration.assertCurrentRunAuthorization(pinned)
