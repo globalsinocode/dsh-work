@@ -16,6 +16,10 @@ export type PlatformSettingKey =
   | 'notifications.retention_days'
   | 'error_records.retention_days'
   | 'page_views.retention_days'
+  | 'login_sessions.retention_days'
+  | 'model_requests.retention_days'
+  | 'data_protection_events.retention_days'
+  | 'runtime_audit.retention_days'
   | 'session.ttl_hours'
   | 'knowledge.search_timeout_seconds'
   | 'knowledge.upload_timeout_seconds'
@@ -120,6 +124,30 @@ export const PLATFORM_SETTING_DEFINITIONS: readonly PlatformSettingDefinition[] 
     label: '页面访问保留天数', description: '下限 90 天，保证使用情况页“近 90 天”数据完整。',
     unit: '天', defaultValue: 180, min: 90, max: 730, timing: '下次清理（每天）',
     lowerRisk: '缩短后，下次清理将删除早于新天数的页面访问记录，使用情况页的历史会变短。',
+  },
+  {
+    key: 'login_sessions.retention_days', storage: 'platform', savePermission: 'config', group: 'retention',
+    label: '已结束登录会话保留天数', description: '已过期或已退出的登录会话记录，结束满该天数后删除；不影响仍有效的登录。',
+    unit: '天', defaultValue: 30, min: 7, max: 365, timing: '下次清理（每天）',
+    lowerRisk: '缩短后，下次清理将删除结束早于新天数的登录会话记录。',
+  },
+  {
+    key: 'model_requests.retention_days', storage: 'platform', savePermission: 'config', group: 'retention',
+    label: '模型请求明细保留天数', description: '模型网关逐次请求的明细（耗时、状态、Token 数）。模型用量统计另存，不受影响。',
+    unit: '天', defaultValue: 180, min: 30, max: 730, timing: '下次清理（每天）',
+    lowerRisk: '缩短后，下次清理将删除早于新天数的模型请求明细。',
+  },
+  {
+    key: 'data_protection_events.retention_days', storage: 'platform', savePermission: 'config', group: 'retention',
+    label: '数据防护记录保留天数', description: '模型请求经过数据防护时的脱敏记录。下限 30 天，保证数据防护页“近 30 天”数据完整。',
+    unit: '天', defaultValue: 180, min: 30, max: 730, timing: '下次清理（每天）',
+    lowerRisk: '缩短后，下次清理将删除早于新天数的数据防护记录。',
+  },
+  {
+    key: 'runtime_audit.retention_days', storage: 'platform', savePermission: 'config', group: 'retention',
+    label: '运行期复权审计保留天数', description: '只清理运行期间权限复核被拦截的审计记录；管理操作、知识库上传等其他审计不清理。',
+    unit: '天', defaultValue: 180, min: 30, max: 730, timing: '下次清理（每天）',
+    lowerRisk: '缩短后，下次清理将删除早于新天数的运行期复权审计。',
   },
   {
     key: 'session.ttl_hours', storage: 'platform', savePermission: 'platform-admin', group: 'login',

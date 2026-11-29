@@ -121,6 +121,9 @@ export class PostgresWorkspaceTimelineService {
     if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw requestInvalid('limit 必须是 1 到 100 之间的整数')
     const cursor = input.before ? decodeTargetCursor(input.before) : null
     const sql = this.database
+    // 两段式：先只按 (at, id) 排序取出本页的 limit + 1 条键，再只为这几十条组装正文。
+    // 原先每个分支对空间内全部发言、执行记录先拼完整 jsonb（含正文、附件、提及、Agent 名）
+    // 再在最外层排序截断，耗时随空间发言数线性增长（实测 1 万条发言约 280 ms/页）。
     const rows = await sql<TimelineRow[]>`
       with task_sessions as (
         select pt.session_id as session_id from project_tasks pt
@@ -145,8 +148,61 @@ export class PostgresWorkspaceTimelineService {
           left join agents ag on ag.tenant_id = wam.tenant_id and ag.id = wam.agent_id
          where pt.tenant_id = ${tenantId} and pt.workspace_id = ${workspaceId}
       ),
+      -- 第一段：各分支只出排序键与来源行 id（source 区分同一 kind 的不同分支）。
+      keys as (
+        select 'message'::text as kind, 'm'::text as source, 'm:' || m.id as id, m.created_at as at,
+               m.id as ref_id, null::text as task_id
+          from messages m
+          join discussions d on d.id = m.session_id
+         where m.tenant_id = ${tenantId} and m.role in ('user', 'assistant')
+        union all
+        -- Run 在触发它的那条发言之前几毫秒创建；执行记录按“不早于触发发言”排序，始终显示在发言之后。
+        select 'run', 'r', 'r:' || r.id, greatest(r.created_at, coalesce(trigger_message.created_at, r.created_at)),
+               r.id, null
+          from runs r
+          join discussions d on d.id = r.session_id
+          join users ru on ru.tenant_id = r.tenant_id and ru.id = r.requested_by
+          left join lateral (
+            select min(tm.created_at) as created_at from messages tm
+             where tm.tenant_id = r.tenant_id and tm.run_id = r.id and tm.role = 'user'
+          ) trigger_message on true
+         where r.tenant_id = ${tenantId}
+        union all
+        select 'task', 'tc', 'tc:' || t.id, t.created_at, t.id, t.id
+          from tasks t
+        union all
+        select 'task', 'tr', 'tr:' || r.id, r.updated_at, r.id, t.id
+          from runs r
+          join tasks t on t.session_id = r.session_id and t.assignee_type = 'agent'
+         where r.tenant_id = ${tenantId} and r.status in ('succeeded', 'failed', 'cancelled')
+        union all
+        select 'task', 'td', 'td:' || e.id, e.created_at, e.id, t.id
+          from project_task_events e
+          join tasks t on t.id = e.task_id
+         where e.tenant_id = ${tenantId}
+           -- 群聊只显示任务完成，以及经 Agent 的编辑 / 改派 / 状态推进（S6 结果卡片）；人直接的
+           -- 编辑、改派与执行自动推进的状态只在任务对话中显示。
+           and (e.kind = 'completed'
+             or (e.kind in ('edited', 'reassigned', 'status_changed') and e.metadata ? 'via'))
+        union all
+        select 'system', 'a', 'a:' || ae.id, ae.occurred_at, ae.id, null
+          from workspace_activity_events ae
+         where ae.tenant_id = ${tenantId} and ae.workspace_id = ${workspaceId}
+           and ae.kind in ${sql([...timelineSystemKinds])}
+        union all
+        select 'system', 'w', 'w:' || w.id, w.created_at, w.id, null
+          from workspaces w
+         where w.tenant_id = ${tenantId} and w.id = ${workspaceId}
+      ),
+      page as (
+        select * from keys
+         where ${cursor === null ? sql`true` : sql`(at, id) < (${cursor.lastActiveAt}::text::timestamptz, ${cursor.id})`}
+         order by at desc, id desc
+         limit ${limit + 1}
+      ),
+      -- 第二段：只为本页的键组装正文，口径与各分支原样一致。
       items as (
-        select 'message'::text as kind, 'm:' || m.id as id, m.created_at as at,
+        select p.kind, p.id, p.at,
                jsonb_build_object(
                  'sessionId', d.id, 'sessionTitle', d.title, 'role', m.role, 'content', m.content,
                  'senderId', coalesce(m.sender_user_id, r.requested_by), 'senderName', su.display_name,
@@ -172,43 +228,42 @@ export class PostgresWorkspaceTimelineService {
                         group by rif.file_id, f.original_name
                      ) input
                  ) end) as payload
-          from messages m
+          from page p
+          join messages m on m.tenant_id = ${tenantId} and m.id = p.ref_id
           join discussions d on d.id = m.session_id
           left join runs r on r.tenant_id = m.tenant_id and r.id = m.run_id
           left join run_attempts ra on ra.tenant_id = r.tenant_id and ra.id = r.current_attempt_id
-          left join agent_versions mav on mav.tenant_id = m.tenant_id and mav.id = ra.manifest ->> 'agent_version_id'
+          left join agent_versions mav on mav.tenant_id = m.tenant_id and mav.id = ra.manifest_agent_version_id
           left join agents mag on mag.tenant_id = mav.tenant_id and mag.id = mav.agent_id
           left join users su on su.tenant_id = m.tenant_id and su.id = coalesce(m.sender_user_id, r.requested_by)
           left join users ru on ru.tenant_id = r.tenant_id and ru.id = r.requested_by
-         where m.tenant_id = ${tenantId} and m.role in ('user', 'assistant')
+         where p.source = 'm'
         union all
-        -- Run 在触发它的那条发言之前几毫秒创建；执行记录按“不早于触发发言”排序，始终显示在发言之后。
-        select 'run', 'r:' || r.id, greatest(r.created_at, coalesce(trigger_message.created_at, r.created_at)),
+        select p.kind, p.id, p.at,
                jsonb_build_object(
                  'sessionId', d.id, 'sessionTitle', d.title, 'runId', r.id, 'status', r.status,
                  'requesterName', ru.display_name, 'agentName', rag.name,
                  'stoppedByName', case when r.status = 'cancelled' then stopper.display_name end)
-          from runs r
+          from page p
+          join runs r on r.tenant_id = ${tenantId} and r.id = p.ref_id
           join discussions d on d.id = r.session_id
           join users ru on ru.tenant_id = r.tenant_id and ru.id = r.requested_by
           left join users stopper on stopper.tenant_id = r.tenant_id and stopper.id = r.cancel_requested_by
           left join run_attempts ra on ra.tenant_id = r.tenant_id and ra.id = r.current_attempt_id
-          left join agent_versions rav on rav.tenant_id = r.tenant_id and rav.id = ra.manifest ->> 'agent_version_id'
+          left join agent_versions rav on rav.tenant_id = r.tenant_id and rav.id = ra.manifest_agent_version_id
           left join agents rag on rag.tenant_id = rav.tenant_id and rag.id = rav.agent_id
-          left join lateral (
-            select min(tm.created_at) as created_at from messages tm
-             where tm.tenant_id = r.tenant_id and tm.run_id = r.id and tm.role = 'user'
-          ) trigger_message on true
-         where r.tenant_id = ${tenantId}
+         where p.source = 'r'
         union all
-        select 'task', 'tc:' || t.id, t.created_at,
+        select p.kind, p.id, p.at,
                jsonb_build_object('event', 'created', 'actorName', cu.display_name,
                  'viaAgentName', t.created_via ->> 'agentName',
                  'task', ${taskJson(sql)}, 'run', null, 'note', null)
-          from tasks t
+          from page p
+          join tasks t on t.id = p.task_id
           left join users cu on cu.tenant_id = t.tenant_id and cu.id = t.created_by
+         where p.source = 'tc'
         union all
-        select 'task', 'tr:' || r.id, r.updated_at,
+        select p.kind, p.id, p.at,
                jsonb_build_object('event', 'run_finished', 'actorName', ru.display_name,
                  'viaAgentName', null, 'task', ${taskJson(sql)},
                  'run', jsonb_build_object('id', r.id, 'status', r.status,
@@ -216,8 +271,9 @@ export class PostgresWorkspaceTimelineService {
                    'quiet', scheduled.id is not null and coalesce(btrim(reply.content), '') like '无变化%',
                    'summary', reply.content),
                  'note', null)
-          from runs r
-          join tasks t on t.session_id = r.session_id and t.assignee_type = 'agent'
+          from page p
+          join runs r on r.tenant_id = ${tenantId} and r.id = p.ref_id
+          join tasks t on t.id = p.task_id
           left join users ru on ru.tenant_id = r.tenant_id and ru.id = r.requested_by
           left join lateral (
             select e.id from project_task_events e
@@ -231,44 +287,40 @@ export class PostgresWorkspaceTimelineService {
              order by rm.created_at desc, rm.id desc
              limit 1
           ) reply on true
-         where r.tenant_id = ${tenantId} and r.status in ('succeeded', 'failed', 'cancelled')
+         where p.source = 'tr'
         union all
-        select 'task', 'td:' || e.id, e.created_at,
+        select p.kind, p.id, p.at,
                jsonb_build_object('event', e.kind, 'actorName', eu.display_name,
                  'viaAgentName', e.metadata #>> '{via,agentName}',
                  'task', ${taskJson(sql)}, 'run', null,
                  'note', case when e.kind = 'completed' then e.metadata ->> 'note' end,
                  'changes', case when e.kind = 'completed' then null else e.metadata - 'via' end)
-          from project_task_events e
-          join tasks t on t.id = e.task_id
+          from page p
+          join project_task_events e on e.tenant_id = ${tenantId} and e.id = p.ref_id
+          join tasks t on t.id = p.task_id
           left join users eu on eu.tenant_id = e.tenant_id and eu.id = e.actor_user_id
-         where e.tenant_id = ${tenantId}
-           -- 群聊只显示任务完成，以及经 Agent 的编辑 / 改派 / 状态推进（S6 结果卡片）；人直接的
-           -- 编辑、改派与执行自动推进的状态只在任务对话中显示。
-           and (e.kind = 'completed'
-             or (e.kind in ('edited', 'reassigned', 'status_changed') and e.metadata ? 'via'))
+         where p.source = 'td'
         union all
-        select 'system', 'a:' || ae.id, ae.occurred_at,
+        select p.kind, p.id, p.at,
                jsonb_build_object('activityKind', ae.kind, 'actorName', coalesce(au.display_name, '成员'),
                  'safeMetadata', ae.safe_metadata)
-          from workspace_activity_events ae
+          from page p
+          join workspace_activity_events ae on ae.tenant_id = ${tenantId} and ae.id = p.ref_id
           left join users au on au.tenant_id = ae.tenant_id and au.id = ae.actor_user_id
-         where ae.tenant_id = ${tenantId} and ae.workspace_id = ${workspaceId}
-           and ae.kind in ${sql([...timelineSystemKinds])}
+         where p.source = 'a'
         union all
-        select 'system', 'w:' || w.id, w.created_at,
+        select p.kind, p.id, p.at,
                jsonb_build_object('activityKind', 'workspace_created', 'actorName', coalesce(wu.display_name, '成员'),
                  'safeMetadata', '{}'::jsonb)
-          from workspaces w
+          from page p
+          join workspaces w on w.tenant_id = ${tenantId} and w.id = p.ref_id
           left join users wu on wu.tenant_id = w.tenant_id and wu.id = w.created_by
-         where w.tenant_id = ${tenantId} and w.id = ${workspaceId}
+         where p.source = 'w'
       )
       select kind, id, at, payload,
              to_char(at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as "cursorTimestamp"
         from items
-       where ${cursor === null ? sql`true` : sql`(at, id) < (${cursor.lastActiveAt}::text::timestamptz, ${cursor.id})`}
        order by at desc, id desc
-       limit ${limit + 1}
     `
     const page = rows.slice(0, limit)
     const last = page.at(-1)

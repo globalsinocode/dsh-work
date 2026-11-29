@@ -150,6 +150,7 @@ import { PostgresPlatformSettingsService } from './modules/platform-settings/pos
 import { diskThresholds } from './domain/platform-settings.ts'
 import { registerUsageAnalyticsRoutes } from './http/admin/usage-analytics-routes.ts'
 import { PostgresUsageAnalyticsService } from './modules/observability/postgres-usage-analytics-service.ts'
+import { PostgresDataRetentionService } from './modules/observability/postgres-data-retention-service.ts'
 
 const port = Number(process.env.DSH_WORK_SERVER_PORT ?? 4190)
 // server/package.json sits one level above both src/main.ts and dist/main.js.
@@ -226,13 +227,17 @@ async function start() {
       return { freeBytes: space.freeBytes, totalBytes: space.totalBytes }
     },
   })
-  // 错误记录与页面访问清理：启动后与每天一次，按运行参数的保留天数分批删除（默认错误样本 90 天、页面访问 180 天；与工作区清扫分开）。
+  // 错误记录、页面访问与高频大表清理：启动后与每天一次，按运行参数的保留天数分批删除（默认错误样本 90 天、页面访问 180 天；
+  // 已结束登录会话 30 天，模型请求明细、数据防护记录、运行期复权审计 180 天；与工作区清扫分开）。
+  const dataRetention = new PostgresDataRetentionService(database, { settings: platformSettings })
   let errorRetentionRun: Promise<void> | null = null
   const purgeErrorRecords = () => {
     if (errorRetentionRun) return
-    errorRetentionRun = Promise.all([errorRecords.purgeExpired(), usageAnalytics.purgeExpired()])
-      .then(([errors, pageViews]) => {
-        if (errors.removed > 0 || pageViews.removed > 0) console.warn('error record retention sweep completed', { errors: errors.removed, pageViews: pageViews.removed })
+    errorRetentionRun = Promise.all([errorRecords.purgeExpired(), usageAnalytics.purgeExpired(), dataRetention.purgeExpired()])
+      .then(([errors, pageViews, tables]) => {
+        if (errors.removed > 0 || pageViews.removed > 0 || Object.values(tables).some(count => count > 0)) {
+          console.warn('error record retention sweep completed', { errors: errors.removed, pageViews: pageViews.removed, ...tables })
+        }
       })
       .catch(error => console.error('error record retention sweep failed', error instanceof Error ? error.message : 'unknown'))
       .finally(() => { errorRetentionRun = null })
