@@ -4,12 +4,19 @@ import type { PostgresAuthorizationService } from '../authorization/postgres-aut
 import type { RunOrchestrationService } from './run-orchestration-service.ts'
 import type { RunRepository } from './run-repository.ts'
 import type { JsonObject } from './run-types.ts'
+import { TEAM_AUTH_CHANGE_CHANNEL } from '../authorization/postgres-workspace-grant-source-service.ts'
 
 const tenantId = 'tenant-dsh-work'
-const POLL_INTERVAL_MS = 2_000
+/**
+ * 兜底轮询间隔。撤权变更提交时经 `pg_notify` 立即唤醒扫描（审核 35），轮询只补漏掉的信号：
+ * 监听连接断开重连的间隙、未经 `signalTeamAuthChange` 的写入路径。在途任务另有执行期复核兜底。
+ */
+export const FALLBACK_POLL_INTERVAL_MS = 30_000
+/** 失败事件的重试间隔：失败后不等兜底轮询，按旧的 2 秒节奏重试。 */
+const RETRY_INTERVAL_MS = 2_000
 const EVENT_BATCH_LIMIT = 25
 /**
- * Bounded retry budget for a single revocation event. With the ~2s poll this is
+ * Bounded retry budget for a single revocation event. With the 2s retry interval this is
  * roughly 40s of retries — enough for a transient database blip, short enough
  * that a permanently broken event stops and becomes inspectable.
  */
@@ -47,15 +54,22 @@ interface PendingRevocationEvent {
  * membership/role/agent-grant mutation) triggers a full re-check of the
  * workspace's active runs even when no event row exists.
  *
- * Lifecycle follows the run pumpScheduler pattern: a ~2s poll loop (unref'd)
- * that performs real work only when pending work exists (revision changes or
- * pending events); start() on service init, close() on shutdown. Processing
+ * Lifecycle: every revocation-relevant transaction calls `signalTeamAuthChange`,
+ * whose `pg_notify` is delivered only after commit, so the woken pass reads the
+ * committed state (also across processes). A 30s fallback poll (unref'd) covers
+ * missed signals, and a failed pass retries after 2s. start() on service init,
+ * close() on shutdown. Processing
  * is replay-safe: systemCancelRun is idempotent and re-running a pass over
  * already-processed state performs no additional cancellations.
  */
 export class RunRevocationSweep {
   private timer?: NodeJS.Timeout
+  private timerDueAt = 0
   private sweeping = false
+  /** A signal arrived during a pass: run another pass right after it. */
+  private rerun = false
+  private retryPending = false
+  private unlisten?: () => Promise<void>
   private closing = false
   private inFlight?: Promise<void>
   private readonly lastSeenRevisions = new Map<string, number>()
@@ -76,8 +90,29 @@ export class RunRevocationSweep {
     this.authorization = authorization
   }
 
-  /** Starts the poll loop with an immediate initial pass (restart replay safety). */
+  /**
+   * Starts listening for commit signals and runs an immediate initial pass
+   * (restart replay safety). Each (re)connect of the listener triggers a pass
+   * too, catching up on changes committed while it was disconnected.
+   */
   start() {
+    this.scheduleTick(0)
+    if (typeof this.database.listen !== 'function') return
+    this.database.listen(TEAM_AUTH_CHANGE_CHANNEL, () => this.trigger(), () => this.trigger())
+      .then(subscription => {
+        if (this.closing) return void subscription.unlisten().catch(() => undefined)
+        this.unlisten = () => subscription.unlisten()
+      })
+      .catch(error => console.error('revocation sweep listen failed; falling back to polling', error))
+  }
+
+  /** Wakes the sweep now: a pending timer is pulled forward, a running pass is followed by another. */
+  trigger() {
+    if (this.closing) return
+    if (this.sweeping) {
+      this.rerun = true
+      return
+    }
     this.scheduleTick(0)
   }
 
@@ -91,6 +126,7 @@ export class RunRevocationSweep {
       clearTimeout(this.timer)
       this.timer = undefined
     }
+    await this.unlisten?.().catch(() => undefined)
     await this.inFlight
   }
 
@@ -99,6 +135,7 @@ export class RunRevocationSweep {
    * drive the consumer deterministically.
    */
   async sweepOnce() {
+    this.retryPending = false
     const { changedWorkspaces, pendingWorkspaces } = await this.readWorkspacesNeedingSweep()
     for (const workspace of changedWorkspaces) {
       if (this.closing) return
@@ -116,6 +153,7 @@ export class RunRevocationSweep {
         // Do not crash the loop: leave the revision unrecorded so the next
         // pass retries this workspace.
         console.error('revocation sweep workspace failed', workspace.id, error)
+        this.retryPending = true
       }
     }
     for (const workspaceId of pendingWorkspaces) {
@@ -124,6 +162,7 @@ export class RunRevocationSweep {
         await this.processPendingEvents(workspaceId)
       } catch (error) {
         console.error('revocation sweep events failed', workspaceId, error)
+        this.retryPending = true
       }
     }
   }
@@ -133,7 +172,13 @@ export class RunRevocationSweep {
   // -------------------------------------------------------------------------
 
   private scheduleTick(delayMs: number) {
-    if (this.timer || this.closing) return
+    if (this.closing) return
+    if (this.timer) {
+      // Keep the earlier of the pending and the requested deadline.
+      if (this.timerDueAt <= Date.now() + delayMs) return
+      clearTimeout(this.timer)
+    }
+    this.timerDueAt = Date.now() + delayMs
     this.timer = setTimeout(() => {
       this.timer = undefined
       this.inFlight = this.tick().finally(() => {
@@ -146,13 +191,15 @@ export class RunRevocationSweep {
   private async tick() {
     if (this.sweeping || this.closing) return
     this.sweeping = true
+    this.rerun = false
     try {
       await this.sweepOnce()
     } catch (error) {
       console.error('revocation sweep tick failed', error)
+      this.retryPending = true
     } finally {
       this.sweeping = false
-      this.scheduleTick(POLL_INTERVAL_MS)
+      this.scheduleTick(this.rerun ? 0 : this.retryPending ? RETRY_INTERVAL_MS : FALLBACK_POLL_INTERVAL_MS)
     }
   }
 
@@ -220,6 +267,7 @@ export class RunRevocationSweep {
         // broken event is inspectable rather than drowning the logs.
         console.error('revocation event processing failed', event.id, error)
         await this.recordFailedAttempt(event.id, error).catch(() => undefined)
+        this.retryPending = true
       }
     }
   }

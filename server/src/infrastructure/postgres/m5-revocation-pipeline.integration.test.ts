@@ -560,6 +560,35 @@ test('team_auth_revision 兜底：无事件行的修订变更仍触发全量复�
   assert.equal((await runRow(runId)).status, 'cancelled')
 })
 
+test('提交即触发：已启动的清扫在成员移除提交后立即取消运行，不等兜底轮询（审核 35）', async () => {
+  const ws = uniqueWorkspace('consumer-signal')
+  const ownerId = `${ws}-owner`
+  const userId = `${ws}-user`
+  const versionId = `${ws}-version`
+  await seedUser(ownerId, '信号负责人')
+  await seedUser(userId, '信号成员')
+  await createTeamWorkspace(ws, [{ userId: ownerId, role: 'owner' }, { userId, role: 'member' }])
+  await seedAgent(ws, versionId)
+  await grantAgentVersion(ws, versionId)
+  const sessionId = `${ws}-session`
+  await createSession(sessionId, ws, userId, versionId)
+  const runId = `${ws}-run`
+  await createRunWithAttempt({ id: runId, sessionId, requestedBy: userId, status: 'queued', agentVersionId: versionId, workspaceId: ws })
+
+  const live = new RunRevocationSweep(database, runs, orchestration, authorization)
+  live.start()
+  try {
+    // 先等启动时的首轮与监听就绪：首轮已看过该空间，之后的取消只能来自提交信号。
+    await new Promise(resolve => setTimeout(resolve, 500))
+    assert.equal((await runRow(runId)).status, 'queued')
+    await members.removeMember(ws, userId, ownerId)
+    // 兜底轮询是 30 秒；5 秒内取消说明是提交信号触发的。
+    await waitFor(async () => (await runRow(runId)).status === 'cancelled', '提交信号触发取消')
+  } finally {
+    await live.close()
+  }
+})
+
 test('项目空间 S0：加入数据范围更小的成员后，清扫取消快照超出共同范围的运行', async () => {
   const ws = uniqueWorkspace('s0-narrow')
   const ownerId = `${ws}-owner`

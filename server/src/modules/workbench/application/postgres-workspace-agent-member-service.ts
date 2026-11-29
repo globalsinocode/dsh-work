@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 
+import { signalTeamAuthChange } from '../../authorization/postgres-workspace-grant-source-service.ts'
 import type { DatabaseClient, DatabaseTransaction } from '../../../infrastructure/postgres/database.ts'
 import type {
   PostgresAgentService,
@@ -817,6 +818,7 @@ export class PostgresWorkspaceAgentMemberService {
       )
       on conflict do nothing
     `
+    await signalTeamAuthChange(transaction, workspaceId)
   }
 }
 

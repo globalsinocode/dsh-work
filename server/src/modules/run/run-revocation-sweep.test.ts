@@ -42,6 +42,37 @@ test('close waits for the in-flight pass and no new pass starts', async () => {
   assert.equal(queries, queriesAtClose, '关闭后不得再访问数据库')
 })
 
+test('a commit signal pulls the fallback poll forward and a signal during a pass queues one more pass', async () => {
+  let passes = 0
+  let release = () => {}
+  let onNotify = () => {}
+  const database = Object.assign((strings: TemplateStringsArray) => {
+    if (!strings.join('').includes('team_auth_revision')) return Promise.resolve([])
+    passes += 1
+    if (passes !== 2) return Promise.resolve([])
+    return new Promise(resolve => { release = () => resolve([]) })
+  }, {
+    listen: async (_channel: string, notify: () => void, onListen: () => void) => {
+      onNotify = notify
+      onListen()
+      return { unlisten: async () => {} }
+    },
+  })
+  const sweep = sweepWith(database)
+  sweep.start()
+  // 首轮之后（以及监听就绪触发的一轮之后）进入 30 秒兜底等待。
+  while (passes < 2) await nextLoop()
+  onNotify()
+  release()
+  while (passes < 3) await nextLoop()
+  assert.equal(passes, 3, '扫描进行中收到的信号在本轮结束后立即再扫一轮')
+  for (let index = 0; index < 5; index += 1) await nextLoop()
+  assert.equal(passes, 3, '没有新信号时等待兜底轮询')
+  onNotify()
+  while (passes < 4) await nextLoop()
+  await sweep.close()
+})
+
 test('closing during event processing leaves later events pending and skips the workspace re-check', async () => {
   const processed: unknown[] = []
   let rechecks = 0
