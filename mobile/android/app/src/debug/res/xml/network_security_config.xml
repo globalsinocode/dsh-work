@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  只用于 debug 包：在 main 的配置之外，允许用 http 连本机开发服务。
+  模拟器里用 `adb reverse tcp:4174 tcp:4174` 后填 http://localhost:4174（Origin 与开发服务一致）；
+  也可以填 http://10.0.2.2:4174，但服务端要把它加进 DSH_WORK_WORKBENCH_ORIGINS。
+  正式包仍用 src/main 下只允许 HTTPS 的配置。
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">localhost</domain>
+        <domain includeSubdomains="false">127.0.0.1</domain>
+        <domain includeSubdomains="false">10.0.2.2</domain>
+    </domain-config>
+</network-security-config>

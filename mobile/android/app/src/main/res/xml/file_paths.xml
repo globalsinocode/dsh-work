@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- FileProvider 只开放两处缓存目录：系统相机写入的照片、导出的诊断日志。 -->
+<paths>
+    <cache-path name="photos" path="photos/" />
+    <cache-path name="diagnostics" path="diagnostics/" />
+</paths>

@@ -213,7 +213,7 @@ onBeforeUnmount(() => {
 @media (max-width: 820px) {
   /* 窄屏两级：没有选中对象时只显示列表，选中后只显示聊天（壳层已留出顶栏与底部标签栏）。 */
   .collab-chats {
-    height: calc(100vh - 52px - 60px);
+    height: calc(100vh - var(--collab-chrome-height, 112px));
     grid-template-columns: minmax(0, 1fr);
   }
 

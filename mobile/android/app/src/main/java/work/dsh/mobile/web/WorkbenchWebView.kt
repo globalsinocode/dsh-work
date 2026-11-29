@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
+import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -36,12 +37,19 @@ class WorkbenchWebView(
         /** 页面的 `<input type=file>`：原生打开文件选择器，结果交回 [callback]。 */
         fun onChooseFiles(callback: ValueCallback<Array<Uri>>, params: WebChromeClient.FileChooserParams): Boolean
         fun onHistoryChanged(canGoBack: Boolean)
+        /** 网页要打开与 AI 同事的单聊（原生页面）。 */
+        fun onOpenAgentChat(agentId: String, sessionId: String?) {}
+        /** 网页要回到对话列表（原生页面）。 */
+        fun onOpenChatList() {}
     }
 
     @Volatile
     private var lastUrl: String? = null
 
     init {
+        // 必须撑满父容器：没有 layoutParams 时 AndroidView 按 WRAP_CONTENT 量，网页里 100vh 会变成 0，
+        // 员工端靠视口高度撑开的页面（群组、通知）就整页空白。
+        layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         settings.javaScriptEnabled = true
         settings.domStorageEnabled = true
         settings.allowFileAccess = false
@@ -58,6 +66,8 @@ class WorkbenchWebView(
                 onAuthExpired = callbacks::onAuthExpired,
                 onPasswordChangeRequired = callbacks::onPasswordChangeRequired,
                 onSaveFile = callbacks::onSaveFile,
+                onOpenAgentChat = callbacks::onOpenAgentChat,
+                onOpenChatList = callbacks::onOpenChatList,
             ),
             WebBridge.NAME,
         )

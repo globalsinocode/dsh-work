@@ -3,7 +3,7 @@ import { createRouter, createWebHistory } from 'vue-router'
 import { pinia } from '@/stores'
 import { useAuthStore } from '@/stores/auth'
 import { setContainerTitle } from '@/container/dingtalk'
-import { handOffAuthExpired, handOffPasswordChange, isAndroidAppContainer } from '@/container/android'
+import { handOffAgentChat, handOffAuthExpired, handOffChatList, handOffPasswordChange, isAndroidAppContainer } from '@/container/android'
 import { useUiModeStore } from '@/stores/ui-mode'
 import { locationForMode } from './mode-routes'
 
@@ -126,6 +126,8 @@ const router = createRouter({
         },
       ],
     },
+    // 通知整页（移动端方案 v0.1）：Android App 隐藏了带铃铛的导航栏，通知由 App 底部标签打开这一页；浏览器里也可直接访问。
+    { path: '/c/notifications', name: 'collab-notifications', component: () => import('@/views/collab/CollabNotificationsView.vue'), meta: { title: '通知', section: '协作模式', mode: 'collab' } },
     { path: '/c/groups', name: 'collab-groups', component: collabGroups, meta: { title: '群组', section: '协作模式', mode: 'collab' } },
     { path: '/c/groups/:id', name: 'collab-group', component: collabGroups, meta: { title: '群组', section: '协作模式', mode: 'collab' } },
     { path: '/c/agents', name: 'collab-agents', component: collabAgents, meta: { title: 'AI 同事', section: '协作模式', mode: 'collab' } },
@@ -170,6 +172,15 @@ router.beforeEach(async (to) => {
   // Android App 内登录与改密都在原生页面完成（移动端方案 M0）。
   if (isAndroidAppContainer() && (to.name === 'local-login' || to.name === 'change-password')) {
     if (to.name === 'local-login' ? handOffAuthExpired() : handOffPasswordChange()) return false
+  }
+  // Android App 里对话列表与 AI 同事单聊是原生页面（移动端方案 v0.1）：网页内跳往这两处时交给原生，网页停在原处。
+  // 带 conversation / skill 参数的列表地址要先在网页里解析成具体对话，不拦截。
+  if (isAndroidAppContainer()) {
+    if (to.name === 'collab-agent-chat') {
+      const session = typeof to.query.session === 'string' ? to.query.session : undefined
+      if (handOffAgentChat(String(to.params.agentId ?? ''), session)) return false
+    }
+    if (to.name === 'collab-chats' && !to.query.conversation && !to.query.skill && handOffChatList()) return false
   }
   if (to.meta.public) return true
   const authStore = useAuthStore(pinia)

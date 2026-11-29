@@ -17,4 +17,12 @@ class ServerAddressTest {
         assertNull(ServerAddress.parse("not a url"))
         assertNull(ServerAddress.parse(""))
     }
+
+    @Test
+    fun `debug builds may use http for the local dev server only`() {
+        assertEquals("http://localhost:4174/", ServerAddress.parse("http://localhost:4174/workbench", allowLocalHttp = true).toString())
+        assertEquals("http://10.0.2.2:4174/", ServerAddress.parse("http://10.0.2.2:4174", allowLocalHttp = true).toString())
+        assertNull(ServerAddress.parse("http://192.168.1.99:4174", allowLocalHttp = true))
+        assertNull(ServerAddress.parse("http://localhost:4174"))
+    }
 }

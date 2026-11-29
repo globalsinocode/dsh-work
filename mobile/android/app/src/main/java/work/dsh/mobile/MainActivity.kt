@@ -58,6 +58,9 @@ private fun App(session: SessionViewModel) {
         is AppState.LoggedIn -> HomeScreen(
             user = current.user,
             server = session.server,
+            api = session.api,
+            diagnostics = session.diagnostics,
+            conversationCache = session.conversationCacheFile(current.user.id),
             onLogout = session::logout,
             onAuthExpired = session::onAuthExpired,
             onPasswordChangeRequired = session::onPasswordChangeRequired,

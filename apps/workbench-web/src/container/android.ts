@@ -12,6 +12,13 @@ export interface DshAndroidBridge {
   onPasswordChangeRequired(): void
   /** 保存文件：原生写入“下载”目录并提示打开。内容为 Base64（不含 data: 前缀）。 */
   saveFile(fileName: string, mimeType: string, base64: string): void
+  /**
+   * 打开与 AI 同事的原生单聊（移动端方案 v0.1：单聊与对话列表是原生页面）。`sessionId` 为空字符串时打开最近一段。
+   * 旧版 App 没有这个方法。
+   */
+  openAgentChat?(agentId: string, sessionId: string): void
+  /** 回到原生对话列表（网页里的“返回对话列表”）。旧版 App 没有这个方法。 */
+  openChatList?(): void
 }
 
 declare global {
@@ -41,6 +48,24 @@ export function handOffPasswordChange() {
   const native = bridge()
   if (!native) return false
   native.onPasswordChangeRequired()
+  return true
+}
+
+/**
+ * 单聊交给原生页面：App 支持时返回 true，路由守卫随即取消网页导航；不在 App 内或 App 版本过旧时返回 false，网页照常打开。
+ */
+export function handOffAgentChat(agentId: string, sessionId?: string) {
+  const native = bridge()
+  if (typeof native?.openAgentChat !== 'function') return false
+  native.openAgentChat(agentId, sessionId ?? '')
+  return true
+}
+
+/** 对话列表交给原生页面；规则同 [handOffAgentChat]。 */
+export function handOffChatList() {
+  const native = bridge()
+  if (typeof native?.openChatList !== 'function') return false
+  native.openChatList()
   return true
 }
 

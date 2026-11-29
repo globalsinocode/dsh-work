@@ -275,6 +275,8 @@ onMounted(() => {
 @media (max-width: 820px) {
   .collab-shell--app .collab-main {
     --dsh-page-topbar-offset: 0px;
+    /* App 里没有网页顶栏和底部标签栏，整页高度不用再扣掉它们。 */
+    --collab-chrome-height: 0px;
     padding-top: 0;
     padding-bottom: env(safe-area-inset-bottom);
   }
@@ -318,6 +320,8 @@ onMounted(() => {
   .collab-main {
     /* 统一页头吸在固定顶栏之下。 */
     --dsh-page-topbar-offset: 52px;
+    /* 顶栏 52px + 底部标签栏 60px，整页高度的页面（对话、通讯录）要扣掉。 */
+    --collab-chrome-height: 112px;
     margin-left: 0;
     padding-top: 52px;
     padding-bottom: var(--collab-tabbar-height);

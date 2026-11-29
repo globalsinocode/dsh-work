@@ -16,6 +16,8 @@ class WebBridge(
     private val onAuthExpired: () -> Unit,
     private val onPasswordChangeRequired: () -> Unit,
     private val onSaveFile: (fileName: String, mimeType: String, base64: String) -> Unit,
+    private val onOpenAgentChat: (agentId: String, sessionId: String?) -> Unit = { _, _ -> },
+    private val onOpenChatList: () -> Unit = {},
     private val post: (Runnable) -> Unit = Handler(Looper.getMainLooper())::post,
 ) {
     @JavascriptInterface
@@ -28,6 +30,16 @@ class WebBridge(
     fun saveFile(fileName: String, mimeType: String, base64: String) = whenTrusted {
         onSaveFile(fileName, mimeType, base64)
     }
+
+    /** 网页里打开与 AI 同事的单聊：交给原生单聊（v0.1 起单聊是原生页面）。[sessionId] 为空字符串时打开最近一段。 */
+    @JavascriptInterface
+    fun openAgentChat(agentId: String, sessionId: String) = whenTrusted {
+        if (agentId.isNotBlank()) onOpenAgentChat(agentId, sessionId.ifBlank { null })
+    }
+
+    /** 网页里“返回对话列表”：回到原生对话列表。 */
+    @JavascriptInterface
+    fun openChatList() = whenTrusted { onOpenChatList() }
 
     private fun whenTrusted(action: () -> Unit) {
         if (!isSameOrigin(currentUrl(), allowedOrigin)) return

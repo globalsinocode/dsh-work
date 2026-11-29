@@ -14,6 +14,8 @@ class WebBridgeTest {
         onAuthExpired = { calls += "auth" },
         onPasswordChangeRequired = { calls += "password" },
         onSaveFile = { name, type, data -> calls += "save:$name:$type:$data" },
+        onOpenAgentChat = { agent, session -> calls += "chat:$agent:$session" },
+        onOpenChatList = { calls += "list" },
         post = { it.run() },
     )
 
@@ -25,6 +27,17 @@ class WebBridgeTest {
         bridge.onPasswordChangeRequired()
         bridge.saveFile("a.txt", "text/plain", "YQ==")
         assertEquals(listOf("auth", "password", "save:a.txt:text/plain:YQ=="), calls)
+    }
+
+    @Test
+    fun `agent chats and the chat list open native pages`() {
+        val calls = mutableListOf<String>()
+        val bridge = bridge("$origin/c/chats/group/w1", calls)
+        bridge.openAgentChat("agent-1", "")
+        bridge.openAgentChat("agent-2", "s-9")
+        bridge.openAgentChat("", "s-9")
+        bridge.openChatList()
+        assertEquals(listOf("chat:agent-1:null", "chat:agent-2:s-9", "list"), calls)
     }
 
     @Test
