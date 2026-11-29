@@ -1,4 +1,4 @@
-import { errorReporter } from '@dsh-work/ui-core'
+import { ApiError, createApiClient, redirectToLogin, searchParams, type ApiErrorPayload } from '@dsh-work/ui-core'
 import { handOffAuthExpired } from '../container/android'
 import type {
   NewSpaceDisclosureImpact,
@@ -69,102 +69,32 @@ import type {
   SessionKnowledgeBase,
 } from '../types/knowledge'
 
-interface ApiEnvelope<T> {
-  data: T
-  meta: {
-    api: 'workbench'
-    adapter: 'prototype-memory' | 'postgres'
-    timestamp: string
-  }
-}
-
 const baseUrl = import.meta.env.VITE_WORKBENCH_API_BASE_URL ?? '/api/workbench/v1'
 
-interface ApiErrorPayload {
-  code?: string
-  message?: string
-  object?: string
-  suggestion?: string
-  traceId?: string
-}
-
-export class WorkbenchApiError extends Error {
-  readonly code: string
-  readonly object: string
-  readonly suggestion: string
-  readonly traceId: string
-  readonly status: number
-
+export class WorkbenchApiError extends ApiError {
   constructor(payload: ApiErrorPayload, status: number, fallback: string) {
-    super(payload.message ?? fallback)
+    super(payload, status, fallback, '请稍后重试；若问题持续，请联系管理员。')
     this.name = 'WorkbenchApiError'
-    this.code = payload.code ?? 'request_failed'
-    this.object = payload.object ?? '当前操作'
-    this.suggestion = payload.suggestion ?? '请稍后重试；若问题持续，请联系管理员。'
-    this.traceId = payload.traceId ?? '—'
-    this.status = status
   }
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  let response: Response
-  try {
-    response = await fetch(`${baseUrl}${path}`, {
-      ...init,
-      credentials: 'include',
-      headers: {
-        Accept: 'application/json',
-        ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
-        ...init?.headers,
-      },
-    })
-  } catch (cause) {
-    if (!(cause instanceof DOMException && cause.name === 'AbortError')) errorReporter()?.reportApiFailure({ networkError: true })
-    throw cause
-  }
+const { request, requestBlob: requestFile } = createApiClient({
+  baseUrl,
+  failureMessage: status => `员工工作台接口请求失败（${status}）`,
+  createError: (payload, status, fallback) => new WorkbenchApiError(payload, status, fallback),
+  onUnauthorized: () => {
+    // Android App 内由原生回到登录页（移动端方案 M0），WebView 不进入网页登录。
+    if (typeof window !== 'undefined' && handOffAuthExpired()) return
+    redirectToLogin('workbench')
+  },
+})
 
-  if (!response.ok) {
-    const error = await parseApiError(response, `员工工作台接口请求失败（${response.status}）`)
-    errorReporter()?.reportApiFailure({ status: response.status, code: error.code, traceId: error.traceId })
-    if (response.status === 401 && path !== '/session') redirectToLogin()
-    throw error
-  }
-
-  const payload = (await response.json()) as ApiEnvelope<T>
-  return payload.data
-}
-
-async function requestBlob(path: string) {
-  const response = await fetch(`${baseUrl}${path}`, {
-    credentials: 'include',
-    headers: { Accept: 'application/octet-stream' },
-  })
-  if (!response.ok) {
-    const error = await parseApiError(response, `文件下载失败（${response.status}）`)
-    if (response.status === 401) redirectToLogin()
-    throw error
-  }
-  return response.blob()
-}
-
-function redirectToLogin() {
-  if (typeof window === 'undefined') return
-  // Android App 内由原生回到登录页（移动端方案 M0），WebView 不进入网页登录。
-  if (handOffAuthExpired()) return
-  const returnTo = `${window.location.pathname}${window.location.search}${window.location.hash}`
-  window.location.assign(`/auth/workbench/login?return_to=${encodeURIComponent(returnTo)}`)
-}
-
-async function parseApiError(response: Response, fallback: string) {
-  const payload = await response.json().catch(() => undefined) as { error?: ApiErrorPayload } | undefined
-  return new WorkbenchApiError(payload?.error ?? {}, response.status, fallback)
-}
+const requestBlob = (path: string) => requestFile(path, status => `文件下载失败（${status}）`)
 
 export const workbenchApi = {
   getContentPolicy: () => request<{ version: string; physicalDeletion: false; retentionDays: null; notice: string }>('/content-policy'),
   listPersonalFiles: (query: PersonalFileQuery = {}) => {
-    const params = new URLSearchParams()
-    for (const [key, value] of Object.entries(query)) if (value !== undefined && value !== '') params.set(key, String(value))
+    const params = searchParams(query)
     return request<{ items: PersonalFile[]; nextCursor: string | null }>(`/files?${params}`)
   },
   getPersonalFile: (id: string) => request<PersonalFile>(`/files/${encodeURIComponent(id)}`),
@@ -175,8 +105,7 @@ export const workbenchApi = {
   }, body: file }),
 
   listSessions: (query: UserSessionQuery = {}) => {
-    const params = new URLSearchParams()
-    for (const [key, value] of Object.entries(query)) if (value !== undefined && value !== '') params.set(key, String(value))
+    const params = searchParams(query)
     return request<{ items: UserSessionSummary[]; nextCursor: string | null }>(`/sessions?${params}`)
   },
   getConversationSession: (id: string) => request<UserSessionSummary>(`/sessions/${encodeURIComponent(id)}/summary`),
@@ -189,8 +118,7 @@ export const workbenchApi = {
   updatePreferences: (input: { uiMode: UiMode }) =>
     request<UserPreferences>('/me/preferences', { method: 'PUT', body: JSON.stringify(input) }),
   listConversationTargets: (query: { query?: string; cursor?: string; limit?: number } = {}) => {
-    const params = new URLSearchParams()
-    for (const [key, value] of Object.entries(query)) if (value !== undefined && value !== '') params.set(key, String(value))
+    const params = searchParams(query)
     return request<{ items: ConversationTarget[]; nextCursor: string | null }>(`/me/conversation-targets?${params}`)
   },
   getAgentConversation: (agentId: string, cursor?: string) =>
@@ -217,8 +145,7 @@ export const workbenchApi = {
     }),
   /** 站内通知（方案 NC-S1）：本人的通知分页，`status=unread` 只含计入未读的通知。 */
   listNotifications: (query: { status?: 'all' | 'unread'; cursor?: string; limit?: number } = {}) => {
-    const params = new URLSearchParams()
-    for (const [key, value] of Object.entries(query)) if (value !== undefined && value !== '') params.set(key, String(value))
+    const params = searchParams(query)
     return request<{ items: UserNotification[]; nextCursor: string | null; retentionDays: number }>(`/me/notifications?${params}`)
   },
   getNotificationUnreadCount: () => request<{ unread: number }>('/me/notifications/unread-count'),
@@ -691,8 +618,7 @@ export const workbenchApi = {
   revokeKnowledgeGrant: (knowledgeBaseId: string, grantId: string) =>
     request<KnowledgeBase>(`${`/knowledge-bases/${encodeURIComponent(knowledgeBaseId)}`}/grants/${encodeURIComponent(grantId)}`, { method: 'DELETE' }),
   listKnowledgeDocuments: (knowledgeBaseId: string, query: { keyword?: string; status?: string; page?: number; pageSize?: number } = {}) => {
-    const params = new URLSearchParams()
-    for (const [key, value] of Object.entries(query)) if (value !== undefined && value !== '') params.set(key, String(value))
+    const params = searchParams(query)
     return request<KnowledgeDocumentPage>(`${`/knowledge-bases/${encodeURIComponent(knowledgeBaseId)}`}/documents?${params}`)
   },
   uploadKnowledgeDocument: (knowledgeBaseId: string, file: File) => request<KnowledgeDocument>(`${`/knowledge-bases/${encodeURIComponent(knowledgeBaseId)}`}/documents`, {

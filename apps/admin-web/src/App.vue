@@ -2,7 +2,7 @@
 import { computed, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
-import { AdminShell } from '@dsh-work/admin-components'
+import AdminShell from '@/layouts/AdminShell.vue'
 import { roleLabels, useAuthStore } from '@/stores/auth'
 import { useAdminAssistantStore } from '@/stores/admin-assistant'
 import { ADMIN_MODULE_LABELS, ADMIN_MODULES, READ_ONLY_MODULES, type AdminModule } from '@/utils/admin-modules'

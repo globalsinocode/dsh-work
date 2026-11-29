@@ -4,6 +4,6 @@ export { ErrorReporter, errorReporter, setupErrorReporter, type ErrorReport, typ
 export { default as LocalAuthPage } from './components/LocalAuthPage.vue'
 export { default as AssistantMessageContent } from './components/AssistantMessageContent.vue'
 export { default as ArtifactCard } from './components/ArtifactCard.vue'
-export { default as MetricCard } from './components/MetricCard.vue'
 export { default as RunTimeline } from './components/RunTimeline.vue'
 export { default as StatusTag } from './components/StatusTag.vue'
+export { ApiError, createApiClient, redirectToLogin, searchParams, type ApiClientOptions, type ApiEnvelope, type ApiErrorPayload } from './http.ts'

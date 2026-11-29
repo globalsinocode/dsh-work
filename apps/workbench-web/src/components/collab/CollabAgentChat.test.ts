@@ -7,7 +7,7 @@ import { useAuthStore } from '@/stores/auth'
 import { useContentStore } from '@/stores/content'
 import { useTaskStore } from '@/stores/tasks'
 import type { AgentConversation, AgentConversationSegment, TaskResult, TaskRun } from '@/types/domain'
-import { TaskComposer } from '@dsh-work/workbench-components'
+import TaskComposer from '@/components/TaskComposer.vue'
 import CollabAgentChat from './CollabAgentChat.vue'
 
 const api = vi.hoisted(() => ({

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { TaskComposer } from '@dsh-work/workbench-components'
+import TaskComposer from '@/components/TaskComposer.vue'
 
 import type { ReferencedArtifact } from '@/composables/useRunActions'
 import '@/styles/conversation-thread.css'

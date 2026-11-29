@@ -13,9 +13,7 @@
     "preview": "vite preview --host 0.0.0.0"
   },
   "dependencies": {
-    "@dsh-work/design-tokens": "workspace:*",
     "@dsh-work/ui-core": "workspace:*",
-    "@dsh-work/workbench-components": "workspace:*",
     "@element-plus/icons-vue": "^2.3.2",
     "element-plus": "^2.10.7",
     "pinia": "^3.0.3",

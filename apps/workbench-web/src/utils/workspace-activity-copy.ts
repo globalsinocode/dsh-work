@@ -8,23 +8,9 @@
  * 使用「一个文件」这类中性占位。
  */
 
-/** 与服务端 migration 0026／0088 CHECK 约束一致的闭合集合。 */
-export type WorkspaceActivityKind =
-  | 'member_added'
-  | 'member_removed'
-  | 'member_exit'
-  | 'role_changed'
-  | 'owner_transferred'
-  | 'agent_member_added'
-  | 'agent_member_removed'
-  | 'file_uploaded'
-  | 'file_removed'
-  | 'file_version_added'
-  | 'workspace_archived'
-  | 'workspace_restored'
-  | 'brief_updated'
-  | 'project_task_created'
-  | 'project_task_completed'
+import type { WorkspaceActivityKind } from '@/types/domain'
+
+export type { WorkspaceActivityKind }
 
 export interface WorkspaceActivityDescriptor {
   kind: WorkspaceActivityKind

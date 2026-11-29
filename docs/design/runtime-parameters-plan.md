@@ -294,7 +294,7 @@ RP-S1 验收：
   - 功能规则第 13 节：新增“平台配置”模块、安全类参数只限平台管理员（含每日代绑上限）、跨模块读取白名单；管理助手条目（平台运维计划不再改容量与超时）；第 12 节钉钉四项改在平台配置；
   - 架构总览第 10 节：按新的 RP-S2、RP-S3 描述待实施项；
   - OpenAPI：`/runtime-parameters` 改为 `/platform-config`，`platform-settings` 的键与按行版本号，Runtimes 与钉钉设置接口的字段变化；
-  - 前端：`apps/admin-web/src/utils/admin-modules.ts`、角色编辑器、`packages/admin-components/src/AdminShell.vue` 导航与测试、`AgentCapabilitySection.vue` 与 `RuntimeManagementView.vue` 中“运行参数 / 平台管理员”文案；
+  - 前端：`apps/admin-web/src/utils/admin-modules.ts`、角色编辑器、`apps/admin-web/src/layouts/AdminShell.vue` 导航与测试、`AgentCapabilitySection.vue` 与 `RuntimeManagementView.vue` 中“运行参数 / 平台管理员”文案；
   - 数据模型：`dingtalk_app_configurations.parameters_revision`；`platform_settings` 恢复默认的说法（保留行、值为 null）；
   - 部署手册：RP-S2 迁移、登录会话有效期页面保存后以页面为准、逐模块授权的旧角色需补授平台配置权限；
   - 验收目录与 e2e：见第 8 节。

@@ -161,7 +161,7 @@ DSH 经平台模型网关调用模型（见 4.4）并直连 MCP 服务，平台�
 - `apps/workbench-web`：A 工作模式主导航提供新对话、Skill 广场、AI 同事、项目空间和定时任务，B 协作模式主导航提供对话、AI 同事、群组和定时任务（模式为用户偏好，见[项目空间方案第 12 节](../design/project-space-plan.md)）；历史对话、我的文件及用户设置保留路由与上下文入口。默认个人 Workspace 隐藏在后台，旧链接与数据归属保留，见[功能规则第 2 节](feature-rules.md#2-个人工作区与内容)；
 - `apps/admin-web`：运营、Agent、Skill/Tool、Runtime、Session、权限、模型用量、审计和健康；
 - 两个应用拥有独立路由、Pinia、API 客户端、DTO 和构建产物；
-- `packages/` 只共享 Design Token 和无业务状态组件，不共享认证状态或业务 Store。
+- `packages/ui-core` 只共享 Design Token、无业务状态组件与请求封装，不共享认证状态或业务 Store；只有一端使用的组件放回该应用。
 
 ### 4.2 接入与应用层
 
@@ -242,9 +242,9 @@ flowchart LR
 
 | 架构边界 | 代码位置 |
 |---|---|
-| 员工体验 | `apps/workbench-web`、`packages/workbench-components` |
-| 管理体验 | `apps/admin-web`、`packages/admin-components` |
-| 共享视觉基础 | `packages/design-tokens`、`packages/ui-core` |
+| 员工体验 | `apps/workbench-web` |
+| 管理体验 | `apps/admin-web` |
+| 共享视觉基础与 HTTP 基础 | `packages/ui-core`（Design Token、基础样式、通用组件、请求封装） |
 | Workbench/Admin/Auth API | `server/src/http` |
 | 独立账号、钉钉免登与会话 | `server/src/modules/identity` |
 | Run 与状态机 | `server/src/modules/run` |

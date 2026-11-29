@@ -24,7 +24,7 @@ function sourceFiles(directory) {
   return files
 }
 
-const typographyTokens = read('../../packages/design-tokens/src/tokens.css')
+const typographyTokens = read('../../packages/ui-core/src/styles/tokens.css')
 for (const token of [
   '--dsh-font-size-micro',
   '--dsh-font-size-badge',
@@ -43,7 +43,6 @@ for (const token of [
 
 const roots = [
   resolve(root, 'src'),
-  resolve(root, '../../packages/workbench-components/src'),
   resolve(root, '../../packages/ui-core/src/components'),
 ]
 

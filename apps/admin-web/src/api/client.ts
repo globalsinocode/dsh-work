@@ -1,4 +1,4 @@
-import { errorReporter } from '@dsh-work/ui-core'
+import { ApiError, createApiClient, errorReporter, redirectToLogin, type ApiErrorPayload } from '@dsh-work/ui-core'
 import type {
   KnowledgeAdminBaseList,
   KnowledgeAdminDepartment,
@@ -93,40 +93,12 @@ import type {
   UsageRange,
 } from '../types/domain'
 
-interface ApiEnvelope<T> {
-  data: T
-  meta: {
-    api: 'admin'
-    adapter: 'prototype-memory' | 'postgres'
-    timestamp: string
-  }
-}
-
 const baseUrl = import.meta.env.VITE_ADMIN_API_BASE_URL ?? '/api/admin/v1'
 
-interface ApiErrorPayload {
-  code?: string
-  message?: string
-  object?: string
-  suggestion?: string
-  traceId?: string
-}
-
-export class AdminApiError extends Error {
-  readonly code: string
-  readonly object: string
-  readonly suggestion: string
-  readonly traceId: string
-  readonly status: number
-
+export class AdminApiError extends ApiError {
   constructor(payload: ApiErrorPayload, status: number, fallback: string) {
-    super(payload.message ?? fallback)
+    super(payload, status, fallback, '请稍后重试；若问题持续，请检查系统健康。')
     this.name = 'AdminApiError'
-    this.code = payload.code ?? 'request_failed'
-    this.object = payload.object ?? '当前操作'
-    this.suggestion = payload.suggestion ?? '请稍后重试；若问题持续，请检查系统健康。'
-    this.traceId = payload.traceId ?? '—'
-    this.status = status
   }
 }
 
@@ -145,35 +117,13 @@ function reportAdminFailure(path: string, error: AdminApiError) {
   reporter.reportNotice(segment.slice(0, 40), error)
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  let response: Response
-  try {
-    response = await fetch(`${baseUrl}${path}`, {
-      ...init,
-      credentials: 'include',
-      headers: {
-        Accept: 'application/json',
-        ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
-        ...init?.headers,
-      },
-    })
-  } catch (cause) {
-    if (!(cause instanceof DOMException && cause.name === 'AbortError')) errorReporter()?.reportApiFailure({ networkError: true })
-    throw cause
-  }
-
-  if (!response.ok) {
-    const fallback = `管理后台接口请求失败（${response.status}）`
-    const payload = await response.json().catch(() => undefined) as { error?: ApiErrorPayload } | undefined
-    const error = new AdminApiError(payload?.error ?? {}, response.status, fallback)
-    reportAdminFailure(path, error)
-    if (response.status === 401 && path !== '/session') redirectToLogin()
-    throw error
-  }
-
-  const payload = (await response.json()) as ApiEnvelope<T>
-  return payload.data
-}
+const { request } = createApiClient({
+  baseUrl,
+  failureMessage: status => `管理后台接口请求失败（${status}）`,
+  createError: (payload, status, fallback) => new AdminApiError(payload, status, fallback),
+  reportFailure: reportAdminFailure,
+  onUnauthorized: () => redirectToLogin('admin'),
+})
 
 function listQuery(input: Record<string, string | number | undefined>) {
   const params = new URLSearchParams()
@@ -183,12 +133,6 @@ function listQuery(input: Record<string, string | number | undefined>) {
   }
   const suffix = params.toString()
   return suffix ? `?${suffix}` : ''
-}
-
-function redirectToLogin() {
-  if (typeof window === 'undefined') return
-  const returnTo = `${window.location.pathname}${window.location.search}${window.location.hash}`
-  window.location.assign(`/auth/admin/login?return_to=${encodeURIComponent(returnTo)}`)
 }
 
 export const adminApi = {

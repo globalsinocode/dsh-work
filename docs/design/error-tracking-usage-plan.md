@@ -205,7 +205,7 @@
 - [内部端口与契约](../development/internal-ports.md)：上报接口与脱敏函数。
 - [功能规则](../development/feature-rules.md)：采集范围、按人明细的可见范围、保留期、不采集内容的约定。
 - [架构总览第 10 节](../development/overview.md#10-当前边界与独立开发)：第一期不做告警、日志集中存放与性能监控。
-- 管理端导航（`packages/admin-components/src/AdminShell.vue` 的“安全与运维”分组）、管理端路由（`apps/admin-web/src/router/index.ts`，`module: 'ops'`）与 `apps/admin-web/src/App.test.ts`。
+- 管理端导航（`apps/admin-web/src/layouts/AdminShell.vue` 的“安全与运维”分组）、管理端路由（`apps/admin-web/src/router/index.ts`，`module: 'ops'`）与 `apps/admin-web/src/App.test.ts`。
 - 管理端接口路径对照表（`server/src/domain/admin-permissions.ts` 的 `ROUTE_SEGMENT_RULES`，登记 `usage-analytics`、`error-records`；未登记的路径一律拒绝）与[功能规则第 13 节](../development/feature-rules.md#13-管理端模块权限amp-s1amp-s2)。
 - 员工端主导航不变，不涉及 `personal-workbench.spec.ts`、`collab-mode.spec.ts` 的导航断言。
 - 验收目录 `e2e/catalog/admin-platform.md`；P0 冒烟服务的确定性数据。

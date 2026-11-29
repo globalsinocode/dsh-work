@@ -20,14 +20,14 @@
 
 | 状态 | 数量 | 编号 |
 | :--- | ---: | :--- |
-| 已修复 | 29 | 1～22、32、33、36～40 |
+| 已修复 | 30 | 1～22、31～33、36～40 |
 | 实测低优 | 4 | 23～26 |
 | 不做 | 1 | 27 |
 | 暂缓 | 2 项 + 35 的一部分 | 28、34、35（管理助手账本与低收益账本） |
-| 未处理：工程减负 | 3 项 + 35 的一部分 | 31、29、30、35（撤权轮询） |
+| 未处理：工程减负 | 2 项 + 35 的一部分 | 29、30、35（撤权轮询） |
 | 未处理：性能与数据 | 5 | 41～45 |
 
-### 0.1 已修复（29 项）
+### 0.1 已修复（30 项）
 
 | # | 问题（报告章节） | PR |
 | ---: | :--- | :--- |
@@ -54,6 +54,7 @@
 | 21 | 持久化审批未开放却空转（4-1） | #190（`DSH_WORK_PERSISTENT_APPROVALS` 默认关闭） |
 | 22 | CI 串行冷启动 12 套 Playwright（4-4） | #194、#195（墙钟 7m35s→4m20s） |
 | 32 | 18,691 行手写 OpenAPI（4-4） | #196：接口不对外、H5 无外部开发方，删除 4 份手写 JSON 与管理端两页，原覆盖测试改为 `route-registration.test.ts`；不做 Schema 自动生成 |
+| 31 | `packages` 收拢、抽双端共享 HTTP 客户端（4-3） | `packages/` 4 个包收为 `ui-core` 1 个：`AdminShell` 回管理端、`TaskComposer` / `WorkspaceInfoPanel` 回员工端、Token 并入 `ui-core`，删零引用的 `MetricCard`；请求封装、信封解包、错误类与 401 跳登录抽到 `ui-core/http.ts`。核对后两端 `domain.ts` 只重名 1 个类型（`RunStatus`），并非重复定义，不合并 |
 | 33 | 批次脚本与脆弱字面量检查（4-4） | 根脚本 120→46 条、服务端 86→17 条（只留 PF-07 矩阵引用与 opt-in 真实链路脚本），`test:unit` / `test:integration` 可按目录或文件运行；删除 `team-workspace-1a.mjs`，两端 `validate-ui-contract.mjs` 只留 Token 与页面骨架规则 |
 | 36 | 发消息时知识检索在 202 前同步执行（2.4-4） | #198 |
 | 37 | 202 前空查结果证据表、检索成功每次写连接表（2.4-4） | #198（连接表每分钟最多写一次） |
@@ -85,7 +86,6 @@
 
 | # | 问题 | 说明 |
 | ---: | :--- | :--- |
-| 31 | `packages` 收拢、抽双端共享 HTTP 客户端（4-3） | 两端 `client.ts` 共 1,366 行重复，`domain.ts` 共 2,589 行；前后端类型可在此一并处理 |
 | 29 | `main.ts` 7 个 `Ref` 盒子改事件总线（3-1） | 只改装配，靠集成测试验证初始化顺序 |
 | 30 | 拆两千行级组件与 Service（3-3） | 33 之后逐文件分批拆 |
 | 35（部分） | 撤权每 2s 轮询改进程内触发（4-2） | 须保留时间到期类撤权的兜底 |
@@ -335,7 +335,7 @@ flowchart TD
    - **低收益重账本**：`task_operations`（前端零调用管理接口）、`task_budget_accounts` / `attempt_budget_usage` 以及 6 张表的受控记忆体系（员工端已移除记忆入口，但每个 Run 结束仍查库拼装引用页脚）。
 
 3. **`packages/*` 零跨端复用强行拆包 vs 双端各自手写 API 客户端与 DTO**
-   - `packages/` 共约 4,456 行拆成 4 个包：`admin-components`（仅 1 个 `AdminShell.vue` 315 行）和 `workbench-components`（仅员工端使用的 `TaskComposer.vue`、`WorkspaceInfoPanel.vue`）均被架构脚本禁止另一端引用，毫无跨应用复用；却因不能访问应用路由与 Store，迫使 `WorkspaceDetailView.vue` 为 `WorkspaceInfoPanel` 透传 **18 个 Props + 9 个 Emits 并在桌面与抽屉重复绑定两遍**；`design-tokens` 仅含 1 个 47 行 CSS 文件；`ui-core` 导出的 [MetricCard.vue](../../packages/ui-core/src/components/MetricCard.vue) 全仓零引用；
+   - `packages/` 共约 4,456 行拆成 4 个包：`admin-components`（仅 1 个 `AdminShell.vue` 315 行）和 `workbench-components`（仅员工端使用的 `TaskComposer.vue`、`WorkspaceInfoPanel.vue`）均被架构脚本禁止另一端引用，毫无跨应用复用；却因不能访问应用路由与 Store，迫使 `WorkspaceDetailView.vue` 为 `WorkspaceInfoPanel` 透传 **18 个 Props + 9 个 Emits 并在桌面与抽屉重复绑定两遍**；`design-tokens` 仅含 1 个 47 行 CSS 文件；`ui-core` 导出的 `MetricCard.vue` 全仓零引用（2026-11-29 已删除）；
    - 相反，真正同构的请求封装、信封解包与错误处理却在员工端 [client.ts](../../apps/workbench-web/src/api/client.ts)（737 行）与管理端 [client.ts](../../apps/admin-web/src/api/client.ts)（629 行）重复实现，并在两端 [domain.ts](../../apps/workbench-web/src/types/domain.ts) 与管理端 [domain.ts](../../apps/admin-web/src/types/domain.ts) 手写维护了 **2,589 行领域类型**。
 
 4. **18,691 行手写 OpenAPI JSON、201 条 npm scripts 与 12 套串行冷启动 E2E**

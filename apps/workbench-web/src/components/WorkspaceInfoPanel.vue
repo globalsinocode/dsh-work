@@ -3,7 +3,7 @@ import { computed, ref, useId } from 'vue'
 import { ArrowDown, ArrowRight, Cpu, FolderOpened, Lock, Setting, UserFilled } from '@element-plus/icons-vue'
 
 import { StatusTag } from '@dsh-work/ui-core'
-import { describeWorkspaceActivity, type WorkspaceActivityKind } from './workspace-activity'
+import { describeWorkspaceActivity, type WorkspaceActivityKind } from '@/utils/workspace-activity-copy'
 
 // 桌面右栏与移动抽屉可能同时存在实例；组件级唯一 id 让 aria-controls 指向自己的面板。
 const membersPanelId = useId()

@@ -10,7 +10,7 @@ import {
   Reading,
 } from '@element-plus/icons-vue'
 
-import { TaskComposer } from '@dsh-work/workbench-components'
+import TaskComposer from '@/components/TaskComposer.vue'
 import { workbenchApi } from '@/api/client'
 import { useContentStore } from '@/stores/content'
 import { useTaskStore } from '@/stores/tasks'

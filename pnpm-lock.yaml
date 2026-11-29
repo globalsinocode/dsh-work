@@ -47,12 +47,6 @@ importers:
 
   apps/admin-web:
     dependencies:
-      '@dsh-work/admin-components':
-        specifier: workspace:*
-        version: link:../../packages/admin-components
-      '@dsh-work/design-tokens':
-        specifier: workspace:*
-        version: link:../../packages/design-tokens
       '@dsh-work/ui-core':
         specifier: workspace:*
         version: link:../../packages/ui-core
@@ -111,15 +105,9 @@ importers:
 
   apps/workbench-web:
     dependencies:
-      '@dsh-work/design-tokens':
-        specifier: workspace:*
-        version: link:../../packages/design-tokens
       '@dsh-work/ui-core':
         specifier: workspace:*
         version: link:../../packages/ui-core
-      '@dsh-work/workbench-components':
-        specifier: workspace:*
-        version: link:../../packages/workbench-components
       '@element-plus/icons-vue':
         specifier: ^2.3.2
         version: 2.3.2(vue@3.5.41(typescript@5.9.3))
@@ -173,40 +161,8 @@ importers:
         specifier: ^3.1.1
         version: 3.3.11(typescript@5.9.3)
 
-  packages/admin-components:
-    dependencies:
-      '@dsh-work/ui-core':
-        specifier: workspace:*
-        version: link:../ui-core
-      '@element-plus/icons-vue':
-        specifier: ^2.3.2
-        version: 2.3.2(vue@3.5.41(typescript@5.9.3))
-      element-plus:
-        specifier: ^2.10.7
-        version: 2.14.5(vue@3.5.41(typescript@5.9.3))
-      vue:
-        specifier: ^3.5.22
-        version: 3.5.41(typescript@5.9.3)
-
-  packages/design-tokens: {}
-
   packages/ui-core:
     dependencies:
-      '@element-plus/icons-vue':
-        specifier: ^2.3.2
-        version: 2.3.2(vue@3.5.41(typescript@5.9.3))
-      element-plus:
-        specifier: ^2.10.7
-        version: 2.14.5(vue@3.5.41(typescript@5.9.3))
-      vue:
-        specifier: ^3.5.22
-        version: 3.5.41(typescript@5.9.3)
-
-  packages/workbench-components:
-    dependencies:
-      '@dsh-work/ui-core':
-        specifier: workspace:*
-        version: link:../ui-core
       '@element-plus/icons-vue':
         specifier: ^2.3.2
         version: 2.3.2(vue@3.5.41(typescript@5.9.3))

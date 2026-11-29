@@ -9,7 +9,7 @@ import { useTaskStore } from '@/stores/tasks'
 import { ref, type Ref } from 'vue'
 import type { Artifact, ProjectTask, ProjectTaskEvent, ProjectTaskPage, SessionThread, TaskResult, TaskRun, Workspace } from '@/types/domain'
 import { projectTaskDetailKey, type ProjectTaskDetailBridge } from '@/composables/project-task-detail'
-import { TaskComposer } from '@dsh-work/workbench-components'
+import TaskComposer from '@/components/TaskComposer.vue'
 import ConversationView from './ConversationView.vue'
 
 function page(items: ProjectTask[], nextCursor: string | null = null): ProjectTaskPage {

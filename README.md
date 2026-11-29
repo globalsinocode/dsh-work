@@ -78,7 +78,7 @@ flowchart TB
 apps/
 ├── workbench-web          # 员工工作台（Vue 3）
 └── admin-web              # 管理后台（Vue 3 + Element Plus）
-packages/                  # Design Token 与共享无状态组件
+packages/                  # ui-core：Design Token、基础样式、共享无状态组件与请求封装
 server/                    # Node.js / TypeScript 模块化单体
 ├── migrations/            # PostgreSQL 显式迁移
 └── src/modules/           # 领域、应用与适配器模块

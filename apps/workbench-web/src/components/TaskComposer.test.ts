@@ -2,7 +2,7 @@ import ElementPlus from 'element-plus'
 import { mount } from '@vue/test-utils'
 import { describe, expect, it } from 'vitest'
 
-import { TaskComposer } from '@dsh-work/workbench-components'
+import TaskComposer from '@/components/TaskComposer.vue'
 
 function mountComposer(props: Record<string, unknown> = {}) {
   return mount(TaskComposer, {

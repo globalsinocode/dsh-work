@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useAuthStore } from '@/stores/auth'
 import { useTaskStore } from '@/stores/tasks'
 import type { TaskRun, WorkspaceFile, WorkspaceTimelineItem } from '@/types/domain'
-import { TaskComposer } from '@dsh-work/workbench-components'
+import TaskComposer from '@/components/TaskComposer.vue'
 import CollabGroupTimeline from './CollabGroupTimeline.vue'
 import ConversationMessageItem from '@/components/conversation/ConversationMessageItem.vue'
 
