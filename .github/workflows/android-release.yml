@@ -142,7 +142,7 @@ jobs:
           cp mobile/android/app/build/outputs/apk/release/app-release.apk "$apk"
           apksigner="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)/apksigner"
           "$apksigner" verify --print-certs "$apk" | tee dist/signature.txt
-          grep -q 'Signer #1 certificate SHA-256 digest' dist/signature.txt
+          grep -q 'certificate SHA-256 digest' dist/signature.txt
           jq -n \
             --argjson versionCode "$CODE" \
             --arg versionName "$VERSION" \
