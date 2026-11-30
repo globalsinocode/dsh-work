@@ -159,7 +159,7 @@ export class AdminAssistantService {
     }
   }
 
-  async send(userId: string, input: { sessionId: string; message: string; requestId: string }) {
+  async send(userId: string, input: { sessionId: string; message: string; requestId: string; installationCategory?: string }) {
     await this.authorization.requireAdminAccess(userId)
     assertMessageInput(input)
     // Validate before persistence so credential-bearing sources never enter conversation history.
@@ -186,6 +186,7 @@ export class AdminAssistantService {
       idempotencyKey: input.requestId,
       source: source ? JSON.stringify(source) : '',
       purpose: 'admin-assistant',
+      ...(input.installationCategory ? { installationCategory: input.installationCategory } : {}),
       history,
     })
     return this.detail(userId, input.sessionId)

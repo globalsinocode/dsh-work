@@ -1,6 +1,6 @@
 import type { AdminSkillInstallationService } from '../../modules/skill/admin-skill-installation-service.ts'
 import type { AdminAssistantService } from '../../modules/admin/application/admin-assistant-service.ts'
-import { envelope, httpResult, readJsonBody, requireRequestIdentity, type Router } from '../router.ts'
+import { envelope, httpResult, readJsonBody, requireRequestIdentity, routeValidationFailed, type Router } from '../router.ts'
 import { RequestError } from '../../domain/request-errors.ts'
 
 type AssistantService = AdminSkillInstallationService | AdminAssistantService
@@ -14,8 +14,14 @@ export function registerAssistantRoutes(router: Router, service?: AssistantServi
   router.get(`${base}/sessions`, async (_request, context) => envelope('admin', await available().list(requireRequestIdentity(context, 'admin').userId), 'postgres'))
   router.get(`${base}/sessions/:id`, async (_request, context) => envelope('admin', await available().detail(requireRequestIdentity(context, 'admin').userId, context.params['id']!), 'postgres'))
   router.post(`${base}/messages`, async (request, context) => {
-    const input = await readJsonBody<{ sessionId: string; message: string; requestId: string }>(request)
-    return httpResult(202, envelope('admin', await available().send(requireRequestIdentity(context, 'admin').userId, input), 'postgres'))
+    const input = await readJsonBody<{ sessionId: string; message: string; requestId: string; installationCategory?: unknown }>(request)
+    if (input.installationCategory !== undefined && typeof input.installationCategory !== 'string') {
+      throw routeValidationFailed('installationCategory 必须为字符串')
+    }
+    return httpResult(202, envelope('admin', await available().send(requireRequestIdentity(context, 'admin').userId, {
+      sessionId: input.sessionId, message: input.message, requestId: input.requestId,
+      ...(typeof input.installationCategory === 'string' ? { installationCategory: input.installationCategory } : {}),
+    }), 'postgres'))
   })
   router.post(`${base}/runs/:id/confirm`, async (request, context) => {
     const input = await readJsonBody<{ planSha256: string }>(request)

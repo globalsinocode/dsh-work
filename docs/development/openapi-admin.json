@@ -6985,6 +6985,11 @@
             "type": "string",
             "minLength": 16,
             "maxLength": 80
+          },
+          "installationCategory": {
+            "type": "string",
+            "maxLength": 80,
+            "description": "安装助手选择的根包分类；只作为平台参数，模型不能生成或覆盖。"
           }
         }
       },
