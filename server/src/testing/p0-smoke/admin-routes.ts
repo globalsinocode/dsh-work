@@ -62,6 +62,11 @@ export function registerAdminRoutes(router: Router, service: AdminQueryService) 
   })
   router.get(`${basePath}/skills`, async () => envelope('admin', await service.getSkills()))
   router.get(`${basePath}/skill-categories`, () => envelope('admin', { categories: SKILL_CATEGORIES }))
+  router.get(`${basePath}/speech-transcription`, () => envelope('admin', {
+    configured: false, displayName: '', baseUrl: null, model: null, enabled: false, credentialHint: null,
+    credentialReadable: false, approvedHost: null, dataRegion: null, retentionPolicy: null, trainingUse: null,
+    approvalRef: null, lastCheckAt: null, lastCheckOk: null, lastCheckReason: null,
+  }))
   router.get(`${basePath}/skills/builtin`, async () => envelope('admin', await service.getBuiltinSkillStatus()))
   router.patch(`${basePath}/skills/builtin-coverage`, async (request, context) => {
     const input = await readJsonBody<{ skillId: string; scenarios: unknown }>(request)

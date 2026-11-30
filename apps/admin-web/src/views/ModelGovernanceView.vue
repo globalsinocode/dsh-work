@@ -4,6 +4,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { Connection, Plus, Refresh, SetUp } from '@element-plus/icons-vue'
 
 import { adminApi } from '@/api/client'
+import SpeechTranscriptionPanel from '@/components/SpeechTranscriptionPanel.vue'
 import { useListPagination } from '@/composables/use-list-pagination'
 import { useAuthStore } from '@/stores/auth'
 import type { ModelProvider, ModelRoute, ProviderModel, ProviderTrustLevel, ProviderType } from '@/types/domain'
@@ -11,7 +12,7 @@ import type { ModelProvider, ModelRoute, ProviderModel, ProviderTrustLevel, Prov
 const authStore = useAuthStore()
 const providers = ref<ModelProvider[]>([])
 const routes = ref<ModelRoute[]>([])
-const activeTab = ref<'providers' | 'routes'>('providers')
+const activeTab = ref<'providers' | 'routes' | 'speech'>('providers')
 const loading = ref(false)
 const error = ref('')
 const providerDialogOpen = ref(false)
@@ -412,8 +413,8 @@ onMounted(() => void load())
 
     <section class="content-panel content-panel--flush">
       <div class="governance-toolbar">
-        <el-tabs v-model="activeTab" class="governance-tabs"><el-tab-pane label="Provider 与模型" name="providers" /><el-tab-pane label="模型路由" name="routes" /></el-tabs>
-        <el-button v-if="authStore.canWrite('model')" type="primary" :icon="Plus" @click="activeTab === 'providers' ? openProviderDialog() : openRouteDialog()">{{ activeTab === 'providers' ? '新建 Provider' : '新建路由' }}</el-button>
+        <el-tabs v-model="activeTab" class="governance-tabs"><el-tab-pane label="Provider 与模型" name="providers" /><el-tab-pane label="模型路由" name="routes" /><el-tab-pane label="语音转写" name="speech" /></el-tabs>
+        <el-button v-if="authStore.canWrite('model') && activeTab !== 'speech'" type="primary" :icon="Plus" @click="activeTab === 'providers' ? openProviderDialog() : openRouteDialog()">{{ activeTab === 'providers' ? '新建 Provider' : '新建路由' }}</el-button>
       </div>
 
       <el-table v-if="activeTab === 'providers'" v-loading="loading" class="data-table" :data="pagedProviders" empty-text="暂无 Provider">
@@ -426,6 +427,8 @@ onMounted(() => void load())
         <el-table-column type="expand" width="48"><template #default="scope"><div class="model-expansion"><h3>已注册模型</h3><el-empty v-if="scope.row.models.length === 0" description="尚未添加模型" :image-size="54" /><div v-else class="model-card-grid"><article v-for="model in scope.row.models" :key="model.id"><div><strong>{{ model.displayName }}</strong><span>{{ model.modelKey }}</span></div><el-tag :type="model.status === 'active' ? 'success' : 'info'" effect="plain">{{ model.status === 'active' ? '启用' : '停用' }}</el-tag><p>{{ model.capabilities.join(' · ') || '未声明能力' }}</p><div v-if="authStore.canWrite('model')" class="model-card__actions"><el-button class="model-card__action" link :type="model.status === 'active' ? 'danger' : 'primary'" @click="toggleModel(model)">{{ model.status === 'active' ? '停用模型' : '启用模型' }}</el-button><el-button class="model-card__action" link type="primary" :aria-label="`编辑模型能力 ${model.displayName}`" @click="openCapabilityDialog(model)">编辑能力</el-button><el-button class="model-card__action" link type="danger" :aria-label="`删除模型 ${model.displayName}`" @click="deleteModel(model)">删除</el-button></div></article></div></div></template></el-table-column>
       </el-table>
 
+      <SpeechTranscriptionPanel v-else-if="activeTab === 'speech'" />
+
       <el-table v-else v-loading="loading" class="data-table" :data="pagedRoutes" empty-text="暂无模型路由">
         <el-table-column label="路由" min-width="230"><template #default="scope"><div class="stack-cell"><strong>{{ scope.row.name }}</strong><span>{{ scope.row.key }}</span></div></template></el-table-column>
         <el-table-column label="路由目标" min-width="280"><template #default="scope"><div class="stack-cell"><strong>{{ scope.row.modelName }}</strong><span>{{ scope.row.providerName }} / {{ scope.row.modelKey }}</span></div></template></el-table-column>
@@ -433,7 +436,7 @@ onMounted(() => void load())
         <el-table-column label="更新于" min-width="180"><template #default="scope">{{ new Date(scope.row.updatedAt).toLocaleString('zh-CN') }}</template></el-table-column>
         <el-table-column v-if="authStore.canWrite('model')" label="操作" width="180" fixed="right"><template #default="scope"><el-button link type="primary" @click="openRouteDialog(scope.row)">编辑</el-button><el-button link :type="scope.row.enabled ? 'danger' : 'primary'" @click="toggleRoute(scope.row)">{{ scope.row.enabled ? '停用' : '设为默认' }}</el-button></template></el-table-column>
       </el-table>
-      <div class="table-footer table-footer--pager"><el-pagination v-if="activeTab === 'providers'" v-model:current-page="providerPage" background layout="prev, pager, next" :total="providers.length" :page-size="10" /><el-pagination v-else v-model:current-page="routePage" background layout="prev, pager, next" :total="routes.length" :page-size="10" /></div>
+      <div v-if="activeTab !== 'speech'" class="table-footer table-footer--pager"><el-pagination v-if="activeTab === 'providers'" v-model:current-page="providerPage" background layout="prev, pager, next" :total="providers.length" :page-size="10" /><el-pagination v-else v-model:current-page="routePage" background layout="prev, pager, next" :total="routes.length" :page-size="10" /></div>
     </section>
 
     <el-dialog v-model="providerDialogOpen" title="新建 Provider" width="620px" destroy-on-close>
