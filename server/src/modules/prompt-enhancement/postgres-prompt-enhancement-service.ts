@@ -175,11 +175,15 @@ export class PromptEnhancementService {
     return this.get(input)
   }
 
-  /** 7 天清理：只删终态记录；在途记录不删。 */
-  async purgeExpired(): Promise<number> {
+  /** 7 天清理：只删终态记录；在途记录不删。每批最多 5000 行，由独立清理服务互斥调用。 */
+  async purgeExpired(limit = 5000): Promise<number> {
     const result = await this.database`
       delete from prompt_enhancements
-       where tenant_id = ${tenantId} and finished_at is not null and finished_at < now() - interval '7 days'
+       where tenant_id = ${tenantId} and id in (
+         select id from prompt_enhancements
+          where tenant_id = ${tenantId} and finished_at is not null and finished_at < now() - interval '7 days'
+          order by finished_at limit ${Math.max(1, Math.min(5000, limit))}
+       )
     `
     return result.count
   }

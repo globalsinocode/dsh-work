@@ -117,6 +117,7 @@ import { PostgresMcpConnectorService } from './modules/tool/postgres-mcp-connect
 import { PostgresEncryptedCredentialStore } from './modules/tool/postgres-encrypted-credential-store.ts'
 import { PostgresSpeechTranscriptionSettings } from './modules/speech/postgres-speech-transcription-settings.ts'
 import { PromptEnhancementService } from './modules/prompt-enhancement/postgres-prompt-enhancement-service.ts'
+import { PromptEnhancementPurge } from './modules/prompt-enhancement/prompt-enhancement-purge.ts'
 import { ModelGateway } from './modules/model-gateway/model-gateway.ts'
 import { DataProtectionInputPreflight } from './modules/data-protection/data-protection-input-preflight.ts'
 import { DataProtectionService, PostgresDataProtectionStore } from './modules/data-protection/data-protection-service.ts'
@@ -599,6 +600,7 @@ async function start() {
   const promptEnhancements = process.env.DSH_PROMPT_ENHANCEMENT_HMAC_KEY
     ? new PromptEnhancementService(database, process.env.DSH_PROMPT_ENHANCEMENT_HMAC_KEY)
     : undefined
+  if (promptEnhancements) new PromptEnhancementPurge(promptEnhancements).start()
   const controlledMemory = new PostgresControlledMemoryService(database, authorization, operations)
   controlledMemoryRef.current = controlledMemory
   memoryProposalSweep = setInterval(() => {
