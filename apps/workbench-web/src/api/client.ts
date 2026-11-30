@@ -678,7 +678,7 @@ export const workbenchApi = {
     request<KnowledgeBase[]>(options.stats === false ? '/knowledge-bases?stats=false' : '/knowledge-bases'),
   getKnowledgeBase: (knowledgeBaseId: string, options: { stats?: boolean } = {}) =>
     request<KnowledgeBase>(`/knowledge-bases/${encodeURIComponent(knowledgeBaseId)}${options.stats === false ? '?stats=false' : ''}`),
-  createKnowledgeBase: (input: { name: string; description?: string; ownerDepartmentId: string; includeDescendants?: boolean }) =>
+  createKnowledgeBase: (input: { name: string; description?: string; ownerDepartmentId?: string; includeDescendants?: boolean }) =>
     request<KnowledgeBase>('/knowledge-bases', { method: 'POST', body: JSON.stringify(input) }),
   updateKnowledgeBase: (knowledgeBaseId: string, input: { name?: string; description?: string }) =>
     request<KnowledgeBase>(`/knowledge-bases/${encodeURIComponent(knowledgeBaseId)}`, { method: 'PATCH', body: JSON.stringify(input) }),

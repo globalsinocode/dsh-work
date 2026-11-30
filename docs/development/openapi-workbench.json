@@ -3711,7 +3711,7 @@
       "post": {
         "operationId": "createKnowledgeBase",
         "summary": "新建知识库",
-        "description": "需要 knowledge:bases；归属部门必须是本人所属的非根部门，默认授给该部门并包含下级；平台带上统一嵌入模型在 WeKnora 中建库。",
+        "description": "需要 knowledge:bases；省略 ownerDepartmentId 时创建仅自己可见的个人库（不写部门授权）；传 ownerDepartmentId 时必须是本人所属的非根部门，默认授给该部门并包含下级。平台带上统一嵌入模型在 WeKnora 中建库；不能指定 ownerUserId 或 scope。",
         "responses": {
           "201": {
             "description": "成功",
@@ -4887,8 +4887,11 @@
           "id",
           "name",
           "description",
+          "scope",
           "ownerDepartmentId",
           "ownerDepartmentName",
+          "ownerUserId",
+          "ownerName",
           "canManageDocuments",
           "canManageBase",
           "documentCount",
@@ -4906,11 +4909,36 @@
           "description": {
             "type": "string"
           },
+          "scope": {
+            "type": "string",
+            "enum": [
+              "department",
+              "personal"
+            ]
+          },
           "ownerDepartmentId": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "ownerDepartmentName": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ownerUserId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ownerName": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "canManageDocuments": {
             "type": "boolean"
@@ -4941,8 +4969,7 @@
       "KnowledgeBaseCreateRequest": {
         "type": "object",
         "required": [
-          "name",
-          "ownerDepartmentId"
+          "name"
         ],
         "properties": {
           "name": {
@@ -4955,11 +4982,13 @@
             "maxLength": 200
           },
           "ownerDepartmentId": {
-            "type": "string"
+            "type": "string",
+            "description": "本人所属的非根部门；省略即创建仅自己可见的个人库。不能指定 ownerUserId 或 scope。"
           },
           "includeDescendants": {
             "type": "boolean",
-            "default": true
+            "default": true,
+            "description": "仅部门库有效；个人库忽略。"
           }
         }
       },

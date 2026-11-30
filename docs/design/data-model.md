@@ -171,7 +171,7 @@ flowchart LR
 | 表 | 作用 | 关键不变量 |
 | --- | --- | --- |
 | `external_knowledge_connections` | 企业知识库（WeKnora）连接 | 每个企业最多一条；管理端保存的 API Key 经 `credential_refs`/`credential_secrets` 加密存储，本表只存引用与末四位，未保存时由部署配置提供；记录统一嵌入模型、启用状态、最近成功与失败时间，以及最近一次检索的重排序结果与时间（迁移 0127） |
-| `external_knowledge_bases` | 经平台创建的知识库 | 同一连接下外部 ID 唯一；有且只有一个归属部门；记录建库时的嵌入模型；删除为置 `deleted`，不再检索；更换连接地址后原有知识库置 `unavailable`（原连接已更换），不参与检索、员工端不显示，平台管理员确认新地址中存在后可恢复 |
+| `external_knowledge_bases` | 经平台创建的知识库 | 同一连接下外部 ID 唯一；归属为部门（`owner_department_id`）或员工（`owner_user_id`）二选一，个人库仅所有者可见且不进入部门授权计算；记录建库时的嵌入模型；删除为置 `deleted`，不再检索；更换连接地址后原有知识库置 `unavailable`（原连接已更换），不参与检索、员工端不显示，平台管理员确认新地址中存在后可恢复 |
 | `external_knowledge_base_grants` | 知识库按部门的可见范围授权 | 同一知识库同一部门只有一条有效授权；可选包含下级；区分员工与管理员授予；可见范围读取时实时计算 |
 | `session_knowledge_bases` | 会话所选知识库 | 员工在个人空间对话中添加；每次执行与员工当前可见知识库取交集后检索 |
 | `run_knowledge_citations` | Attempt 注入的企业知识引用快照 | 不依赖外部文档仍存在；同一 Attempt 内按序号唯一；`source` 区分执行前检索与 Agent 检索工具（迁移 0128），两者共用序号，同一分段在同一 Attempt 中只记一次；用于回答末尾的引用与执行详情来源 |

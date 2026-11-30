@@ -30,8 +30,12 @@ const visibleBases = computed(() => {
   const keyword = query.value.trim().toLowerCase()
   return bases.value
     .filter(base => filter.value === 'all' || base.canManageDocuments)
-    .filter(base => !keyword || `${base.name} ${base.ownerDepartmentName}`.toLowerCase().includes(keyword))
+    .filter(base => !keyword || `${base.name} ${base.ownerName ?? base.ownerDepartmentName ?? ''}`.toLowerCase().includes(keyword))
 })
+
+function ownerLabel(base: KnowledgeBase) {
+  return base.scope === 'personal' ? '我的个人库' : `归属 ${base.ownerDepartmentName ?? '—'}`
+}
 
 async function load() {
   loading.value = true
@@ -108,6 +112,7 @@ onMounted(() => {
           <span class="knowledge-card__icon"><el-icon><Notebook /></el-icon></span>
           <span class="knowledge-card__tags">
             <StatusTag status="pending" label="知识库" />
+            <StatusTag v-if="base.scope === 'personal'" status="neutral" label="个人库" />
             <StatusTag v-if="base.canManageDocuments" status="success" label="可管理" />
           </span>
         </div>
@@ -116,10 +121,11 @@ onMounted(() => {
         <div class="knowledge-card__metrics">
           <div><strong>{{ base.documentCount }}</strong><span>文档</span></div>
           <div><strong>{{ base.processingCount }}</strong><span>解析中</span></div>
-          <div><strong>{{ base.grants.length }}</strong><span>可见部门</span></div>
+          <div v-if="base.scope === 'personal'"><strong>—</strong><span>仅自己可见</span></div>
+          <div v-else><strong>{{ base.grants.length }}</strong><span>可见部门</span></div>
         </div>
         <div class="knowledge-card__footer">
-          <span>归属 {{ base.ownerDepartmentName }}<template v-if="base.updatedAt"> · {{ formatKnowledgeDate(base.updatedAt) }}更新</template></span>
+          <span>{{ ownerLabel(base) }}<template v-if="base.updatedAt"> · {{ formatKnowledgeDate(base.updatedAt) }}更新</template></span>
           <el-icon><ArrowRight /></el-icon>
         </div>
       </button>
@@ -130,7 +136,7 @@ onMounted(() => {
     </el-empty>
 
     <el-empty v-else description="还没有你可以查看的知识库">
-      <p class="knowledge-empty-hint">知识库按部门授权。你还没有分配部门，或所属部门尚未被授予任何知识库，请联系平台管理员。</p>
+      <p class="knowledge-empty-hint">知识库按部门授权；你还没有分配部门，或所属部门尚未被授予任何知识库。你仍可以新建“仅自己可见”的个人库，或联系平台管理员。</p>
     </el-empty>
 
     <CreateKnowledgeBaseDialog v-model="createOpen" @created="onCreated" />

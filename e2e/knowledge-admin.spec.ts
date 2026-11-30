@@ -19,12 +19,18 @@ test('KB-ADM-P0: 企业知识库在独立分组中，列出全部知识库并标
   await expect(summary).toContainText('需要处理')
 
   const rows = page.locator('.el-table__body tr')
-  await expect(rows).toHaveCount(5)
+  await expect(rows).toHaveCount(6)
   await expect(page.getByRole('row', { name: /旧版质量手册/ })).toContainText('已删除')
   await expect(page.getByRole('row', { name: /旧版质量手册/ })).toContainText('无可见部门')
   await expect(page.getByRole('row', { name: /销售话术库/ })).toContainText('需重建')
   // 功能规则第 11 节：WeKnora 中被配置了摘要模型的知识库标出。
   await expect(page.getByRole('row', { name: /销售话术库/ })).toContainText('已配置摘要模型')
+  // 个人库只对平台管理员显示，不进入“需要处理”。
+  const personalRow = page.getByRole('row', { name: /我的个人资料库/ })
+  await expect(personalRow).toContainText('个人库')
+  await expect(personalRow).toContainText('林岚')
+  await expect(personalRow).not.toContainText('无可见部门')
+  await expect(personalRow).not.toContainText('归属部门已删除')
   // 功能规则第 11 节：最近一次检索的重排序降级时页头提示。
   await expect(page.getByText(/重排序模型不可用，已降级为不重排/).first()).toBeVisible()
   await page.getByRole('radio', { name: '需要处理' }).click({ force: true })
@@ -79,7 +85,7 @@ test('KB-ADM-P0: 连接配置只显示 Key 末四位，修改嵌入模型与停�
   await page.getByLabel('WeKnora 地址').fill('https://weknora.internal.example.com')
 
   await page.getByLabel('统一嵌入模型 ID').fill('bge-m3-v2')
-  await expect(page.getByText(/现有 5 个知识库仍按原模型检索/)).toBeVisible()
+  await expect(page.getByText(/现有 6 个知识库仍按原模型检索/)).toBeVisible()
   // 功能规则第 11 节：填成模型名称时当场提示，保存前再确认一次。
   await expect(page.getByText('这看起来不是 WeKnora 的模型 ID（应为 UUID，不是模型名称）。')).toBeVisible()
   await page.getByRole('button', { name: '保存' }).click()
@@ -125,11 +131,11 @@ test('KB-ADM-P0: 更换 WeKnora 地址后原有知识库标为原连接已更换
   await page.goto(`${adminUrl}/knowledge`)
   await page.getByRole('tab', { name: '连接配置' }).click()
   await page.getByLabel('WeKnora 地址').fill('https://weknora-new.internal.example.com')
-  await expect(page.getByText(/现有 5 个知识库将标为“原连接已更换”/)).toBeVisible()
+  await expect(page.getByText(/现有 6 个知识库将标为“原连接已更换”/)).toBeVisible()
   await page.getByLabel('新的 API Key').fill('new-weknora-key-1234')
   await page.getByRole('button', { name: '保存' }).click()
   const confirm = page.getByRole('dialog', { name: '确认保存连接配置' })
-  await expect(confirm).toContainText('现有 5 个知识库属于原地址')
+  await expect(confirm).toContainText('现有 6 个知识库属于原地址')
   await confirm.getByRole('button', { name: '仍然保存' }).click()
   await expect(page.getByText('连接配置已保存')).toBeVisible()
 

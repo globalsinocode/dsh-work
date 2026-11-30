@@ -5047,7 +5047,7 @@
       "get": {
         "operationId": "listKnowledgeAdminBases",
         "summary": "全部知识库",
-        "description": "所有经平台创建、未删除的知识库，标出无可见部门、归属部门已删除与需重建；WeKnora 不可用时 statsAvailable 为 false。",
+        "description": "所有经平台创建、未删除的部门库；个人库仅平台管理员可见并标出所属员工，且不进入“需要处理”。标出无可见部门、归属部门已删除与需重建；WeKnora 不可用时 statsAvailable 为 false。",
         "responses": {
           "200": {
             "description": "成功",
@@ -5158,8 +5158,8 @@
     "/knowledge/bases/{knowledgeBaseId}": {
       "patch": {
         "operationId": "updateKnowledgeAdminBaseOwner",
-        "summary": "修改归属部门",
-        "description": "需要企业知识库的修改权限（admin:knowledge:write）；归属部门须为有效的非根部门，不改变可见部门。",
+        "summary": "修改归属部门或把个人库转为部门库",
+        "description": "需要企业知识库的修改权限（admin:knowledge:write）；个人库转部门库还必须由平台管理员带 convertToDepartment=true 确认。转换会清空 owner_user_id、作废遗留授权，只保留目标部门的管理员授权（含下级）。普通部门库修改归属不改变可见部门。请求不接受 ownerUserId 或 scope。",
         "responses": {
           "200": {
             "description": "成功",
@@ -5187,6 +5187,9 @@
             "$ref": "#/components/responses/Error"
           },
           "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "409": {
             "$ref": "#/components/responses/Error"
           },
           "422": {
@@ -5217,7 +5220,12 @@
                 ],
                 "properties": {
                   "ownerDepartmentId": {
-                    "type": "string"
+                    "type": "string",
+                    "description": "目标部门；个人转部门时同时传 convertToDepartment=true。"
+                  },
+                  "convertToDepartment": {
+                    "type": "boolean",
+                    "description": "仅在当前为个人库时允许为 true；部门库重复转换返回 409。"
                   }
                 }
               }
@@ -6231,9 +6239,12 @@
                 "id",
                 "name",
                 "description",
+                "scope",
                 "ownerDepartmentId",
                 "ownerDepartmentName",
                 "ownerDepartmentActive",
+                "ownerUserId",
+                "ownerName",
                 "grants",
                 "documentCount",
                 "updatedAt",
@@ -6252,14 +6263,42 @@
                 "description": {
                   "type": "string"
                 },
+                "scope": {
+                  "type": "string",
+                  "enum": [
+                    "department",
+                    "personal"
+                  ]
+                },
                 "ownerDepartmentId": {
-                  "type": "string"
+                  "type": [
+                    "string",
+                    "null"
+                  ]
                 },
                 "ownerDepartmentName": {
-                  "type": "string"
+                  "type": [
+                    "string",
+                    "null"
+                  ]
                 },
                 "ownerDepartmentActive": {
-                  "type": "boolean"
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "ownerUserId": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "ownerName": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
                 },
                 "grants": {
                   "type": "array",

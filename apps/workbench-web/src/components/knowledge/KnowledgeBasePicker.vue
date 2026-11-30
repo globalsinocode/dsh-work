@@ -59,7 +59,7 @@ function confirm() {
     <el-checkbox-group v-else v-model="checked" class="knowledge-picker__list">
       <el-checkbox v-for="base in bases" :key="base.id" :value="base.id" :aria-label="base.name" class="knowledge-picker__item" border>
         <span class="knowledge-picker__name">{{ base.name }}</span>
-        <span class="knowledge-picker__meta">归属 {{ base.ownerDepartmentName }}</span>
+        <span class="knowledge-picker__meta">{{ base.scope === 'personal' ? '我的个人库 · 仅自己可见' : `归属 ${base.ownerDepartmentName}` }}</span>
       </el-checkbox>
     </el-checkbox-group>
     <template #footer>

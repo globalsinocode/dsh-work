@@ -42,17 +42,19 @@ const rerankDegraded = (outcome: string | null | undefined) => outcome === 'mode
 const modelIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 const connection = computed(() => overview.value?.connection)
-const attentionOf = (base: KnowledgeAdminBase) => !base.ownerDepartmentActive || base.grants.length === 0 || base.needsRebuild
+const attentionOf = (base: KnowledgeAdminBase) => base.scope !== 'personal' && (
+  !base.ownerDepartmentActive || base.grants.length === 0 || base.needsRebuild
   || base.status === 'unavailable' || base.summaryModelConfigured === true
+)
 const activeBases = computed(() => baseList.value.items.filter(base => base.status === 'active'))
 const activeBaseCount = computed(() => activeBases.value.length)
-// 分项只统计有效的知识库：“原连接已更换”的单列一项，不再重复计入其他分项（PR 116 评审）。
+// 分项只统计有效的部门库：“原连接已更换”的单列一项，个人库不进入“需要处理”。
 const counts = computed(() => ({
-  noGrant: activeBases.value.filter(base => base.grants.length === 0).length,
-  ownerDeleted: activeBases.value.filter(base => !base.ownerDepartmentActive).length,
-  rebuild: activeBases.value.filter(base => base.needsRebuild).length,
+  noGrant: activeBases.value.filter(base => base.scope !== 'personal' && base.grants.length === 0).length,
+  ownerDeleted: activeBases.value.filter(base => base.scope !== 'personal' && !base.ownerDepartmentActive).length,
+  rebuild: activeBases.value.filter(base => base.scope !== 'personal' && base.needsRebuild).length,
   moved: baseList.value.items.filter(base => base.status === 'unavailable').length,
-  summary: activeBases.value.filter(base => base.summaryModelConfigured === true).length,
+  summary: activeBases.value.filter(base => base.scope !== 'personal' && base.summaryModelConfigured === true).length,
   attention: baseList.value.items.filter(attentionOf).length,
   documents: baseList.value.items.reduce((sum, base) => sum + (base.documentCount ?? 0), 0),
 }))
@@ -60,7 +62,7 @@ const visibleBases = computed(() => {
   const keyword = query.value.trim().toLowerCase()
   return baseList.value.items
     .filter(base => filter.value === 'all' || attentionOf(base))
-    .filter(base => !keyword || `${base.name} ${base.ownerDepartmentName}`.toLowerCase().includes(keyword))
+    .filter(base => !keyword || `${base.name} ${base.ownerName ?? base.ownerDepartmentName ?? ''}`.toLowerCase().includes(keyword))
 })
 const unavailableBanner = computed(() => {
   const value = connection.value
@@ -145,15 +147,23 @@ async function revokeGrant(grantId: string) {
   if (result) baseList.value = result
 }
 
-// —— 归属部门 ——
-const ownerDialog = reactive({ open: false, baseId: '', departmentId: '' })
+// —— 归属部门 / 个人库转部门库 ——
+const ownerDialog = reactive({ open: false, baseId: '', departmentId: '', convertToDepartment: false })
 const ownerOptions = computed(() => departments.value.filter(item => !item.root))
 function openOwner(base: KnowledgeAdminBase) {
-  Object.assign(ownerDialog, { open: true, baseId: base.id, departmentId: base.ownerDepartmentActive ? base.ownerDepartmentId : '' })
+  Object.assign(ownerDialog, {
+    open: true,
+    baseId: base.id,
+    departmentId: base.scope === 'department' && base.ownerDepartmentActive ? base.ownerDepartmentId ?? '' : '',
+    convertToDepartment: base.scope === 'personal',
+  })
 }
 async function saveOwner() {
   if (!ownerDialog.departmentId) return
-  const result = await run(() => adminApi.updateKnowledgeBaseOwner(ownerDialog.baseId, ownerDialog.departmentId), '归属部门已修改')
+  const result = await run(
+    () => adminApi.updateKnowledgeBaseOwner(ownerDialog.baseId, ownerDialog.departmentId, ownerDialog.convertToDepartment),
+    ownerDialog.convertToDepartment ? '个人库已转为部门库' : '归属部门已修改',
+  )
   if (result) {
     baseList.value = result
     ownerDialog.open = false
@@ -373,23 +383,32 @@ onMounted(load)
               <template #default="{ row }">
                 <strong class="knowledge-admin__name">{{ row.name }}</strong>
                 <span class="knowledge-admin__desc">{{ row.description || '暂无说明' }}</span>
-                <div v-if="row.status === 'unavailable' || row.summaryModelConfigured" class="knowledge-admin__tags">
+                <div v-if="row.scope === 'personal' || row.status === 'unavailable' || row.summaryModelConfigured" class="knowledge-admin__tags">
+                  <el-tag v-if="row.scope === 'personal'" type="info" size="small">个人库</el-tag>
                   <el-tag v-if="row.status === 'unavailable'" type="danger" size="small">原连接已更换</el-tag>
                   <el-tag v-if="row.summaryModelConfigured" type="danger" size="small" title="文档入库时 WeKnora 会把内容发给该对话模型生成摘要">已配置摘要模型</el-tag>
                 </div>
               </template>
             </el-table-column>
-            <el-table-column label="归属部门" min-width="120">
+            <el-table-column label="归属" min-width="140">
               <template #default="{ row }">
-                {{ row.ownerDepartmentName }}
-                <el-tag v-if="!row.ownerDepartmentActive" type="danger" size="small">已删除</el-tag>
+                <template v-if="row.scope === 'personal'">
+                  个人库<span class="knowledge-admin__desc"> · {{ row.ownerName ?? '—' }}</span>
+                </template>
+                <template v-else>
+                  {{ row.ownerDepartmentName }}
+                  <el-tag v-if="!row.ownerDepartmentActive" type="danger" size="small">已删除</el-tag>
+                </template>
               </template>
             </el-table-column>
             <el-table-column label="可见部门" min-width="200">
               <template #default="{ row }">
                 <div class="knowledge-admin__tags">
-                  <el-tag v-for="grant in row.grants" :key="grant.id" :type="grant.grantedVia === 'admin' ? 'primary' : 'info'" size="small" effect="plain">{{ grantLabel(grant) }}</el-tag>
-                  <el-tag v-if="!row.grants.length" type="warning" size="small">无可见部门</el-tag>
+                  <el-tag v-if="row.scope === 'personal'" type="info" size="small">仅自己可见</el-tag>
+                  <template v-else>
+                    <el-tag v-for="grant in row.grants" :key="grant.id" :type="grant.grantedVia === 'admin' ? 'primary' : 'info'" size="small" effect="plain">{{ grantLabel(grant) }}</el-tag>
+                    <el-tag v-if="!row.grants.length" type="warning" size="small">无可见部门</el-tag>
+                  </template>
                 </div>
               </template>
             </el-table-column>
@@ -408,8 +427,9 @@ onMounted(load)
             <el-table-column v-if="canManage" label="操作" width="300">
               <template #default="{ row }">
                 <el-button v-if="row.status === 'unavailable'" link type="primary" :disabled="!connection?.enabled || saving" @click="restoreBase(row)">恢复</el-button>
-                <el-button link type="primary" @click="openGrants(row)">可见部门</el-button>
-                <el-button link type="primary" @click="openOwner(row)">归属部门</el-button>
+                <el-button v-if="row.scope === 'department'" link type="primary" @click="openGrants(row)">可见部门</el-button>
+                <el-button v-if="row.scope === 'personal' && authStore.platformAdmin" link type="primary" @click="openOwner(row)">转为部门库</el-button>
+                <el-button v-else-if="row.scope === 'department'" link type="primary" @click="openOwner(row)">归属部门</el-button>
                 <el-button link type="danger" :disabled="!connection?.enabled" @click="removeBase(row)">删除</el-button>
               </template>
             </el-table-column>
@@ -511,14 +531,17 @@ onMounted(load)
       </template>
     </el-dialog>
 
-    <el-dialog v-model="ownerDialog.open" title="修改归属部门" width="480px" append-to-body>
-      <p class="knowledge-admin__hint">归属部门里具备文档管理或知识库管理权限的员工可以维护这个知识库。修改归属部门不改变可见部门。</p>
+    <el-dialog v-model="ownerDialog.open" :title="ownerDialog.convertToDepartment ? '转为部门库' : '修改归属部门'" width="480px" append-to-body>
+      <p v-if="ownerDialog.convertToDepartment" class="knowledge-admin__hint">
+        转换后将清空个人归属并作废全部个人授权，只保留目标部门的管理员授权（含下级）；原创建者若不在该部门会失去访问。此操作不可撤销。
+      </p>
+      <p v-else class="knowledge-admin__hint">归属部门里具备文档管理或知识库管理权限的员工可以维护这个知识库。修改归属部门不改变可见部门。</p>
       <el-select v-model="ownerDialog.departmentId" filterable placeholder="选择部门" aria-label="归属部门" style="width: 100%">
         <el-option v-for="department in ownerOptions" :key="department.id" :value="department.id" :label="department.label" />
       </el-select>
       <template #footer>
         <el-button @click="ownerDialog.open = false">取消</el-button>
-        <el-button type="primary" :disabled="!ownerDialog.departmentId" :loading="saving" @click="saveOwner">保存</el-button>
+        <el-button type="primary" :disabled="!ownerDialog.departmentId" :loading="saving" @click="saveOwner">{{ ownerDialog.convertToDepartment ? '确认转换' : '保存' }}</el-button>
       </template>
     </el-dialog>
 

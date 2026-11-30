@@ -37,10 +37,14 @@ export function registerKnowledgeRoutes(
   router.post(`${basePath}/knowledge-bases`, async (request, context) => {
     const userId = await identityOf(context)
     const body = await readJsonBody<Record<string, unknown>>(request)
+    if ('ownerUserId' in body || 'scope' in body) throw routeValidationFailed('个人库由服务端按当前员工固定，不能指定所有者或 scope')
+    const ownerDepartmentId = body.ownerDepartmentId === undefined || body.ownerDepartmentId === null || body.ownerDepartmentId === ''
+      ? undefined
+      : requireString(body.ownerDepartmentId, 'ownerDepartmentId')
     return httpResult(201, ok(await knowledge.create(userId, {
       name: requireString(body.name, 'name'),
       description: optionalString(body.description, 'description'),
-      ownerDepartmentId: requireString(body.ownerDepartmentId, 'ownerDepartmentId'),
+      ...(ownerDepartmentId ? { ownerDepartmentId } : {}),
       includeDescendants: optionalBoolean(body.includeDescendants, 'includeDescendants'),
     })))
   })

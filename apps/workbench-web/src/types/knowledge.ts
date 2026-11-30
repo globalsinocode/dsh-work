@@ -20,12 +20,17 @@ export interface KnowledgeGrant {
   grantedVia: 'employee' | 'admin'
 }
 
+export type KnowledgeBaseScope = 'department' | 'personal'
+
 export interface KnowledgeBase {
   id: string
   name: string
   description: string
-  ownerDepartmentId: string
-  ownerDepartmentName: string
+  scope: KnowledgeBaseScope
+  ownerDepartmentId: string | null
+  ownerDepartmentName: string | null
+  ownerUserId: string | null
+  ownerName: string | null
   canManageDocuments: boolean
   canManageBase: boolean
   documentCount: number

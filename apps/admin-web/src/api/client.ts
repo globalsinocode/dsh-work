@@ -202,8 +202,11 @@ export const adminApi = {
   listKnowledgeDepartments: () => request<KnowledgeAdminDepartment[]>('/knowledge/departments'),
   createKnowledgeBase: (input: { name: string; description?: string; ownerDepartmentId: string }) =>
     request<KnowledgeAdminBaseList>('/knowledge/bases', { method: 'POST', body: JSON.stringify(input) }),
-  updateKnowledgeBaseOwner: (knowledgeBaseId: string, ownerDepartmentId: string) =>
-    request<KnowledgeAdminBaseList>(`/knowledge/bases/${encodeURIComponent(knowledgeBaseId)}`, { method: 'PATCH', body: JSON.stringify({ ownerDepartmentId }) }),
+  updateKnowledgeBaseOwner: (knowledgeBaseId: string, ownerDepartmentId: string, convertToDepartment = false) =>
+    request<KnowledgeAdminBaseList>(`/knowledge/bases/${encodeURIComponent(knowledgeBaseId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ ownerDepartmentId, ...(convertToDepartment ? { convertToDepartment: true } : {}) }),
+    }),
   restoreKnowledgeBase: (knowledgeBaseId: string) =>
     request<KnowledgeAdminBaseList>(`/knowledge/bases/${encodeURIComponent(knowledgeBaseId)}/restore`, { method: 'POST' }),
   deleteKnowledgeBase: (knowledgeBaseId: string) =>

@@ -1,4 +1,4 @@
-import { invalidRequest, notFound } from '../../domain/request-errors.ts'
+import { invalidRequest, notFound, stateConflict } from '../../domain/request-errors.ts'
 import type {
   KnowledgeAdminBase,
   KnowledgeAdminBaseList,
@@ -6,8 +6,16 @@ import type {
   KnowledgeAdminOverview,
 } from '../../modules/knowledge/postgres-knowledge-admin-service.ts'
 
-type MemoryAdminBase = Omit<KnowledgeAdminBase, 'needsRebuild' | 'ownerDepartmentName' | 'ownerDepartmentActive' | 'status' | 'summaryModelConfigured'>
-  & { status?: KnowledgeAdminBase['status']; summaryModelConfigured?: boolean }
+type MemoryAdminBase = Omit<
+  KnowledgeAdminBase,
+  'needsRebuild' | 'ownerDepartmentName' | 'ownerDepartmentActive' | 'status' | 'summaryModelConfigured' | 'scope' | 'ownerUserId' | 'ownerName'
+> & {
+  scope?: KnowledgeAdminBase['scope']
+  ownerUserId?: string | null
+  ownerName?: string | null
+  status?: KnowledgeAdminBase['status']
+  summaryModelConfigured?: boolean
+}
 
 const departments: Array<KnowledgeAdminDepartment & { active: boolean; name: string }> = [
   { id: 'dept-root', label: '全公司', name: '全公司', root: true, active: true },
@@ -47,6 +55,9 @@ export class MemoryKnowledgeAdminStore {
     { id: 'kb-sales', name: '销售话术库', description: '产品介绍与常见问题', ownerDepartmentId: 'dept-sales', documentCount: 21, updatedAt: '2026-08-02T08:00:00Z', embeddingModelId: '9e1b3a7c-2d4f-4e6a-8b0c-1f3e5d7a9c2b',
       summaryModelConfigured: true,
       grants: [{ id: 'grant-sales', departmentId: 'dept-sales', departmentName: '销售部', includeDescendants: true, grantedVia: 'employee' }] },
+    { id: 'kb-personal', name: '我的个人资料库', description: '只给员工本人看的参考资料', scope: 'personal', ownerDepartmentId: null,
+      ownerUserId: 'U00001', ownerName: '林岚', documentCount: 1, updatedAt: '2026-10-31T08:00:00Z',
+      embeddingModelId: '5d0f6c2a-7b1e-4c3d-9a8e-2f4b6d8c1a90', grants: [] },
   ]
 
   async overview(): Promise<KnowledgeAdminOverview> {
@@ -87,14 +98,19 @@ export class MemoryKnowledgeAdminStore {
     return departments.filter(item => item.active).map(({ id, label, root }) => ({ id, label, root }))
   }
 
-  async listBases(): Promise<KnowledgeAdminBaseList> {
+  async listBases(_actorId: string): Promise<KnowledgeAdminBaseList> {
+    // P0 冒烟只有平台管理员身份；个人库可见性由 PostgreSQL 实现与集成测试保证。
+    void _actorId
     return {
       statsAvailable: true,
       items: this.bases.map(base => {
+        const scope = base.scope ?? 'department'
         const owner = departments.find(item => item.id === base.ownerDepartmentId)
         return {
-          ...base, grants: base.grants.map(grant => ({ ...grant })),
-          ownerDepartmentName: owner?.name ?? '', ownerDepartmentActive: owner?.active ?? false,
+          ...base, scope, ownerUserId: base.ownerUserId ?? null, ownerName: base.ownerName ?? null,
+          grants: base.grants.map(grant => ({ ...grant })),
+          ownerDepartmentName: scope === 'personal' ? null : owner?.name ?? null,
+          ownerDepartmentActive: scope === 'personal' ? null : owner?.active ?? false,
           needsRebuild: Boolean(this.connection.embeddingModelId && base.embeddingModelId !== this.connection.embeddingModelId),
           status: base.status ?? 'active',
           summaryModelConfigured: base.summaryModelConfigured ?? false,
@@ -111,30 +127,43 @@ export class MemoryKnowledgeAdminStore {
       documentCount: 0, updatedAt: new Date().toISOString(), embeddingModelId: this.connection.embeddingModelId,
       grants: [{ id: `grant-admin-${this.sequence++}`, departmentId: owner.id, departmentName: owner.name, includeDescendants: true, grantedVia: 'admin' }],
     })
-    return this.listBases()
+    return this.listBases(_actorId)
   }
 
-  async updateOwner(_actorId: string, knowledgeBaseId: string, ownerDepartmentId: string) {
-    this.find(knowledgeBaseId).ownerDepartmentId = this.activeDepartment(ownerDepartmentId, false).id
-    return this.listBases()
+  async updateOwner(_actorId: string, knowledgeBaseId: string, ownerDepartmentId: string, convertToDepartment = false) {
+    const base = this.find(knowledgeBaseId)
+    const owner = this.activeDepartment(ownerDepartmentId, false)
+    if (convertToDepartment) {
+      if ((base.scope ?? 'department') !== 'personal') throw stateConflict('知识库已经是部门库，不能重复转换')
+      base.scope = 'department'
+      base.ownerDepartmentId = owner.id
+      base.ownerUserId = null
+      base.ownerName = null
+      base.grants = [{ id: `grant-convert-${this.sequence++}`, departmentId: owner.id, departmentName: owner.name, includeDescendants: true, grantedVia: 'admin' }]
+      return this.listBases(_actorId)
+    }
+    if ((base.scope ?? 'department') === 'personal') throw invalidRequest('个人库转为部门库需要先确认转换为部门库')
+    base.ownerDepartmentId = owner.id
+    return this.listBases(_actorId)
   }
 
   async addGrant(_actorId: string, knowledgeBaseId: string, input: { departmentId: string; includeDescendants?: boolean }) {
     const base = this.find(knowledgeBaseId)
+    if ((base.scope ?? 'department') === 'personal') throw stateConflict('个人库只能自己使用；如需共享请先转为部门库')
     const department = this.activeDepartment(input.departmentId, true)
     const existing = base.grants.find(grant => grant.departmentId === department.id)
     if (existing) Object.assign(existing, { includeDescendants: input.includeDescendants ?? true, grantedVia: 'admin' as const })
     else {
       base.grants.push({ id: `grant-admin-${this.sequence++}`, departmentId: department.id, departmentName: department.name, includeDescendants: input.includeDescendants ?? true, grantedVia: 'admin' })
     }
-    return this.listBases()
+    return this.listBases(_actorId)
   }
 
   async revokeGrant(_actorId: string, knowledgeBaseId: string, grantId: string) {
     const base = this.find(knowledgeBaseId)
     if (!base.grants.some(grant => grant.id === grantId)) throw notFound('授权不存在')
     base.grants = base.grants.filter(grant => grant.id !== grantId)
-    return this.listBases()
+    return this.listBases(_actorId)
   }
 
   /** 内存数据中原地址的知识库在新连接中都视为存在，恢复总是成功。 */
@@ -142,13 +171,13 @@ export class MemoryKnowledgeAdminStore {
     const base = this.find(knowledgeBaseId)
     if ((base.status ?? 'active') !== 'unavailable') throw invalidRequest('知识库不需要恢复')
     base.status = 'active'
-    return this.listBases()
+    return this.listBases(_actorId)
   }
 
   async deleteBase(_actorId: string, knowledgeBaseId: string) {
     this.find(knowledgeBaseId)
     this.bases = this.bases.filter(base => base.id !== knowledgeBaseId)
-    return this.listBases()
+    return this.listBases(_actorId)
   }
 
   private find(knowledgeBaseId: string) {
