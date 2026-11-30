@@ -54,6 +54,20 @@ async function setup(role: 'employee' | 'platform_admin', path = '/c/chats') {
 }
 
 describe('CollabShell', () => {
+  it('turns off nav tooltips on narrow screens, where the tab bar already shows labels', async () => {
+    const matchMedia = (matches: boolean) => vi.fn().mockReturnValue({ matches, addEventListener: vi.fn(), removeEventListener: vi.fn() })
+    vi.stubGlobal('matchMedia', matchMedia(true))
+    const narrow = await setup('employee')
+    expect(narrow.wrapper.findAllComponents({ name: 'ElTooltip' }).map(t => t.props('disabled'))).toEqual([true, true, true, true])
+    narrow.wrapper.unmount()
+
+    vi.stubGlobal('matchMedia', matchMedia(false))
+    const wide = await setup('employee')
+    expect(wide.wrapper.findAllComponents({ name: 'ElTooltip' }).map(t => t.props('disabled'))).toEqual([false, false, false, false])
+    wide.wrapper.unmount()
+    vi.unstubAllGlobals()
+  })
+
   it('renders the four primary nav buttons in order', async () => {
     const { wrapper } = await setup('employee')
     const nav = wrapper.findAll('nav[aria-label="协作模式主导航"]')

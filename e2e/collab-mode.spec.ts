@@ -303,15 +303,33 @@ test('MODE-E2E-07: a 1:1 chat shows its sessions with topic dividers and offers 
   await expect(page.getByLabel('对话输入')).toBeVisible()
 })
 
-test('MODE-E2E-06/07: narrow screens go from the list to a chat and back', async ({ page }) => {
+test('MODE-E2E-06/07: narrow screens go from the list to a full-screen chat and back', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   await switchToCollab(page, { narrow: true })
+  const navigation = page.getByRole('navigation', { name: '协作模式主导航' })
   await page.getByRole('list', { name: '对话' }).getByRole('button', { name: /^dsh-work Assistant/ }).click()
   await expect(page.getByRole('list', { name: '对话' })).toBeHidden()
   await expect(page.getByRole('heading', { name: 'dsh-work Assistant', level: 1 })).toBeVisible()
+  // 对话整页显示：顶栏与底部标签栏隐藏，页头贴顶、输入框贴近底部。
+  await expect(navigation).toBeHidden()
+  await expect(page.getByRole('button', { name: '打开用户菜单' })).toBeHidden()
+  expect((await page.getByRole('heading', { name: 'dsh-work Assistant', level: 1 }).boundingBox())?.y ?? 99).toBeLessThan(40)
+  // 窄屏输入框收起为胶囊，贴近底部。
+  expect((await page.getByRole('button', { name: '展开对话输入' }).boundingBox())?.y ?? 0).toBeGreaterThan(600)
   await page.getByRole('button', { name: '返回对话列表' }).click()
   await expect(page).toHaveURL(/\/c\/chats$/)
   await expect(page.getByRole('list', { name: '对话' })).toBeVisible()
+  await expect(navigation).toBeVisible()
+
+  // 群聊同样整页显示，切换群内页签不恢复标签栏。
+  await page.getByRole('list', { name: '对话' }).getByRole('button', { name: /^供应链经营分析/ }).click()
+  await expect(page).toHaveURL(/\/c\/chats\/group\/ws-supply$/)
+  await expect(navigation).toBeHidden()
+  await page.getByRole('tab', { name: '任务' }).click()
+  await expect(page).toHaveURL(/tab=tasks/)
+  await expect(navigation).toBeHidden()
+  await page.getByRole('button', { name: '返回对话列表' }).click()
+  await expect(navigation).toBeVisible()
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
   expect(overflow).toBeLessThanOrEqual(0)
 })
@@ -657,4 +675,116 @@ test('MODE-E2E-19: inside the Android App the WebView is locked to collaboration
   await expect.poll(() => page.evaluate(() => (window as unknown as { __nativeCalls: string[] }).__nativeCalls)).toContain('auth')
   await expect(page.getByRole('button', { name: '登录' })).toHaveCount(0)
   await context.close()
+})
+
+test('MODE-E2E-03: inside DingTalk on a phone, chats fill the screen and inputs do not trigger iOS focus zoom', async ({ browser, baseURL }) => {
+  // 钉钉 iOS 容器：UA 含 DingTalk（锁定协作模式），触屏设备（命中 touch.css 的触屏规则）。
+  const context = await browser.newContext({
+    baseURL,
+    viewport: { width: 375, height: 760 },
+    hasTouch: true,
+    isMobile: true,
+    userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 AliApp(DingTalk/7.6.0) DingTalk/7.6.0',
+  })
+  const page = await context.newPage()
+  try {
+    await page.goto('/workbench')
+    await expect(page).toHaveURL(/\/c\/chats$/)
+    const navigation = page.getByRole('navigation', { name: '协作模式主导航' })
+    await expect(navigation).toBeVisible()
+    // 钉钉内不显示网页顶栏（logo、铃铛、头像），底部四个标签；冒烟夹具有 2 条未读通知，角标在“我的”上。
+    await expect(navigation.getByRole('button')).toHaveText(['对话', '通讯录', '知识库', /我的/])
+    await expect(navigation.getByRole('button', { name: '我的，2 条未读通知' })).toBeVisible()
+    await expect(page.getByRole('button', { name: '打开用户菜单' })).toBeHidden()
+    await expect(page.getByRole('button', { name: /^通知/ })).toBeHidden()
+    expect(await page.getByRole('searchbox', { name: '搜索对话' }).evaluate(element => getComputedStyle(element).fontSize)).toBe('16px')
+
+    await page.getByRole('list', { name: '对话' }).getByRole('button', { name: /^dsh-work Assistant/ }).click()
+    await expect(navigation).toBeHidden()
+    // 输入框平时收起为一行胶囊（不显示语音按钮），点按展开为输入卡片并聚焦。
+    const pill = page.getByRole('button', { name: '展开对话输入' })
+    await expect(pill).toHaveText('发消息…')
+    expect((await pill.boundingBox())?.height ?? 999).toBeLessThanOrEqual(56)
+    await expect(page.getByRole('button', { name: '语音输入' })).toHaveCount(0)
+    await pill.click()
+    const input = page.getByLabel('对话输入', { exact: true })
+    await expect(input).toBeFocused()
+    expect(await input.evaluate(element => getComputedStyle(element).fontSize)).toBe('16px')
+    await expect(page.getByRole('button', { name: '添加知识库' })).toBeVisible()
+    // 随内容增高；收起后胶囊显示草稿，再次展开内容仍在。
+    const oneLine = (await input.boundingBox())?.height ?? 999
+    expect(oneLine).toBeLessThanOrEqual(52)
+    await input.fill(Array.from({ length: 6 }, (_, index) => `第 ${index + 1} 行：核对委外加工发料与库存扣减`).join('\n'))
+    await expect.poll(async () => (await input.boundingBox())?.height ?? 0).toBeGreaterThan(oneLine + 60)
+    await page.getByRole('button', { name: '收起输入框' }).click()
+    await expect(input).toBeHidden()
+    await expect(pill).toHaveText(/^第 1 行：核对委外加工发料与库存扣减/)
+    await pill.click()
+    await expect(input).toHaveValue(/第 6 行/)
+    // 添加文件后保持展开（不显示“收起”），移除最后一个文件时正在输入的卡片不会突然收起。
+    await page.locator('input[type="file"]').setInputFiles({ name: '发料清单.txt', mimeType: 'text/plain', buffer: Buffer.from('SO20260821001') })
+    await expect(page.getByRole('button', { name: '移除 发料清单.txt' })).toBeVisible()
+    await expect(page.getByRole('button', { name: '收起输入框' })).toHaveCount(0)
+    await page.getByRole('button', { name: '移除 发料清单.txt' }).click()
+    await expect(input).toBeVisible()
+    await expect(page.getByRole('button', { name: '收起输入框' })).toBeVisible()
+
+    // 钉钉内不显示页内返回与名称，标题交给钉钉导航栏；返回用钉钉的返回键（浏览器后退）。
+    await expect(page.getByRole('button', { name: '返回对话列表' })).toBeHidden()
+    await expect(page.getByRole('heading', { name: 'dsh-work Assistant', level: 1 })).toBeAttached()
+    await expect(page).toHaveTitle('dsh-work Assistant · dsh-work')
+    await page.goBack()
+    await expect(page).toHaveURL(/\/c\/chats$/)
+    await expect(page.getByRole('list', { name: '对话' })).toBeVisible()
+    // 离开对话后标题恢复为路由的通用标题，不停在 AI 同事名称上。
+    await expect(page).toHaveTitle('对话 · dsh-work')
+
+    // 群聊同样：群名在钉钉导航栏，页签、成员与群信息保留。
+    await page.getByRole('list', { name: '对话' }).getByRole('button', { name: /^供应链经营分析/ }).click()
+    await expect(page).toHaveTitle('供应链经营分析 · dsh-work')
+    await expect(page.getByRole('button', { name: '返回对话列表' })).toBeHidden()
+    await expect(page.getByRole('button', { name: '群信息', exact: true })).toBeVisible()
+    await page.getByRole('tab', { name: '任务' }).click()
+    await expect(page).toHaveURL(/tab=tasks/)
+    await expect(page).toHaveTitle('供应链经营分析 · dsh-work')
+
+    // 通讯录：AI 同事与群组合并，页内切换，两者都高亮“通讯录”；钉钉导航栏标题为“通讯录”。
+    await page.goto('/c/chats')
+    await navigation.getByRole('button', { name: '通讯录' }).click()
+    await expect(page).toHaveURL(/\/c\/agents$/)
+    await expect(page).toHaveTitle('通讯录 · dsh-work')
+    const contacts = page.getByRole('navigation', { name: '通讯录分类' })
+    await expect(contacts.getByRole('link', { name: 'AI 同事' })).toHaveAttribute('aria-current', 'page')
+    await contacts.getByRole('link', { name: '群组' }).click()
+    await expect(page).toHaveURL(/\/c\/groups$/)
+    await expect(navigation.getByRole('button', { name: '通讯录' })).toHaveAttribute('aria-current', 'page')
+    await expect(page.getByRole('button', { name: '新建群组' })).toBeVisible()
+
+    // 我的：通知（带未读数）、定时任务与原头像菜单入口；子页不显示底部标签栏，钉钉返回键回到“我的”。
+    await navigation.getByRole('button', { name: /^我的/ }).click()
+    await expect(page).toHaveURL(/\/c\/me$/)
+    await expect(page.getByText('林岚', { exact: true })).toBeVisible()
+    for (const name of ['通知，2 条未读', '定时任务', 'Skill 广场', '我的文件', '历史对话', '用户中心']) {
+      await expect(page.getByRole('link', { name, exact: true })).toBeVisible()
+    }
+    await page.getByRole('link', { name: '定时任务', exact: true }).click()
+    await expect(page).toHaveURL(/\/automations$/)
+    await expect(navigation).toBeHidden()
+    await expect(page.getByRole('button', { name: '新建定时任务' }).first()).toBeVisible()
+    await page.goBack()
+    await expect(page).toHaveURL(/\/c\/me$/)
+    await expect(navigation).toBeVisible()
+
+    // 直接打开链接（没有应用内上一页）：对话页保留页内返回，“我的”的子页保留底部标签栏。
+    await page.goto('/c/chats/group/ws-supply')
+    await expect(page.getByRole('button', { name: '返回对话列表' })).toBeVisible()
+    await page.getByRole('button', { name: '返回对话列表' }).click()
+    await expect(page).toHaveURL(/\/c\/chats$/)
+    await page.goto('/automations')
+    await expect(navigation).toBeVisible()
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
+    expect(overflow).toBeLessThanOrEqual(0)
+  } finally {
+    await context.close()
+  }
 })

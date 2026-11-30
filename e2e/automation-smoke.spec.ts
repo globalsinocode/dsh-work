@@ -70,3 +70,17 @@ test('employee can open the create dialog, pick weekdays and see the next-run pr
   await dialog.getByRole('button', { name: '取消' }).click()
   await expect(dialog).toBeHidden()
 })
+
+test('on a narrow screen the create dialog fits within the viewport', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 760 })
+  await page.goto('/automations')
+  await page.getByRole('button', { name: '新建定时任务' }).first().click()
+  const dialog = page.getByRole('dialog', { name: '新建定时任务' })
+  await expect(dialog.getByLabel('任务名称')).toBeVisible()
+  // Element Plus 把 role=dialog 放在全屏遮罩层上，量弹窗本体（没有更合适的语义定位）。
+  const box = await dialog.locator('.el-dialog').boundingBox()
+  expect(box?.x ?? -1).toBeGreaterThanOrEqual(8)
+  expect((box?.x ?? 0) + (box?.width ?? 999)).toBeLessThanOrEqual(375 - 8)
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
+  expect(overflow).toBeLessThanOrEqual(0)
+})

@@ -214,6 +214,8 @@ onBeforeUnmount(() => {
   /* 窄屏两级：没有选中对象时只显示列表，选中后只显示聊天（壳层已留出顶栏与底部标签栏）。 */
   .collab-chats {
     height: calc(100vh - var(--collab-chrome-height, 112px));
+    /* 手机 WebView 的 100vh 含被浏览器工具栏遮住的部分；支持 dvh 时按实际可见高度。 */
+    height: calc(100dvh - var(--collab-chrome-height, 112px));
     grid-template-columns: minmax(0, 1fr);
   }
 

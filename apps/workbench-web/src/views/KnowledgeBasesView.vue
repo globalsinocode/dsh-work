@@ -118,6 +118,7 @@ onMounted(() => {
           <div><strong>{{ base.processingCount }}</strong><span>解析中</span></div>
           <div><strong>{{ base.grants.length }}</strong><span>可见部门</span></div>
         </div>
+        <p class="knowledge-card__summary">{{ base.documentCount }} 个文档<template v-if="base.processingCount"> · {{ base.processingCount }} 个解析中</template> · {{ base.grants.length }} 个可见部门</p>
         <div class="knowledge-card__footer">
           <span>归属 {{ base.ownerDepartmentName }}<template v-if="base.updatedAt"> · {{ formatKnowledgeDate(base.updatedAt) }}更新</template></span>
           <el-icon><ArrowRight /></el-icon>
@@ -259,6 +260,8 @@ onMounted(() => {
   line-height: 1.65;
 }
 
+.knowledge-card > p.knowledge-card__summary { display: none; }
+
 .knowledge-card__metrics {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
@@ -333,5 +336,18 @@ onMounted(() => {
   .knowledge-grid {
     grid-template-columns: 1fr;
   }
+
+  /* 手机：卡片收紧为列表项，三格统计改为一行摘要。 */
+  .knowledge-card {
+    min-height: 0;
+    padding: 14px;
+  }
+
+  .knowledge-card__icon { width: 36px; height: 36px; border-radius: 10px; }
+  .knowledge-card h2 { margin-top: 10px; font-size: var(--dsh-font-size-subheading); }
+  .knowledge-card > p { min-height: 0; margin-top: 4px; }
+  .knowledge-card__metrics { display: none; }
+  .knowledge-card > p.knowledge-card__summary { display: block; color: var(--dsh-color-text); }
+  .knowledge-card__footer { padding-top: 8px; }
 }
 </style>

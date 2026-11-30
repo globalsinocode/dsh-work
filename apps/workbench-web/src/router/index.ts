@@ -130,6 +130,8 @@ const router = createRouter({
     },
     // 通知整页（移动端方案 v0.1）：Android App 隐藏了带铃铛的导航栏，通知由 App 底部标签打开这一页；浏览器里也可直接访问。
     { path: '/c/notifications', name: 'collab-notifications', component: () => import('@/views/collab/CollabNotificationsView.vue'), meta: { title: '通知', section: '协作模式', mode: 'collab' } },
+    // 钉钉内底部“我的”（功能规则：B 主导航的钉钉例外）：通知、定时任务与原头像菜单的入口。
+    { path: '/c/me', name: 'collab-me', component: () => import('@/views/collab/CollabMeView.vue'), meta: { title: '我的', section: '协作模式', mode: 'collab' } },
     { path: '/c/groups', name: 'collab-groups', component: collabGroups, meta: { title: '群组', section: '协作模式', mode: 'collab' } },
     { path: '/c/groups/:id', name: 'collab-group', component: collabGroups, meta: { title: '群组', section: '协作模式', mode: 'collab' } },
     { path: '/c/agents', name: 'collab-agents', component: collabAgents, meta: { title: 'AI 同事', section: '协作模式', mode: 'collab' } },

@@ -5,6 +5,7 @@ import { ArrowLeft } from '@element-plus/icons-vue'
 import ArtifactPreviewPanel from '@/components/conversation/ArtifactPreviewPanel.vue'
 import RunComposer from '@/components/conversation/RunComposer.vue'
 import RunMessageList from '@/components/conversation/RunMessageList.vue'
+import { useContainerPageTitle } from '@/composables/useContainerPageTitle'
 import { useMediaQuery } from '@/composables/useMediaQuery'
 import { useRunActions } from '@/composables/useRunActions'
 import { useOpenRecommendedAgent } from '@/composables/useOpenRecommendedAgent'
@@ -62,6 +63,8 @@ let generation = 0
 
 const agent = computed(() => conversation.value?.agent)
 const agentProfile = computed(() => contentStore.agents.find(item => item.id === props.agentId))
+// 钉钉内导航栏显示 AI 同事名称（页内对话头在钉钉窄屏隐藏）。
+useContainerPageTitle(() => agent.value?.name ?? agentProfile.value?.name)
 const displaySegments = computed(() => [...segments.value].reverse())
 const newestSegment = computed(() => segments.value[0])
 const continueSessionId = computed(() => conversation.value?.continueSessionId ?? null)
@@ -463,6 +466,7 @@ watch(() => latestTask.value?.messages.at(-1)?.content.length, (length, previous
             :placeholder="`发消息给 ${agent?.name ?? 'AI 同事'}`"
             :initial-prompt="recommendationPrefill || skillPrefill"
             :selected-skill-name="selectedSkill?.name"
+            :pin-expanded="showKnowledge && selectedKnowledge.length > 0"
             @clear-skill="emit('skill-cleared')"
             @remove-reference="removeReferencedArtifact"
             @submit="submit"
@@ -489,7 +493,7 @@ watch(() => latestTask.value?.messages.at(-1)?.content.length, (length, previous
           <p v-else-if="agent" class="collab-agent-chat__notice collab-agent-chat__notice--blocked" data-testid="agent-unavailable-notice">
             该 AI 同事当前不可用，历史对话仍可查看；如需继续，请联系管理员或选择其他 AI 同事。
           </p>
-          <p class="collab-agent-chat__disclaimer">AI 生成内容可能存在误差，重要业务结论请结合来源与企业制度确认。</p>
+          <p class="collab-agent-chat__disclaimer"><span class="collab-agent-chat__disclaimer-full">AI 生成内容可能存在误差，重要业务结论请结合来源与企业制度确认。</span><span class="collab-agent-chat__disclaimer-short">AI 内容可能有误，重要结论请核实来源与制度。</span></p>
         </div>
       </div>
     </section>
@@ -674,6 +678,8 @@ watch(() => latestTask.value?.messages.at(-1)?.content.length, (length, previous
   background: var(--collab-canvas, var(--dsh-color-canvas));
 }
 
+.collab-agent-chat__disclaimer-short { display: none; }
+
 .collab-agent-chat__disclaimer {
   margin: 0;
   color: var(--dsh-color-muted);
@@ -685,6 +691,11 @@ watch(() => latestTask.value?.messages.at(-1)?.content.length, (length, previous
   .collab-agent-chat__header { padding: 8px 12px; }
   .collab-agent-chat__back { display: grid; }
   .collab-agent-chat__scroll { padding: 14px 12px 18px; }
-  .collab-agent-chat__dock { padding: 8px 10px 10px; }
+  /* 手机窄屏：输入框是浮起的胶囊，底部区域不再画分隔线。 */
+  .collab-agent-chat__dock { padding: 6px 12px 6px; border-top: 0; }
+  .collab-agent-chat__dock-inner { gap: 4px; }
+  /* 手机窄屏：免责提示改为一行短句（完整说明保留在宽屏）。 */
+  .collab-agent-chat__disclaimer-full { display: none; }
+  .collab-agent-chat__disclaimer-short { display: inline; }
 }
 </style>

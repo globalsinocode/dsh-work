@@ -186,6 +186,18 @@ a {
   border-radius: 14px;
 }
 
+/* 弹窗按固定宽度（如 600px）声明；窄屏收进屏幕，左右各留 12px，内容过高时弹窗内滚动。 */
+@media (max-width: 640px) {
+  .el-dialog {
+    max-width: calc(100vw - 24px);
+  }
+
+  .el-dialog:not(.is-fullscreen) {
+    --el-dialog-margin-top: 12px;
+    margin-bottom: 12px;
+  }
+}
+
 @media (max-width: 960px) {
   .page-container {
     padding: 22px 20px 40px;

@@ -7,6 +7,7 @@ import router from './router'
 import { pinia } from './stores'
 import '@dsh-work/ui-core/tokens.css'
 import '@dsh-work/ui-core/base.css'
+import './styles/touch.css'
 import { installChunkReloadRecovery, setupErrorReporter } from '@dsh-work/ui-core'
 
 const app = createApp(App)

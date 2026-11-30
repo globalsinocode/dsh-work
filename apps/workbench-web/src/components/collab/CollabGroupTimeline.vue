@@ -512,7 +512,7 @@ onBeforeUnmount(() => {
           该群组还没有 Agent 成员，请先添加 Agent 再发消息。
           <el-button link type="primary" @click="emit('open-info')">打开群信息</el-button>
         </p>
-        <p class="collab-group-timeline__disclaimer">AI 生成内容可能存在误差，重要业务结论请结合来源与企业制度确认。</p>
+        <p class="collab-group-timeline__disclaimer"><span class="collab-group-timeline__disclaimer-full">AI 生成内容可能存在误差，重要业务结论请结合来源与企业制度确认。</span><span class="collab-group-timeline__disclaimer-short">AI 内容可能有误，重要结论请核实来源与制度。</span></p>
       </div>
     </div>
   </section>
@@ -681,6 +681,8 @@ onBeforeUnmount(() => {
   cursor: pointer;
 }
 
+.collab-group-timeline__disclaimer-short { display: none; }
+
 .collab-group-timeline__disclaimer {
   margin: 0;
   color: var(--dsh-color-muted);
@@ -695,6 +697,11 @@ onBeforeUnmount(() => {
 
 @media (max-width: 820px) {
   .collab-group-timeline__scroll { padding: 12px; }
-  .collab-group-timeline__dock { padding: 8px 10px 10px; }
+  /* 手机窄屏：输入框是浮起的胶囊，底部区域不再画分隔线。 */
+  .collab-group-timeline__dock { padding: 6px 12px 6px; border-top: 0; }
+  .collab-group-timeline__dock-inner { gap: 4px; }
+  /* 手机窄屏：免责提示改为一行短句（完整说明保留在宽屏）。 */
+  .collab-group-timeline__disclaimer-full { display: none; }
+  .collab-group-timeline__disclaimer-short { display: inline; }
 }
 </style>

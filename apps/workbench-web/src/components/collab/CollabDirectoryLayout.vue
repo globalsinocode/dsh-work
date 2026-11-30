@@ -1,4 +1,10 @@
 <script setup lang="ts">
+import { useRoute } from 'vue-router'
+
+import { useContainerPageTitle } from '@/composables/useContainerPageTitle'
+import { useMediaQuery } from '@/composables/useMediaQuery'
+import { isDingTalkContainer } from '@/container/dingtalk'
+
 /**
  * 协作模式目录页的共享两栏布局（D25：AI 同事页与群组页相同，样式按 B 原型）。
  * 左栏：标题 + 可选操作 + 圆角搜索框 + 可选筛选 + 列表；右栏：居中的选中项详情或空态。
@@ -17,6 +23,23 @@ defineProps<{
 }>()
 const keyword = defineModel<string>('keyword', { default: '' })
 const emit = defineEmits<{ back: [] }>()
+
+/**
+ * 钉钉内窄屏把 AI 同事与群组合并为“通讯录”（功能规则：B 主导航的钉钉例外）：两页顶部显示
+ * “AI 同事 / 群组”切换，钉钉导航栏标题为“通讯录”。钉钉外与宽屏不显示切换。
+ */
+const route = useRoute()
+const contactsSwitch = isDingTalkContainer()
+const contactTabs = [
+  { label: 'AI 同事', path: '/c/agents' },
+  { label: '群组', path: '/c/groups' },
+]
+function isCurrent(path: string) {
+  return route.path === path || route.path.startsWith(`${path}/`)
+}
+// 钉钉宽屏（PC 客户端）仍是左侧图标栏的两个入口，标题保持“AI 同事”“群组”。
+const narrow = useMediaQuery('(max-width: 820px)')
+useContainerPageTitle(() => (narrow.value ? '通讯录' : undefined))
 </script>
 
 <template>
@@ -24,6 +47,16 @@ const emit = defineEmits<{ back: [] }>()
     <section class="dir-layout__list" :aria-label="`${title}目录`">
       <header class="dir-layout__head">
         <div class="dir-layout__title-row">
+          <nav v-if="contactsSwitch" class="dir-layout__switch" aria-label="通讯录分类">
+            <RouterLink
+              v-for="tab in contactTabs"
+              :key="tab.path"
+              :to="tab.path"
+              class="dir-layout__switch-item"
+              :class="{ 'is-current': isCurrent(tab.path) }"
+              :aria-current="isCurrent(tab.path) ? 'page' : undefined"
+            >{{ tab.label }}</RouterLink>
+          </nav>
           <h1 class="dir-layout__title">{{ title }}</h1>
           <slot name="action" />
         </div>
@@ -103,9 +136,28 @@ const emit = defineEmits<{ back: [] }>()
 }
 .dir-layout :deep(.dir-status) { margin: 8px 6px; color: var(--dsh-color-subtle); font-size: var(--dsh-font-size-caption); }
 
+/* 通讯录切换只在窄屏显示（钉钉宽屏仍是左侧图标栏的两个入口）。 */
+.dir-layout__switch { display: none; }
+
 @media (max-width: 820px) {
+  .dir-layout__switch { display: flex; margin-right: auto; padding: 3px; border-radius: 10px; background: var(--collab-nav-bg, #f2f2f0); }
+  .dir-layout__switch-item {
+    min-width: 72px;
+    padding: 6px 16px;
+    border-radius: 8px;
+    color: var(--dsh-color-text);
+    font-size: var(--dsh-font-size-body);
+    text-align: center;
+    text-decoration: none;
+  }
+  .dir-layout__switch-item.is-current { background: #fff; box-shadow: 0 1px 2px rgb(0 0 0 / 8%); font-weight: 650; }
+
   /* 壳层在窄屏留出顶栏（52px）与底部标签栏（60px）。 */
-  .dir-layout { height: calc(100vh - var(--collab-chrome-height, 112px)); grid-template-columns: minmax(0, 1fr); }
+  .dir-layout {
+    height: calc(100vh - var(--collab-chrome-height, 112px));
+    height: calc(100dvh - var(--collab-chrome-height, 112px));
+    grid-template-columns: minmax(0, 1fr);
+  }
   .dir-layout__list { border-right: 0; }
   .dir-layout.is-detail .dir-layout__list { display: none; }
   .dir-layout:not(.is-detail) .dir-layout__detail { display: none; }

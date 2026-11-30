@@ -8,7 +8,7 @@ defineProps<{ title: string }>()
     吸顶占满内容区宽度，不进入左侧导航。外壳通过 CSS 变量告知顶部偏移
     （协作模式窄屏的固定顶栏）与起始让位（工作模式窄屏的菜单按钮）。
   -->
-  <header class="page-topbar">
+  <header class="page-topbar" :class="{ 'page-topbar--bare': !$slots.actions }">
     <h1 class="page-topbar__title">{{ title }}</h1>
     <div v-if="$slots.actions" class="page-topbar__actions"><slot name="actions" /></div>
   </header>

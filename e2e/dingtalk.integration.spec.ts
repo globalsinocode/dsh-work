@@ -39,7 +39,8 @@ async function passwordForm(page: Page, account: string, password = employeePass
 async function expectCollabShell(page: Page) {
   const navigation = page.getByRole('navigation', { name: '协作模式主导航' })
   await expect(navigation).toBeVisible()
-  for (const label of ['对话', 'AI 同事', '群组', '定时任务']) await expect(navigation.getByRole('button', { name: label })).toBeVisible()
+  // 钉钉内窄屏：不显示网页顶栏，底部为“对话、通讯录、（知识库、）我的”，定时任务与头像菜单入口在“我的”。
+  for (const label of ['对话', '通讯录', '我的']) await expect(navigation.getByRole('button', { name: label })).toBeVisible()
 }
 
 async function adminLogin(page: Page) {
@@ -244,8 +245,8 @@ test.describe('DT-EMP-01 钉钉内首次登录即绑定与拒绝情形', () => {
     const { context, page } = await dingTalkPage(browser, 'ding-heqing')
     await page.goto(`${workbenchOrigin}/c/chats`)
     await expectCollabShell(page)
-    await page.getByRole('button', { name: '打开用户菜单' }).click()
-    await page.getByRole('menuitem', { name: '退出登录' }).click()
+    await page.getByRole('navigation', { name: '协作模式主导航' }).getByRole('button', { name: /^我的/ }).click()
+    await page.getByRole('button', { name: '退出登录' }).click()
     await expect(page).toHaveURL(/\/login\?logged_out=1/)
     await expect(page.getByText('已退出登录。从钉钉工作台重新打开 dsh-work 时会再次自动登录。')).toBeVisible()
     await expect(page.getByLabel('登录账号', { exact: true })).toBeVisible()
