@@ -28,6 +28,7 @@ import type {
   UserNotification,
   WorkspaceTimelineItem,
   UserPreferences,
+  SpeechTranscriptionStatus,
   WorkbenchAgent,
   WorkbenchSession,
   WorkbenchSkill,
@@ -227,6 +228,12 @@ export const workbenchApi = {
   getTasks: () => request<TaskRun[]>('/tasks'),
   getAgents: () => request<WorkbenchAgent[]>('/agents'),
   getSkills: () => request<WorkbenchSkill[]>('/skills'),
+  getSpeechTranscriptionStatus: () => request<SpeechTranscriptionStatus>('/speech-transcription/status'),
+  transcribeSpeech: (audio: Blob) => request<{ text: string }>('/speech-transcriptions', {
+    method: 'POST',
+    headers: { 'Content-Type': audio.type || 'application/octet-stream' },
+    body: audio,
+  }),
   getSkillCategories: () => request<{ categories: string[] }>('/skill-categories'),
   submitSkillDraft: (submissionId: string, versionId: string) =>
     request<SkillDraft>(`/skill-submissions/${encodeURIComponent(submissionId)}/submit`, { method: 'POST', body: JSON.stringify({ versionId }) }),

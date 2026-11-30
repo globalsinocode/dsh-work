@@ -72,6 +72,7 @@ import type {
   SkillDefinition,
   SkillReleaseRecord,
   SkillTestRunProgress,
+  SpeechTranscriptionAdmin,
   SkillVersionRecord,
   UpdateAgentDraftInput,
   UpdateRuntimeConfigurationInput,
@@ -363,6 +364,12 @@ export const adminApi = {
       body: JSON.stringify(input),
     }),
   getSkills: () => request<SkillDefinition[]>('/skills'),
+  getSpeechTranscription: () => request<SpeechTranscriptionAdmin>('/speech-transcription'),
+  saveSpeechTranscription: (input: {
+    displayName?: string; baseUrl: string; model: string; apiKey?: string; enabled: boolean;
+    approvedHost?: string; dataRegion?: string; retentionPolicy?: string; trainingUse?: string; approvalRef?: string;
+  }) => request<SpeechTranscriptionAdmin>('/speech-transcription', { method: 'PUT', body: JSON.stringify(input) }),
+  checkSpeechTranscription: () => request<SpeechTranscriptionAdmin>('/speech-transcription/check', { method: 'POST' }),
   getSkillCategories: () => request<{ categories: string[] }>('/skill-categories'),
   getSkillVersions: () => request<SkillVersionRecord[]>('/skill-versions'),
   getSkillReleaseRecords: () => request<SkillReleaseRecord[]>('/skill-release-records'),
