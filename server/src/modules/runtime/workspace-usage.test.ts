@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, open, rm, symlink, utimes, writeFile } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, open, rm, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -95,4 +95,17 @@ test('the sweep removes what the rules no longer keep and skips running Attempts
     historicOld: await left(historicOld), historicRecent: await left(historicRecent), running: await left(running),
   }, { completed: false, failedRecently: true, failedLongAgo: false, historicOld: false, historicRecent: true, running: true })
   assert.deepEqual(result, { inspected: 5, removed: 3 })
+})
+
+test('提示词增强终结时删除 sessions/，保留 manifest 与 attempt-end', async t => {
+  const root = await scratch(t)
+  const attempt = join(root, 'tenant', 'run', 'attempt')
+  await mkdir(join(attempt, 'workspace'), { recursive: true })
+  await mkdir(join(attempt, 'sessions'), { recursive: true })
+  await writeFile(join(attempt, 'manifest.json'), '{}')
+  await writeFile(join(attempt, 'sessions', 'conversation.jsonl'), 'sensitive draft')
+  await retireAttemptWorkspace(attempt, 'succeeded', new Date(), { removeSessions: true })
+  await assert.rejects(access(join(attempt, 'sessions')), /ENOENT/)
+  await access(join(attempt, 'attempt-end.json'))
+  await access(join(attempt, 'manifest.json'))
 })

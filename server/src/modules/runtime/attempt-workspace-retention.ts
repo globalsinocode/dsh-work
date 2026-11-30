@@ -14,10 +14,17 @@ const END_MARKER = 'attempt-end.json'
 interface AttemptEnd { status: string; endedAt: string }
 
 /** Records how the Attempt ended and removes its workspace unless it failed. */
-export async function retireAttemptWorkspace(attemptDirectory: string, status: string, now = new Date()) {
+export async function retireAttemptWorkspace(
+  attemptDirectory: string,
+  status: string,
+  now = new Date(),
+  options: { removeSessions?: boolean } = {},
+) {
   const end: AttemptEnd = { status, endedAt: now.toISOString() }
   await writeFile(join(attemptDirectory, END_MARKER), `${JSON.stringify(end)}\n`)
   if (status !== 'failed') await rm(join(attemptDirectory, 'workspace'), { recursive: true, force: true })
+  // 提示词增强不在 DSH sessions/ 中保留正文；保留 manifest 与 attempt-end 供审计。
+  if (options.removeSessions) await rm(join(attemptDirectory, 'sessions'), { recursive: true, force: true })
 }
 
 /**
