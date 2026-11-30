@@ -1,5 +1,6 @@
 import { invalidRequest } from '../../domain/request-errors.ts'
 import { MAX_SPEECH_AUDIO_BYTES } from './speech-transcription-port.ts'
+import { webmDurationMs } from './webm-duration.ts'
 
 export type SpeechAudioContainer = 'webm' | 'ogg' | 'mp4'
 
@@ -10,7 +11,11 @@ export type SpeechAudioContainer = 'webm' | 'ogg' | 'mp4'
 export function validateSpeechAudio(audio: Uint8Array, mimeType: string): SpeechAudioContainer {
   if (!audio.byteLength) throw invalidRequest('音频不能为空')
   if (audio.byteLength > MAX_SPEECH_AUDIO_BYTES) throw invalidRequest('音频超过 10 MB 限制')
-  if (mimeType === 'audio/webm' && hasBytes(audio, [0x1a, 0x45, 0xdf, 0xa3])) return 'webm'
+  if (mimeType === 'audio/webm' && hasBytes(audio, [0x1a, 0x45, 0xdf, 0xa3])) {
+    const duration = webmDurationMs(audio)
+    if (duration !== undefined && duration > 60_000) throw invalidRequest('音频超过 60 秒限制')
+    return 'webm'
+  }
   if (mimeType === 'audio/ogg' && hasBytes(audio, [0x4f, 0x67, 0x67, 0x53])) return 'ogg'
   if ((mimeType === 'audio/mp4' || mimeType === 'audio/x-m4a') && ascii(audio, 4, 4) === 'ftyp') return 'mp4'
   throw invalidRequest('音频格式与请求类型不匹配，仅支持 WebM/Opus、Ogg/Opus 或 MP4')
