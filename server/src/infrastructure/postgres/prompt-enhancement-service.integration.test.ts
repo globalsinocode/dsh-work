@@ -54,5 +54,19 @@ test('提示词增强：跨用户不可读，失败终态释放槽位后可再�
   assert.equal(failed.failureCode, 'PROMPT_ENHANCEMENT_FAILED')
   assert.equal(failed.enhancedText, null)
   await assert.rejects(service.get({ userId: 'U-other', workspaceId, id: created.id }), /不存在/)
-  assert.equal((await service.create({ userId, workspaceId, requestId: 'req-4', draft: '槽位已释放' })).status, 'pending')
+  const fourth = await service.create({ userId, workspaceId, requestId: 'req-4', draft: '槽位已释放' })
+  assert.equal(fourth.status, 'pending')
+  await service.cancel({ userId, workspaceId, id: fourth.id })
+})
+
+test('提示词增强：只清理终态满 7 天的记录，不删在途记录', async () => {
+  const old = await service.create({ userId, workspaceId, requestId: 'req-6', draft: '将被清理' })
+  await service.fail({ id: old.id, code: 'PROMPT_ENHANCEMENT_FAILED' })
+  const active = await service.create({ userId, workspaceId, requestId: 'req-5', draft: '仍在处理' })
+  await database`update prompt_enhancements set finished_at = now() - interval '8 days' where id = ${old.id}`
+  await database`update prompt_enhancements set created_at = now() - interval '8 days' where id = ${old.id}`
+  assert.equal(await service.purgeExpired(), 1)
+  await assert.rejects(service.get({ userId, workspaceId, id: old.id }), /不存在/)
+  assert.equal((await service.get({ userId, workspaceId, id: active.id })).status, 'pending')
+  await service.cancel({ userId, workspaceId, id: active.id })
 })
