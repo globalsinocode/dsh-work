@@ -145,6 +145,7 @@ flowchart LR
 | `connectors`、`connector_health_checks` | 连接器与健康检查 | 健康状态与配置分离 |
 | `mcp_connector_profiles` | MCP 连接器的发现清单与生效清单 | 只支持 Streamable HTTP；新增或输入 Schema 变化的 Tool 须确认后进入生效清单；`employee_identity_enabled` 为“发送员工身份”开关（迁移 0131，默认关闭，只能为 Bearer 认证且凭据独占的 Connector 开启） |
 | `credential_refs`、`credential_secrets` | 凭据引用与加密密文 | 密文为 AES-256-GCM；接口不回显、不导出密钥正文 |
+| `speech_transcription_settings` | 语音转写配置（功能规则第 2.5 节） | 每租户至多一条；API Key 只经 `credential_refs`/`credential_secrets` 加密保存并返回末四位；记录固定 HTTPS 地址、模型、启用状态、管理员确认的地域/留存/训练用途/批准引用与最近检查结果；不保存音频或转写正文 |
 
 ## 8. 模型与 Runtime
 

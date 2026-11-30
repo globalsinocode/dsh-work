@@ -602,6 +602,36 @@
         }
       }
     },
+    "/speech-transcription/status": {
+      "get": {
+        "operationId": "getSpeechTranscriptionStatus",
+        "summary": "查询当前员工可用的语音转写能力（功能规则第 2.5 节）",
+        "responses": {
+          "200": { "$ref": "#/components/responses/Ok" },
+          "401": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/speech-transcriptions": {
+      "post": {
+        "operationId": "transcribeSpeech",
+        "summary": "上传单段音频并返回转写文字；不创建 Run/Attempt",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "audio/webm": { "schema": { "type": "string", "contentEncoding": "binary" } },
+            "audio/ogg": { "schema": { "type": "string", "contentEncoding": "binary" } },
+            "audio/mp4": { "schema": { "type": "string", "contentEncoding": "binary" } }
+          }
+        },
+        "responses": {
+          "200": { "$ref": "#/components/responses/Ok" },
+          "401": { "$ref": "#/components/responses/Error" },
+          "422": { "$ref": "#/components/responses/Error" },
+          "503": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
     "/skill-categories": {
       "get": {
         "operationId": "listWorkbenchSkillCategories",

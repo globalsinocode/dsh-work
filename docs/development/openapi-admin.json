@@ -1241,6 +1241,48 @@
         }
       }
     },
+    "/speech-transcription": {
+      "get": {
+        "operationId": "getSpeechTranscriptionAdmin",
+        "summary": "读取语音转写配置（admin:model read）",
+        "responses": { "200": { "$ref": "#/components/responses/Ok" }, "403": { "$ref": "#/components/responses/Error" } }
+      },
+      "put": {
+        "operationId": "saveSpeechTranscriptionAdmin",
+        "summary": "保存语音转写配置与加密 API Key（admin:model write）",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["baseUrl", "model", "enabled"],
+                "properties": {
+                  "displayName": { "type": "string" },
+                  "baseUrl": { "type": "string" },
+                  "model": { "type": "string" },
+                  "apiKey": { "type": "string" },
+                  "enabled": { "type": "boolean" },
+                  "approvedHost": { "type": "string" },
+                  "dataRegion": { "type": "string" },
+                  "retentionPolicy": { "type": "string" },
+                  "trainingUse": { "type": "string" },
+                  "approvalRef": { "type": "string" }
+                }
+              }
+            }
+          }
+        },
+        "responses": { "200": { "$ref": "#/components/responses/Ok" }, "403": { "$ref": "#/components/responses/Error" }, "422": { "$ref": "#/components/responses/Error" } }
+      }
+    },
+    "/speech-transcription/check": {
+      "post": {
+        "operationId": "checkSpeechTranscriptionAdmin",
+        "summary": "检查语音转写配置与凭据可读性",
+        "responses": { "200": { "$ref": "#/components/responses/Ok" }, "403": { "$ref": "#/components/responses/Error" } }
+      }
+    },
     "/skill-categories": {
       "get": {
         "operationId": "listAdminSkillCategories",

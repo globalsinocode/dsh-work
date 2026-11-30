@@ -212,6 +212,7 @@ const ROUTE_SEGMENT_RULES: Record<string, AdminRouteRule> = {
   'provider-models': { kind: 'module', module: 'model' },
   'model-routes': { kind: 'module', module: 'model' },
   'model-usage': { kind: 'module', module: 'model' },
+  'speech-transcription': { kind: 'module', module: 'model' },
   'data-protection': { kind: 'module', module: 'dlp' },
   knowledge: { kind: 'module', module: 'knowledge' },
   organization: { kind: 'module', module: 'org' },
