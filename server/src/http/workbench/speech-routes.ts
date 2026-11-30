@@ -1,8 +1,10 @@
 import type { IncomingMessage } from 'node:http'
+import { createHash } from 'node:crypto'
 
 import type { PostgresAuthorizationService } from '../../modules/authorization/postgres-authorization-service.ts'
 import type { PostgresSpeechTranscriptionSettings } from '../../modules/speech/postgres-speech-transcription-settings.ts'
 import { maxSpeechAudioBytes } from '../../modules/speech/postgres-speech-transcription-settings.ts'
+import { clientAddress } from '../../modules/observability/client-error-report.ts'
 import { envelope, httpResult, requireRequestIdentity, routeValidationFailed, sessionAuthorizationContext, type Router } from '../router.ts'
 
 const basePath = '/api/workbench/v1'
@@ -26,10 +28,11 @@ export function registerSpeechRoutes(
   })
 
   router.post(`${basePath}/speech-transcriptions`, async (request, context) => {
-    await identityOf(context)
+    const userId = await identityOf(context)
     const mimeType = headerValue(request, 'content-type')?.split(';')[0]?.trim() ?? ''
     const audio = await readAudio(request)
-    return httpResult(200, ok(await speech.transcribe({ audio, mimeType })))
+    const ipKey = createHash('sha256').update(clientAddress(request)).digest('hex')
+    return httpResult(200, ok(await speech.transcribe({ userId, ipKey, audio, mimeType })))
   })
 }
 

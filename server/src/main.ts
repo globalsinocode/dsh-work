@@ -116,6 +116,7 @@ import { builtinTools, missingDshBuiltinTools, type BuiltinToolStatus } from './
 import { PostgresMcpConnectorService } from './modules/tool/postgres-mcp-connector-service.ts'
 import { PostgresEncryptedCredentialStore } from './modules/tool/postgres-encrypted-credential-store.ts'
 import { PostgresSpeechTranscriptionSettings } from './modules/speech/postgres-speech-transcription-settings.ts'
+import { SpeechTranscriptionLimiter } from './modules/speech/speech-transcription-limiter.ts'
 import { PromptEnhancementService } from './modules/prompt-enhancement/postgres-prompt-enhancement-service.ts'
 import { PromptEnhancementPurge } from './modules/prompt-enhancement/prompt-enhancement-purge.ts'
 import { ModelGateway } from './modules/model-gateway/model-gateway.ts'
@@ -596,7 +597,7 @@ async function start() {
   knowledgeToolRef.current = knowledge
   const knowledgeBases = new PostgresKnowledgeBaseService(database, operations, knowledgeConnection)
   const knowledgeAdmin = new PostgresKnowledgeAdminService(database, operations, knowledgeConnection, credentialSecrets)
-  const speechTranscription = new PostgresSpeechTranscriptionSettings(database, credentialSecrets)
+  const speechTranscription = new PostgresSpeechTranscriptionSettings(database, credentialSecrets, new SpeechTranscriptionLimiter(database))
   const promptEnhancements = process.env.DSH_PROMPT_ENHANCEMENT_HMAC_KEY
     ? new PromptEnhancementService(database, process.env.DSH_PROMPT_ENHANCEMENT_HMAC_KEY)
     : undefined

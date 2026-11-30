@@ -3,6 +3,7 @@ import { dependencyUnavailable, invalidRequest } from '../../domain/request-erro
 import { requireAdminModuleActor } from '../authorization/admin-actor.ts'
 import type { PostgresEncryptedCredentialStore } from '../tool/postgres-encrypted-credential-store.ts'
 import { OpenAiSpeechTranscription, speechTranscriptionEndpoint } from './openai-speech-transcription.ts'
+import type { SpeechTranscriptionLimiter } from './speech-transcription-limiter.ts'
 
 const tenantId = 'tenant-dsh-work'
 export const speechCredentialRefId = 'credential-speech-asr-api-key'
@@ -51,10 +52,12 @@ interface SettingsRow {
 export class PostgresSpeechTranscriptionSettings {
   private readonly database: DatabaseClient
   private readonly credentials: PostgresEncryptedCredentialStore | undefined
+  private readonly limiter: SpeechTranscriptionLimiter | undefined
 
-  constructor(database: DatabaseClient, credentials?: PostgresEncryptedCredentialStore) {
+  constructor(database: DatabaseClient, credentials?: PostgresEncryptedCredentialStore, limiter?: SpeechTranscriptionLimiter) {
     this.database = database
     this.credentials = credentials
+    this.limiter = limiter
   }
 
   async adminView(actorId: string): Promise<SpeechTranscriptionAdminView> {
@@ -159,13 +162,21 @@ export class PostgresSpeechTranscriptionSettings {
   }
 
   /** 员工转写：只调用配置好的 OpenAI 兼容服务，不创建 Run/Attempt。 */
-  async transcribe(input: { audio: Uint8Array; mimeType: string }): Promise<{ text: string }> {
+  async transcribe(input: { userId: string; ipKey: string; audio: Uint8Array; mimeType: string }): Promise<{ text: string }> {
     const row = await this.row()
     if (!row || row.status !== 'enabled') throw dependencyUnavailable('语音转写尚未配置或已停用')
     if (!(input.mimeType.startsWith('audio/'))) throw invalidRequest('只接受音频请求体')
     const client = await this.client(row)
     if (!client) throw dependencyUnavailable('语音转写凭据不可读，暂不可用')
-    return client.transcribe(input)
+    const attemptId = await this.limiter?.acquire({ userId: input.userId, ipKey: input.ipKey, bytes: input.audio.byteLength })
+    try {
+      const result = await client.transcribe(input)
+      if (attemptId) await this.limiter?.complete({ attemptId, userId: input.userId })
+      return result
+    } catch (error) {
+      if (attemptId) await this.limiter?.complete({ attemptId, userId: input.userId, errorCode: 'SPEECH_TRANSCRIPTION_FAILED' }).catch(() => undefined)
+      throw error
+    }
   }
 
   private async client(row: SettingsRow): Promise<OpenAiSpeechTranscription | null> {
