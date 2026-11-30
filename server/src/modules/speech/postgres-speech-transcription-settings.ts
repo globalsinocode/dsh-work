@@ -3,11 +3,13 @@ import { dependencyUnavailable, invalidRequest } from '../../domain/request-erro
 import { requireAdminModuleActor } from '../authorization/admin-actor.ts'
 import type { PostgresEncryptedCredentialStore } from '../tool/postgres-encrypted-credential-store.ts'
 import { OpenAiSpeechTranscription, speechTranscriptionEndpoint } from './openai-speech-transcription.ts'
+import { MAX_SPEECH_AUDIO_BYTES } from './speech-transcription-port.ts'
+import { validateSpeechAudio } from './speech-audio.ts'
 import type { SpeechTranscriptionLimiter } from './speech-transcription-limiter.ts'
 
 const tenantId = 'tenant-dsh-work'
 export const speechCredentialRefId = 'credential-speech-asr-api-key'
-export const maxSpeechAudioBytes = 10 * 1024 * 1024
+export const maxSpeechAudioBytes = MAX_SPEECH_AUDIO_BYTES
 export const maxSpeechSeconds = 60
 
 export interface SpeechTranscriptionAdminView {
@@ -166,6 +168,7 @@ export class PostgresSpeechTranscriptionSettings {
     const row = await this.row()
     if (!row || row.status !== 'enabled') throw dependencyUnavailable('语音转写尚未配置或已停用')
     if (!(input.mimeType.startsWith('audio/'))) throw invalidRequest('只接受音频请求体')
+    validateSpeechAudio(input.audio, input.mimeType)
     const client = await this.client(row)
     if (!client) throw dependencyUnavailable('语音转写凭据不可读，暂不可用')
     const attemptId = await this.limiter?.acquire({ userId: input.userId, ipKey: input.ipKey, bytes: input.audio.byteLength })

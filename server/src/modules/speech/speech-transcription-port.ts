@@ -20,4 +20,5 @@ export class SpeechTranscriptionError extends Error {
 }
 
 export const MAX_SPEECH_TRANSCRIPT_CHARS = 20_000
+export const MAX_SPEECH_AUDIO_BYTES = 10 * 1024 * 1024
 export const SPEECH_TRANSCRIPTION_TIMEOUT_MS = 45_000
