@@ -140,6 +140,16 @@ test('SKC-04: Skill plaza opens a new chat with the Skill creator, nothing prefi
   await expect(page.getByLabel('对话输入')).toHaveValue('')
 })
 
+test('EX-ENHANCE-01 P0: enhance prompt applies to the composer and can be undone', async ({ page }) => {
+  await page.goto('/workbench')
+  const input = page.getByLabel('对话输入')
+  await input.fill('帮我写一份周报')
+  await page.getByRole('button', { name: '增强提问' }).click()
+  await expect(input).toHaveValue(/请补充目标、约束和期望的交付格式/)
+  await page.getByRole('button', { name: '撤销增强' }).click()
+  await expect(input).toHaveValue('帮我写一份周报')
+})
+
 test('P0: legacy personal links redirect after the server authorizes the workspace', async ({ page }) => {
   const spaces = await page.request.get('/api/workbench/v1/workspaces')
   const personal = (await spaces.json()).data.find((row: { type: string }) => row.type === 'personal')

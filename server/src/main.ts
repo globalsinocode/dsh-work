@@ -763,7 +763,8 @@ async function start() {
   registerKnowledgeAdminRoutes(router, knowledgeAdmin)
   registerSpeechRoutes(router, speechTranscription, authorization)
   registerSpeechAdminRoutes(router, speechTranscription)
-  registerPromptEnhancementRoutes(router, promptEnhancements, orchestration?.promptEnhancements, authorization)
+  registerPromptEnhancementRoutes(router, promptEnhancements, orchestration?.promptEnhancements, authorization,
+    orchestration ? (runId, userId) => orchestration!.cancel(runId, userId) : undefined)
   // 站内通知 NC-S4：启动后与每天清扫一次 90 天前的通知，不阻塞启动；清扫可重复执行。
   const purgeNotifications = () => {
     // 上一轮还没结束时不重叠；关闭服务时等进行中的一轮结束再关数据库。

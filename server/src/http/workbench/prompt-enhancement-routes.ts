@@ -13,6 +13,7 @@ export function registerPromptEnhancementRoutes(
   service: PromptEnhancementService | undefined,
   entry: PromptEnhancementEntry | undefined,
   authorization?: Pick<PostgresAuthorizationService, 'authorizeWorkbench'>,
+  cancelRun?: (runId: string, userId: string) => Promise<unknown>,
 ) {
   const contextOf = async (context: Parameters<Parameters<Router['get']>[1]>[1]) => {
     const identity = requireRequestIdentity(context, 'workbench')
@@ -46,10 +47,9 @@ export function registerPromptEnhancementRoutes(
     if (!service) throw dependencyUnavailable('提示词增强暂不可用')
     const identity = await contextOf(context)
     const current = await service.get({ userId: identity.userId, workspaceId: identity.workspaceId, id: context.params['id'] ?? '' })
-    if (current.runId && entry) {
-      // 已绑定 Run：Run cancellation 由既有入口处理；迟到终态仍由业务记录 CAS 收敛。
-      await authorization?.authorizeWorkbench({ userId: identity.userId, ...sessionAuthorizationContext(requireRequestIdentity(context, 'workbench')) })
-      throw stateConflict('增强已在执行，请稍后再试或等待结果')
+    if (current.runId) {
+      if (!cancelRun) throw stateConflict('提示词增强暂不能取消')
+      await cancelRun(current.runId, identity.userId)
     }
     return envelope('workbench', await service.cancel({ userId: identity.userId, workspaceId: identity.workspaceId, id: current.id }))
   })
