@@ -186,7 +186,7 @@
 
 **优先级：** P1 · **角色：** 员工创建者、另一名员工、平台管理员、目标部门员工 · **运行层级：** 专用可丢弃 PostgreSQL、受控测试身份、WeKnora 测试 HTTP 服务；浏览器旅程另有专用 P1 配置<br>
 **前置数据：** 两名员工（创建者与另一员工），创建者具备 `knowledge:bases`；目标部门有第三名员工；已配置统一嵌入模型与 WeKnora 测试服务<br>
-**spec：** `server/src/http/knowledge-api.integration.test.ts`、`server/src/http/knowledge-admin-api.integration.test.ts`、`server/src/infrastructure/postgres/weknora-knowledge.integration.test.ts`；浏览器旅程在实施 P1 时新增 `e2e/knowledge-personal.integration.spec.ts` 与专用配置
+**spec：** `server/src/http/knowledge-api.integration.test.ts`、`server/src/http/knowledge-admin-api.integration.test.ts`、`server/src/infrastructure/postgres/weknora-knowledge.integration.test.ts`、`e2e/knowledge-personal/knowledge-personal.spec.ts`
 
 1. 创建者选择“仅自己可见（个人库）”新建，不写部门归属与部门授权；创建者在列表与详情看到该库，另一员工列表与深链均不可见。
 2. 创建者只能把个人库添加到自己的个人空间会话；他人会话不能添加；个人库不参与部门授权计算。
