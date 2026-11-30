@@ -45,7 +45,7 @@ async function submit(payload: { prompt: string; files: File[] }) {
     <template v-else-if="session">
       <h1>{{ session.title }}</h1><p v-if="session.workspaceType === 'team'">团队：{{ session.workspaceName }}</p>
       <p>这段对话尚未开始任务。继续发送会沿用原对话，不创建另一个会话。</p>
-      <TaskComposer v-if="session.canContinue" :key="session.sessionId" :initial-workspace-id="session.workspaceId" :initial-workspace-name="session.workspaceName" :show-workspace-context="session.workspaceType === 'team'" workspace-locked @submit="submit" />
+      <TaskComposer v-if="session.canContinue" :key="session.sessionId" :initial-workspace-id="session.workspaceId" :initial-workspace-name="session.workspaceName" :show-workspace-context="session.workspaceType === 'team'" :prompt-enhancement-enabled="session.workspaceType === 'personal'" workspace-locked @submit="submit" />
       <p v-else>当前对话只读。</p>
     </template>
   </section>

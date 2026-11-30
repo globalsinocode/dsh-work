@@ -10,6 +10,7 @@ import {
   FolderOpened,
   Loading,
   Lock,
+  MagicStick,
   Microphone,
   Paperclip,
   Plus,
@@ -51,6 +52,8 @@ const props = withDefaults(
     filesRequireMention?: boolean
     /** 输入框占位文字；缺省按 compact 使用通用提示（如项目任务对话按发送方式给出专门提示）。 */
     placeholder?: string
+    /** 是否显示“增强提问”（功能规则第 2.5 节）；默认关闭，仅个人入口显式传 true。 */
+    promptEnhancementEnabled?: boolean
   }>(),
   {
     initialPrompt: '',
@@ -68,6 +71,7 @@ const props = withDefaults(
     blockedReason: '',
     mentionOptions: () => [],
     filesRequireMention: false,
+    promptEnhancementEnabled: false,
   },
 )
 
@@ -110,6 +114,14 @@ let voiceOperation = 0
 let voiceInsertAt = 0
 let voicePromptSnapshot = ''
 let voiceDiscard = false
+
+const enhancing = ref(false)
+const enhancementId = ref('')
+const enhancementResult = ref('')
+const enhancementUndo = ref('')
+const enhancementApplied = ref('')
+let enhancementAbort: AbortController | undefined
+let enhancementRevision = 0
 
 // ---- TW-10 @Agent 提及补全 ----
 // 光标前最近的 `@非空白*` 片段即提及查询；选中后把该片段替换为 `@名称 `，
@@ -455,9 +467,120 @@ function cancelVoice() {
   stopVoice(true)
 }
 
+async function enhancePrompt() {
+  if (!props.promptEnhancementEnabled) return
+  if (enhancing.value) {
+    await cancelEnhancement()
+    return
+  }
+  const draft = prompt.value.trim()
+  if (!draft) {
+    ElMessage.info('先输入要增强的提问')
+    return
+  }
+  const snapshot = prompt.value
+  const revision = ++enhancementRevision
+  const controller = new AbortController()
+  enhancementAbort = controller
+  enhancing.value = true
+  enhancementResult.value = ''
+  try {
+    const created = await postEnhancement({ requestId: crypto.randomUUID(), draft }, controller.signal)
+    if (revision !== enhancementRevision) return
+    enhancementId.value = created.id
+    let record = created
+    for (let attempt = 0; attempt < 75 && !['succeeded', 'failed', 'cancelled'].includes(record.status); attempt += 1) {
+      await wait(800, controller.signal)
+      if (revision !== enhancementRevision) return
+      record = await getEnhancement(created.id, controller.signal)
+    }
+    if (revision !== enhancementRevision) return
+    if (record.status === 'succeeded' && record.enhancedText) {
+      if (prompt.value === snapshot) applyEnhancement(record.enhancedText)
+      else {
+        enhancementResult.value = record.enhancedText
+        ElMessage.info('增强结果已生成，应用到输入框')
+      }
+    } else if (record.status === 'failed') {
+      ElMessage.error(record.failureCode === 'PROMPT_ENHANCEMENT_FAILED' ? '增强失败，请稍后重试' : '增强未完成，请稍后重试')
+    } else if (record.status === 'cancelled') {
+      ElMessage.info('已取消增强')
+    }
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') return
+    if (revision === enhancementRevision) ElMessage.error(error instanceof Error ? error.message : '增强失败，请稍后重试')
+  } finally {
+    if (revision === enhancementRevision) enhancing.value = false
+    enhancementAbort = undefined
+  }
+}
+
+async function cancelEnhancement() {
+  enhancementRevision++
+  enhancementAbort?.abort()
+  const id = enhancementId.value
+  enhancementId.value = ''
+  enhancing.value = false
+  if (id) await fetch(`/api/workbench/v1/prompt-enhancements/${encodeURIComponent(id)}/cancel`, { method: 'POST', credentials: 'include' }).catch(() => undefined)
+}
+
+function applyEnhancement(text: string) {
+  enhancementUndo.value = prompt.value
+  prompt.value = text
+  enhancementApplied.value = text
+  enhancementResult.value = ''
+  void nextTick(() => inputRef.value?.focus())
+}
+
+function undoEnhancement() {
+  if (!enhancementUndo.value) return
+  prompt.value = enhancementUndo.value
+  enhancementUndo.value = ''
+  enhancementApplied.value = ''
+  void nextTick(() => inputRef.value?.focus())
+}
+
+watch(prompt, value => {
+  if (enhancementUndo.value && enhancementApplied.value && value !== enhancementApplied.value) {
+    enhancementUndo.value = ''
+    enhancementApplied.value = ''
+  }
+})
+
+async function postEnhancement(input: { requestId: string; draft: string }, signal: AbortSignal) {
+  const response = await fetch('/api/workbench/v1/prompt-enhancements', {
+    method: 'POST', credentials: 'include', signal,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  })
+  return readEnhancementResponse(response)
+}
+
+async function getEnhancement(id: string, signal: AbortSignal) {
+  const response = await fetch(`/api/workbench/v1/prompt-enhancements/${encodeURIComponent(id)}`, { credentials: 'include', signal })
+  return readEnhancementResponse(response)
+}
+
+async function readEnhancementResponse(response: Response) {
+  const payload = await response.json().catch(() => undefined) as {
+    data?: { id: string; status: string; enhancedText?: string | null; failureCode?: string | null }
+    error?: { message?: string }
+  } | undefined
+  if (!response.ok || !payload?.data) throw new Error(payload?.error?.message || '提示词增强请求失败')
+  return payload.data
+}
+
+function wait(milliseconds: number, signal: AbortSignal) {
+  return new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(resolve, milliseconds)
+    signal.addEventListener('abort', () => { clearTimeout(timer); reject(new DOMException('aborted', 'AbortError')) }, { once: true })
+  })
+}
+
 function submit() {
   if (!canSubmit.value) return
   if (voiceRecording.value || voiceTranscribing.value) cancelVoice()
+  if (enhancing.value) { enhancementRevision++; enhancementAbort?.abort(); enhancing.value = false }
   const mentions = resolveMentions(prompt.value)
   // 团队会话里带附件的消息必须 @Agent 发起执行；拦截在组件内完成，
   // 保留输入与已选文件，避免发出后才发现附件被丢弃。
@@ -476,6 +599,7 @@ function submit() {
 
 function clearComposer() {
   cancelVoice()
+  void cancelEnhancement()
   prompt.value = ''
   files.value = []
   mentionQuery.value = null
@@ -518,7 +642,11 @@ function performPrimaryAction() {
 }
 
 onMounted(() => { void loadVoiceStatus() })
-onBeforeUnmount(() => { cancelVoice() })
+onBeforeUnmount(() => {
+  cancelVoice()
+  enhancementRevision++
+  enhancementAbort?.abort()
+})
 defineExpose({
   getPrompt: () => prompt.value,
   setPrompt: (value: string) => { prompt.value = value },
@@ -578,6 +706,12 @@ defineExpose({
         @click="refreshMentionState"
       ></textarea>
 
+      <div v-if="enhancementResult" class="composer__enhance-result" role="status">
+        <span>增强结果已生成</span>
+        <button type="button" @click="applyEnhancement(enhancementResult)">应用到输入框</button>
+        <button type="button" @click="enhancementResult = ''">忽略</button>
+      </div>
+
       <div class="composer__action-row">
         <div class="composer__leading-actions">
           <input
@@ -611,6 +745,19 @@ defineExpose({
           </el-dropdown>
           <!-- 调用方附加的左侧操作（如“添加知识库”）。 -->
           <slot name="leading-actions" />
+          <button
+            v-if="promptEnhancementEnabled"
+            class="composer__icon-action composer__enhance"
+            :class="{ 'composer__enhance--active': enhancing }"
+            type="button"
+            :aria-label="enhancing ? '取消增强' : '增强提问'"
+            :title="enhancing ? '取消增强' : '增强提问'"
+            :disabled="!enhancing && !prompt.trim()"
+            @click="enhancePrompt"
+          >
+            <el-icon :class="{ 'is-loading': enhancing }"><MagicStick /></el-icon>
+          </button>
+          <button v-if="enhancementUndo" class="composer__undo-enhance" type="button" @click="undoEnhancement">撤销增强</button>
           <span v-if="selectedAgentName" class="composer__agent-reference" aria-label="已选择 AI 同事">
             <span class="composer__agent-avatar" aria-hidden="true"><el-icon><Cpu /></el-icon></span>
             <span class="composer__agent-name">{{ selectedAgentName }}</span>
@@ -1113,6 +1260,47 @@ defineExpose({
 .composer__voice {
   position: relative;
   color: #696e69;
+}
+
+.composer__enhance {
+  color: #5f6b57;
+}
+
+.composer__enhance--active {
+  color: #8a5a1f;
+  background: #fff7e8;
+}
+
+.composer__undo-enhance {
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 6px;
+  color: #6b6f6b;
+  background: #f3f3f1;
+  cursor: pointer;
+  font-size: var(--dsh-font-size-micro);
+}
+
+.composer__enhance-result {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 6px 0 2px;
+  padding: 7px 10px;
+  border: 1px solid #eadfca;
+  border-radius: 8px;
+  color: #6b5736;
+  background: #fffaf0;
+  font-size: var(--dsh-font-size-caption);
+}
+
+.composer__enhance-result button {
+  border: 0;
+  color: #8a5a1f;
+  background: transparent;
+  cursor: pointer;
+  font-size: var(--dsh-font-size-caption);
+  text-decoration: underline;
 }
 
 .composer__voice--recording {

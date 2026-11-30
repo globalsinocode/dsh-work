@@ -20,6 +20,8 @@ withDefaults(defineProps<{
   initialPrompt?: string
   /** 本次发送选用的 Skill（协作模式从 Skill 广场进入）：输入框上方显示可移除的标签。 */
   selectedSkillName?: string
+  /** 是否显示“增强提问”；仅个人入口显式开启。 */
+  promptEnhancementEnabled?: boolean
 }>(), {
   referencedArtifacts: () => [],
   running: false,
@@ -30,6 +32,7 @@ withDefaults(defineProps<{
   placeholder: undefined,
   initialPrompt: '',
   selectedSkillName: undefined,
+  promptEnhancementEnabled: false,
 })
 
 const emit = defineEmits<{
@@ -69,6 +72,7 @@ const emit = defineEmits<{
     :placeholder="placeholder"
     :initial-prompt="initialPrompt"
     :selected-skill-name="selectedSkillName"
+    :prompt-enhancement-enabled="promptEnhancementEnabled"
     @open-files="emit('open-files')"
     @clear-skill="emit('clear-skill')"
     @submit="emit('submit', $event)"
