@@ -54,10 +54,15 @@ export class PromptEnhancementEntry {
       taskRequestDigest: sha256(JSON.stringify(['prompt-enhancement/v1', input.enhancementId, input.draft.length])),
     })
     if (run.currentAttemptId || run.status !== 'queued') return run
-    await this.dispatcher.failUndispatchedRun(run, async () => {
-      await this.service.markRunning({ id: input.enhancementId, runId: run.id })
-      await this.dispatch(run, input)
-    })
+    try {
+      await this.dispatcher.failUndispatchedRun(run, async () => {
+        await this.service.markRunning({ id: input.enhancementId, runId: run.id })
+        await this.dispatch(run, input)
+      })
+    } catch (error) {
+      await this.service.fail({ id: input.enhancementId, code: 'PROMPT_ENHANCEMENT_START_FAILED' }).catch(() => undefined)
+      throw error
+    }
     return run
   }
 
