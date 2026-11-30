@@ -206,3 +206,26 @@ test('MR-S3：有请求成功却都没带回用量时退回会话日志或估算
   await recorder.flush(run.id)
   assert.deepEqual(usage.at(-1)?.gatewayUsage, lines)
 })
+
+test('提示词增强的 assistant.completed 不把正文写入 run_events', async () => {
+  const stored: Array<{ eventType: string; displayMessage?: string }> = []
+  const promptRun = { ...run, sessionId: null }
+  const deps = permissive<OrchestrationDependencies>({
+    runs: permissive({
+      getRun: async () => promptRun,
+      getAttempt: async () => ({ id: 'attempt-1', status: 'running' }),
+      appendEvent: async (input: { eventType: string; displayMessage?: string }) => { stored.push(input); return input },
+    }),
+    conversations: permissive({}),
+    operations: undefined,
+    sessionSummaries: undefined,
+    projectArchivist: undefined,
+    promptEnhancements: undefined,
+    persistentWait: undefined,
+  })
+  const recorder = new RunEventRecorder(deps, permissive<AttemptBudget>())
+  recorder.record(promptRun, event(1, 'assistant.completed', '这是不能出现在事件日志里的增强正文'), 'prompt-enhancement')
+  await recorder.flush(promptRun.id)
+  assert.equal(stored[0]?.displayMessage, '提示词增强结果已生成')
+  assert.doesNotMatch(JSON.stringify(stored), /增强正文/)
+})

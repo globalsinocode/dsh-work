@@ -55,9 +55,9 @@ export class RunEventRecorder {
   }
 
   /** Queues a Runtime event; writes for one Run are applied strictly in order. */
-  record(run: RunRecord, event: RuntimeEvent) {
+  record(run: RunRecord, event: RuntimeEvent, purpose?: string) {
     const previous = this.eventWrites.get(run.id) ?? Promise.resolve()
-    const next = previous.then(() => this.persistEvent(run, event)).catch((error: unknown) => {
+    const next = previous.then(() => this.persistEvent(run, event, purpose)).catch((error: unknown) => {
       console.error('persist runtime event failed', error)
     })
     this.eventWrites.set(run.id, next)
@@ -75,7 +75,7 @@ export class RunEventRecorder {
     return Boolean(attempt && isRunTerminalState(attempt.status))
   }
 
-  private async persistEvent(run: RunRecord, event: RuntimeEvent) {
+  private async persistEvent(run: RunRecord, event: RuntimeEvent, purpose?: string) {
     // Late events stay in the event log, marked `late` so projections and the live stream
     // skip them: a run.completed arriving after the platform failed the Attempt must not
     // read as success.
@@ -87,7 +87,9 @@ export class RunEventRecorder {
       attemptId: event.attempt_id,
       sequence: event.sequence,
       eventType: event.event_type,
-      displayMessage: event.display_message,
+      displayMessage: purpose === 'prompt-enhancement' && event.event_type === 'assistant.completed'
+        ? '提示词增强结果已生成'
+        : event.display_message,
       safeMetadata: { ...(JSON.parse(JSON.stringify(event.safe_metadata)) as JsonObject), ...(markedLate ? { late: true } : {}) },
       traceId: event.trace_id,
       occurredAt: event.occurred_at,
