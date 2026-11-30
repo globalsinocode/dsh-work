@@ -15,6 +15,7 @@ import type { RuntimeManifest } from '../runtime/runtime-types.ts'
 import type { PostgresAuthorizationService } from '../authorization/postgres-authorization-service.ts'
 import { invalidSkillToolReferences } from '../runtime/builtin-tools.ts'
 import { parseSkillBundle, type SkillPackage, type SkillPackageArtifact } from './skill-package.ts'
+import { normalizeSkillCategory } from './skill-categories.ts'
 import { BUILTIN_SKILL_NAME_SUFFIX, isReservedBuiltinSkillName } from './builtin-skills.ts'
 import { buildSkillInstallationPlan, externalizeSkillInstallationPlan, installationPlanDigest, type SkillInstallationPlan } from './skill-installation-plan.ts'
 import { acquireSkillSource, continueSkillSource, parseSkillSource, parseSkillLink, type SkillSource } from './skill-source.ts'
@@ -241,7 +242,7 @@ export class AdminSkillInstallationService {
     try {
       const acquired = await this.acquire(source, AbortSignal.any([signal, AbortSignal.timeout(60000)]))
       signal.throwIfAborted()
-      const { plan, pkg } = await this.prepareBundle(acquired.bytes, source.selected, source.directory)
+      const { plan, pkg } = await this.prepareBundle(acquired.bytes, source.selected, source.directory, false, manifest.installation_category)
       await this.authorization.requireAdminModule(userId, 'skill', 'write')
       await this.db.begin(async tx => {
         await this.requireActiveAttempt(manifest, tx, true)
@@ -265,11 +266,11 @@ export class AdminSkillInstallationService {
     }
   }
 
-  async prepareZip(userId: string, input: { fileName: string; bytes: Uint8Array }) {
+  async prepareZip(userId: string, input: { fileName: string; bytes: Uint8Array; category?: string }) {
     await this.authorization.requireAdminModule(userId, 'skill', 'write')
     if (!input.fileName.toLowerCase().endsWith('.zip')) throw invalidRequest('仅支持 ZIP 格式的 Skill 包')
     if (!input.bytes.byteLength) throw stateConflict('Skill 包不能为空')
-    const { plan, pkg } = await this.prepareBundle(input.bytes)
+    const { plan, pkg } = await this.prepareBundle(input.bytes, undefined, undefined, false, input.category)
     const id = `installation-${randomUUID()}`
     const source: InstallationSource = { kind: 'zip', fileName: input.fileName }
     await this.authorization.requireAdminModule(userId, 'skill', 'write')
@@ -281,14 +282,14 @@ export class AdminSkillInstallationService {
   }
 
   /** No model, Session, Run or shell: acquire once, validate, snapshot, then await an explicit draft-save confirmation. */
-  async prepareLink(userId: string, input: { url: string; selected?: string }, signal?: AbortSignal) {
+  async prepareLink(userId: string, input: { url: string; selected?: string; category?: string }, signal?: AbortSignal) {
     await this.authorization.requireAdminModule(userId, 'skill', 'write')
     const source = parseSkillLink(input)
     const bounded = AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(60_000)])
     bounded.throwIfAborted()
     const acquired = await this.acquire(source, bounded)
     bounded.throwIfAborted()
-    const { plan, pkg } = await this.prepareBundle(acquired.bytes, source.selected, source.directory, true)
+    const { plan, pkg } = await this.prepareBundle(acquired.bytes, source.selected, source.directory, true, input.category)
     const id = `installation-${randomUUID()}`
     await this.db.begin(async tx => {
       await requireAdminInTransaction(tx, userId)
@@ -451,8 +452,10 @@ export class AdminSkillInstallationService {
     return this.preview(row)
   }
 
-  private async prepareBundle(bytes: Uint8Array, selected?: string, directory?: string, deferRuntimeRequirements = false) {
+  private async prepareBundle(bytes: Uint8Array, selected?: string, directory?: string, deferRuntimeRequirements = false, rootCategory?: string) {
     const bundle = parseSkillBundle(bytes, selected, directory)
+    // 根包未声明分类（解析为“其他”）时采用管理员选择；依赖包保持自己的声明/默认值。
+    if (rootCategory && bundle.root.category === '其他') bundle.root.category = normalizeSkillCategory(rootCategory)
     const reserved = bundle.packages.filter(pkg => isReservedBuiltinSkillName(pkg.name)).map(pkg => pkg.name)
     if (reserved.length) throw invalidRequest(`Skill 名称不能以“${BUILTIN_SKILL_NAME_SUFFIX}”结尾，该后缀保留给平台内置 Skill：${reserved.join('、')}`)
     const unavailableTools = invalidSkillToolReferences(bundle.packages.flatMap(pkg => pkg.toolIds))
@@ -498,10 +501,10 @@ export class AdminSkillInstallationService {
       })
       await tx`
         insert into skill_versions (id, tenant_id, skill_id, version, name, category, description, instructions, manifest, artifact_ref, package_sha256, tool_refs, test_prompt, status, created_by, change_summary)
-        values (${identity.versionId}, ${tenant}, ${identity.skillId}, ${identity.version}, ${pkg.name}, '已安装 Skill', ${pkg.description}, '',
+        values (${identity.versionId}, ${tenant}, ${identity.skillId}, ${identity.version}, ${pkg.name}, ${normalizeSkillCategory(pkg.category)}, ${pkg.description}, '',
           ${tx.json(JSON.parse(JSON.stringify({ artifact: pkg, installationId: row.id, dependencies, ...(row.channel === 'link' ? { installationChannel: 'link' } : {}) })))}, ${pkg.artifactRef}, ${pkg.sha256}, ${tx.json(pkg.toolIds)}, ${DEFAULT_SKILL_TEST_PROMPT}, 'draft', ${userId}, ${changeSummary})
       `
-      await tx`update skills set name = ${pkg.name}, description = ${pkg.description}, draft_version_id = ${identity.versionId}, updated_at = now() where tenant_id = ${tenant} and id = ${identity.skillId}`
+      await tx`update skills set name = ${pkg.name}, category = ${normalizeSkillCategory(pkg.category)}, description = ${pkg.description}, draft_version_id = ${identity.versionId}, updated_at = now() where tenant_id = ${tenant} and id = ${identity.skillId}`
     }
     for (const edge of row.plan.edges) {
       const from = identities.get(edge.from)!, to = identities.get(edge.to)!
@@ -528,7 +531,7 @@ export class AdminSkillInstallationService {
       const identity = { skillId: `skill-${randomUUID().slice(0, 12)}`, versionId: `skill-version-${randomUUID()}`, version: '0.1.0', action: 'created' as const }
       await tx`
         insert into skills (id, tenant_id, key, installation_key, name, category, description, owner_user_id, created_by, status)
-        values (${identity.skillId}, ${tenant}, ${identity.skillId}, ${key}, ${pkg.name}, '已安装 Skill', ${pkg.description}, ${userId}, ${userId}, 'draft')
+        values (${identity.skillId}, ${tenant}, ${identity.skillId}, ${key}, ${pkg.name}, ${normalizeSkillCategory(pkg.category)}, ${pkg.description}, ${userId}, ${userId}, 'draft')
       `
       return identity
     }

@@ -27,6 +27,7 @@ function item(overrides: Partial<SkillSubmissionReviewItem> = {}): SkillSubmissi
 function detail(overrides: Partial<SkillSubmissionReviewDetail> = {}): SkillSubmissionReviewDetail {
   return {
     ...item(),
+    category: '写作与内容',
     files: [{ path: 'SKILL.md', size: 120, script: false }, { path: 'scripts/report.py', size: 40, script: true }],
     compatibility: { status: 'compatible', issues: [] },
     trial: { status: 'passed', runId: 'run-1', skillId: 'skill-1', resultSummary: 'DSH 试运行完成' },

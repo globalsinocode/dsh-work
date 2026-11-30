@@ -227,6 +227,7 @@ export const workbenchApi = {
   getTasks: () => request<TaskRun[]>('/tasks'),
   getAgents: () => request<WorkbenchAgent[]>('/agents'),
   getSkills: () => request<WorkbenchSkill[]>('/skills'),
+  getSkillCategories: () => request<{ categories: string[] }>('/skill-categories'),
   submitSkillDraft: (submissionId: string, versionId: string) =>
     request<SkillDraft>(`/skill-submissions/${encodeURIComponent(submissionId)}/submit`, { method: 'POST', body: JSON.stringify({ versionId }) }),
   withdrawSkillDraft: (submissionId: string) =>

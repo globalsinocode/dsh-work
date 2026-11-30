@@ -52,6 +52,7 @@ export async function insertSkillDraft(
     instructions: input.instructions,
     version,
     toolIds: input.toolIds,
+    category: input.category,
   }))
   await database.begin(async transaction => {
     let sourceVersion: string | null = null

@@ -200,6 +200,7 @@ const ROUTE_SEGMENT_RULES: Record<string, AdminRouteRule> = {
   approvals: { kind: 'module', module: 'agent' },
   skills: { kind: 'module', module: 'skill' },
   'skill-versions': { kind: 'module', module: 'skill' },
+  'skill-categories': { kind: 'module', module: 'skill' },
   'skill-release-records': { kind: 'module', module: 'skill' },
   'skill-submissions': { kind: 'module', module: 'skill' },
   'skill-installations': { kind: 'module', module: 'skill' },

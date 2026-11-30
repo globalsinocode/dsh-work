@@ -68,6 +68,8 @@ export interface RuntimeManifest {
   /** 项目空间 S2：`project-archive` 运行所整理的项目空间与整理批次。 */
   archive_target?: { workspace_id: string; update_id: string }
   installation_source?: string
+  /** 管理端安装助手选择的根包分类；只能由平台写入，不交给模型生成。 */
+  installation_category?: string
   run_id: string
   attempt_id: string
   task_id: string

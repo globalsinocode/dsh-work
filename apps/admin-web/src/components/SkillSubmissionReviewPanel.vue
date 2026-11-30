@@ -271,6 +271,7 @@ defineExpose({ load })
           <div><dt>提交人</dt><dd>{{ detail.submitter.displayName }}</dd></div>
           <div><dt>来源</dt><dd>{{ sourceLabels[detail.source] }}{{ detail.sessionId ? `（会话 ${detail.sessionId}）` : '' }}</dd></div>
           <div><dt>版本</dt><dd>第 {{ detail.versionNumber }} 版{{ detail.publishedSkillId ? '，已发布 Skill 的修订' : '' }}</dd></div>
+          <div><dt>分类</dt><dd>{{ detail.category }}</dd></div>
           <div><dt>提交时间</dt><dd>{{ formatTime(detail.submittedAt) }}</dd></div>
           <div><dt>说明</dt><dd>{{ detail.description }}</dd></div>
           <div>

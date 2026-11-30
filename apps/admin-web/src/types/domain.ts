@@ -688,6 +688,7 @@ export interface SkillSubmissionReviewItem {
 }
 
 export interface SkillSubmissionReviewDetail extends SkillSubmissionReviewItem {
+  category: string
   files: Array<{ path: string; size: number; script: boolean }>
   compatibility: { status: 'compatible' | 'needs_review' | 'incompatible'; issues: Array<{ code: string; severity: 'warning' | 'error'; message: string }> }
   trial: SkillSubmissionReviewItem['trial'] & { skillId?: string; resultSummary?: string }

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { ChatDotRound, MagicStick, Plus, Refresh } from '@element-plus/icons-vue'
+import { ChatDotRound, MagicStick, Plus, Refresh, Search } from '@element-plus/icons-vue'
 
 import { useOpenAgentChat } from '@/composables/useOpenRecommendedAgent'
 import { useContentStore } from '@/stores/content'
@@ -12,13 +12,17 @@ const contentStore = useContentStore()
 const loading = ref(true)
 const errorMessage = ref('')
 const activeCategory = ref('全部')
+const query = ref('')
 const detailSkill = ref<WorkbenchSkill>()
 const detailOpen = ref(false)
 
-const categories = computed(() => [
-  '全部',
-  ...new Set(contentStore.skills.map(skill => skill.category).filter(Boolean)),
-])
+const categories = computed(() => ['全部', ...contentStore.skillCategories])
+const categoryCounts = computed(() => {
+  const counts = new Map<string, number>()
+  for (const skill of contentStore.skills) counts.set(skill.category, (counts.get(skill.category) ?? 0) + 1)
+  return counts
+})
+const categoryCount = (category: string) => category === '全部' ? contentStore.skills.length : categoryCounts.value.get(category) ?? 0
 
 /**
  * “创建 Skill”入口（功能规则 5.6）：员工可用的 AI 同事中第一个开启“可创建 Skill”的；
@@ -31,9 +35,13 @@ function createSkill() {
   if (skillCreator.value) void openAgentChat(skillCreator.value.id)
 }
 
-const visibleSkills = computed(() => contentStore.skills.filter((skill) =>
-  activeCategory.value === '全部' || skill.category === activeCategory.value,
-))
+const visibleSkills = computed(() => {
+  const keyword = query.value.trim().toLowerCase()
+  return contentStore.skills.filter(skill => {
+    if (activeCategory.value !== '全部' && skill.category !== activeCategory.value) return false
+    return !keyword || `${skill.name} ${skill.description} ${skill.category}`.toLowerCase().includes(keyword)
+  })
+})
 
 function useSkill(skill: WorkbenchSkill) {
   void router.push({ path: '/workbench', query: { skill: skill.id } })
@@ -48,7 +56,7 @@ async function loadSkills() {
   loading.value = true
   errorMessage.value = ''
   try {
-    await contentStore.refreshSkills()
+    await Promise.all([contentStore.refreshSkills(), contentStore.refreshSkillCategories()])
     if (!categories.value.includes(activeCategory.value)) activeCategory.value = '全部'
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : 'Skill 加载失败'
@@ -76,9 +84,10 @@ onMounted(() => {
           :aria-current="activeCategory === category ? 'page' : undefined"
           @click="activeCategory = category"
         >
-          {{ category }}
+          {{ category }}<span class="skill-category-tab__count" aria-hidden="true">{{ categoryCount(category) }}</span>
         </button>
       </nav>
+      <el-input v-model="query" class="skill-plaza-search" :prefix-icon="Search" clearable placeholder="搜索 Skill 名称、说明或分类" aria-label="搜索 Skill 名称、说明或分类" />
       <el-button v-if="skillCreator" class="skill-plaza-create" :icon="Plus" data-testid="skill-plaza-create" @click="createSkill">
         创建 Skill
       </el-button>
@@ -102,7 +111,8 @@ onMounted(() => {
       </template>
     </el-result>
 
-    <el-empty v-else-if="!visibleSkills.length" class="skill-state" description="当前分类没有已发布的 Skill" />
+    <el-empty v-else-if="!visibleSkills.length" class="skill-state"
+      :description="contentStore.skills.length ? '该分类暂无 Skill，试试其他分类或清空搜索' : '还没有已发布的 Skill'" />
 
     <div v-else class="skill-card-grid" aria-label="Skill 列表">
       <article v-for="skill in visibleSkills" :key="skill.id" class="skill-card">
@@ -168,6 +178,18 @@ onMounted(() => {
 }
 
 .skill-plaza-create { flex: 0 0 auto; }
+
+.skill-plaza-search {
+  width: 260px;
+  flex: 0 0 auto;
+}
+
+.skill-category-tab__count {
+  margin-left: 5px;
+  color: var(--dsh-color-subtle);
+  font-size: var(--dsh-font-size-micro);
+  font-variant-numeric: tabular-nums;
+}
 
 .skill-category-tabs {
   display: flex;

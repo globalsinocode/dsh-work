@@ -3,6 +3,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { personalContentPolicy } from '../../modules/workbench/application/content-lifecycle-policy.ts'
 import type { WorkbenchQueryService } from './workbench-query-service.ts'
 import { envelope, requireRequestIdentity, type RouteContext, type Router } from '../../http/router.ts'
+import { SKILL_CATEGORIES } from '../../modules/skill/skill-categories.ts'
 import { writeDownload } from '../../http/workbench/content-routes.ts'
 
 const basePath = '/api/workbench/v1'
@@ -24,6 +25,7 @@ export function registerWorkbenchRoutes(router: Router, service: WorkbenchQueryS
   router.get(`${basePath}/artifacts`, async () => envelope('workbench', await service.getArtifacts()))
   router.get(`${basePath}/agents`, async () => envelope('workbench', await service.getAgents()))
   router.get(`${basePath}/skills`, async () => envelope('workbench', await service.getSkills()))
+  router.get(`${basePath}/skill-categories`, () => envelope('workbench', { categories: SKILL_CATEGORIES }))
 }
 
 /**

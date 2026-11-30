@@ -22,6 +22,7 @@ import { invalidSkillToolReferences } from '../runtime/builtin-tools.ts'
 import type { SkillArtifactStore } from './skill-artifact-store.ts'
 import { DEFAULT_SKILL_TEST_PROMPT, lockInstallationKey } from './skill-identity.ts'
 import { missingPythonDependencies } from './skill-installation-plan.ts'
+import { normalizeSkillCategory } from './skill-categories.ts'
 import type { PythonModuleIndex } from '../runtime/execution-backend.ts'
 import { normalizeBuiltinSkillScenarios } from './builtin-skills.ts'
 
@@ -254,6 +255,7 @@ export class PostgresSkillService {
     // 安装与员工提交的 Skill 默认带平台的试运行提示语，它面向管理员验证，不作为员工的“推荐提问”。
     return rows.map(row => ({
       ...row,
+      category: normalizeSkillCategory(row.category),
       testPrompt: row.testPrompt === DEFAULT_SKILL_TEST_PROMPT ? '' : row.testPrompt,
       updatedAt: formatDateTime(row.updatedAt),
     }))
@@ -1179,7 +1181,7 @@ function toSkillDefinition(row: SkillRow): SkillDefinition {
     name: row.name,
     version: row.version,
     ...(row.activeVersion ? { activeVersion: row.activeVersion } : {}),
-    category: row.category,
+    category: normalizeSkillCategory(row.category),
     owner: row.owner,
     status: row.draftVersionId ? 'draft' : row.persistedStatus,
     description: row.description,
@@ -1220,7 +1222,7 @@ function toVersionRecord(row: VersionRow): SkillVersionRecord {
     skillId: row.skillId,
     version: row.version,
     name: row.name,
-    category: row.category,
+    category: normalizeSkillCategory(row.category),
     description: row.description,
     instructions: row.instructions,
     toolIds: row.toolIds,

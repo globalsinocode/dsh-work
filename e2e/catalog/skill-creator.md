@@ -28,7 +28,7 @@
 **spec：** `e2e/personal-integration/skill-creator.spec.ts`、`apps/workbench-web/src/components/conversation/conversation-components.test.ts`
 
 1. 员工向 dsh-work 助手说想把常用做法做成 Skill，回复下出现推荐 Skill 创建专家的卡片；点“去聊天”进入与专家的新对话，问题已预填、未发送。（合成 Runtime 以 `P1-推荐同事-Skill创建` 经推荐服务登记推荐；真实 DSH 中助手是否据专家的说明与示例问题推荐，在 `SKC-P2` 验收。推荐机制本身由 `REC-01` 覆盖。）
-2. 发送后回复下方出现草稿卡片：名称、说明、文件清单（脚本单独标注）、包校验结论、可展开的 SKILL.md 预览与“提交审核”；不声称平台验证过试跑。A 工作模式与 B 单聊一致。
+2. 发送后回复下方出现草稿卡片：名称、说明、规范分类（SKILL.md 缺省或非法值显示“其他”）、文件清单（脚本单独标注）、包校验结论、可展开的 SKILL.md 预览与“提交审核”；不声称平台验证过试跑。A 工作模式与 B 单聊一致。
 3. 点“提交审核”：卡片变为“待审核”，出现“撤回提交”；刷新后状态不变。
 4. 点“撤回提交”：卡片回到草稿状态，可再次提交。
 5. 从 Skill 广场点“创建 Skill”，进入与 Skill 创建专家的新对话，没有预填。（由 `SKC-04` 覆盖。）
@@ -56,7 +56,7 @@
 **spec：** `e2e/skill-submission-review.integration.spec.ts`（`pnpm test:e2e:skill-review`）、`server/src/infrastructure/postgres/skill-submission-review.integration.test.ts`、`apps/admin-web/src/components/SkillSubmissionReviewPanel.test.ts`；P0 列表与内容查看见 `e2e/mvp-smoke.spec.ts`
 
 1. 管理员打开 Skill 管理的“待审核”，看到两条提交，显示提交人、来源“对话创建”、是否含脚本、试运行状态与提交时间。
-2. 打开含脚本的提交：可分别查看 SKILL.md 与脚本源码；未试运行时“通过并发布”不可用并说明原因。点“开始试运行”（以本人身份运行），通过后显示试运行结果。
+2. 打开含脚本的提交：可分别查看 SKILL.md 与脚本源码、当前规范分类；未试运行时“通过并发布”不可用并说明原因。管理员可在开始试运行前调整分类，调整写审计并使已有试运行证据失效；点“开始试运行”（以本人身份运行），通过后显示试运行结果。
 3. 点“通过并发布”，选择“指定角色”但不勾选任何角色时不能确认；勾选一个角色后确认，提交变为已通过，Skill 出现在 Skill 列表且已发布，可见范围为所选角色；提交员工的草稿卡片显示已发布（集成测试核对）。
 4. 对试运行未完成的提交，“通过并发布”不可用并说明原因；点“拒绝”，原因为空时不能确认；填写原因后确认，提交员工的草稿卡片显示拒绝原因。
 5. 非管理员访问审核接口返回无权限（集成测试）。

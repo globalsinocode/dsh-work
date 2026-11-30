@@ -21,6 +21,7 @@ import { registerIdentityAdministrationRoutes } from './http/admin/identity-rout
 import { Router, envelope, httpResult } from './http/router.ts'
 import { registerConversationRoutes } from './http/workbench/conversation-routes.ts'
 import { registerContentRoutes } from './http/workbench/content-routes.ts'
+import { registerSkillCategoryRoutes } from './http/skill-category-routes.ts'
 import { registerWorkspaceLifecycleRoutes } from './http/workbench/workspace-lifecycle-routes.ts'
 import { registerWorkspaceActivityRoutes } from './http/workbench/workspace-activity-routes.ts'
 import { registerWorkspaceUsageRoutes } from './http/workbench/workspace-usage-routes.ts'
@@ -739,6 +740,7 @@ async function start() {
   registerAdminExperienceIterationRoutes(router, controlledMemory, authorization)
   registerConversationRoutes(router, conversations, orchestration, runs, agents, authorization, operations, skills, workspaceAgentMembers)
   registerContentRoutes(router, content, authorization, workspaceAgentMembers)
+  registerSkillCategoryRoutes(router)
   registerWorkspaceMemberRoutes(router, workspaceMembers, authorization)
   registerWorkspaceLifecycleRoutes(router, workspaceLifecycle, authorization)
   registerWorkspaceActivityRoutes(router, workspaceActivity, authorization)

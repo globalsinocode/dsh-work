@@ -5,6 +5,7 @@ import { canonicalJson } from '../runtime/canonical-json.ts'
 import type { RuntimeManifest } from '../runtime/runtime-types.ts'
 import type { RuntimeSkillConfiguration } from './postgres-skill-service.ts'
 import { RequestError } from '../../domain/request-errors.ts'
+import { normalizeSkillCategory } from './skill-categories.ts'
 
 export const SKILL_TEST_EVIDENCE_POLICY = 'attempt-v2'
 export const SKILL_TEST_SCENARIO_POLICY = 'scenario-v1'
@@ -21,6 +22,7 @@ export function runtimeSkillFingerprint(root: RuntimeSkillConfiguration, executi
     if (visiting.has(reference)) throw skillConflict('Skill 试运行依赖包含循环', 'skill_dependency_conflict')
     const entry = {
       id: skill.id, version: skill.version, name: skill.name ?? skill.id, description: skill.description ?? '',
+      category: normalizeSkillCategory(skill.artifact?.category),
       instructionsSha256: createHash('sha256').update(skill.instructions).digest('hex'),
       packageSha256: skill.artifact?.sha256 ?? null,
       files: (skill.files ?? skill.artifact?.files ?? []).map(file => ({ path: file.path, sha256: file.sha256, size: file.size }))

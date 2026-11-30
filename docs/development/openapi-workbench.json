@@ -602,6 +602,16 @@
         }
       }
     },
+    "/skill-categories": {
+      "get": {
+        "operationId": "listWorkbenchSkillCategories",
+        "summary": "查询服务端维护的 Skill 分类清单（功能规则第 5 节）",
+        "responses": {
+          "200": { "$ref": "#/components/responses/Ok" },
+          "401": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
     "/skills": {
       "get": {
         "operationId": "listAvailableSkills",

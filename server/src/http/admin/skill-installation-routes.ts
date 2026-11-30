@@ -17,18 +17,24 @@ export function registerSkillInstallationRoutes(router: Router, service?: AdminS
   router.post(base, async (request, context) => {
     const fileName = decodeHeader(request, 'x-file-name')
     const bytes = await readBinaryBody(request, maxUploadBytes)
-    const result = await available().prepareZip(requireRequestIdentity(context, 'admin').userId, { fileName, bytes })
+    const category = context.url.searchParams.get('category') ?? undefined
+    const result = await available().prepareZip(requireRequestIdentity(context, 'admin').userId, { fileName, bytes, ...(category ? { category } : {}) })
     return httpResult(201, envelope('admin', result, 'postgres'))
   })
 
   router.post(`${base}/link`, async (request, context, response) => {
-    const input = await readJsonBody<{ url: string; selected?: string }>(request)
+    const input = await readJsonBody<{ url: string; selected?: string; category?: string }>(request)
+    if (input.category !== undefined && typeof input.category !== 'string') throw requestInvalid('category 必须为字符串')
     const controller = new AbortController()
     const disconnect = () => { if (!response.writableEnded) controller.abort(new Error('安装请求已断开')) }
     request.once('aborted', disconnect)
     response.once('close', disconnect)
     try {
-      const result = await available().prepareLink(requireRequestIdentity(context, 'admin').userId, input, controller.signal)
+      const result = await available().prepareLink(requireRequestIdentity(context, 'admin').userId, {
+        url: input.url,
+        ...(input.selected ? { selected: input.selected } : {}),
+        ...(input.category ? { category: input.category } : {}),
+      }, controller.signal)
       return httpResult(201, envelope('admin', result, 'postgres'))
     } finally { request.off('aborted', disconnect); response.off('close', disconnect) }
   })

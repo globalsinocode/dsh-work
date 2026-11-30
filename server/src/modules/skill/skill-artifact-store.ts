@@ -10,6 +10,7 @@ import {
   type SkillPackageArtifact,
 } from './skill-package.ts'
 import { invalidRequest } from '../../domain/request-errors.ts'
+import { normalizeSkillCategory } from './skill-categories.ts'
 
 const REF_PATTERN = SKILL_ARTIFACT_REF_PATTERN
 
@@ -55,6 +56,7 @@ export class SkillArtifactStore {
     return {
       name: artifact.name,
       description: artifact.description,
+      category: normalizeSkillCategory(artifact.category),
       instructions: hydrated.instructions,
       version: artifact.version,
       toolIds: [...artifact.toolIds],
