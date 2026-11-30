@@ -56,6 +56,7 @@ watch(conversationProgress, async (progress, previous) => {
 }, { flush: 'post' })
 let timer: ReturnType<typeof setInterval> | undefined
 onMounted(() => {
+  void assistant.loadSkillCategories()
   timer = setInterval(() => { if (assistant.active) void assistant.refresh() }, 1500)
   if (assistant.current.saved) void assistant.refresh()
 })
@@ -172,7 +173,7 @@ async function confirmInstallation(runId: string, planSha256: string) {
         <footer class="assistant-input-area">
           <template v-if="auth.canReadAdmin">
             <div class="source-shortcuts"><span>示例</span><el-button link type="primary" :disabled="pendingDecision" @click="prepare('当前有哪些未发布的 Skill？')">普通问答</el-button><el-button link type="primary" :disabled="pendingDecision" @click="prepare('https://github.com/vercel-labs/agent-skills/tree/main/skills/web-design-guidelines')">Skill 来源</el-button><el-button link type="primary" :disabled="pendingDecision" @click="prepare('调整采购分析 Agent 的可见角色')">Agent 变更</el-button><el-button link type="primary" :disabled="pendingDecision" @click="prepare('排空当前 Runtime，停止接收新任务')">运维操作</el-button></div>
-            <form class="assistant-composer" @submit.prevent="send()"><el-input ref="composer" v-model="assistant.current.draft" type="textarea" :rows="3" resize="none" maxlength="20000" aria-label="管理需求" :disabled="pendingDecision" placeholder="描述问题或管理任务，助手会先判断是否需要调用专用助手…" @keydown.enter.exact.prevent="send" /><div><small>{{ pendingDecision ? '请先确认或取消待执行任务' : 'Enter 发送，Shift + Enter 换行' }}</small><el-button v-if="activeRun" type="danger" native-type="button" :icon="VideoPause" :loading="busy || activeRun.status === 'cancel_requested'" :disabled="activeRun.status === 'cancel_requested'" :aria-label="activeRun.status === 'cancel_requested' ? '正在停止处理' : '停止处理'" @click="stop">{{ activeRun.status === 'cancel_requested' ? '正在停止' : '停止' }}</el-button><el-button v-else type="primary" native-type="submit" :icon="Right" :loading="busy" :disabled="pendingDecision || !assistant.current.draft.trim()">发送</el-button></div></form>
+            <form class="assistant-composer" @submit.prevent="send()"><el-input ref="composer" v-model="assistant.current.draft" type="textarea" :rows="3" resize="none" maxlength="20000" aria-label="管理需求" :disabled="pendingDecision" placeholder="描述问题或管理任务，助手会先判断是否需要调用专用助手…" @keydown.enter.exact.prevent="send" /><div><el-select v-if="assistant.current.context === 'skills'" v-model="assistant.installationCategory" size="small" clearable placeholder="安装分类（可选）" aria-label="安装 Skill 的分类" style="width: 180px"><el-option v-for="category in assistant.skillCategories" :key="category" :value="category" :label="category" /></el-select><small>{{ pendingDecision ? '请先确认或取消待执行任务' : 'Enter 发送，Shift + Enter 换行' }}</small><el-button v-if="activeRun" type="danger" native-type="button" :icon="VideoPause" :loading="busy || activeRun.status === 'cancel_requested'" :disabled="activeRun.status === 'cancel_requested'" :aria-label="activeRun.status === 'cancel_requested' ? '正在停止处理' : '停止处理'" @click="stop">{{ activeRun.status === 'cancel_requested' ? '正在停止' : '停止' }}</el-button><el-button v-else type="primary" native-type="submit" :icon="Right" :loading="busy" :disabled="pendingDecision || !assistant.current.draft.trim()">发送</el-button></div></form>
           </template>
         </footer>
       </section>

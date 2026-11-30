@@ -13,6 +13,8 @@ export const useAdminAssistantStore = defineStore('admin-assistant', () => {
   const loading = ref(false)
   const error = ref('')
   const busyIds = ref<string[]>([])
+  const installationCategory = ref('')
+  const skillCategories = ref<string[]>([])
   const current = computed(() => conversations.value.find(item => item.id === selectedId.value)!)
   const active = computed(() => current.value.runs.some(run => ['queued', 'running', 'waiting', 'cancel_requested'].includes(run.status)))
   const requests = new Map<string, { text: string; id: string }>()
@@ -74,6 +76,10 @@ export const useAdminAssistantStore = defineStore('admin-assistant', () => {
     catch (cause) { if (epoch === generation) error.value = message(cause) }
     finally { refreshing = false }
   }
+  async function loadSkillCategories() {
+    try { skillCategories.value = (await adminApi.getSkillCategories()).categories }
+    catch { skillCategories.value = [] }
+  }
   async function send() {
     if (!auth.canReadAdmin || active.value || busyIds.value.includes(selectedId.value)) return
     const conversation = current.value, text = conversation.draft.trim()
@@ -81,7 +87,10 @@ export const useAdminAssistantStore = defineStore('admin-assistant', () => {
     let request = requests.get(conversation.id)
     if (request?.text !== text) { request = { text, id: crypto.randomUUID() }; requests.set(conversation.id, request) }
     await act(conversation.id, async () => {
-      const result = await adminApi.sendAssistantMessage({ sessionId: conversation.id, message: text, requestId: request!.id })
+      const result = await adminApi.sendAssistantMessage({
+        sessionId: conversation.id, message: text, requestId: request!.id,
+        ...(installationCategory.value ? { installationCategory: installationCategory.value } : {}),
+      })
       if (conversation.draft.trim() === text) conversation.draft = ''
       requests.delete(conversation.id)
       return result
@@ -118,6 +127,6 @@ export const useAdminAssistantStore = defineStore('admin-assistant', () => {
   async function cancelAction(actionId: string) { await act(selectedId.value, () => adminApi.cancelAssistantAction(actionId), true) }
   async function cancel(runId: string) { await act(selectedId.value, () => adminApi.cancelAssistantRun(runId)) }
   async function retry(runId: string) { await act(selectedId.value, () => adminApi.retryAssistantRun(runId)) }
-  return { conversations, selectedId, current, active, loading, error, busyIds, start, load, select, refresh, send, confirm, confirmProposal, cancelProposal, confirmAction, cancelAction, cancel, retry }
+  return { conversations, selectedId, current, active, loading, error, busyIds, installationCategory, skillCategories, loadSkillCategories, start, load, select, refresh, send, confirm, confirmProposal, cancelProposal, confirmAction, cancelAction, cancel, retry }
 })
 function message(cause: unknown) { return cause instanceof Error ? cause.message : '管理助手请求失败，请重试' }
