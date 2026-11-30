@@ -19,10 +19,12 @@ export function registerSkillSubmissionReviewRoutes(router: Router, reviews: Ski
     ), 'postgres')
   })
   router.post(`${basePath}/skill-submissions/:submissionId/test-runs`, async (request, context) => {
-    const body = await readJsonBody<{ versionId?: unknown }>(request)
+    const body = await readJsonBody<{ versionId?: unknown; category?: unknown }>(request)
     if (typeof body.versionId !== 'string' || !body.versionId) throw routeValidationFailed('versionId 必须是非空字符串')
+    if (body.category !== undefined && typeof body.category !== 'string') throw routeValidationFailed('category 必须为字符串')
     return httpResult(202, envelope('admin', await reviews.startTrial(
       requireRequestIdentity(context, 'admin').userId, context.params['submissionId'] ?? '', body.versionId,
+      typeof body.category === 'string' ? body.category : undefined,
     ), 'postgres'))
   })
   router.get(`${basePath}/skill-submissions/:submissionId/test-runs/:runId`, async (_request, context) => {

@@ -27,6 +27,8 @@ const fileContent = ref('')
 const fileLoading = ref(false)
 const trialProgress = ref<SkillTestRunProgress | null>(null)
 const trialStarting = ref(false)
+const categories = ref<string[]>([])
+const selectedCategory = ref('')
 let pollTimer: ReturnType<typeof setTimeout> | undefined
 let pollEpoch = 0
 
@@ -96,6 +98,7 @@ async function openDetail(item: SkillSubmissionReviewItem) {
   detailLoading.value = true
   try {
     detail.value = await adminApi.getSkillSubmission(item.id)
+    selectedCategory.value = detail.value.category
     fileContent.value = ''
     // 切换页签由监听加载；已在 SKILL.md 时监听不会触发，直接加载。
     if (fileTab.value === 'SKILL.md') await loadFile('SKILL.md')
@@ -133,7 +136,7 @@ async function startTrial() {
   if (!detail.value) return
   trialStarting.value = true
   try {
-    const progress = await adminApi.startSkillSubmissionTestRun(detail.value.id, detail.value.versionId)
+    const progress = await adminApi.startSkillSubmissionTestRun(detail.value.id, detail.value.versionId, selectedCategory.value || undefined)
     trialProgress.value = progress
     if (['queued', 'running', 'waiting', 'cancel_requested'].includes(progress.status)) void pollTrial(progress.runId)
     else await refreshDetail()
@@ -230,7 +233,14 @@ async function confirmReject() {
 }
 
 watch(detailOpen, open => { if (!open) stopPolling() })
-onMounted(load)
+async function loadCategories() {
+  try {
+    categories.value = (await adminApi.getSkillCategories()).categories
+  } catch {
+    categories.value = []
+  }
+}
+onMounted(() => { void load(); void loadCategories() })
 onUnmounted(stopPolling)
 defineExpose({ load })
 </script>
@@ -271,7 +281,15 @@ defineExpose({ load })
           <div><dt>提交人</dt><dd>{{ detail.submitter.displayName }}</dd></div>
           <div><dt>来源</dt><dd>{{ sourceLabels[detail.source] }}{{ detail.sessionId ? `（会话 ${detail.sessionId}）` : '' }}</dd></div>
           <div><dt>版本</dt><dd>第 {{ detail.versionNumber }} 版{{ detail.publishedSkillId ? '，已发布 Skill 的修订' : '' }}</dd></div>
-          <div><dt>分类</dt><dd>{{ detail.category }}</dd></div>
+          <div>
+            <dt>分类</dt>
+            <dd>
+              <el-select v-if="authStore.canWrite('skill') && trialStatus === 'not_started'" v-model="selectedCategory" size="small" aria-label="提交分类" style="width: 160px">
+                <el-option v-for="category in categories" :key="category" :value="category" :label="category" />
+              </el-select>
+              <template v-else>{{ detail.category }}</template>
+            </dd>
+          </div>
           <div><dt>提交时间</dt><dd>{{ formatTime(detail.submittedAt) }}</dd></div>
           <div><dt>说明</dt><dd>{{ detail.description }}</dd></div>
           <div>

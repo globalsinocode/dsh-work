@@ -103,8 +103,26 @@ export class SkillSubmissionReviewService {
   }
 
   /** 开始严格试运行：先把提交的当前版本存为 Skill 待发布版本（已存过则沿用），再复用管理员试运行。 */
-  async startTrial(actorId: string, submissionId: string, versionId: string): Promise<SkillTestRunProgress> {
+  async startTrial(actorId: string, submissionId: string, versionId: string, category?: string): Promise<SkillTestRunProgress> {
     const actor = await this.skills.requireSkillAdmin(actorId)
+    if (category !== undefined) {
+      const normalized = normalizeSkillCategory(category)
+      await this.database.begin(async transaction => {
+        const submission = await lockPending(transaction, submissionId, versionId)
+        if (submission.artifact.category === normalized) return
+        await transaction`
+          update skill_submission_versions set artifact = ${transaction.json(JSON.parse(JSON.stringify({ ...submission.artifact, category: normalized })))}
+           where tenant_id = ${tenantId} and id = ${versionId} and submission_id = ${submissionId}
+        `
+        if (submission.skillVersionId) {
+          // 分类进入配置指纹：改动后旧证据不再匹配，必须重新试运行。
+          await transaction`update skill_versions set category = ${normalized} where tenant_id = ${tenantId} and id = ${submission.skillVersionId}`
+          if (submission.skillId) await transaction`update skills set category = ${normalized}, updated_at = now() where tenant_id = ${tenantId} and id = ${submission.skillId}`
+        }
+        await this.audit?.appendAudit(actor.id, 'skill.submission.category', submissionId, 'success',
+          `trace-skill-${randomUUID()}`, `审核前把分类调整为${normalized}`, 'skill_submission')
+      })
+    }
     const skillId = await this.database.begin(transaction => this.materialize(transaction, actor.id, submissionId, versionId))
     return this.skills.startSkillTest({ skillId, actor: actor.id })
   }

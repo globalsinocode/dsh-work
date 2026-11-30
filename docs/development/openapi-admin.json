@@ -4090,6 +4090,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "category",
+            "in": "query",
+            "required": false,
+            "description": "根包分类；ZIP 中根包未声明分类时采用。清单由 /skill-categories 返回。",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -4139,6 +4148,10 @@
                   "selected": {
                     "type": "string",
                     "maxLength": 80
+                  },
+                  "category": {
+                    "type": "string",
+                    "description": "根包分类；根包未声明分类时采用。"
                   }
                 }
               }
