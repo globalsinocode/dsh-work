@@ -49,3 +49,31 @@ test('提示词增强入口：无 Session/Agent/工具，固定系统提示词�
   assert.equal(submitted?.limits.max_tool_calls, 0)
   assert.equal(submitted?.input.message, '帮我写周报')
 })
+
+test('提示词增强入口：系统运行启动失败时收敛业务记录并释放槽位', async () => {
+  const failed: string[] = []
+  const run = {
+    id: 'run-enhance-fail', tenantId: 'tenant-dsh-work', taskId: 'task-enhance-fail', sessionId: null,
+    requestedBy: 'U00001', idempotencyKey: 'prompt-enhancement:enh-fail', status: 'queued', currentAttemptId: null,
+    createdAt: '2026-11-30T00:00:00.000Z', updatedAt: '2026-11-30T00:00:00.000Z',
+  } satisfies RunRecord
+  const deps = {
+    runs: { createRun: async () => run },
+    models: { resolveDefaultRoute: async () => ({ routeId: 'route', routeKey: 'default', providerKey: 'deepseek', providerType: 'openai-completions', modelKey: 'deepseek-chat', baseUrl: 'https://model.example.com', credentialRefId: 'credential-deepseek', trustLevel: 'internal' }) },
+    operations: { getRuntimePolicy: async () => ({ timeoutSeconds: 60 }) },
+    timezone: 'Asia/Shanghai',
+  } as unknown as OrchestrationDependencies
+  const dispatcher = {
+    failUndispatchedRun: async () => { throw new Error('dispatcher unavailable') },
+  } as unknown as AttemptDispatcher
+  const budget = { manifest: async () => ({}) } as unknown as AttemptBudget
+  const service = {
+    markRunning: async () => undefined,
+    fail: async (input: { id: string }) => { failed.push(input.id) },
+    onRunTerminal: async () => true,
+    assertCurrent: async () => true,
+  } as never
+  const entry = new PromptEnhancementEntry(deps, dispatcher, budget, service)
+  await assert.rejects(entry.start({ enhancementId: 'enh-fail', userId: 'U00001', workspaceId: 'ws-personal-U00001', draft: '失败' }), /dispatcher unavailable/)
+  assert.deepEqual(failed, ['enh-fail'])
+})
