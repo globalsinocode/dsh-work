@@ -11,6 +11,7 @@ let server: Server
 let base: string
 let started: string[] = []
 let cancelled: string[] = []
+let cancelRuns: string[] = []
 const records = new Map<string, { id: string; status: string; enhancedText: string | null; failureCode: string | null; createdAt: string; runId: string | null }>()
 
 before(async () => {
@@ -43,14 +44,15 @@ before(async () => {
       identityProvider: 'local-password' as const,
     }) as RequestIdentity,
   })
-  registerPromptEnhancementRoutes(router, service as never, entry as never, { authorizeWorkbench: async () => undefined } as never)
+  registerPromptEnhancementRoutes(router, service as never, entry as never, { authorizeWorkbench: async () => undefined } as never,
+    async runId => { cancelRuns.push(runId) })
   server = createServer((request, response) => void router.handle(request, response))
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
 })
 
 after(() => new Promise<void>(resolve => server.close(() => resolve())))
-beforeEach(() => { records.clear(); started = []; cancelled = [] })
+beforeEach(() => { records.clear(); started = []; cancelled = []; cancelRuns = [] })
 
 test('提示词增强接口：创建启动系统运行、查询与取消', async () => {
   const created = await fetch(`${base}/api/workbench/v1/prompt-enhancements`, {
@@ -69,4 +71,15 @@ test('提示词增强接口：创建启动系统运行、查询与取消', async
   assert.equal(cancel.status, 200)
   assert.equal((await cancel.json() as { data: { status: string } }).data.status, 'cancelled')
   assert.deepEqual(cancelled, [createdBody.data.id])
+})
+
+test('提示词增强接口：已绑定 Run 的取消转交既有 Run cancellation', async () => {
+  records.set('enh-run', {
+    id: 'enh-run', status: 'running', enhancedText: null, failureCode: null,
+    createdAt: new Date().toISOString(), runId: 'run-enhancement-1',
+  })
+  const response = await fetch(`${base}/api/workbench/v1/prompt-enhancements/enh-run/cancel`, { method: 'POST' })
+  assert.equal(response.status, 200)
+  assert.deepEqual(cancelRuns, ['run-enhancement-1'])
+  assert.equal((await response.json() as { data: { status: string } }).data.status, 'cancelled')
 })
