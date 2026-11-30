@@ -62,9 +62,11 @@ export interface RuntimeManifest {
   manifest_version: '1.0'
   /** Admin-authored, immutable expectations for one trial scenario. */
   test_scenario?: SkillTestScenario
-  purpose?: AdminRunPurpose | 'automation' | 'agent-routine' | 'session-summary' | 'project-archive'
+  purpose?: AdminRunPurpose | 'automation' | 'agent-routine' | 'session-summary' | 'project-archive' | 'prompt-enhancement'
   /** EX-02: the Session and last message a `session-summary` run summarizes. */
   summary_target?: { session_id: string; covered_through_message_id: string }
+  /** 提示词增强系统运行的目标业务记录与可选对象。 */
+  prompt_enhancement_target?: { enhancement_id: string; agent_version_id?: string; skill_version_id?: string }
   /** 项目空间 S2：`project-archive` 运行所整理的项目空间与整理批次。 */
   archive_target?: { workspace_id: string; update_id: string }
   installation_source?: string

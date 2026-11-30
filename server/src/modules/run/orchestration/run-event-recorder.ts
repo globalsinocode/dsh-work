@@ -237,6 +237,7 @@ export class RunEventRecorder {
 
   /** 无 Session 的系统运行（档案整理、会话摘要）结束时，交给对应入口保存结果。 */
   private async onSystemRunTerminal(run: RunRecord, status: 'succeeded' | 'failed' | 'cancelled', output: string) {
+    if (await this.deps.promptEnhancements?.onRunTerminal(run, status, output)) return
     if (await this.deps.projectArchivist?.onRunTerminal(run, status, output)) return
     await this.deps.sessionSummaries?.onRunTerminal(run, status, output)
   }

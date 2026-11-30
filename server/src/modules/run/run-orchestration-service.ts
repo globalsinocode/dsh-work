@@ -34,6 +34,8 @@ import { withContinuationOutputs } from './orchestration/continuation.ts'
 import { buildConversationContext } from '../../domain/conversation-context.ts'
 import { SessionSummaryEntry } from './orchestration/session-summary-entry.ts'
 import { ProjectArchiveEntry } from './orchestration/project-archive-entry.ts'
+import { PromptEnhancementEntry } from './orchestration/prompt-enhancement-entry.ts'
+import type { PromptEnhancementService } from '../prompt-enhancement/postgres-prompt-enhancement-service.ts'
 import { ExecutionAuthorizationGate } from './orchestration/execution-authorization-gate.ts'
 import { assertPrompt, attemptLimitsForBudget, manifestLimitsForRetry } from './orchestration/manifest-helpers.ts'
 import {
@@ -64,6 +66,7 @@ export class RunOrchestrationService {
   private readonly trials: ReleaseTrialEntry
   private readonly background: BackgroundRunEntry
   private readonly archivist: ProjectArchiveEntry
+  readonly promptEnhancements?: PromptEnhancementEntry
 
   constructor(
     runs: RunRepository,
@@ -101,6 +104,8 @@ export class RunOrchestrationService {
       /** 模型网关计量（MR-S3）；未接线时用量沿用会话日志或估算。 */
       modelUsage?: OrchestrationDependencies['modelUsage']
       inputPolicy?: OrchestrationDependencies['inputPolicy']
+      /** 提示词增强业务记录；未接线时该入口不可用。 */
+      promptEnhancementService?: PromptEnhancementService
     },
   ) {
     this.deps = {
@@ -130,6 +135,10 @@ export class RunOrchestrationService {
     this.deps.sessionSummaries = new SessionSummaryEntry(this.deps, this.dispatcher, budget)
     this.archivist = new ProjectArchiveEntry(this.deps, this.dispatcher, budget)
     this.deps.projectArchivist = this.archivist
+    if (options?.promptEnhancementService) {
+      this.promptEnhancements = new PromptEnhancementEntry(this.deps, this.dispatcher, budget, options.promptEnhancementService)
+      this.deps.promptEnhancements = this.promptEnhancements
+    }
   }
 
   /** 项目空间 S2：员工任务完成后触发档案员；不抛错。 */

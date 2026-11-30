@@ -602,6 +602,57 @@
         }
       }
     },
+    "/prompt-enhancements": {
+      "post": {
+        "operationId": "createPromptEnhancement",
+        "summary": "发起一次提示词增强；经无 Session 系统运行执行，不自动发送对话",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["requestId", "draft"],
+                "additionalProperties": false,
+                "properties": {
+                  "requestId": { "type": "string", "minLength": 1, "maxLength": 120 },
+                  "draft": { "type": "string", "minLength": 1, "maxLength": 20000 }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": { "$ref": "#/components/responses/Ok" },
+          "401": { "$ref": "#/components/responses/Error" },
+          "409": { "$ref": "#/components/responses/Error" },
+          "422": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/prompt-enhancements/{id}": {
+      "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+      "get": {
+        "operationId": "getPromptEnhancement",
+        "summary": "查询本人的提示词增强状态与结果",
+        "responses": {
+          "200": { "$ref": "#/components/responses/Ok" },
+          "404": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/prompt-enhancements/{id}/cancel": {
+      "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+      "post": {
+        "operationId": "cancelPromptEnhancement",
+        "summary": "取消本人的提示词增强",
+        "responses": {
+          "200": { "$ref": "#/components/responses/Ok" },
+          "404": { "$ref": "#/components/responses/Error" },
+          "409": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
     "/speech-transcription/status": {
       "get": {
         "operationId": "getSpeechTranscriptionStatus",

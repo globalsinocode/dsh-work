@@ -38,6 +38,7 @@ import { registerKnowledgeRoutes } from './http/workbench/knowledge-routes.ts'
 import { registerKnowledgeAdminRoutes } from './http/admin/knowledge-admin-routes.ts'
 import { registerSpeechRoutes } from './http/workbench/speech-routes.ts'
 import { registerSpeechAdminRoutes } from './http/admin/speech-routes.ts'
+import { registerPromptEnhancementRoutes } from './http/workbench/prompt-enhancement-routes.ts'
 import { registerWorkspaceTimelineRoutes } from './http/workbench/workspace-timeline-routes.ts'
 import { registerLocalAuthRoutes } from './http/local-auth-routes.ts'
 import { registerDingTalkAuthRoutes } from './http/dingtalk-auth-routes.ts'
@@ -115,6 +116,7 @@ import { builtinTools, missingDshBuiltinTools, type BuiltinToolStatus } from './
 import { PostgresMcpConnectorService } from './modules/tool/postgres-mcp-connector-service.ts'
 import { PostgresEncryptedCredentialStore } from './modules/tool/postgres-encrypted-credential-store.ts'
 import { PostgresSpeechTranscriptionSettings } from './modules/speech/postgres-speech-transcription-settings.ts'
+import { PromptEnhancementService } from './modules/prompt-enhancement/postgres-prompt-enhancement-service.ts'
 import { ModelGateway } from './modules/model-gateway/model-gateway.ts'
 import { DataProtectionInputPreflight } from './modules/data-protection/data-protection-input-preflight.ts'
 import { DataProtectionService, PostgresDataProtectionStore } from './modules/data-protection/data-protection-service.ts'
@@ -594,6 +596,9 @@ async function start() {
   const knowledgeBases = new PostgresKnowledgeBaseService(database, operations, knowledgeConnection)
   const knowledgeAdmin = new PostgresKnowledgeAdminService(database, operations, knowledgeConnection, credentialSecrets)
   const speechTranscription = new PostgresSpeechTranscriptionSettings(database, credentialSecrets)
+  const promptEnhancements = process.env.DSH_PROMPT_ENHANCEMENT_HMAC_KEY
+    ? new PromptEnhancementService(database, process.env.DSH_PROMPT_ENHANCEMENT_HMAC_KEY)
+    : undefined
   const controlledMemory = new PostgresControlledMemoryService(database, authorization, operations)
   controlledMemoryRef.current = controlledMemory
   memoryProposalSweep = setInterval(() => {
@@ -638,6 +643,7 @@ async function start() {
       // MR-S3：运行结束时按模型网关的逐次请求记录写入用量（实际模型、请求次数、缓存读写）。
       inputPolicy,
       ...(modelGateway ? { modelUsage: new ModelGatewayUsageMeter(new PostgresModelGatewayRequestLog(database)) } : {}),
+      ...(promptEnhancements ? { promptEnhancementService: promptEnhancements } : {}),
     },
   )
   projects.attachRunStarter(orchestration)
@@ -757,6 +763,7 @@ async function start() {
   registerKnowledgeAdminRoutes(router, knowledgeAdmin)
   registerSpeechRoutes(router, speechTranscription, authorization)
   registerSpeechAdminRoutes(router, speechTranscription)
+  registerPromptEnhancementRoutes(router, promptEnhancements, orchestration?.promptEnhancements, authorization)
   // 站内通知 NC-S4：启动后与每天清扫一次 90 天前的通知，不阻塞启动；清扫可重复执行。
   const purgeNotifications = () => {
     // 上一轮还没结束时不重叠；关闭服务时等进行中的一轮结束再关数据库。

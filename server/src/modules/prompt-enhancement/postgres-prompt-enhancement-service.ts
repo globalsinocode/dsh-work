@@ -105,6 +105,27 @@ export class PromptEnhancementService {
     return this.view(row)
   }
 
+  /** 授权复核：只有仍为 running 且绑定该 Run 的记录可继续执行。 */
+  async assertCurrent(runId: string): Promise<boolean> {
+    const [row] = await this.database<{ status: string }[]>`
+      select status from prompt_enhancements where tenant_id = ${tenantId} and run_id = ${runId}
+    `
+    return row?.status === 'running'
+  }
+
+  /** 系统 Run 终结：按 run_id 幂等收敛业务记录并释放槽位。 */
+  async onRunTerminal(input: { runId: string; status: 'succeeded' | 'failed' | 'cancelled'; output?: string }): Promise<boolean> {
+    const [row] = await this.database<Pick<Row, 'id' | 'userId' | 'workspaceId' | 'status'>[]>`
+      select id, user_id as "userId", workspace_id as "workspaceId", status
+        from prompt_enhancements where tenant_id = ${tenantId} and run_id = ${input.runId}
+    `
+    if (!row) return false
+    if (input.status === 'succeeded') await this.complete({ id: row.id, text: input.output ?? '' })
+    else if (input.status === 'cancelled') await this.cancelRunning(row.id)
+    else await this.fail({ id: row.id, code: 'PROMPT_ENHANCEMENT_FAILED' })
+    return true
+  }
+
   async markRunning(input: { id: string; runId: string }): Promise<void> {
     const result = await this.database`
       update prompt_enhancements
@@ -165,6 +186,14 @@ export class PromptEnhancementService {
 
   private async release(id: string) {
     await this.database`delete from prompt_enhancement_slots where tenant_id = ${tenantId} and enhancement_id = ${id}`
+  }
+
+  private async cancelRunning(id: string) {
+    const result = await this.database`
+      update prompt_enhancements set status = 'cancelled', finished_at = now()
+       where tenant_id = ${tenantId} and id = ${id} and status = 'running'
+    `
+    if (result.count) await this.release(id)
   }
 
   private digest(requestId: string, draft: string) {
