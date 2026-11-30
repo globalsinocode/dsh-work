@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
   ArrowDown,
@@ -95,6 +95,21 @@ const files = ref<File[]>([])
 const fileInput = ref<HTMLInputElement>()
 const inputRef = ref<HTMLTextAreaElement>()
 const isDragging = ref(false)
+
+// 语音输入（功能规则第 2.5 节）：浏览器只录音，平台托管 ASR，文字回填输入框，不自动发送。
+interface VoiceStatus { enabled: boolean; maxSeconds: number; maxBytes: number; supportedFormats: string[] }
+const voiceStatus = ref<VoiceStatus | null>(null)
+const voiceRecording = ref(false)
+const voiceTranscribing = ref(false)
+const voiceSeconds = ref(0)
+let voiceRecorder: MediaRecorder | undefined
+let voiceStream: MediaStream | undefined
+let voiceChunks: Blob[] = []
+let voiceTimer: ReturnType<typeof setInterval> | undefined
+let voiceOperation = 0
+let voiceInsertAt = 0
+let voicePromptSnapshot = ''
+let voiceDiscard = false
 
 // ---- TW-10 @Agent 提及补全 ----
 // 光标前最近的 `@非空白*` 片段即提及查询；选中后把该片段替换为 `@名称 `，
@@ -296,12 +311,153 @@ function onWorkspaceCommand(command: string | number | object) {
   workspaceId.value = String(command)
 }
 
-function showVoiceMessage() {
-  ElMessage.info('语音输入不在当前版本范围内，可继续使用文字或文件输入')
+async function loadVoiceStatus() {
+  try {
+    const response = await fetch('/api/workbench/v1/speech-transcription/status', { credentials: 'include' })
+    if (!response.ok) return
+    const payload = await response.json() as { data?: VoiceStatus }
+    if (payload.data) voiceStatus.value = payload.data
+  } catch {
+    voiceStatus.value = null
+  }
+}
+
+function showVoiceMessage(message = '语音转写暂不可用，可继续使用文字或文件输入') {
+  ElMessage.info(message)
+}
+
+async function toggleVoice() {
+  if (voiceTranscribing.value) return
+  if (voiceRecording.value) {
+    stopVoice()
+    return
+  }
+  await startVoice()
+}
+
+async function startVoice() {
+  if (!voiceStatus.value?.enabled) {
+    showVoiceMessage('语音转写尚未配置或暂不可用')
+    return
+  }
+  if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+    showVoiceMessage('当前浏览器不支持录音，可继续使用文字或文件输入')
+    return
+  }
+  try {
+    voiceStream = await navigator.mediaDevices.getUserMedia({ audio: true })
+  } catch {
+    showVoiceMessage('未能获得麦克风权限，可在浏览器设置中允许后重试')
+    return
+  }
+  voiceOperation++
+  voiceDiscard = false
+  voiceChunks = []
+  voicePromptSnapshot = prompt.value
+  voiceInsertAt = inputRef.value?.selectionStart ?? prompt.value.length
+  const candidates = ['audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/mp4']
+  const mimeType = candidates.find(type => MediaRecorder.isTypeSupported(type))
+  voiceRecorder = mimeType ? new MediaRecorder(voiceStream, { mimeType }) : new MediaRecorder(voiceStream)
+  voiceRecorder.ondataavailable = event => { if (event.data.size) voiceChunks.push(event.data) }
+  voiceRecorder.onstop = () => {
+    const discard = voiceDiscard
+    const blob = new Blob(voiceChunks, { type: voiceRecorder?.mimeType || 'audio/webm' })
+    voiceChunks = []
+    voiceRecorder = undefined
+    if (discard) return
+    if (!blob.size) {
+      showVoiceMessage('没有录到音频，请重新录音')
+      return
+    }
+    if (blob.size > (voiceStatus.value?.maxBytes ?? 10 * 1024 * 1024)) {
+      showVoiceMessage('录音超过 10 MB，请缩短后重试')
+      return
+    }
+    void transcribeVoice(blob, voiceOperation)
+  }
+  voiceRecording.value = true
+  voiceSeconds.value = 0
+  voiceRecorder.start()
+  voiceTimer = setInterval(() => {
+    voiceSeconds.value += 1
+    if (voiceSeconds.value >= (voiceStatus.value?.maxSeconds ?? 60)) stopVoice()
+  }, 1000)
+}
+
+function stopVoice(discard = false) {
+  voiceDiscard = discard
+  if (voiceTimer) clearInterval(voiceTimer)
+  voiceTimer = undefined
+  voiceRecording.value = false
+  voiceStream?.getTracks().forEach(track => track.stop())
+  voiceStream = undefined
+  const recorder = voiceRecorder
+  if (recorder && recorder.state !== 'inactive') recorder.stop()
+  else if (discard) {
+    voiceChunks = []
+    voiceRecorder = undefined
+  }
+}
+
+async function transcribeVoice(blob: Blob, operation: number) {
+  voiceTranscribing.value = true
+  try {
+    const response = await fetch('/api/workbench/v1/speech-transcriptions', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': blob.type || 'audio/webm' },
+      body: blob,
+    })
+    if (operation !== voiceOperation) return
+    if (!response.ok) {
+      let message = '语音转写失败，请重试'
+      try {
+        const payload = await response.json() as { error?: { message?: string } }
+        if (payload.error?.message) message = payload.error.message
+      } catch { /* Keep the stable fallback. */ }
+      showVoiceMessage(message)
+      return
+    }
+    const payload = await response.json() as { data?: { text?: string } }
+    const text = payload.data?.text?.trim()
+    if (!text) {
+      showVoiceMessage('没有识别到文字，请重新录音')
+      return
+    }
+    await insertVoiceText(text)
+  } catch {
+    if (operation === voiceOperation) showVoiceMessage('语音转写请求失败，请重试')
+  } finally {
+    if (operation === voiceOperation) voiceTranscribing.value = false
+  }
+}
+
+async function insertVoiceText(text: string) {
+  const current = prompt.value
+  const sameDraft = current === voicePromptSnapshot
+  const position = sameDraft
+    ? Math.min(voiceInsertAt, current.length)
+    : (inputRef.value?.selectionStart ?? current.length)
+  const needsSpace = position > 0 && !/\s/.test(current[position - 1]!)
+  const insertion = `${needsSpace ? ' ' : ''}${text}`
+  prompt.value = current.slice(0, position) + insertion + current.slice(position)
+  await nextTick()
+  const caret = position + insertion.length
+  inputRef.value?.setSelectionRange(caret, caret)
+  inputRef.value?.focus()
+  if (!sameDraft) ElMessage.info('转写完成，已插入到当前光标位置')
+}
+
+function cancelVoice() {
+  voiceOperation++
+  voiceDiscard = true
+  voiceTranscribing.value = false
+  stopVoice(true)
 }
 
 function submit() {
   if (!canSubmit.value) return
+  if (voiceRecording.value || voiceTranscribing.value) cancelVoice()
   const mentions = resolveMentions(prompt.value)
   // 团队会话里带附件的消息必须 @Agent 发起执行；拦截在组件内完成，
   // 保留输入与已选文件，避免发出后才发现附件被丢弃。
@@ -319,6 +475,7 @@ function submit() {
 }
 
 function clearComposer() {
+  cancelVoice()
   prompt.value = ''
   files.value = []
   mentionQuery.value = null
@@ -359,6 +516,13 @@ function performPrimaryAction() {
   }
   submit()
 }
+
+onMounted(() => { void loadVoiceStatus() })
+onBeforeUnmount(() => { cancelVoice() })
+defineExpose({
+  getPrompt: () => prompt.value,
+  setPrompt: (value: string) => { prompt.value = value },
+})
 </script>
 
 <template>
@@ -472,11 +636,16 @@ function performPrimaryAction() {
         <div class="composer__trailing-actions">
           <button
             class="composer__icon-action composer__voice"
+            :class="{ 'composer__voice--recording': voiceRecording, 'composer__voice--transcribing': voiceTranscribing }"
             type="button"
-            aria-label="语音输入"
-            @click="showVoiceMessage"
+            :aria-label="voiceTranscribing ? '正在转写语音' : voiceRecording ? '停止录音' : '语音输入'"
+            :disabled="voiceTranscribing"
+            @click="toggleVoice"
           >
-            <el-icon><Microphone /></el-icon>
+            <el-icon v-if="voiceTranscribing" class="is-loading"><Loading /></el-icon>
+            <el-icon v-else-if="voiceRecording"><VideoPause /></el-icon>
+            <el-icon v-else><Microphone /></el-icon>
+            <span v-if="voiceRecording" class="composer__voice-timer" aria-hidden="true">{{ voiceSeconds }}s</span>
           </button>
           <button
             class="composer__send"
@@ -942,7 +1111,30 @@ function performPrimaryAction() {
 }
 
 .composer__voice {
+  position: relative;
   color: #696e69;
+}
+
+.composer__voice--recording {
+  color: #b42318;
+  background: #fff1f0;
+}
+
+.composer__voice--transcribing {
+  color: #6b7280;
+}
+
+.composer__voice-timer {
+  position: absolute;
+  top: -18px;
+  right: -6px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  color: #fff;
+  background: #b42318;
+  font-size: var(--dsh-font-size-micro);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .composer__send {
