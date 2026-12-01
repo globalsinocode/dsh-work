@@ -120,6 +120,16 @@ test('administrator can navigate governance modules and switch Skill tabs', asyn
   await expect(builtinTools.getByText('随平台代码发布', { exact: false })).toBeVisible()
 })
 
+test('administrator sees the speech transcription configuration tab (VOICE-ADM-P0)', async ({ page }) => {
+  await page.goto(`${adminUrl}/model-governance`)
+  await page.getByRole('tab', { name: '语音转写' }).click()
+  const panel = page.getByRole('region', { name: '语音转写配置' })
+  await expect(panel).toBeVisible()
+  await expect(panel.getByText('尚未配置。保存地址、模型与 API Key 后才能启用。')).toBeVisible()
+  await expect(panel.getByLabel('服务地址')).toBeVisible()
+  await expect(panel.getByRole('button', { name: '保存配置' })).toBeVisible()
+})
+
 test('administrator sees pending Skill submissions and their content (SKC-01 P0)', async ({ page }) => {
   await page.goto(`${adminUrl}/skills`)
   const skillTabs = page.getByRole('tablist', { name: 'Skill 管理' })
