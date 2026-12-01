@@ -120,8 +120,17 @@ export class PromptEnhancementService {
         from prompt_enhancements where tenant_id = ${tenantId} and run_id = ${input.runId}
     `
     if (!row) return false
-    if (input.status === 'succeeded') await this.complete({ id: row.id, text: input.output ?? '' })
-    else if (input.status === 'cancelled') await this.cancelRunning(row.id)
+    if (input.status === 'succeeded') {
+      const text = input.output?.trim()
+      if (!text) await this.fail({ id: row.id, code: 'PROMPT_ENHANCEMENT_EMPTY_OUTPUT' })
+      else {
+        try {
+          await this.complete({ id: row.id, text })
+        } catch {
+          await this.fail({ id: row.id, code: 'PROMPT_ENHANCEMENT_OUTPUT_INVALID' })
+        }
+      }
+    } else if (input.status === 'cancelled') await this.cancelRunning(row.id)
     else await this.fail({ id: row.id, code: 'PROMPT_ENHANCEMENT_FAILED' })
     return true
   }
