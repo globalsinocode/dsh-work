@@ -48,6 +48,7 @@ describe('员工能力目录', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     vi.clearAllMocks()
+    vi.spyOn(workbenchApi, 'getSkillCategories').mockResolvedValue({ categories: ['知识', '文件'] })
   })
 
   it('按服务端分类展示 Skill，并从加号预选已有 Skill', async () => {
@@ -58,8 +59,9 @@ describe('员工能力目录', () => {
 
     expect(wrapper.get('[aria-label="Skill 列表"]').text()).toContain('企业知识问答')
     const fileCategory = wrapper.findAll<HTMLButtonElement>('.skill-category-tab')
-      .find(button => button.text() === '文件')
-    await fileCategory?.trigger('click')
+      .find(button => button.text().startsWith('文件'))
+    expect(fileCategory).toBeDefined()
+    await fileCategory!.trigger('click')
     expect(wrapper.get('[aria-label="Skill 列表"]').text()).toContain('表格分析')
     expect(wrapper.get('[aria-label="Skill 列表"]').text()).not.toContain('企业知识问答')
 
