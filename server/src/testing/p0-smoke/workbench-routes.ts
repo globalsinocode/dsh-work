@@ -29,8 +29,9 @@ export function registerWorkbenchRoutes(router: Router, service: WorkbenchQueryS
   router.get(`${basePath}/skills`, async () => envelope('workbench', await service.getSkills()))
   router.get(`${basePath}/skill-categories`, () => envelope('workbench', { categories: SKILL_CATEGORIES }))
   router.get(`${basePath}/speech-transcription/status`, () => envelope('workbench', {
-    enabled: false, maxSeconds: 60, maxBytes: 10 * 1024 * 1024, supportedFormats: [],
+    enabled: true, maxSeconds: 60, maxBytes: 10 * 1024 * 1024, supportedFormats: ['audio/webm;codecs=opus'],
   }))
+  router.post(`${basePath}/speech-transcriptions`, () => envelope('workbench', { text: '你好，这是语音转写' }))
   router.post(`${basePath}/prompt-enhancements`, async (request) => {
     const body = await readJsonBody<{ draft?: unknown }>(request)
     const draft = typeof body.draft === 'string' ? body.draft.trim() : ''

@@ -150,6 +150,44 @@ test('EX-ENHANCE-01 P0: enhance prompt applies to the composer and can be undone
   await expect(input).toHaveValue('帮我写一份周报')
 })
 
+test('VOICE-INPUT-01 P0: record, stop and insert the transcript', async ({ page }) => {
+  await page.context().grantPermissions(['microphone'])
+  await page.addInitScript(() => {
+    class FakeMediaRecorder {
+      static isTypeSupported() { return true }
+      state = 'inactive'
+      mimeType = 'audio/webm;codecs=opus'
+      ondataavailable: ((event: { data: Blob }) => void) | null = null
+      onstop: (() => void) | null = null
+      constructor(_stream: unknown, options?: { mimeType?: string }) { if (options?.mimeType) this.mimeType = options.mimeType }
+      start() {
+        this.state = 'recording'
+        setTimeout(() => this.ondataavailable?.({ data: new Blob(['audio'], { type: this.mimeType }) }), 10)
+      }
+      stop() {
+        this.state = 'inactive'
+        setTimeout(() => this.onstop?.(), 0)
+      }
+    }
+    Object.defineProperty(window, 'MediaRecorder', { value: FakeMediaRecorder, configurable: true })
+    const stream = { getTracks: () => [{ stop: () => undefined }] }
+    try {
+      Object.defineProperty(navigator.mediaDevices, 'getUserMedia', { value: async () => stream, configurable: true })
+    } catch {
+      Object.defineProperty(navigator, 'mediaDevices', { value: { getUserMedia: async () => stream }, configurable: true })
+    }
+  })
+  await page.goto('/workbench')
+  const status = await page.request.get('/api/workbench/v1/speech-transcription/status')
+  expect((await status.json()).data.enabled).toBe(true)
+  const input = page.getByLabel('对话输入')
+  await input.fill('会议记录：')
+  await page.getByRole('button', { name: '语音输入' }).click()
+  await expect(page.getByRole('button', { name: '停止录音' })).toBeVisible()
+  await page.getByRole('button', { name: '停止录音' }).click()
+  await expect(input).toHaveValue(/你好，这是语音转写/)
+})
+
 test('P0: legacy personal links redirect after the server authorizes the workspace', async ({ page }) => {
   const spaces = await page.request.get('/api/workbench/v1/workspaces')
   const personal = (await spaces.json()).data.find((row: { type: string }) => row.type === 'personal')
