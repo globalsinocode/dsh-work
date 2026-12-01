@@ -81,7 +81,9 @@ describe('real Skill installation conversation', () => {
     let sessionId = ''
     vi.spyOn(adminApi, 'sendAssistantMessage').mockImplementation(async input => { sessionId = input.sessionId; return { ...proposed, id: input.sessionId } })
     const confirm = vi.spyOn(adminApi, 'confirmAssistantProposal').mockImplementation(async () => ({ ...confirmed, id: sessionId }))
-    const { wrapper } = await render()
+    const { wrapper, store } = await render()
+    store.installationCategory = '其他'
+    await flushPromises()
 
     await wrapper.get('textarea').setValue(proposal.request)
     await wrapper.get('form').trigger('submit'); await flushPromises()
