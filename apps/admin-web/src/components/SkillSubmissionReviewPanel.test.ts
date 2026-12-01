@@ -36,10 +36,22 @@ function detail(overrides: Partial<SkillSubmissionReviewDetail> = {}): SkillSubm
 }
 
 async function render(canManage = true) {
+  vi.spyOn(adminApi, 'getSkillCategories').mockResolvedValue({ categories: ['其他', '写作与内容'] })
   const pinia = createPinia()
   setActivePinia(pinia)
   useAuthStore().$patch({ permissions: canManage ? ['admin:write'] : ['admin:read'] })
-  const wrapper = mount(SkillSubmissionReviewPanel, { global: { plugins: [pinia, ElementPlus], stubs: { teleport: true } } })
+  const wrapper = mount(SkillSubmissionReviewPanel, {
+    global: {
+      plugins: [pinia, ElementPlus],
+      // Element Plus 2.13 recursively updates ElSelect inside the teleported drawer under happy-dom;
+      // the category contract is covered by API/component assertions, so keep this test on review behavior.
+      stubs: {
+        teleport: true,
+        ElSelect: { props: ['modelValue'], emits: ['update:modelValue'], template: '<div class="el-select-stub"><slot /></div>' },
+        ElOption: { props: ['label'], template: '<span>{{ label }}</span>' },
+      },
+    },
+  })
   wrappers.push(wrapper)
   await flushPromises()
   return wrapper
