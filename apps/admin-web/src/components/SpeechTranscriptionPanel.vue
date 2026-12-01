@@ -15,7 +15,7 @@ const error = ref('')
 const settings = ref<SpeechTranscriptionAdmin | null>(null)
 const form = reactive({
   displayName: '', baseUrl: '', model: '', apiKey: '', enabled: false,
-  approvedHost: '', dataRegion: '', retentionPolicy: '', trainingUse: '', approvalRef: '',
+  approvedHost: '', dataRegion: '', retentionPolicy: '', trainingUse: '', subprocessors: '', zeroRetentionVerified: false, approvalRef: '',
 })
 const canWrite = computed(() => auth.canWrite('model'))
 
@@ -29,6 +29,8 @@ function apply(value: SpeechTranscriptionAdmin) {
   form.dataRegion = value.dataRegion ?? ''
   form.retentionPolicy = value.retentionPolicy ?? ''
   form.trainingUse = value.trainingUse ?? ''
+  form.subprocessors = value.subprocessors ?? ''
+  form.zeroRetentionVerified = value.zeroRetentionVerified
   form.approvalRef = value.approvalRef ?? ''
   form.apiKey = ''
 }
@@ -56,6 +58,8 @@ async function save() {
       dataRegion: form.dataRegion.trim() || undefined,
       retentionPolicy: form.retentionPolicy.trim() || undefined,
       trainingUse: form.trainingUse.trim() || undefined,
+      subprocessors: form.subprocessors.trim() || undefined,
+      zeroRetentionVerified: form.zeroRetentionVerified,
       approvalRef: form.approvalRef.trim() || undefined,
     }))
     ElMessage.success('语音转写配置已保存，员工端立即生效')
@@ -90,7 +94,8 @@ onMounted(load)
     </header>
 
     <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon />
-    <el-alert v-if="settings && !settings.configured" title="尚未配置。保存地址、模型与 API Key 后才能启用。" type="warning" :closable="false" show-icon />
+    <el-alert v-if="settings && !settings.configured" title="尚未配置。保存地址、模型、API Key 与供应商策略后，必须通过真实连通检查才能启用员工端语音。" type="warning" :closable="false" show-icon />
+    <el-alert v-else-if="settings?.enabled && settings.lastCheckOk !== true" title="配置尚未通过真实连通检查，员工端语音保持不可用。保存任何连接或策略变更后都需重新检查。" type="warning" :closable="false" show-icon />
 
     <div class="speech-panel__grid">
       <label>显示名称<el-input v-model="form.displayName" maxlength="60" placeholder="例如：企业语音转写" /></label>
@@ -101,17 +106,19 @@ onMounted(load)
         <el-input v-model="form.apiKey" type="password" show-password autocomplete="new-password"
           :placeholder="settings?.credentialHint ? `已保存 ••••${settings.credentialHint}，留空不修改` : '填写后加密保存'" />
       </label>
-      <label>批准主机<el-input v-model="form.approvedHost" placeholder="留空使用服务地址主机" /></label>
+      <label>批准主机<el-input v-model="form.approvedHost" placeholder="必须与服务地址主机精确一致；留空自动使用" /></label>
       <label>数据地域<el-input v-model="form.dataRegion" placeholder="例如：cn" /></label>
       <label>留存策略<el-input v-model="form.retentionPolicy" placeholder="例如：zero / 30d" /></label>
       <label>训练用途<el-input v-model="form.trainingUse" placeholder="例如：no" /></label>
+      <label>子处理方<el-input v-model="form.subprocessors" placeholder="列出供应商及子处理方；无则填写“无”" /></label>
       <label>批准引用<el-input v-model="form.approvalRef" placeholder="DPA 或审批编号" /></label>
+      <label class="speech-panel__switch">已验证 zero-retention 证据<el-switch v-model="form.zeroRetentionVerified" :disabled="!canWrite" /></label>
       <label class="speech-panel__switch">启用<el-switch v-model="form.enabled" :disabled="!canWrite" /></label>
     </div>
 
     <div class="speech-panel__status">
       <span>凭据：{{ settings?.credentialReadable ? '可读取' : '未配置或不可读取' }}</span>
-      <span v-if="settings?.lastCheckAt">最近检查：{{ new Date(settings.lastCheckAt).toLocaleString() }} · {{ settings.lastCheckOk ? '通过' : settings.lastCheckReason ?? '未通过' }}</span>
+      <span v-if="settings?.lastCheckAt">最近真实连通检查：{{ new Date(settings.lastCheckAt).toLocaleString() }} · {{ settings.lastCheckOk ? '通过' : settings.lastCheckReason ?? '未通过' }}</span>
       <span v-else>尚未检查</span>
     </div>
 

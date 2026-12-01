@@ -6,6 +6,8 @@ import type { PromptEnhancementStatus } from './prompt-enhancement-state.ts'
 
 const tenantId = 'tenant-dsh-work'
 const quotaLimit = 20
+const queueTimeoutSeconds = 90
+const terminalPropagationGraceSeconds = 30
 
 export interface PromptEnhancementRecord {
   id: string
@@ -83,12 +85,39 @@ export class PromptEnhancementService {
           ${draft.length}, 'pending'
         ) returning ${this.columns()}
       `
+      const [currentSlot] = await transaction<{ enhancementId: string; status: PromptEnhancementStatus }[]>`
+        select s.enhancement_id as "enhancementId", e.status
+          from prompt_enhancement_slots s
+          join prompt_enhancements e on e.tenant_id = s.tenant_id and e.id = s.enhancement_id
+         where s.tenant_id = ${tenantId} and s.user_id = ${input.userId}
+         for update of s, e
+      `
+      if (currentSlot) {
+        if (currentSlot.status === 'pending') {
+          await transaction`
+            update prompt_enhancements
+               set status = 'failed', failure_code = 'PROMPT_ENHANCEMENT_QUEUE_TIMEOUT', finished_at = now()
+             where tenant_id = ${tenantId} and id = ${currentSlot.enhancementId} and status = 'pending'
+               and created_at <= now() - make_interval(secs => ${queueTimeoutSeconds})
+          `
+          await transaction`
+            delete from prompt_enhancement_slots
+             where tenant_id = ${tenantId} and user_id = ${input.userId} and enhancement_id = ${currentSlot.enhancementId}
+               and not exists (
+                 select 1 from prompt_enhancements where tenant_id = ${tenantId} and id = ${currentSlot.enhancementId} and status in ('pending', 'running')
+               )
+          `
+        } else if (currentSlot.status !== 'running') {
+          await transaction`
+            delete from prompt_enhancement_slots
+             where tenant_id = ${tenantId} and user_id = ${input.userId} and enhancement_id = ${currentSlot.enhancementId}
+          `
+        }
+      }
       const [slot] = await transaction<{ enhancementId: string }[]>`
         insert into prompt_enhancement_slots (tenant_id, user_id, enhancement_id, lease_expires_at)
-        values (${tenantId}, ${input.userId}, ${id}, now() + interval '120 seconds')
-        on conflict (tenant_id, user_id) do update
-          set enhancement_id = excluded.enhancement_id, lease_expires_at = excluded.lease_expires_at, updated_at = now()
-          where prompt_enhancement_slots.lease_expires_at < now()
+        values (${tenantId}, ${input.userId}, ${id}, now() + make_interval(secs => ${queueTimeoutSeconds}))
+        on conflict (tenant_id, user_id) do nothing
         returning enhancement_id as "enhancementId"
       `
       if (!slot) throw stateConflict('已有提示词增强正在处理，请稍后重试')
@@ -142,7 +171,7 @@ export class PromptEnhancementService {
        where tenant_id = ${tenantId} and id = ${input.id} and status = 'pending'
     `
     if (!result.count) throw stateConflict('提示词增强已取消或已开始执行，不能再绑定 Run')
-    await this.database`update prompt_enhancement_slots set lease_expires_at = now() + interval '120 seconds', updated_at = now() where tenant_id = ${tenantId} and enhancement_id = ${input.id}`
+    await this.database`update prompt_enhancement_slots set lease_expires_at = now() + make_interval(secs => ${queueTimeoutSeconds}), updated_at = now() where tenant_id = ${tenantId} and enhancement_id = ${input.id}`
   }
 
   async complete(input: { id: string; text: string }): Promise<void> {
@@ -182,6 +211,56 @@ export class PromptEnhancementService {
       if (result.count) await this.release(input.id)
     }
     return this.get(input)
+  }
+
+  /**
+   * 启动及周期收敛：pending 超过排队上限，或 running 绑定的 Run/Attempt 终态超过传播宽限。
+   * 状态 CAS 与槽位删除在一个事务中完成；running 不因槽租约到期而被新请求顶替。
+   */
+  async reconcileActive(): Promise<{ queueTimedOut: number; attemptTimedOut: number; runTerminated: number }> {
+    return this.database.begin(async transaction => {
+      await transaction`select pg_advisory_xact_lock(hashtext('prompt-enhancement:active-reconciliation'))`
+      const queueResult = await transaction`
+        update prompt_enhancements
+           set status = 'failed', failure_code = 'PROMPT_ENHANCEMENT_QUEUE_TIMEOUT', finished_at = now()
+         where tenant_id = ${tenantId} and status = 'pending'
+           and created_at <= now() - make_interval(secs => ${queueTimeoutSeconds})
+      `
+      // Run/Attempt 的终态事件与业务回调分多个事务提交。成功终态必须留给 onRunTerminal
+      // 落增强正文；失败/取消也给事件链一个周期的传播宽限，之后再由扫描兜底。
+      const runResult = await transaction`
+        update prompt_enhancements e
+           set status = 'failed', failure_code = 'PROMPT_ENHANCEMENT_RUN_TERMINATED', finished_at = now()
+          from runs r
+         where e.tenant_id = ${tenantId} and e.status = 'running' and e.run_id = r.id and r.tenant_id = e.tenant_id
+           and r.status in ('failed', 'cancelled')
+           and r.updated_at <= now() - make_interval(secs => ${terminalPropagationGraceSeconds})
+      `
+      // 重新从 Run 当前指针连接 Attempt；终态已超过宽限仍未传播到 Run/业务回调才兜底失败。
+      // succeeded Attempt 在宽限内可能正处于 Attempt→Run→业务回调传播间隙，不得立即判失败。
+      const timeoutResult = await transaction`
+        update prompt_enhancements e
+           set status = 'failed', failure_code = 'PROMPT_ENHANCEMENT_ATTEMPT_TIMEOUT', finished_at = now()
+          from runs r
+          join run_attempts a on a.tenant_id = r.tenant_id and a.id = r.current_attempt_id and a.run_id = r.id
+         where e.tenant_id = ${tenantId} and e.status = 'running' and e.run_id = r.id and r.tenant_id = e.tenant_id
+           and r.status = 'running' and a.status in ('succeeded', 'failed', 'cancelled')
+           and a.ended_at <= now() - make_interval(secs => ${terminalPropagationGraceSeconds})
+      `
+      await transaction`
+        delete from prompt_enhancement_slots s
+         where s.tenant_id = ${tenantId}
+           and not exists (
+             select 1 from prompt_enhancements e
+              where e.tenant_id = s.tenant_id and e.id = s.enhancement_id and e.status in ('pending', 'running')
+           )
+      `
+      return {
+        queueTimedOut: queueResult.count,
+        attemptTimedOut: timeoutResult.count,
+        runTerminated: runResult.count,
+      }
+    })
   }
 
   /** 7 天清理：只删终态记录；在途记录不删。每批最多 5000 行，由独立清理服务互斥调用。 */

@@ -7,12 +7,13 @@ import { mp4DurationMs, oggDurationMs } from './media-duration.ts'
 test('Ogg/Opus 与 MP4 时长：读取 granule / mvhd 并拒绝超过 60 秒', () => {
   const ogg = concat(oggPage(0), oggPage(240_000))
   assert.equal(oggDurationMs(ogg), 5_000)
-  assert.equal(validateSpeechAudio(ogg, 'audio/ogg'), 'ogg')
+  assert.deepEqual(validateSpeechAudio(ogg, 'audio/ogg;codecs=opus'), { container: 'ogg', durationMs: 5_000 })
 
   const mp4 = mp4File(5_000)
   assert.equal(mp4DurationMs(mp4), 5_000)
-  assert.equal(validateSpeechAudio(mp4, 'audio/mp4'), 'mp4')
-  assert.throws(() => validateSpeechAudio(mp4File(61_000), 'audio/mp4'), /超过 60 秒/)
+  assert.deepEqual(validateSpeechAudio(mp4, 'audio/mp4;codecs=aac'), { container: 'mp4', durationMs: 5_000 })
+  assert.deepEqual(validateSpeechAudio(mp4File(60_000), 'audio/mp4;codecs=aac'), { container: 'mp4', durationMs: 60_000 })
+  assert.throws(() => validateSpeechAudio(mp4File(60_001), 'audio/mp4;codecs=aac'), /超过 60 秒/)
 })
 
 function oggPage(granule: number): Uint8Array {

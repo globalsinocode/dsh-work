@@ -15,7 +15,7 @@ import type { RuntimeManifest } from '../runtime/runtime-types.ts'
 import type { PostgresAuthorizationService } from '../authorization/postgres-authorization-service.ts'
 import { invalidSkillToolReferences } from '../runtime/builtin-tools.ts'
 import { parseSkillBundle, type SkillPackage, type SkillPackageArtifact } from './skill-package.ts'
-import { normalizeSkillCategory } from './skill-categories.ts'
+import { isSkillCategory, normalizeSkillCategory, type SkillCategory } from './skill-categories.ts'
 import { BUILTIN_SKILL_NAME_SUFFIX, isReservedBuiltinSkillName } from './builtin-skills.ts'
 import { buildSkillInstallationPlan, externalizeSkillInstallationPlan, installationPlanDigest, type SkillInstallationPlan } from './skill-installation-plan.ts'
 import { acquireSkillSource, continueSkillSource, parseSkillSource, parseSkillLink, type SkillSource } from './skill-source.ts'
@@ -167,7 +167,7 @@ export class AdminSkillInstallationService {
     return { runId, evidencePolicy: scenario ? SKILL_TEST_SCENARIO_POLICY : SKILL_TEST_EVIDENCE_POLICY, attemptId: attempt.id, sessionId: owned.sessionId, status: owned.status as SkillTestRunStatus, ...(terminal ? { passed, summary } : {}), steps }
   }
 
-  async send(userId: string, input: { sessionId: string; message: string; requestId: string }) {
+  async send(userId: string, input: { sessionId: string; message: string; requestId: string; installationCategory?: string }) {
     await this.authorization.requireAdminModule(userId, 'skill', 'write')
     if (!input || typeof input.message !== 'string' || !input.message.trim() || input.message.length > 20000) throw new RequestError(422, 'invalid_message', '消息长度必须为 1～20000 个字符')
     if (!/^admin-session-[a-f0-9-]{36}$/.test(input.sessionId) || !/^[a-zA-Z0-9-]{16,80}$/.test(input.requestId)) throw invalidRequest('请求标识无效')
@@ -191,8 +191,8 @@ export class AdminSkillInstallationService {
       return { role: message.role, content: bounded }
     }).filter(message => message.content).reverse()
     if (!source) {
-      const [previous] = await this.db<{ source: string }[]>`
-        select ra.manifest->>'installation_source' as source from runs r
+      const [previous] = await this.db<{ source: string; category: string | null }[]>`
+        select ra.manifest->>'installation_source' as source, ra.manifest->>'installation_category' as category from runs r
         join run_attempts ra on ra.tenant_id = r.tenant_id and ra.id = r.current_attempt_id
         where r.tenant_id = ${tenant} and r.session_id = ${input.sessionId}
           and ra.manifest->>'purpose' = 'admin-skill-install'
@@ -200,8 +200,10 @@ export class AdminSkillInstallationService {
         order by r.created_at desc, r.id desc limit 1
       `
       source = continueSkillSource(input.message, previous ? JSON.parse(previous.source) as SkillSource : null)
+      if (source && input.installationCategory === undefined && previous?.category) input.installationCategory = previous.category
     }
-    await this.orchestration.startAdminRun({ userId, sessionId: input.sessionId, prompt: input.message, idempotencyKey: input.requestId, source: source ? JSON.stringify(source) : '', history })
+    const installationCategory = source ? requireInstallationCategory(input.installationCategory) : undefined
+    await this.orchestration.startAdminRun({ userId, sessionId: input.sessionId, prompt: input.message, idempotencyKey: input.requestId, source: source ? JSON.stringify(source) : '', history, ...(installationCategory ? { installationCategory } : {}) })
     return this.detail(userId, input.sessionId)
   }
 
@@ -235,6 +237,7 @@ export class AdminSkillInstallationService {
     await this.authorization.requireAdminModule(userId, 'skill', 'write')
     await this.requireActiveAttempt(manifest)
     if (!manifest.installation_source) return { message: '未提供已有 Skill 来源，请向管理员索取链接或支持的安装命令。' }
+    const installationCategory = requireInstallationCategory(manifest.installation_category)
     const source = JSON.parse(manifest.installation_source) as SkillSource
     const existing = (await this.readInstallations(manifest.session_id!)).find(row => row.runId === manifest.run_id)
     if (existing?.status === 'cancelled') throw stateConflict('本次安装已取消，请重新发送来源')
@@ -242,7 +245,7 @@ export class AdminSkillInstallationService {
     try {
       const acquired = await this.acquire(source, AbortSignal.any([signal, AbortSignal.timeout(60000)]))
       signal.throwIfAborted()
-      const { plan, pkg } = await this.prepareBundle(acquired.bytes, source.selected, source.directory, false, manifest.installation_category)
+      const { plan, pkg } = await this.prepareBundle(acquired.bytes, source.selected, source.directory, false, installationCategory)
       await this.authorization.requireAdminModule(userId, 'skill', 'write')
       await this.db.begin(async tx => {
         await this.requireActiveAttempt(manifest, tx, true)
@@ -268,9 +271,10 @@ export class AdminSkillInstallationService {
 
   async prepareZip(userId: string, input: { fileName: string; bytes: Uint8Array; category?: string }) {
     await this.authorization.requireAdminModule(userId, 'skill', 'write')
+    const category = requireInstallationCategory(input.category)
     if (!input.fileName.toLowerCase().endsWith('.zip')) throw invalidRequest('仅支持 ZIP 格式的 Skill 包')
     if (!input.bytes.byteLength) throw stateConflict('Skill 包不能为空')
-    const { plan, pkg } = await this.prepareBundle(input.bytes, undefined, undefined, false, input.category)
+    const { plan, pkg } = await this.prepareBundle(input.bytes, undefined, undefined, false, category)
     const id = `installation-${randomUUID()}`
     const source: InstallationSource = { kind: 'zip', fileName: input.fileName }
     await this.authorization.requireAdminModule(userId, 'skill', 'write')
@@ -284,12 +288,13 @@ export class AdminSkillInstallationService {
   /** No model, Session, Run or shell: acquire once, validate, snapshot, then await an explicit draft-save confirmation. */
   async prepareLink(userId: string, input: { url: string; selected?: string; category?: string }, signal?: AbortSignal) {
     await this.authorization.requireAdminModule(userId, 'skill', 'write')
-    const source = parseSkillLink(input)
+    const category = requireInstallationCategory(input.category)
+    const source = parseSkillLink({ url: input.url, ...(input.selected ? { selected: input.selected } : {}) })
     const bounded = AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(60_000)])
     bounded.throwIfAborted()
     const acquired = await this.acquire(source, bounded)
     bounded.throwIfAborted()
-    const { plan, pkg } = await this.prepareBundle(acquired.bytes, source.selected, source.directory, true, input.category)
+    const { plan, pkg } = await this.prepareBundle(acquired.bytes, source.selected, source.directory, true, category)
     const id = `installation-${randomUUID()}`
     await this.db.begin(async tx => {
       await requireAdminInTransaction(tx, userId)
@@ -452,10 +457,10 @@ export class AdminSkillInstallationService {
     return this.preview(row)
   }
 
-  private async prepareBundle(bytes: Uint8Array, selected?: string, directory?: string, deferRuntimeRequirements = false, rootCategory?: string) {
+  private async prepareBundle(bytes: Uint8Array, selected?: string, directory?: string, deferRuntimeRequirements = false, rootCategory?: SkillCategory) {
     const bundle = parseSkillBundle(bytes, selected, directory)
-    // 根包未声明分类（解析为“其他”）时采用管理员选择；依赖包保持自己的声明/默认值。
-    if (rootCategory && bundle.root.category === '其他') bundle.root.category = normalizeSkillCategory(rootCategory)
+    // 管理员选择是所有安装入口的根包分类权威值；依赖包保持各自声明/默认值。
+    if (rootCategory) bundle.root.category = rootCategory
     const reserved = bundle.packages.filter(pkg => isReservedBuiltinSkillName(pkg.name)).map(pkg => pkg.name)
     if (reserved.length) throw invalidRequest(`Skill 名称不能以“${BUILTIN_SKILL_NAME_SUFFIX}”结尾，该后缀保留给平台内置 Skill：${reserved.join('、')}`)
     const unavailableTools = invalidSkillToolReferences(bundle.packages.flatMap(pkg => pkg.toolIds))
@@ -645,6 +650,12 @@ export class AdminSkillInstallationService {
 }
 function withoutFileContents(pkg: SkillPackage) {
   return { ...pkg, files: pkg.files.map(({ path, size, sha256 }) => ({ path, size, sha256 })) }
+}
+function requireInstallationCategory(value: unknown): SkillCategory {
+  if (typeof value !== 'string' || !isSkillCategory(value.trim())) {
+    throw requestInvalid('必须从 Skill 分类清单中选择根包分类')
+  }
+  return value.trim() as SkillCategory
 }
 function installationSourceLabel(source: InstallationSource) {
   return 'fileName' in source ? source.fileName : source.url

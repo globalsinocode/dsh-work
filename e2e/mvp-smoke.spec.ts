@@ -126,7 +126,7 @@ test('administrator sees the speech transcription configuration tab (VOICE-ADM-P
   await page.getByRole('tab', { name: '语音转写' }).click()
   const panel = page.getByRole('region', { name: '语音转写配置' })
   await expect(panel).toBeVisible()
-  await expect(panel.getByText('尚未配置。保存地址、模型与 API Key 后才能启用。')).toBeVisible()
+  await expect(panel.getByText('尚未配置。保存地址、模型、API Key 与供应商策略后，必须通过真实连通检查才能启用员工端语音。')).toBeVisible()
   await expect(panel.getByLabel('服务地址')).toBeVisible()
   await expect(panel.getByRole('button', { name: '保存配置' })).toBeVisible()
 })

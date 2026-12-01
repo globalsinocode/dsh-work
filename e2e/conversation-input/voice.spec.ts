@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test'
 
 // VOICE-INPUT-01 P1：真实语音状态/上传路由（假 ASR）+ 可控假 MediaRecorder。
+// 本套件不调用真实语音识别服务，不以固定转写文本宣称真实 ASR。
 test('VOICE-INPUT-01 P1: recording uploads audio and inserts the transcript', async ({ page }) => {
   await page.context().grantPermissions(['microphone'])
   await page.addInitScript(() => {

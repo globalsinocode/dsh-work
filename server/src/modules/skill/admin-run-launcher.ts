@@ -13,6 +13,7 @@ export interface AdminRunLauncher {
     prompt: string
     idempotencyKey: string
     source: string
+    installationCategory?: string
     testSkill?: RuntimeSkillConfiguration
     history?: RuntimeManifest['input']['conversation_history']
   }): Promise<{ id: string }>

@@ -264,6 +264,7 @@ async function start() {
   let persistentWait: PostgresPersistentWaitService | null = null
   let memoryProposalSweep: NodeJS.Timeout | null = null
   let notificationRetentionSweep: NodeJS.Timeout | null = null
+  let promptEnhancementMaintenance: PromptEnhancementPurge | null = null
   let notificationRetentionRun: Promise<void> | null = null
   let dshCapability: CapabilityState = { status: 'not-configured' }
   let pythonCapability: CapabilityState = { status: 'unavailable', code: 'PYTHON_UNAVAILABLE' }
@@ -597,11 +598,26 @@ async function start() {
   knowledgeToolRef.current = knowledge
   const knowledgeBases = new PostgresKnowledgeBaseService(database, operations, knowledgeConnection)
   const knowledgeAdmin = new PostgresKnowledgeAdminService(database, operations, knowledgeConnection, credentialSecrets)
-  const speechTranscription = new PostgresSpeechTranscriptionSettings(database, credentialSecrets, new SpeechTranscriptionLimiter(database))
+  const speechLimiter = new SpeechTranscriptionLimiter(database)
+  const speechTranscription = new PostgresSpeechTranscriptionSettings(database, credentialSecrets, speechLimiter)
+  let speechRetentionRun: Promise<void> | null = null
+  const purgeSpeechTranscriptions = () => {
+    if (speechRetentionRun) return
+    speechRetentionRun = speechLimiter.purgeExpired()
+      .then(result => { if (result.attempts > 0 || result.slots > 0) console.warn('speech transcription retention sweep completed', result) })
+      .catch(error => console.error('speech transcription retention sweep failed', error instanceof Error ? error.message : 'unknown'))
+      .finally(() => { speechRetentionRun = null })
+  }
+  purgeSpeechTranscriptions()
+  const speechRetentionSweep = setInterval(purgeSpeechTranscriptions, 24 * 60 * 60 * 1000)
+  speechRetentionSweep.unref()
   const promptEnhancements = process.env.DSH_PROMPT_ENHANCEMENT_HMAC_KEY
     ? new PromptEnhancementService(database, process.env.DSH_PROMPT_ENHANCEMENT_HMAC_KEY)
     : undefined
-  if (promptEnhancements) new PromptEnhancementPurge(promptEnhancements).start()
+  if (promptEnhancements) {
+    promptEnhancementMaintenance = new PromptEnhancementPurge(promptEnhancements)
+    promptEnhancementMaintenance.start()
+  }
   const controlledMemory = new PostgresControlledMemoryService(database, authorization, operations)
   controlledMemoryRef.current = controlledMemory
   memoryProposalSweep = setInterval(() => {
@@ -857,7 +873,10 @@ async function start() {
         if (dingtalkDepartureTimer) clearInterval(dingtalkDepartureTimer)
         if (memoryProposalSweep) clearInterval(memoryProposalSweep)
         if (notificationRetentionSweep) clearInterval(notificationRetentionSweep)
+        clearInterval(speechRetentionSweep)
+        await promptEnhancementMaintenance?.close()
         await notificationRetentionRun
+        await speechRetentionRun
         clearInterval(errorRetentionSweep)
         await errorRetentionRun
         if (workspaceSweep) clearInterval(workspaceSweep)

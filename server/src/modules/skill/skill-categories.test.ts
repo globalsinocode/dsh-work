@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { SKILL_CATEGORIES, normalizeSkillCategory } from './skill-categories.ts'
+import { SKILL_CATEGORIES, isSkillCategory, normalizeSkillCategory } from './skill-categories.ts'
 import { createSkillPackage, parseSkillPackage } from './skill-package.ts'
 
 test('Skill 分类：清单内保留，缺省、空白和自由文本归“其他”', () => {
-  for (const category of SKILL_CATEGORIES) assert.equal(normalizeSkillCategory(category), category)
+  for (const category of SKILL_CATEGORIES) {
+    assert.equal(normalizeSkillCategory(category), category)
+    assert.equal(isSkillCategory(category), true)
+  }
+  assert.equal(isSkillCategory('未登记分类'), false)
   assert.equal(normalizeSkillCategory('  办公与文档  '), '办公与文档')
   assert.equal(normalizeSkillCategory('已安装 Skill'), '其他')
   assert.equal(normalizeSkillCategory('员工创建 Skill'), '其他')

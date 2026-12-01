@@ -59,6 +59,209 @@ test('提示词增强：跨用户不可读，失败终态释放槽位后可再�
   await service.cancel({ userId, workspaceId, id: fourth.id })
 })
 
+test('提示词增强：旧槽租约过期时先把满 90 秒的旧 pending 稳定失败，才允许新请求占槽', async () => {
+  const stale = await service.create({ userId, workspaceId, requestId: 'req-stale-pending', draft: '排队超时' })
+  await database`update prompt_enhancements set created_at = now() - interval '91 seconds' where id = ${stale.id}`
+  await database`update prompt_enhancement_slots set lease_expires_at = now() - interval '1 second' where enhancement_id = ${stale.id}`
+
+  const fresh = await service.create({ userId, workspaceId, requestId: 'req-after-stale-pending', draft: '新的增强' })
+
+  const expired = await service.get({ userId, workspaceId, id: stale.id })
+  assert.equal(expired.status, 'failed')
+  assert.equal(expired.failureCode, 'PROMPT_ENHANCEMENT_QUEUE_TIMEOUT')
+  assert.equal(fresh.status, 'pending')
+  const [slot] = await database<{ enhancementId: string }[]>`
+    select enhancement_id as "enhancementId" from prompt_enhancement_slots
+     where tenant_id = ${tenantId} and user_id = ${userId}
+  `
+  assert.equal(slot?.enhancementId, fresh.id)
+  await service.cancel({ userId, workspaceId, id: fresh.id })
+})
+
+test('提示词增强：旧槽租约过期但旧 running 未收敛时拒绝新逻辑在途', async () => {
+  const running = await service.create({ userId, workspaceId, requestId: 'req-running-lease', draft: '正在执行' })
+  const runId = `run-prompt-${suffix}`
+  await database`
+    insert into tasks (id, tenant_id, requested_by, source_type, correlation_key, workspace_id, budget_scope_task_id, status)
+    values (${`task-${runId}`}, ${tenantId}, ${userId}, 'system', ${`prompt:${runId}`}, ${workspaceId}, ${`task-${runId}`}, 'running')
+  `
+  await database`
+    insert into runs (id, tenant_id, task_id, session_id, requested_by, idempotency_key, status)
+    values (${runId}, ${tenantId}, ${`task-${runId}`}, null, ${userId}, ${`prompt:${runId}`}, 'running')
+  `
+  await service.markRunning({ id: running.id, runId })
+  await database`update prompt_enhancement_slots set lease_expires_at = now() - interval '1 second' where enhancement_id = ${running.id}`
+
+  await assert.rejects(
+    service.create({ userId, workspaceId, requestId: 'req-running-collision', draft: '不能并发' }),
+    /正在处理/,
+  )
+  assert.equal((await service.get({ userId, workspaceId, id: running.id })).status, 'running')
+  await service.onRunTerminal({ runId, status: 'failed' })
+})
+
+test('提示词增强：pending 未到排队时限时即使租约过期也不能被新请求顶替', async () => {
+  const pending = await service.create({ userId, workspaceId, requestId: 'req-young-expired-lease', draft: '仍在排队' })
+  await database`update prompt_enhancement_slots set lease_expires_at = now() - interval '1 second' where enhancement_id = ${pending.id}`
+
+  await assert.rejects(
+    service.create({ userId, workspaceId, requestId: 'req-young-collision', draft: '不能顶替' }),
+    /正在处理/,
+  )
+  assert.equal((await service.get({ userId, workspaceId, id: pending.id })).status, 'pending')
+  await service.cancel({ userId, workspaceId, id: pending.id })
+})
+
+test('提示词增强：启动和周期收敛 pending/running 超时及重启后的 Run 终态并释放槽位', async () => {
+  const pending = await service.create({ userId, workspaceId, requestId: 'req-sweep-pending', draft: '遗留排队' })
+  await database`update prompt_enhancements set created_at = now() - interval '91 seconds' where id = ${pending.id}`
+  await database`update prompt_enhancement_slots set lease_expires_at = now() - interval '1 second' where enhancement_id = ${pending.id}`
+  const pendingResult = await service.reconcileActive()
+  assert.equal(pendingResult.queueTimedOut, 1)
+  assert.equal((await service.get({ userId, workspaceId, id: pending.id })).failureCode, 'PROMPT_ENHANCEMENT_QUEUE_TIMEOUT')
+
+  const running = await service.create({ userId, workspaceId, requestId: 'req-sweep-running', draft: '遗留执行' })
+  const runId = `run-prompt-restart-${suffix}`
+  await database`
+    insert into tasks (id, tenant_id, requested_by, source_type, correlation_key, workspace_id, budget_scope_task_id, status)
+    values (${`task-${runId}`}, ${tenantId}, ${userId}, 'system', ${`prompt:${runId}`}, ${workspaceId}, ${`task-${runId}`}, 'failed')
+  `
+  await database`
+    insert into runs (id, tenant_id, task_id, session_id, requested_by, idempotency_key, status)
+    values (${runId}, ${tenantId}, ${`task-${runId}`}, null, ${userId}, ${`prompt:${runId}`}, 'failed')
+  `
+  await database`update runs set updated_at = now() - interval '31 seconds' where id = ${runId}`
+  await service.markRunning({ id: running.id, runId })
+  const runningResult = await service.reconcileActive()
+  assert.equal(runningResult.runTerminated, 1)
+  const recovered = await service.get({ userId, workspaceId, id: running.id })
+  assert.equal(recovered.status, 'failed')
+  assert.equal(recovered.failureCode, 'PROMPT_ENHANCEMENT_RUN_TERMINATED')
+  await service.onRunTerminal({ runId, status: 'succeeded', output: '迟到的成功结果' })
+  const stable = await service.get({ userId, workspaceId, id: running.id })
+  assert.equal(stable.status, 'failed')
+  assert.equal(stable.failureCode, 'PROMPT_ENHANCEMENT_RUN_TERMINATED')
+  assert.equal(stable.enhancedText, null)
+
+  const next = await service.create({ userId, workspaceId, requestId: 'req-after-recovery', draft: '恢复后继续' })
+  assert.equal(next.status, 'pending')
+  await service.cancel({ userId, workspaceId, id: next.id })
+})
+
+test('提示词增强：正常 succeeded Attempt 与 Run 终态传播间隙不会误判业务失败', async () => {
+  const running = await service.create({ userId, workspaceId, requestId: 'req-success-gap', draft: '正常成功间隙' })
+  const runId = `run-prompt-success-gap-${suffix}`
+  const attemptId = `attempt-${runId}`
+  await database`
+    insert into tasks (id, tenant_id, requested_by, source_type, correlation_key, workspace_id, budget_scope_task_id, status)
+    values (${`task-${runId}`}, ${tenantId}, ${userId}, 'system', ${`prompt:${runId}`}, ${workspaceId}, ${`task-${runId}`}, 'running')
+  `
+  await database`
+    insert into runs (id, tenant_id, task_id, session_id, requested_by, idempotency_key, status)
+    values (${runId}, ${tenantId}, ${`task-${runId}`}, null, ${userId}, ${`prompt:${runId}`}, 'running')
+  `
+  await service.markRunning({ id: running.id, runId })
+  await database`
+    insert into run_attempts (id, tenant_id, run_id, attempt_no, runtime_id, manifest, manifest_sha256, model_route_snapshot, status, started_at, ended_at)
+    values (${attemptId}, ${tenantId}, ${runId}, 1, null, ${database.json({})}, ${'b'.repeat(64)}, ${database.json({})}, 'succeeded', now() - interval '2 minutes', now())
+  `
+  await database`update runs set current_attempt_id = ${attemptId} where id = ${runId}`
+
+  const gap = await service.reconcileActive()
+  assert.equal(gap.attemptTimedOut, 0)
+  assert.equal((await service.get({ userId, workspaceId, id: running.id })).status, 'running')
+  await database`update runs set status = 'succeeded', updated_at = now() where id = ${runId}`
+  const [propagationGap] = await Promise.all([
+    service.reconcileActive(),
+    service.onRunTerminal({ runId, status: 'succeeded', output: '请给出目标、范围和期望格式。' }),
+  ])
+  assert.equal(propagationGap.runTerminated, 0)
+  assert.equal((await service.get({ userId, workspaceId, id: running.id })).status, 'succeeded')
+})
+
+test('提示词增强：succeeded Attempt/Run 超过传播宽限仍未回调时按重启中断稳定失败', async () => {
+  const running = await service.create({ userId, workspaceId, requestId: 'req-success-orphan', draft: '成功回调中断' })
+  const runId = `run-prompt-success-orphan-${suffix}`
+  const attemptId = `attempt-${runId}`
+  await database`
+    insert into tasks (id, tenant_id, requested_by, source_type, correlation_key, workspace_id, budget_scope_task_id, status)
+    values (${`task-${runId}`}, ${tenantId}, ${userId}, 'system', ${`prompt:${runId}`}, ${workspaceId}, ${`task-${runId}`}, 'running')
+  `
+  await database`
+    insert into runs (id, tenant_id, task_id, session_id, requested_by, idempotency_key, status)
+    values (${runId}, ${tenantId}, ${`task-${runId}`}, null, ${userId}, ${`prompt:${runId}`}, 'running')
+  `
+  await service.markRunning({ id: running.id, runId })
+  await database`
+    insert into run_attempts (id, tenant_id, run_id, attempt_no, runtime_id, manifest, manifest_sha256, model_route_snapshot, status, started_at, ended_at)
+    values (${attemptId}, ${tenantId}, ${runId}, 1, null, ${database.json({})}, ${'d'.repeat(64)}, ${database.json({})}, 'succeeded', now() - interval '2 minutes', now() - interval '31 seconds')
+  `
+  await database`update runs set current_attempt_id = ${attemptId} where id = ${runId}`
+
+  const result = await service.reconcileActive()
+  assert.equal(result.attemptTimedOut, 1)
+  assert.equal((await service.get({ userId, workspaceId, id: running.id })).status, 'failed')
+  const next = await service.create({ userId, workspaceId, requestId: 'req-after-success-orphan', draft: '中断后继续' })
+  await service.cancel({ userId, workspaceId, id: next.id })
+})
+
+test('提示词增强：新近 failed Attempt 在宽限期内保持 running，避免终态传播竞态误判', async () => {
+  const running = await service.create({ userId, workspaceId, requestId: 'req-failure-grace', draft: '失败宽限' })
+  const runId = `run-prompt-failure-grace-${suffix}`
+  const attemptId = `attempt-${runId}`
+  await database`
+    insert into tasks (id, tenant_id, requested_by, source_type, correlation_key, workspace_id, budget_scope_task_id, status)
+    values (${`task-${runId}`}, ${tenantId}, ${userId}, 'system', ${`prompt:${runId}`}, ${workspaceId}, ${`task-${runId}`}, 'running')
+  `
+  await database`
+    insert into runs (id, tenant_id, task_id, session_id, requested_by, idempotency_key, status)
+    values (${runId}, ${tenantId}, ${`task-${runId}`}, null, ${userId}, ${`prompt:${runId}`}, 'running')
+  `
+  await service.markRunning({ id: running.id, runId })
+  await database`
+    insert into run_attempts (id, tenant_id, run_id, attempt_no, runtime_id, manifest, manifest_sha256, model_route_snapshot, status, started_at, ended_at, error_code)
+    values (${attemptId}, ${tenantId}, ${runId}, 1, null, ${database.json({})}, ${'c'.repeat(64)}, ${database.json({})}, 'failed', now() - interval '2 minutes', now(), 'ATTEMPT_TIMEOUT')
+  `
+  await database`update runs set current_attempt_id = ${attemptId} where id = ${runId}`
+
+  const result = await service.reconcileActive()
+  assert.equal(result.attemptTimedOut, 0)
+  assert.equal((await service.get({ userId, workspaceId, id: running.id })).status, 'running')
+  await service.onRunTerminal({ runId, status: 'failed' })
+})
+
+test('提示词增强：failed Attempt 经重读和宽限后稳定失败，迟到成功不可覆盖且释放槽位', async () => {
+  const running = await service.create({ userId, workspaceId, requestId: 'req-attempt-timeout', draft: '执行超时' })
+  const runId = `run-prompt-timeout-${suffix}`
+  await database`
+    insert into tasks (id, tenant_id, requested_by, source_type, correlation_key, workspace_id, budget_scope_task_id, status)
+    values (${`task-${runId}`}, ${tenantId}, ${userId}, 'system', ${`prompt:${runId}`}, ${workspaceId}, ${`task-${runId}`}, 'running')
+  `
+  await database`
+    insert into runs (id, tenant_id, task_id, session_id, requested_by, idempotency_key, status)
+    values (${runId}, ${tenantId}, ${`task-${runId}`}, null, ${userId}, ${`prompt:${runId}`}, 'running')
+  `
+  await service.markRunning({ id: running.id, runId })
+  const attemptId = `attempt-${runId}`
+  await database`
+    insert into run_attempts (id, tenant_id, run_id, attempt_no, runtime_id, manifest, manifest_sha256, model_route_snapshot, status, started_at, ended_at, error_code)
+    values (${attemptId}, ${tenantId}, ${runId}, 1, null, ${database.json({})}, ${'a'.repeat(64)}, ${database.json({})}, 'failed', now() - interval '2 minutes', now() - interval '31 seconds', 'ATTEMPT_TIMEOUT')
+  `
+  await database`update runs set current_attempt_id = ${attemptId} where id = ${runId}`
+
+  const result = await service.reconcileActive()
+  assert.equal(result.attemptTimedOut, 1)
+  const timedOut = await service.get({ userId, workspaceId, id: running.id })
+  assert.equal(timedOut.status, 'failed')
+  assert.equal(timedOut.failureCode, 'PROMPT_ENHANCEMENT_ATTEMPT_TIMEOUT')
+  await service.onRunTerminal({ runId, status: 'succeeded', output: '迟到结果' })
+  assert.equal((await service.get({ userId, workspaceId, id: running.id })).failureCode, 'PROMPT_ENHANCEMENT_ATTEMPT_TIMEOUT')
+
+  const next = await service.create({ userId, workspaceId, requestId: 'req-after-attempt-timeout', draft: '超时后继续' })
+  assert.equal(next.status, 'pending')
+  await service.cancel({ userId, workspaceId, id: next.id })
+})
+
 test('提示词增强：只清理终态满 7 天的记录，不删在途记录', async () => {
   const old = await service.create({ userId, workspaceId, requestId: 'req-6', draft: '将被清理' })
   await service.fail({ id: old.id, code: 'PROMPT_ENHANCEMENT_FAILED' })

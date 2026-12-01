@@ -2,6 +2,7 @@ import { requestInvalid } from '../../domain/authorization-errors.ts'
 import type { IncomingMessage } from 'node:http'
 
 import type { AdminSkillInstallationService } from '../../modules/skill/admin-skill-installation-service.ts'
+import { isSkillCategory } from '../../modules/skill/skill-categories.ts'
 import { envelope, httpResult, readJsonBody, requireRequestIdentity, type Router } from '../router.ts'
 import { RequestError, invalidRequest } from '../../domain/request-errors.ts'
 
@@ -17,14 +18,15 @@ export function registerSkillInstallationRoutes(router: Router, service?: AdminS
   router.post(base, async (request, context) => {
     const fileName = decodeHeader(request, 'x-file-name')
     const bytes = await readBinaryBody(request, maxUploadBytes)
-    const category = context.url.searchParams.get('category') ?? undefined
-    const result = await available().prepareZip(requireRequestIdentity(context, 'admin').userId, { fileName, bytes, ...(category ? { category } : {}) })
+    const category = requireCategory(context.url.searchParams.get('category'))
+    const result = await available().prepareZip(requireRequestIdentity(context, 'admin').userId, { fileName, bytes, category })
     return httpResult(201, envelope('admin', result, 'postgres'))
   })
 
   router.post(`${base}/link`, async (request, context, response) => {
-    const input = await readJsonBody<{ url: string; selected?: string; category?: string }>(request)
-    if (input.category !== undefined && typeof input.category !== 'string') throw requestInvalid('category 必须为字符串')
+    const input = await readJsonBody<{ url: string; selected?: string; category?: unknown }>(request)
+    if (!input || typeof input !== 'object' || Object.keys(input).some(key => !['url', 'selected', 'category'].includes(key))) throw requestInvalid('链接安装字段无效')
+    const category = requireCategory(input.category)
     const controller = new AbortController()
     const disconnect = () => { if (!response.writableEnded) controller.abort(new Error('安装请求已断开')) }
     request.once('aborted', disconnect)
@@ -33,7 +35,7 @@ export function registerSkillInstallationRoutes(router: Router, service?: AdminS
       const result = await available().prepareLink(requireRequestIdentity(context, 'admin').userId, {
         url: input.url,
         ...(input.selected ? { selected: input.selected } : {}),
-        ...(input.category ? { category: input.category } : {}),
+        category,
       }, controller.signal)
       return httpResult(201, envelope('admin', result, 'postgres'))
     } finally { request.off('aborted', disconnect); response.off('close', disconnect) }
@@ -51,6 +53,11 @@ export function registerSkillInstallationRoutes(router: Router, service?: AdminS
     const result = await available().confirmDirect(requireRequestIdentity(context, 'admin').userId, context.params['id']!, input?.planSha256)
     return envelope('admin', result, 'postgres')
   })
+}
+
+function requireCategory(value: unknown) {
+  if (typeof value !== 'string' || !isSkillCategory(value.trim())) throw requestInvalid('必须从 Skill 分类清单中选择根包分类')
+  return value.trim()
 }
 
 function decodeHeader(request: IncomingMessage, name: string) {

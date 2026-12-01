@@ -74,6 +74,7 @@ pnpm test:e2e
 | Agent 独立执行身份 P1 浏览器集成 | `pnpm test:e2e:agent-principal`（专用可丢弃 PostgreSQL 与受控服务，不并入 P0 冒烟） |
 | 个人库 P1 浏览器 | `pnpm test:e2e:knowledge-personal`（一次性 PostgreSQL、两名员工与平台管理员、WeKnora 测试替身；不连接真实 DSH） |
 | 对话输入 P1 浏览器 | `pnpm test:e2e:conversation-input`（一次性 PostgreSQL、合成 Runtime、真实提示词增强 HTTP/系统 Run 与真实语音状态/上传路由 + 假 ASR；不连接真实 DSH） |
+| 提示词增强真实 DSH P2 | **人工、发布前、仅受控验收环境 opt-in；当前没有自动故障注入命令。** 启动真实应用（隔离验收 PostgreSQL、真实 DSH Lock/Adapter 与模型），从个人对话执行一次增强并记录 Enhancement/Run/Attempt/DSH 版本；再分别在 `pending` 排队期停止服务超过 90 秒，以及在 `running` 时终止 Worker 或重启服务。恢复后等待启动/30 秒周期收敛，核对业务记录为稳定 `failed`（队列超时、Attempt 已失败或 Run 已终止）、槽位已释放且迟到事件不能改写终态，再执行一个新增强确认只产生一个逻辑在途。该人工演练会中断真实进程，只能在无其他任务的隔离环境执行；P1 合成 Runtime、服务集成测试和正常真实 DSH 成功用例均不能替代本故障验收。证据入口见验收目录 `EX-ENHANCE-P2`。 |
 | Agent 定义与默认工具、MCP 范围 | `pnpm test:agent-draft-policy`、`pnpm test:agent-release:integration`、`pnpm test:mcp:integration`、`pnpm test:e2e:agent-capabilities`（后者使用专用可丢弃 PostgreSQL 与合成 MCP） |
 
 `pnpm verify` 统一运行四组静态检查，也可用 `pnpm verify contracts runtime` 选择范围：

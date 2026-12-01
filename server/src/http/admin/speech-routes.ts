@@ -14,8 +14,11 @@ export function registerSpeechAdminRoutes(router: Router, speech: PostgresSpeech
     if (typeof body.baseUrl !== 'string' || typeof body.model !== 'string' || typeof body.enabled !== 'boolean') {
       throw routeValidationFailed('baseUrl、model 与 enabled 必须填写')
     }
-    for (const key of ['displayName', 'apiKey', 'approvedHost', 'dataRegion', 'retentionPolicy', 'trainingUse', 'approvalRef']) {
+    for (const key of ['displayName', 'apiKey', 'approvedHost', 'dataRegion', 'retentionPolicy', 'trainingUse', 'subprocessors', 'approvalRef']) {
       if (body[key] !== undefined && typeof body[key] !== 'string') throw routeValidationFailed(`${key} 必须为字符串`)
+    }
+    if (body.zeroRetentionVerified !== undefined && typeof body.zeroRetentionVerified !== 'boolean') {
+      throw routeValidationFailed('zeroRetentionVerified 必须为布尔值')
     }
     return envelope('admin', await speech.save(actor(context), {
       baseUrl: body.baseUrl,
@@ -27,6 +30,8 @@ export function registerSpeechAdminRoutes(router: Router, speech: PostgresSpeech
       ...(typeof body.dataRegion === 'string' ? { dataRegion: body.dataRegion } : {}),
       ...(typeof body.retentionPolicy === 'string' ? { retentionPolicy: body.retentionPolicy } : {}),
       ...(typeof body.trainingUse === 'string' ? { trainingUse: body.trainingUse } : {}),
+      ...(typeof body.subprocessors === 'string' ? { subprocessors: body.subprocessors } : {}),
+      ...(typeof body.zeroRetentionVerified === 'boolean' ? { zeroRetentionVerified: body.zeroRetentionVerified } : {}),
       ...(typeof body.approvalRef === 'string' ? { approvalRef: body.approvalRef } : {}),
     }))
   })

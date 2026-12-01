@@ -707,6 +707,8 @@ export interface SpeechTranscriptionAdmin {
   dataRegion: string | null
   retentionPolicy: string | null
   trainingUse: string | null
+  subprocessors: string | null
+  zeroRetentionVerified: boolean
   approvalRef: string | null
   lastCheckAt: string | null
   lastCheckOk: boolean | null

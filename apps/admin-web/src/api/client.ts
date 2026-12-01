@@ -367,7 +367,8 @@ export const adminApi = {
   getSpeechTranscription: () => request<SpeechTranscriptionAdmin>('/speech-transcription'),
   saveSpeechTranscription: (input: {
     displayName?: string; baseUrl: string; model: string; apiKey?: string; enabled: boolean;
-    approvedHost?: string; dataRegion?: string; retentionPolicy?: string; trainingUse?: string; approvalRef?: string;
+    approvedHost?: string; dataRegion?: string; retentionPolicy?: string; trainingUse?: string;
+    subprocessors?: string; zeroRetentionVerified?: boolean; approvalRef?: string;
   }) => request<SpeechTranscriptionAdmin>('/speech-transcription', { method: 'PUT', body: JSON.stringify(input) }),
   checkSpeechTranscription: () => request<SpeechTranscriptionAdmin>('/speech-transcription/check', { method: 'POST' }),
   getSkillCategories: () => request<{ categories: string[] }>('/skill-categories'),

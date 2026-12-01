@@ -29,6 +29,7 @@ const fixture = await personalWorkbenchFixture('dsh_kb_personal_browser', {
   runtime: new PersonalBrowserRuntime(),
   browser: true,
 })
+double.embeddingModels = new Set(['embed-p1'])
 
 const sql = fixture.db.client
 // 补充知识库权限与第二个员工；根部门由 0113 迁移预置。

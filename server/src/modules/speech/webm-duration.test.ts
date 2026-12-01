@@ -10,9 +10,9 @@ const ogg = bytes(0x4f, 0x67, 0x67, 0x53, 0, 0)
 const mp4 = bytes(0, 0, 0, 0, 0x66, 0x74, 0x79, 0x70, 0, 0)
 
 test('语音音频：识别 WebM/Ogg/MP4 容器并拒绝 MIME 不匹配', () => {
-  assert.equal(validateSpeechAudio(webm, 'audio/webm'), 'webm')
-  assert.equal(validateSpeechAudio(ogg, 'audio/ogg'), 'ogg')
-  assert.equal(validateSpeechAudio(mp4, 'audio/mp4'), 'mp4')
+  assert.throws(() => validateSpeechAudio(webm, 'audio/webm;codecs=opus'), /SPEECH_DURATION_UNVERIFIABLE/)
+  assert.throws(() => validateSpeechAudio(ogg, 'audio/ogg;codecs=opus'), /SPEECH_DURATION_UNVERIFIABLE/)
+  assert.throws(() => validateSpeechAudio(mp4, 'audio/mp4;codecs=aac'), /SPEECH_DURATION_UNVERIFIABLE/)
   assert.throws(() => validateSpeechAudio(webm, 'audio/ogg'), /格式与请求类型不匹配/)
   assert.throws(() => validateSpeechAudio(webm, 'audio/mp4'), /格式与请求类型不匹配/)
 })
@@ -25,7 +25,8 @@ test('语音音频：拒绝空、伪装与超限请求', () => {
 
 test('WebM 时长：读取 Info/Duration，拒绝超过 60 秒', () => {
   assert.equal(webmDurationMs(webmWithDuration(5_000)), 5_000)
-  assert.throws(() => validateSpeechAudio(webmWithDuration(61_000), 'audio/webm'), /超过 60 秒/)
+  assert.deepEqual(validateSpeechAudio(webmWithDuration(60_000), 'audio/webm;codecs=opus'), { container: 'webm', durationMs: 60_000 })
+  assert.throws(() => validateSpeechAudio(webmWithDuration(60_001), 'audio/webm;codecs=opus'), /超过 60 秒/)
   assert.equal(webmDurationMs(webmWithCluster(1_000, 2_000)), 3_000)
 })
 

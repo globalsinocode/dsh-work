@@ -1267,6 +1267,8 @@
                   "dataRegion": { "type": "string" },
                   "retentionPolicy": { "type": "string" },
                   "trainingUse": { "type": "string" },
+                  "subprocessors": { "type": "string" },
+                  "zeroRetentionVerified": { "type": "boolean" },
                   "approvalRef": { "type": "string" }
                 }
               }
@@ -1279,7 +1281,7 @@
     "/speech-transcription/check": {
       "post": {
         "operationId": "checkSpeechTranscriptionAdmin",
-        "summary": "检查语音转写配置与凭据可读性",
+        "summary": "用固定模型与安全最小音频检查语音转写鉴权和实际连通性",
         "responses": { "200": { "$ref": "#/components/responses/Ok" }, "403": { "$ref": "#/components/responses/Error" } }
       }
     },
@@ -4136,10 +4138,19 @@
           {
             "name": "category",
             "in": "query",
-            "required": false,
-            "description": "根包分类；ZIP 中根包未声明分类时采用。清单由 /skill-categories 返回。",
+            "required": true,
+            "description": "管理员为根包选择的分类，覆盖 ZIP 中根包声明；依赖包保留各自声明或缺省“其他”。清单由 /skill-categories 返回。",
             "schema": {
-              "type": "string"
+              "type": "string",
+              "enum": [
+                "办公与文档",
+                "数据与分析",
+                "写作与内容",
+                "研发与技术",
+                "业务与客户",
+                "沟通与协作",
+                "其他"
+              ]
             }
           }
         ],
@@ -4179,7 +4190,8 @@
                 "type": "object",
                 "additionalProperties": false,
                 "required": [
-                  "url"
+                  "url",
+                  "category"
                 ],
                 "properties": {
                   "url": {
@@ -4193,7 +4205,16 @@
                   },
                   "category": {
                     "type": "string",
-                    "description": "根包分类；根包未声明分类时采用。"
+                    "enum": [
+                      "办公与文档",
+                      "数据与分析",
+                      "写作与内容",
+                      "研发与技术",
+                      "业务与客户",
+                      "沟通与协作",
+                      "其他"
+                    ],
+                    "description": "管理员为根包选择的分类，覆盖根包声明；依赖包保留各自声明或缺省“其他”。"
                   }
                 }
               }
@@ -7013,6 +7034,7 @@
           "requestId"
         ],
         "additionalProperties": false,
+        "description": "条件契约：普通非安装聊天只需 sessionId/message/requestId；message 包含平台可识别的 Skill 安装来源时，服务端额外要求 installationCategory。",
         "properties": {
           "sessionId": {
             "type": "string",
@@ -7030,8 +7052,16 @@
           },
           "installationCategory": {
             "type": "string",
-            "maxLength": 80,
-            "description": "安装助手选择的根包分类；只作为平台参数，模型不能生成或覆盖。"
+            "enum": [
+              "办公与文档",
+              "数据与分析",
+              "写作与内容",
+              "研发与技术",
+              "业务与客户",
+              "沟通与协作",
+              "其他"
+            ],
+            "description": "消息包含可识别的 Skill 安装来源时必填；普通非安装聊天可省略。管理员选择覆盖根包声明，只作为平台参数，模型不能生成或覆盖。"
           }
         }
       },

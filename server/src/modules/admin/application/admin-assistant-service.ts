@@ -11,6 +11,7 @@ import { ADMIN_MODULE_LABELS, adminModuleForAction, hasAdminModuleAccess, type A
 import { canonicalJson, sha256 } from '../../runtime/canonical-json.ts'
 import type { RunOrchestrationService } from '../../run/run-orchestration-service.ts'
 import type { AdminSkillInstallationService } from '../../skill/admin-skill-installation-service.ts'
+import { isSkillCategory } from '../../skill/skill-categories.ts'
 import type { PostgresSkillService } from '../../skill/postgres-skill-service.ts'
 import { continueSkillSource, parseSkillSource, type SkillSource } from '../../skill/skill-source.ts'
 import type { PostgresOperationsService } from './postgres-operations-service.ts'
@@ -70,7 +71,7 @@ interface ProposalRow {
   request: string
   summary: string
   impact: string
-  source: SkillSource | null
+  source: (SkillSource & { installationCategory?: string }) | null
   proposalSha256: string
   status: AdminTaskProposal['status']
   delegatedRunId: string | null
@@ -164,6 +165,10 @@ export class AdminAssistantService {
     assertMessageInput(input)
     // Validate before persistence so credential-bearing sources never enter conversation history.
     let source = parseSkillSource(input.message)
+    let installationCategory = input.installationCategory
+    if (source && (typeof installationCategory !== 'string' || !isSkillCategory(installationCategory.trim()))) {
+      throw requestInvalid('安装 Skill 时必须从分类清单中选择根包分类')
+    }
     await this.database`
       insert into sessions (id, tenant_id, created_by, title, status, audience, workspace_id, agent_version_id)
       values (${input.sessionId}, ${tenantId}, ${userId}, ${input.message.slice(0, 80)}, 'active', 'admin', null, null)
@@ -172,12 +177,16 @@ export class AdminAssistantService {
     await this.requireSession(userId, input.sessionId)
     const history = await this.conversationHistory(input.sessionId)
     if (!source) {
-      const [previous] = await this.database<{ source: SkillSource | null }[]>`
+      const [previous] = await this.database<{ source: (SkillSource & { installationCategory?: string }) | null }[]>`
         select source from admin_assistant_task_proposals
          where tenant_id = ${tenantId} and session_id = ${input.sessionId} and source is not null
          order by created_at desc, id desc limit 1
       `
       source = continueSkillSource(input.message, previous?.source ?? null)
+      if (source && typeof previous?.source?.installationCategory === 'string') installationCategory = previous.source.installationCategory
+      if (source && (typeof installationCategory !== 'string' || !isSkillCategory(installationCategory.trim()))) {
+        throw requestInvalid('安装 Skill 时必须从分类清单中选择根包分类')
+      }
     }
     await this.orchestration.startAdminRun({
       userId,
@@ -186,7 +195,7 @@ export class AdminAssistantService {
       idempotencyKey: input.requestId,
       source: source ? JSON.stringify(source) : '',
       purpose: 'admin-assistant',
-      ...(input.installationCategory ? { installationCategory: input.installationCategory } : {}),
+      ...(source && installationCategory ? { installationCategory: installationCategory.trim() } : {}),
       history,
     })
     return this.detail(userId, input.sessionId)
@@ -245,7 +254,10 @@ export class AdminAssistantService {
     const purpose = purposeFor(kind)
     const source = kind === 'skill-install' ? parseManifestSource(manifest.installation_source) : null
     if (kind === 'skill-install' && !source) throw requestInvalid('安装 Skill 前必须由管理员提供有效来源')
-    const immutable = { kind, purpose, request: manifest.input.message, summary, impact, source }
+    const installationCategory = kind === 'skill-install' ? manifest.installation_category ?? null : null
+    if (kind === 'skill-install' && (typeof installationCategory !== 'string' || !isSkillCategory(installationCategory))) throw requestInvalid('安装 Skill 时必须从分类清单中选择根包分类')
+    const proposalSource = source && installationCategory ? { ...source, installationCategory } : source
+    const immutable = { kind, purpose, request: manifest.input.message, summary, impact, source: proposalSource, installationCategory }
     const digest = sha256(canonicalJson(immutable))
     const id = `admin-proposal-${manifest.run_id}`
     await this.database`
@@ -255,7 +267,7 @@ export class AdminAssistantService {
       ) values (
         ${id}, ${tenantId}, ${manifest.session_id}, ${manifest.run_id}, ${manifest.user_context.user_id},
         ${kind}, ${purpose}, ${manifest.input.message}, ${summary}, ${impact},
-        ${source ? this.database.json(JSON.parse(JSON.stringify(source))) : null}, ${digest}
+        ${proposalSource ? this.database.json(JSON.parse(JSON.stringify(proposalSource))) : null}, ${digest}
       ) on conflict (tenant_id, run_id) do nothing
     `
     const proposal = (await this.readProposals(manifest.session_id!)).find(item => item.runId === manifest.run_id)
@@ -285,6 +297,9 @@ export class AdminAssistantService {
       idempotencyKey: `delegate-${proposal.id}`,
       source: proposal.source ? JSON.stringify(proposal.source) : '',
       purpose: proposal.purpose,
+      ...(proposal.kind === 'skill-install' && proposal.source && typeof proposal.source['installationCategory'] === 'string'
+        ? { installationCategory: proposal.source['installationCategory'] }
+        : {}),
       history: await this.conversationHistory(proposal.sessionId),
     })
     await this.database`
@@ -835,7 +850,7 @@ function presentActionPlan(plan: StoredActionPlan): { before: Record<string, unk
 
 function parseManifestSource(value: string | undefined) {
   if (!value) return null
-  try { return JSON.parse(value) as SkillSource }
+  try { return JSON.parse(value) as SkillSource & { installationCategory?: string } }
   catch { throw invalidRequest('Skill 来源快照无效') }
 }
 

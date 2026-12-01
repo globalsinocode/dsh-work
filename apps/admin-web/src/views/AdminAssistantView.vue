@@ -18,6 +18,8 @@ const busy = computed(() => assistant.busyIds.includes(assistant.selectedId))
 const activeRun = computed(() => [...assistant.current.runs].reverse().find(run => ['queued', 'running', 'waiting', 'cancel_requested'].includes(run.status)))
 const pendingDecision = computed(() => assistant.current.proposals.some(item => item.status === 'pending') || assistant.current.actions.some(item => item.status === 'pending'))
 const hasConversationContent = computed(() => assistant.current.messages.length > 0 || assistant.current.proposals.length > 0 || assistant.current.actions.length > 0)
+const hasSkillSource = computed(() => /(?:https?:\/\/|\bnpx\s+skills(?:@\S+)?\s+add\b|\bcurl\b|(?:安装|添加|引入).{0,80}\b[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\b)/i.test(assistant.current.draft))
+const missingInstallationCategory = computed(() => hasSkillSource.value && !assistant.installationCategory)
 const statuses: Record<string, string> = { queued: '等待执行', running: '管理助手处理中', waiting: '等待动作审批', cancel_requested: '正在取消', succeeded: '处理完成', failed: '处理失败', cancelled: '已取消' }
 const installationFor = (runId: string) => assistant.current.installations.find(item => item.runId === runId)
 const proposalFor = (runId: string) => assistant.current.proposals.find(item => item.runId === runId)
@@ -69,7 +71,7 @@ async function prepare(text: string) {
 async function send(event?: KeyboardEvent) {
   if (event?.isComposing) return
   const text = assistant.current.draft.trim()
-  if (!text || pendingDecision.value) return
+  if (!text || pendingDecision.value || missingInstallationCategory.value) return
   await assistant.send()
   await scrollToLatest()
 }
@@ -173,7 +175,7 @@ async function confirmInstallation(runId: string, planSha256: string) {
         <footer class="assistant-input-area">
           <template v-if="auth.canReadAdmin">
             <div class="source-shortcuts"><span>示例</span><el-button link type="primary" :disabled="pendingDecision" @click="prepare('当前有哪些未发布的 Skill？')">普通问答</el-button><el-button link type="primary" :disabled="pendingDecision" @click="prepare('https://github.com/vercel-labs/agent-skills/tree/main/skills/web-design-guidelines')">Skill 来源</el-button><el-button link type="primary" :disabled="pendingDecision" @click="prepare('调整采购分析 Agent 的可见角色')">Agent 变更</el-button><el-button link type="primary" :disabled="pendingDecision" @click="prepare('排空当前 Runtime，停止接收新任务')">运维操作</el-button></div>
-            <form class="assistant-composer" @submit.prevent="send()"><el-input ref="composer" v-model="assistant.current.draft" type="textarea" :rows="3" resize="none" maxlength="20000" aria-label="管理需求" :disabled="pendingDecision" placeholder="描述问题或管理任务，助手会先判断是否需要调用专用助手…" @keydown.enter.exact.prevent="send" /><div><el-select v-if="assistant.current.context === 'skills'" v-model="assistant.installationCategory" size="small" clearable placeholder="安装分类（可选）" aria-label="安装 Skill 的分类" style="width: 180px"><el-option v-for="category in assistant.skillCategories" :key="category" :value="category" :label="category" /></el-select><small>{{ pendingDecision ? '请先确认或取消待执行任务' : 'Enter 发送，Shift + Enter 换行' }}</small><el-button v-if="activeRun" type="danger" native-type="button" :icon="VideoPause" :loading="busy || activeRun.status === 'cancel_requested'" :disabled="activeRun.status === 'cancel_requested'" :aria-label="activeRun.status === 'cancel_requested' ? '正在停止处理' : '停止处理'" @click="stop">{{ activeRun.status === 'cancel_requested' ? '正在停止' : '停止' }}</el-button><el-button v-else type="primary" native-type="submit" :icon="Right" :loading="busy" :disabled="pendingDecision || !assistant.current.draft.trim()">发送</el-button></div></form>
+            <form class="assistant-composer" @submit.prevent="send()"><el-input ref="composer" v-model="assistant.current.draft" type="textarea" :rows="3" resize="none" maxlength="20000" aria-label="管理需求" :disabled="pendingDecision" placeholder="描述问题或管理任务，助手会先判断是否需要调用专用助手…" @keydown.enter.exact.prevent="send" /><div><el-select v-if="assistant.current.context === 'skills' || hasSkillSource" v-model="assistant.installationCategory" size="small" clearable placeholder="安装分类（必选）" aria-label="安装 Skill 的分类" style="width: 180px"><el-option v-for="category in assistant.skillCategories" :key="category" :value="category" :label="category" /></el-select><small>{{ pendingDecision ? '请先确认或取消待执行任务' : missingInstallationCategory ? '安装已有 Skill 前请选择分类' : 'Enter 发送，Shift + Enter 换行' }}</small><el-button v-if="activeRun" type="danger" native-type="button" :icon="VideoPause" :loading="busy || activeRun.status === 'cancel_requested'" :disabled="activeRun.status === 'cancel_requested'" :aria-label="activeRun.status === 'cancel_requested' ? '正在停止处理' : '停止处理'" @click="stop">{{ activeRun.status === 'cancel_requested' ? '正在停止' : '停止' }}</el-button><el-button v-else type="primary" native-type="submit" :icon="Right" :loading="busy" :disabled="pendingDecision || missingInstallationCategory || !assistant.current.draft.trim()">发送</el-button></div></form>
           </template>
         </footer>
       </section>

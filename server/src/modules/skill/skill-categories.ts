@@ -20,7 +20,9 @@ export const DEFAULT_SKILL_CATEGORY: SkillCategory = '其他'
 export function normalizeSkillCategory(value: unknown): SkillCategory {
   if (typeof value !== 'string') return DEFAULT_SKILL_CATEGORY
   const trimmed = value.trim()
-  return (SKILL_CATEGORIES as readonly string[]).includes(trimmed)
-    ? trimmed as SkillCategory
-    : DEFAULT_SKILL_CATEGORY
+  return isSkillCategory(trimmed) ? trimmed : DEFAULT_SKILL_CATEGORY
+}
+
+export function isSkillCategory(value: unknown): value is SkillCategory {
+  return typeof value === 'string' && (SKILL_CATEGORIES as readonly string[]).includes(value)
 }
