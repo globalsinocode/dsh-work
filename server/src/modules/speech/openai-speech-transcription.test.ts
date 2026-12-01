@@ -70,19 +70,26 @@ test('语音转写：拒绝压缩响应，并销毁所有提前退出的响应�
   }
 })
 
-test('语音转写：45 秒期限覆盖响应体读取并在超时后销毁流', async () => {
-  let cancelled = false
-  const body = new ReadableStream<Uint8Array>({
-    start(controller) { controller.enqueue(new TextEncoder().encode('{"text":"')); },
-    cancel() { cancelled = true },
-  })
-  const service = new OpenAiSpeechTranscription({
-    baseUrl: 'https://asr.example.com', allowedHosts: ['asr.example.com'], apiKey: 'k', model: 'm', timeoutMs: 10,
-    resolveHost: async () => [{ address: '93.184.216.34', family: 4 }],
-    requestPinned: async () => new Response(body, { headers: { 'content-type': 'application/json' } }),
-  })
-  await assert.rejects(service.transcribe({ audio, mimeType: 'audio/webm' }), (error: SpeechTranscriptionError) => error.code === 'SPEECH_TIMEOUT')
-  assert.equal(cancelled, true)
+test('语音转写：45 秒期限覆盖响应体读取并在超时后销毁流', { timeout: 1_000 }, async () => {
+  // Node 22.19 的 AbortSignal.timeout 使用 unref timer；纯合成流没有 socket 等活动资源，
+  // 因此用测试级保活句柄让被测的 10 ms deadline 真正触发，而不代替它触发取消。
+  const keepAlive = setTimeout(() => undefined, 500)
+  try {
+    let cancelled = false
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) { controller.enqueue(new TextEncoder().encode('{"text":"')); },
+      cancel() { cancelled = true },
+    })
+    const service = new OpenAiSpeechTranscription({
+      baseUrl: 'https://asr.example.com', allowedHosts: ['asr.example.com'], apiKey: 'k', model: 'm', timeoutMs: 10,
+      resolveHost: async () => [{ address: '93.184.216.34', family: 4 }],
+      requestPinned: async () => new Response(body, { headers: { 'content-type': 'application/json' } }),
+    })
+    await assert.rejects(service.transcribe({ audio, mimeType: 'audio/webm' }), (error: SpeechTranscriptionError) => error.code === 'SPEECH_TIMEOUT')
+    assert.equal(cancelled, true)
+  } finally {
+    clearTimeout(keepAlive)
+  }
 })
 
 test('语音转写：响应必须是 JSON，并在流读取阶段超过硬上限即中止', async () => {

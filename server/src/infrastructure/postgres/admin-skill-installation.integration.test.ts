@@ -381,7 +381,7 @@ test('DSH tool preview, explicit confirmation, atomic idempotent install and dur
     const conflictResult = await service.detail(actor, conflictRequest.sessionId)
     assert.match(conflictResult.messages.find(message => message.text.includes('安装失败'))?.text ?? '', /本次未创建或覆盖 Skill/)
   }
-  const duplicate = await service.send(actor, { sessionId, requestId, message: source })
+  const duplicate = await service.send(actor, { sessionId, requestId, message: source, installationCategory: '其他' })
   assert.equal(duplicate.runs.length, 1)
   assert.ok((await service.list(actor)).some(item => item.id === sessionId))
   await assert.rejects(service.detail('U00001', sessionId), /不存在或不可访问/)
