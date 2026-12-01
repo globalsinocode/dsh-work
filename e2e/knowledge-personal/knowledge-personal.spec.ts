@@ -11,11 +11,11 @@ test('KB-09 个人库生命周期：创建、隔离、转换与目标部门可�
   await page.getByRole('button', { name: '新建知识库' }).click()
   const dialog = page.getByRole('dialog', { name: '新建知识库' })
   await dialog.getByLabel('名称').fill('个人资料库')
-  await dialog.getByPlaceholder('选择归属').click()
+  await dialog.getByText('计划组（主部门）').click()
   await page.getByRole('option', { name: '仅自己可见（个人库）' }).click()
   await expect(dialog.getByText('仅自己可见：个人库不会授给任何部门，其他员工无法查看。')).toBeVisible()
   await dialog.getByRole('button', { name: '创建' }).click()
-  await expect(page).toHaveURL(/\/knowledge\/kb-new-/)
+  await expect(page).toHaveURL(/\/knowledge\/[^/]+$/)
   const knowledgeBaseId = page.url().split('/').at(-1)!
   const info = page.getByRole('complementary', { name: '知识库信息' })
   await expect(info.getByText('我的个人库')).toBeVisible()
@@ -52,7 +52,7 @@ test('KB-09 个人库生命周期：创建、隔离、转换与目标部门可�
   expect(after?.ownerUserId).toBeNull()
 
   // 财务部员工现在可见；原创建者不在财务部，失去访问。
-  await colleaguePage.reload()
+  await colleaguePage.goto('/knowledge')
   await expect(colleaguePage.getByRole('button', { name: '打开知识库 个人资料库' })).toBeVisible()
   await page.reload()
   await expect(page.getByRole('button', { name: '打开知识库 个人资料库' })).toHaveCount(0)

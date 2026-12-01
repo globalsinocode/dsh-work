@@ -45,6 +45,7 @@ await sql`
   on conflict (id) do nothing
 `
 await sql`insert into user_roles (tenant_id, user_id, role_id) values (${tenantId}, ${COLLEAGUE}, 'role-kb-view') on conflict do nothing`
+await sql`insert into user_roles (tenant_id, user_id, role_id) values (${tenantId}, ${COLLEAGUE}, 'role-employee') on conflict do nothing`
 await sql`
   insert into org_departments (id, tenant_id, parent_id, name, path) values
     ('dept-plan', ${tenantId}, ${`dept-root-${tenantId}`}, '计划组', ${`/dept-root-${tenantId}/dept-plan/`}),
