@@ -73,7 +73,7 @@ pnpm test:e2e
 | Agent 验证与发布（冻结、后台并行验证、判定、发布、回滚、重启收敛与车道容量；隔离 PostgreSQL） | `pnpm test:agent-release:integration` |
 | Agent 独立执行身份 P1 浏览器集成 | `pnpm test:e2e:agent-principal`（专用可丢弃 PostgreSQL 与受控服务，不并入 P0 冒烟） |
 | 个人库 P1 浏览器 | `pnpm test:e2e:knowledge-personal`（一次性 PostgreSQL、两名员工与平台管理员、WeKnora 测试替身；不连接真实 DSH） |
-| 对话输入 P1 浏览器 | `pnpm test:e2e:conversation-input`（一次性 PostgreSQL、合成 Runtime、真实提示词增强 HTTP/系统 Run；不连接真实 DSH） |
+| 对话输入 P1 浏览器 | `pnpm test:e2e:conversation-input`（一次性 PostgreSQL、合成 Runtime、真实提示词增强 HTTP/系统 Run 与真实语音状态/上传路由 + 假 ASR；不连接真实 DSH） |
 | Agent 定义与默认工具、MCP 范围 | `pnpm test:agent-draft-policy`、`pnpm test:agent-release:integration`、`pnpm test:mcp:integration`、`pnpm test:e2e:agent-capabilities`（后者使用专用可丢弃 PostgreSQL 与合成 MCP） |
 
 `pnpm verify` 统一运行四组静态检查，也可用 `pnpm verify contracts runtime` 选择范围：
