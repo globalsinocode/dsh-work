@@ -100,6 +100,7 @@ test('administrator can navigate governance modules and switch Skill tabs', asyn
   await expect(skillTabs.getByRole('tab', { name: /Skill 列表/ })).toHaveAttribute('aria-selected', 'true')
   await skillTabs.getByRole('tab', { name: '新增 Skill' }).click()
   await expect(page).toHaveURL(/\/skills\/install$/)
+  await expect(page.getByRole('combobox', { name: '根包分类' })).toBeVisible()
 
   await page.getByRole('button', { name: 'MCP 连接器', exact: true }).click()
   await expect(page).toHaveURL(/\/connectors$/)
