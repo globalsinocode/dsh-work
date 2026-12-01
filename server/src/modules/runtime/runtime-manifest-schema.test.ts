@@ -151,6 +151,29 @@ describe('Runtime Manifest Schema / compiler boundary', () => {
     assert.throws(() => compileRuntimeManifest(strayTarget), /summary_target is required for and only allowed/)
   })
 
+  it('提示词增强接受无 Session/Agent/工具的固定系统运行，并拒绝能力或错误目标', () => {
+    const manifest = baseManifest()
+    manifest.purpose = 'prompt-enhancement'
+    manifest.prompt_enhancement_target = { enhancement_id: 'enhancement-1' }
+    manifest.session_id = null
+    manifest.workspace_id = ''
+    manifest.agent_version_id = null
+    manifest.skills = []
+    manifest.tools = []
+    manifest.data_scopes = []
+    manifest.knowledge_context = []
+    manifest.permission_policy = { approval_mode: 'never', network_policy: 'deny', write_policy: 'deny' }
+    manifest.agent_configuration = { system_prompt: '你是提问改写助手，只输出改写后的提问，不回答提问本身。', skill_instructions: [] }
+    assertBothAccept(manifest, 'prompt-enhancement run')
+
+    const withTools = structuredClone(manifest)
+    withTools.tools = [{ id: 'read', version: '1.0.0' }]
+    assertBothReject(withTools, /prompt-enhancement runs carry no Agent|maxItems|must NOT have more/, 'enhancement run with tools')
+    const strayTarget = baseManifest()
+    strayTarget.prompt_enhancement_target = { enhancement_id: 'enhancement-1' }
+    assert.throws(() => compileRuntimeManifest(strayTarget), /prompt_enhancement_target is required for and only allowed/)
+  })
+
   it('项目空间 S2 accepts a project-archive run and rejects tools, data scopes or a stray target', () => {
     const archiveRun = baseManifest()
     archiveRun.purpose = 'project-archive'

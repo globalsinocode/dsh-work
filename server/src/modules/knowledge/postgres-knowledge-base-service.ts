@@ -28,8 +28,11 @@ interface BaseRow {
   externalId: string
   name: string
   description: string
-  ownerDepartmentId: string
-  ownerDepartmentName: string
+  scope: 'department' | 'personal'
+  ownerDepartmentId: string | null
+  ownerDepartmentName: string | null
+  ownerUserId: string | null
+  ownerName: string | null
   ownedByMe: boolean
 }
 
@@ -91,13 +94,15 @@ export class PostgresKnowledgeBaseService implements KnowledgeBaseService {
     return this.view(row, level, await this.grantsOf([row.id]), stats)
   }
 
-  async create(userId: string, input: { name: string; description?: string; ownerDepartmentId: string; includeDescendants?: boolean }) {
+  async create(userId: string, input: { name: string; description?: string; ownerDepartmentId?: string; includeDescendants?: boolean }) {
     await this.requireLevel(userId, 'bases')
     const name = requireName(input.name)
     const description = (input.description ?? '').trim()
     if (description.length > 200) throw invalidRequest('说明不能超过 200 个字')
-    const department = (await this.myDepartments(userId, { excludeRoot: true })).find(item => item.id === input.ownerDepartmentId)
-    if (!department) throw invalidRequest('归属部门必须是你所属的部门（不能是根部门）')
+    const department = input.ownerDepartmentId
+      ? (await this.myDepartments(userId, { excludeRoot: true })).find(item => item.id === input.ownerDepartmentId)
+      : undefined
+    if (input.ownerDepartmentId && !department) throw invalidRequest('归属部门必须是你所属的部门（不能是根部门）')
     const embeddingModelId = await this.connection.embeddingModelId()
     if (!embeddingModelId) throw dependencyUnavailable('尚未配置统一嵌入模型，暂不能新建知识库，请联系管理员')
     const created = await this.call(client => client.createKnowledgeBase({ name, description, embeddingModelId }))
@@ -106,23 +111,27 @@ export class PostgresKnowledgeBaseService implements KnowledgeBaseService {
       await this.database.begin(async transaction => {
         await transaction`
           insert into external_knowledge_bases (
-            id, tenant_id, connection_id, external_id, name, description, owner_department_id, embedding_model_id, created_by, updated_by
+            id, tenant_id, connection_id, external_id, name, description, owner_department_id, owner_user_id, embedding_model_id, created_by, updated_by
           ) values (
-            ${id}, ${tenantId}, ${this.connection.connectionId}, ${created.id}, ${name}, ${description}, ${department.id},
+            ${id}, ${tenantId}, ${this.connection.connectionId}, ${created.id}, ${name}, ${description}, ${department?.id ?? null}, ${department ? null : userId},
             ${embeddingModelId}, ${userId}, ${userId}
           )
         `
-        await transaction`
-          insert into external_knowledge_base_grants (id, tenant_id, knowledge_base_id, department_id, include_descendants, granted_by, granted_via)
-          values (${`knowledge-grant-${randomUUID()}`}, ${tenantId}, ${id}, ${department.id}, ${input.includeDescendants ?? true}, ${userId}, 'employee')
-        `
+        if (department) {
+          await transaction`
+            insert into external_knowledge_base_grants (id, tenant_id, knowledge_base_id, department_id, include_descendants, granted_by, granted_via)
+            values (${`knowledge-grant-${randomUUID()}`}, ${tenantId}, ${id}, ${department.id}, ${input.includeDescendants ?? true}, ${userId}, 'employee')
+          `
+        }
       })
     } catch (error) {
       // 平台侧没有记录就不要留下孤立的 WeKnora 知识库。
       await (await this.connection.client())?.deleteKnowledgeBase(created.id).catch(() => undefined)
       throw error
     }
-    await this.record(userId, 'knowledge.base.create', id, `新建知识库“${name}”，可见部门：${department.name}${input.includeDescendants === false ? '' : '（含下级）'}`)
+    await this.record(userId, 'knowledge.base.create', id, department
+      ? `新建知识库“${name}”，可见部门：${department.name}${input.includeDescendants === false ? '' : '（含下级）'}`
+      : `新建个人知识库“${name}”，仅自己可见`)
     return this.get(userId, id)
   }
 
@@ -157,6 +166,7 @@ export class PostgresKnowledgeBaseService implements KnowledgeBaseService {
 
   async addGrant(userId: string, knowledgeBaseId: string, input: { departmentId: string; includeDescendants?: boolean }) {
     const row = await this.requireManage(userId, knowledgeBaseId, 'bases')
+    if (row.scope === 'personal') throw stateConflict('个人库只能自己使用；如需共享请联系平台管理员转为部门库')
     // WK11：员工只能授给自己直接所属的部门，且不能是根部门；跨部门由平台管理员在管理端操作。
     const department = (await this.myDepartments(userId, { excludeRoot: true })).find(item => item.id === input.departmentId)
     if (!department) throw accessDenied('只能授给你所属的部门；授给其他部门或全公司请联系平台管理员')
@@ -227,7 +237,9 @@ export class PostgresKnowledgeBaseService implements KnowledgeBaseService {
       client => client.uploadDocument(row.externalId, { fileName, mimeType: input.mimeType, bytes }),
       { conflict: '该文档已存在' },
     )
-    const visible = (await this.grantsOf([row.id])).map(grant => grant.departmentName).join('、')
+    const visible = row.scope === 'personal'
+      ? '仅自己可见'
+      : (await this.grantsOf([row.id])).map(grant => grant.departmentName).join('、') || '无'
     await this.record(userId, 'knowledge.document.upload', document.id, `上传“${fileName}”到知识库“${row.name}”，可见部门：${visible}`, 'knowledge_document', row.id)
     return toDocumentView(document, await this.displayName(userId))
   }
@@ -329,14 +341,20 @@ export class PostgresKnowledgeBaseService implements KnowledgeBaseService {
   private async visibleBases(userId: string): Promise<BaseRow[]> {
     return this.database<BaseRow[]>`
       select kb.id, kb.external_id as "externalId", kb.name, kb.description,
+             case when kb.owner_user_id is not null then 'personal' else 'department' end as "scope",
              kb.owner_department_id as "ownerDepartmentId", d.name as "ownerDepartmentName",
-             exists (
-               select 1 from org_department_members m
-                 join org_departments md on md.tenant_id = m.tenant_id and md.id = m.department_id and md.status = 'active'
-                where m.tenant_id = kb.tenant_id and m.user_id = ${userId} and m.department_id = kb.owner_department_id
+             kb.owner_user_id as "ownerUserId", u.display_name as "ownerName",
+             (
+               exists (
+                 select 1 from org_department_members m
+                   join org_departments md on md.tenant_id = m.tenant_id and md.id = m.department_id and md.status = 'active'
+                  where m.tenant_id = kb.tenant_id and m.user_id = ${userId} and m.department_id = kb.owner_department_id
+               )
+               or kb.owner_user_id = ${userId}
              ) as "ownedByMe"
         from external_knowledge_bases kb
-        join org_departments d on d.tenant_id = kb.tenant_id and d.id = kb.owner_department_id
+        left join org_departments d on d.tenant_id = kb.tenant_id and d.id = kb.owner_department_id
+        left join users u on u.tenant_id = kb.tenant_id and u.id = kb.owner_user_id
        where kb.tenant_id = ${tenantId} and kb.status = 'active' and kb.connection_id = ${this.connection.connectionId}
          and kb.id in (${visibleBaseIdsSql(this.database, userId)})
        order by kb.created_at, kb.id
@@ -429,8 +447,11 @@ export class PostgresKnowledgeBaseService implements KnowledgeBaseService {
       id: row.id,
       name: row.name,
       description: row.description,
+      scope: row.scope,
       ownerDepartmentId: row.ownerDepartmentId,
       ownerDepartmentName: row.ownerDepartmentName,
+      ownerUserId: row.ownerUserId,
+      ownerName: row.ownerName,
       canManageDocuments: row.ownedByMe && levelRank[level] >= levelRank.docs,
       canManageBase: row.ownedByMe && level === 'bases',
       documentCount: stats?.knowledgeCount ?? 0,

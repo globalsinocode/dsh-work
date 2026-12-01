@@ -602,6 +602,98 @@
         }
       }
     },
+    "/prompt-enhancements": {
+      "post": {
+        "operationId": "createPromptEnhancement",
+        "summary": "发起一次提示词增强；经无 Session 系统运行执行，不自动发送对话",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["requestId", "draft"],
+                "additionalProperties": false,
+                "properties": {
+                  "requestId": { "type": "string", "minLength": 1, "maxLength": 120 },
+                  "draft": { "type": "string", "minLength": 1, "maxLength": 20000 }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": { "$ref": "#/components/responses/Ok" },
+          "401": { "$ref": "#/components/responses/Error" },
+          "409": { "$ref": "#/components/responses/Error" },
+          "422": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/prompt-enhancements/{id}": {
+      "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+      "get": {
+        "operationId": "getPromptEnhancement",
+        "summary": "查询本人的提示词增强状态与结果",
+        "responses": {
+          "200": { "$ref": "#/components/responses/Ok" },
+          "404": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/prompt-enhancements/{id}/cancel": {
+      "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+      "post": {
+        "operationId": "cancelPromptEnhancement",
+        "summary": "取消本人的提示词增强",
+        "responses": {
+          "200": { "$ref": "#/components/responses/Ok" },
+          "404": { "$ref": "#/components/responses/Error" },
+          "409": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/speech-transcription/status": {
+      "get": {
+        "operationId": "getSpeechTranscriptionStatus",
+        "summary": "查询当前员工可用的语音转写能力（功能规则第 2.5 节）",
+        "responses": {
+          "200": { "$ref": "#/components/responses/Ok" },
+          "401": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/speech-transcriptions": {
+      "post": {
+        "operationId": "transcribeSpeech",
+        "summary": "上传单段音频并返回转写文字；不创建 Run/Attempt",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "audio/webm": { "schema": { "type": "string", "contentEncoding": "binary" } },
+            "audio/ogg": { "schema": { "type": "string", "contentEncoding": "binary" } },
+            "audio/mp4": { "schema": { "type": "string", "contentEncoding": "binary" } }
+          }
+        },
+        "responses": {
+          "200": { "$ref": "#/components/responses/Ok" },
+          "401": { "$ref": "#/components/responses/Error" },
+          "422": { "$ref": "#/components/responses/Error" },
+          "429": { "$ref": "#/components/responses/Error" },
+          "503": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/skill-categories": {
+      "get": {
+        "operationId": "listWorkbenchSkillCategories",
+        "summary": "查询服务端维护的 Skill 分类清单（功能规则第 5 节）",
+        "responses": {
+          "200": { "$ref": "#/components/responses/Ok" },
+          "401": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
     "/skills": {
       "get": {
         "operationId": "listAvailableSkills",
@@ -3711,7 +3803,7 @@
       "post": {
         "operationId": "createKnowledgeBase",
         "summary": "新建知识库",
-        "description": "需要 knowledge:bases；归属部门必须是本人所属的非根部门，默认授给该部门并包含下级；平台带上统一嵌入模型在 WeKnora 中建库。",
+        "description": "需要 knowledge:bases；省略 ownerDepartmentId 时创建仅自己可见的个人库（不写部门授权）；传 ownerDepartmentId 时必须是本人所属的非根部门，默认授给该部门并包含下级。平台带上统一嵌入模型在 WeKnora 中建库；不能指定 ownerUserId 或 scope。",
         "responses": {
           "201": {
             "description": "成功",
@@ -4887,8 +4979,11 @@
           "id",
           "name",
           "description",
+          "scope",
           "ownerDepartmentId",
           "ownerDepartmentName",
+          "ownerUserId",
+          "ownerName",
           "canManageDocuments",
           "canManageBase",
           "documentCount",
@@ -4906,11 +5001,36 @@
           "description": {
             "type": "string"
           },
+          "scope": {
+            "type": "string",
+            "enum": [
+              "department",
+              "personal"
+            ]
+          },
           "ownerDepartmentId": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "ownerDepartmentName": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ownerUserId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ownerName": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "canManageDocuments": {
             "type": "boolean"
@@ -4941,8 +5061,7 @@
       "KnowledgeBaseCreateRequest": {
         "type": "object",
         "required": [
-          "name",
-          "ownerDepartmentId"
+          "name"
         ],
         "properties": {
           "name": {
@@ -4955,11 +5074,13 @@
             "maxLength": 200
           },
           "ownerDepartmentId": {
-            "type": "string"
+            "type": "string",
+            "description": "本人所属的非根部门；省略即创建仅自己可见的个人库。不能指定 ownerUserId 或 scope。"
           },
           "includeDescendants": {
             "type": "boolean",
-            "default": true
+            "default": true,
+            "description": "仅部门库有效；个人库忽略。"
           }
         }
       },

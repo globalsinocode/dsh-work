@@ -72,6 +72,7 @@ import type {
   SkillDefinition,
   SkillReleaseRecord,
   SkillTestRunProgress,
+  SpeechTranscriptionAdmin,
   SkillVersionRecord,
   UpdateAgentDraftInput,
   UpdateRuntimeConfigurationInput,
@@ -202,8 +203,11 @@ export const adminApi = {
   listKnowledgeDepartments: () => request<KnowledgeAdminDepartment[]>('/knowledge/departments'),
   createKnowledgeBase: (input: { name: string; description?: string; ownerDepartmentId: string }) =>
     request<KnowledgeAdminBaseList>('/knowledge/bases', { method: 'POST', body: JSON.stringify(input) }),
-  updateKnowledgeBaseOwner: (knowledgeBaseId: string, ownerDepartmentId: string) =>
-    request<KnowledgeAdminBaseList>(`/knowledge/bases/${encodeURIComponent(knowledgeBaseId)}`, { method: 'PATCH', body: JSON.stringify({ ownerDepartmentId }) }),
+  updateKnowledgeBaseOwner: (knowledgeBaseId: string, ownerDepartmentId: string, convertToDepartment = false) =>
+    request<KnowledgeAdminBaseList>(`/knowledge/bases/${encodeURIComponent(knowledgeBaseId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ ownerDepartmentId, ...(convertToDepartment ? { convertToDepartment: true } : {}) }),
+    }),
   restoreKnowledgeBase: (knowledgeBaseId: string) =>
     request<KnowledgeAdminBaseList>(`/knowledge/bases/${encodeURIComponent(knowledgeBaseId)}/restore`, { method: 'POST' }),
   deleteKnowledgeBase: (knowledgeBaseId: string) =>
@@ -235,17 +239,17 @@ export const adminApi = {
     request<PersistentApproval>(`/approvals/${encodeURIComponent(approvalId)}/resolve`, { method: 'POST', body: JSON.stringify(input) }),
   getAssistantConversations: () => request<Array<{ id: string; title: string }>>('/assistant/sessions'),
   getAssistantConversation: (id: string) => request<AdminConversation>(`/assistant/sessions/${encodeURIComponent(id)}`),
-  sendAssistantMessage: (input: { sessionId: string; message: string; requestId: string }) => request<AdminConversation>('/assistant/messages', { method: 'POST', body: JSON.stringify(input) }),
+  sendAssistantMessage: (input: { sessionId: string; message: string; requestId: string; installationCategory?: string }) => request<AdminConversation>('/assistant/messages', { method: 'POST', body: JSON.stringify(input) }),
   confirmSkillInstallation: (runId: string, planSha256: string) => request<AdminConversation>(`/assistant/runs/${encodeURIComponent(runId)}/confirm`, { method: 'POST', body: JSON.stringify({ planSha256 }) }),
   confirmAssistantProposal: (proposalId: string, proposalSha256: string) => request<AdminConversation>(`/assistant/task-proposals/${encodeURIComponent(proposalId)}/confirm`, { method: 'POST', body: JSON.stringify({ proposalSha256 }) }),
   cancelAssistantProposal: (proposalId: string) => request<AdminConversation>(`/assistant/task-proposals/${encodeURIComponent(proposalId)}/cancel`, { method: 'POST' }),
   confirmAssistantAction: (actionId: string, planSha256: string) => request<AdminConversation>(`/assistant/action-plans/${encodeURIComponent(actionId)}/confirm`, { method: 'POST', body: JSON.stringify({ planSha256 }) }),
   cancelAssistantAction: (actionId: string) => request<AdminConversation>(`/assistant/action-plans/${encodeURIComponent(actionId)}/cancel`, { method: 'POST' }),
-  prepareLinkSkillInstallation: (input: { url: string; selected?: string }) => request<SkillInstallation>('/skill-installations/link', { method: 'POST', body: JSON.stringify(input) }),
+  prepareLinkSkillInstallation: (input: { url: string; selected?: string; category: string }) => request<SkillInstallation>('/skill-installations/link', { method: 'POST', body: JSON.stringify(input) }),
   confirmDirectSkillInstallation: (id: string, planSha256: string) => request<SkillInstallation>(`/skill-installations/${encodeURIComponent(id)}/confirm`, { method: 'POST', body: JSON.stringify({ planSha256 }) }),
   getDirectSkillInstallation: (id: string) => request<SkillInstallation>(`/skill-installations/${encodeURIComponent(id)}`),
   cancelDirectSkillInstallation: (id: string) => request<SkillInstallation>(`/skill-installations/${encodeURIComponent(id)}`, { method: 'DELETE' }),
-  prepareZipSkillInstallation: (file: File) => request<SkillInstallation>('/skill-installations', {
+  prepareZipSkillInstallation: (file: File, category: string) => request<SkillInstallation>(`/skill-installations?category=${encodeURIComponent(category)}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/zip', 'X-File-Name': encodeURIComponent(file.name) },
     body: file,
@@ -360,6 +364,14 @@ export const adminApi = {
       body: JSON.stringify(input),
     }),
   getSkills: () => request<SkillDefinition[]>('/skills'),
+  getSpeechTranscription: () => request<SpeechTranscriptionAdmin>('/speech-transcription'),
+  saveSpeechTranscription: (input: {
+    displayName?: string; baseUrl: string; model: string; apiKey?: string; enabled: boolean;
+    approvedHost?: string; dataRegion?: string; retentionPolicy?: string; trainingUse?: string;
+    subprocessors?: string; zeroRetentionVerified?: boolean; approvalRef?: string;
+  }) => request<SpeechTranscriptionAdmin>('/speech-transcription', { method: 'PUT', body: JSON.stringify(input) }),
+  checkSpeechTranscription: () => request<SpeechTranscriptionAdmin>('/speech-transcription/check', { method: 'POST' }),
+  getSkillCategories: () => request<{ categories: string[] }>('/skill-categories'),
   getSkillVersions: () => request<SkillVersionRecord[]>('/skill-versions'),
   getSkillReleaseRecords: () => request<SkillReleaseRecord[]>('/skill-release-records'),
   testSkill: (input: { skillId: string; prompt?: string }) =>
@@ -383,8 +395,8 @@ export const adminApi = {
   getSkillSubmission: (id: string) => request<SkillSubmissionReviewDetail>(`/skill-submissions/${encodeURIComponent(id)}`),
   getSkillSubmissionFile: (id: string, versionId: string, path: string) =>
     request<{ path: string; size: number; content: string }>(`/skill-submissions/${encodeURIComponent(id)}/versions/${encodeURIComponent(versionId)}/file?path=${encodeURIComponent(path)}`),
-  startSkillSubmissionTestRun: (id: string, versionId: string) =>
-    request<SkillTestRunProgress>(`/skill-submissions/${encodeURIComponent(id)}/test-runs`, { method: 'POST', body: JSON.stringify({ versionId }) }),
+  startSkillSubmissionTestRun: (id: string, versionId: string, category?: string) =>
+    request<SkillTestRunProgress>(`/skill-submissions/${encodeURIComponent(id)}/test-runs`, { method: 'POST', body: JSON.stringify({ versionId, ...(category ? { category } : {}) }) }),
   getSkillSubmissionTestRun: (id: string, runId: string) =>
     request<SkillTestRunProgress>(`/skill-submissions/${encodeURIComponent(id)}/test-runs/${encodeURIComponent(runId)}`),
   approveSkillSubmission: (id: string, input: { versionId: string; visibleRoleIds: string[] | null }) =>

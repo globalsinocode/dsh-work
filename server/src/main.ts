@@ -21,6 +21,7 @@ import { registerIdentityAdministrationRoutes } from './http/admin/identity-rout
 import { Router, envelope, httpResult } from './http/router.ts'
 import { registerConversationRoutes } from './http/workbench/conversation-routes.ts'
 import { registerContentRoutes } from './http/workbench/content-routes.ts'
+import { registerSkillCategoryRoutes } from './http/skill-category-routes.ts'
 import { registerWorkspaceLifecycleRoutes } from './http/workbench/workspace-lifecycle-routes.ts'
 import { registerWorkspaceActivityRoutes } from './http/workbench/workspace-activity-routes.ts'
 import { registerWorkspaceUsageRoutes } from './http/workbench/workspace-usage-routes.ts'
@@ -35,6 +36,9 @@ import { registerConversationTargetRoutes } from './http/workbench/conversation-
 import { registerUserNotificationRoutes } from './http/workbench/user-notification-routes.ts'
 import { registerKnowledgeRoutes } from './http/workbench/knowledge-routes.ts'
 import { registerKnowledgeAdminRoutes } from './http/admin/knowledge-admin-routes.ts'
+import { registerSpeechRoutes } from './http/workbench/speech-routes.ts'
+import { registerSpeechAdminRoutes } from './http/admin/speech-routes.ts'
+import { registerPromptEnhancementRoutes } from './http/workbench/prompt-enhancement-routes.ts'
 import { registerWorkspaceTimelineRoutes } from './http/workbench/workspace-timeline-routes.ts'
 import { registerLocalAuthRoutes } from './http/local-auth-routes.ts'
 import { registerDingTalkAuthRoutes } from './http/dingtalk-auth-routes.ts'
@@ -111,6 +115,10 @@ import { migrateSkillFilesToFileSystem } from './modules/skill/skill-file-storag
 import { builtinTools, missingDshBuiltinTools, type BuiltinToolStatus } from './modules/runtime/builtin-tools.ts'
 import { PostgresMcpConnectorService } from './modules/tool/postgres-mcp-connector-service.ts'
 import { PostgresEncryptedCredentialStore } from './modules/tool/postgres-encrypted-credential-store.ts'
+import { PostgresSpeechTranscriptionSettings } from './modules/speech/postgres-speech-transcription-settings.ts'
+import { SpeechTranscriptionLimiter } from './modules/speech/speech-transcription-limiter.ts'
+import { PromptEnhancementService } from './modules/prompt-enhancement/postgres-prompt-enhancement-service.ts'
+import { PromptEnhancementPurge } from './modules/prompt-enhancement/prompt-enhancement-purge.ts'
 import { ModelGateway } from './modules/model-gateway/model-gateway.ts'
 import { DataProtectionInputPreflight } from './modules/data-protection/data-protection-input-preflight.ts'
 import { DataProtectionService, PostgresDataProtectionStore } from './modules/data-protection/data-protection-service.ts'
@@ -256,6 +264,7 @@ async function start() {
   let persistentWait: PostgresPersistentWaitService | null = null
   let memoryProposalSweep: NodeJS.Timeout | null = null
   let notificationRetentionSweep: NodeJS.Timeout | null = null
+  let promptEnhancementMaintenance: PromptEnhancementPurge | null = null
   let notificationRetentionRun: Promise<void> | null = null
   let dshCapability: CapabilityState = { status: 'not-configured' }
   let pythonCapability: CapabilityState = { status: 'unavailable', code: 'PYTHON_UNAVAILABLE' }
@@ -589,6 +598,26 @@ async function start() {
   knowledgeToolRef.current = knowledge
   const knowledgeBases = new PostgresKnowledgeBaseService(database, operations, knowledgeConnection)
   const knowledgeAdmin = new PostgresKnowledgeAdminService(database, operations, knowledgeConnection, credentialSecrets)
+  const speechLimiter = new SpeechTranscriptionLimiter(database)
+  const speechTranscription = new PostgresSpeechTranscriptionSettings(database, credentialSecrets, speechLimiter)
+  let speechRetentionRun: Promise<void> | null = null
+  const purgeSpeechTranscriptions = () => {
+    if (speechRetentionRun) return
+    speechRetentionRun = speechLimiter.purgeExpired()
+      .then(result => { if (result.attempts > 0 || result.slots > 0) console.warn('speech transcription retention sweep completed', result) })
+      .catch(error => console.error('speech transcription retention sweep failed', error instanceof Error ? error.message : 'unknown'))
+      .finally(() => { speechRetentionRun = null })
+  }
+  purgeSpeechTranscriptions()
+  const speechRetentionSweep = setInterval(purgeSpeechTranscriptions, 24 * 60 * 60 * 1000)
+  speechRetentionSweep.unref()
+  const promptEnhancements = process.env.DSH_PROMPT_ENHANCEMENT_HMAC_KEY
+    ? new PromptEnhancementService(database, process.env.DSH_PROMPT_ENHANCEMENT_HMAC_KEY)
+    : undefined
+  if (promptEnhancements) {
+    promptEnhancementMaintenance = new PromptEnhancementPurge(promptEnhancements)
+    promptEnhancementMaintenance.start()
+  }
   const controlledMemory = new PostgresControlledMemoryService(database, authorization, operations)
   controlledMemoryRef.current = controlledMemory
   memoryProposalSweep = setInterval(() => {
@@ -633,6 +662,7 @@ async function start() {
       // MR-S3：运行结束时按模型网关的逐次请求记录写入用量（实际模型、请求次数、缓存读写）。
       inputPolicy,
       ...(modelGateway ? { modelUsage: new ModelGatewayUsageMeter(new PostgresModelGatewayRequestLog(database)) } : {}),
+      ...(promptEnhancements ? { promptEnhancementService: promptEnhancements } : {}),
     },
   )
   projects.attachRunStarter(orchestration)
@@ -739,6 +769,7 @@ async function start() {
   registerAdminExperienceIterationRoutes(router, controlledMemory, authorization)
   registerConversationRoutes(router, conversations, orchestration, runs, agents, authorization, operations, skills, workspaceAgentMembers)
   registerContentRoutes(router, content, authorization, workspaceAgentMembers)
+  registerSkillCategoryRoutes(router)
   registerWorkspaceMemberRoutes(router, workspaceMembers, authorization)
   registerWorkspaceLifecycleRoutes(router, workspaceLifecycle, authorization)
   registerWorkspaceActivityRoutes(router, workspaceActivity, authorization)
@@ -749,6 +780,10 @@ async function start() {
   registerUserNotificationRoutes(router, userNotifications, authorization)
   registerKnowledgeRoutes(router, knowledgeBases, authorization)
   registerKnowledgeAdminRoutes(router, knowledgeAdmin)
+  registerSpeechRoutes(router, speechTranscription, authorization)
+  registerSpeechAdminRoutes(router, speechTranscription)
+  registerPromptEnhancementRoutes(router, promptEnhancements, orchestration?.promptEnhancements, authorization,
+    orchestration ? (runId, userId) => orchestration!.cancel(runId, userId) : undefined)
   // 站内通知 NC-S4：启动后与每天清扫一次 90 天前的通知，不阻塞启动；清扫可重复执行。
   const purgeNotifications = () => {
     // 上一轮还没结束时不重叠；关闭服务时等进行中的一轮结束再关数据库。
@@ -838,7 +873,10 @@ async function start() {
         if (dingtalkDepartureTimer) clearInterval(dingtalkDepartureTimer)
         if (memoryProposalSweep) clearInterval(memoryProposalSweep)
         if (notificationRetentionSweep) clearInterval(notificationRetentionSweep)
+        clearInterval(speechRetentionSweep)
+        await promptEnhancementMaintenance?.close()
         await notificationRetentionRun
+        await speechRetentionRun
         clearInterval(errorRetentionSweep)
         await errorRetentionRun
         if (workspaceSweep) clearInterval(workspaceSweep)

@@ -28,6 +28,7 @@ import type {
   UserNotification,
   WorkspaceTimelineItem,
   UserPreferences,
+  SpeechTranscriptionStatus,
   WorkbenchAgent,
   WorkbenchSession,
   WorkbenchSkill,
@@ -227,6 +228,13 @@ export const workbenchApi = {
   getTasks: () => request<TaskRun[]>('/tasks'),
   getAgents: () => request<WorkbenchAgent[]>('/agents'),
   getSkills: () => request<WorkbenchSkill[]>('/skills'),
+  getSpeechTranscriptionStatus: () => request<SpeechTranscriptionStatus>('/speech-transcription/status'),
+  transcribeSpeech: (audio: Blob) => request<{ text: string }>('/speech-transcriptions', {
+    method: 'POST',
+    headers: { 'Content-Type': audio.type || 'application/octet-stream' },
+    body: audio,
+  }),
+  getSkillCategories: () => request<{ categories: string[] }>('/skill-categories'),
   submitSkillDraft: (submissionId: string, versionId: string) =>
     request<SkillDraft>(`/skill-submissions/${encodeURIComponent(submissionId)}/submit`, { method: 'POST', body: JSON.stringify({ versionId }) }),
   withdrawSkillDraft: (submissionId: string) =>
@@ -678,7 +686,7 @@ export const workbenchApi = {
     request<KnowledgeBase[]>(options.stats === false ? '/knowledge-bases?stats=false' : '/knowledge-bases'),
   getKnowledgeBase: (knowledgeBaseId: string, options: { stats?: boolean } = {}) =>
     request<KnowledgeBase>(`/knowledge-bases/${encodeURIComponent(knowledgeBaseId)}${options.stats === false ? '?stats=false' : ''}`),
-  createKnowledgeBase: (input: { name: string; description?: string; ownerDepartmentId: string; includeDescendants?: boolean }) =>
+  createKnowledgeBase: (input: { name: string; description?: string; ownerDepartmentId?: string; includeDescendants?: boolean }) =>
     request<KnowledgeBase>('/knowledge-bases', { method: 'POST', body: JSON.stringify(input) }),
   updateKnowledgeBase: (knowledgeBaseId: string, input: { name?: string; description?: string }) =>
     request<KnowledgeBase>(`/knowledge-bases/${encodeURIComponent(knowledgeBaseId)}`, { method: 'PATCH', body: JSON.stringify(input) }),

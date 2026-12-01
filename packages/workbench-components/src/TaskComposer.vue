@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
   ArrowDown,
@@ -10,6 +10,7 @@ import {
   FolderOpened,
   Loading,
   Lock,
+  MagicStick,
   Microphone,
   Paperclip,
   Plus,
@@ -51,6 +52,8 @@ const props = withDefaults(
     filesRequireMention?: boolean
     /** 输入框占位文字；缺省按 compact 使用通用提示（如项目任务对话按发送方式给出专门提示）。 */
     placeholder?: string
+    /** 是否显示“增强提问”（功能规则第 2.5 节）；默认关闭，仅个人入口显式传 true。 */
+    promptEnhancementEnabled?: boolean
   }>(),
   {
     initialPrompt: '',
@@ -68,6 +71,7 @@ const props = withDefaults(
     blockedReason: '',
     mentionOptions: () => [],
     filesRequireMention: false,
+    promptEnhancementEnabled: false,
   },
 )
 
@@ -95,6 +99,29 @@ const files = ref<File[]>([])
 const fileInput = ref<HTMLInputElement>()
 const inputRef = ref<HTMLTextAreaElement>()
 const isDragging = ref(false)
+
+// 语音输入（功能规则第 2.5 节）：浏览器只录音，平台托管 ASR，文字回填输入框，不自动发送。
+interface VoiceStatus { enabled: boolean; maxSeconds: number; maxBytes: number; supportedFormats: string[] }
+const voiceStatus = ref<VoiceStatus | null>(null)
+const voiceRecording = ref(false)
+const voiceTranscribing = ref(false)
+const voiceSeconds = ref(0)
+let voiceRecorder: MediaRecorder | undefined
+let voiceStream: MediaStream | undefined
+let voiceChunks: Blob[] = []
+let voiceTimer: ReturnType<typeof setInterval> | undefined
+let voiceOperation = 0
+let voiceInsertAt = 0
+let voicePromptSnapshot = ''
+let voiceDiscard = false
+
+const enhancing = ref(false)
+const enhancementId = ref('')
+const enhancementResult = ref('')
+const enhancementUndo = ref('')
+const enhancementApplied = ref('')
+let enhancementAbort: AbortController | undefined
+let enhancementRevision = 0
 
 // ---- TW-10 @Agent 提及补全 ----
 // 光标前最近的 `@非空白*` 片段即提及查询；选中后把该片段替换为 `@名称 `，
@@ -296,12 +323,264 @@ function onWorkspaceCommand(command: string | number | object) {
   workspaceId.value = String(command)
 }
 
-function showVoiceMessage() {
-  ElMessage.info('语音输入不在当前版本范围内，可继续使用文字或文件输入')
+async function loadVoiceStatus() {
+  try {
+    const response = await fetch('/api/workbench/v1/speech-transcription/status', { credentials: 'include' })
+    if (!response.ok) return
+    const payload = await response.json() as { data?: VoiceStatus }
+    if (payload.data) voiceStatus.value = payload.data
+  } catch {
+    voiceStatus.value = null
+  }
+}
+
+function showVoiceMessage(message = '语音转写暂不可用，可继续使用文字或文件输入') {
+  ElMessage.info(message)
+}
+
+async function toggleVoice() {
+  if (voiceTranscribing.value) return
+  if (voiceRecording.value) {
+    stopVoice()
+    return
+  }
+  await startVoice()
+}
+
+async function startVoice() {
+  if (!voiceStatus.value?.enabled) {
+    showVoiceMessage('语音转写尚未配置或暂不可用')
+    return
+  }
+  if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+    showVoiceMessage('当前浏览器不支持录音，可继续使用文字或文件输入')
+    return
+  }
+  try {
+    voiceStream = await navigator.mediaDevices.getUserMedia({ audio: true })
+  } catch {
+    showVoiceMessage('未能获得麦克风权限，可在浏览器设置中允许后重试')
+    return
+  }
+  voiceOperation++
+  voiceDiscard = false
+  voiceChunks = []
+  voicePromptSnapshot = prompt.value
+  voiceInsertAt = inputRef.value?.selectionStart ?? prompt.value.length
+  const candidates = ['audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/mp4']
+  const mimeType = candidates.find(type => MediaRecorder.isTypeSupported(type))
+  voiceRecorder = mimeType ? new MediaRecorder(voiceStream, { mimeType }) : new MediaRecorder(voiceStream)
+  voiceRecorder.ondataavailable = event => { if (event.data.size) voiceChunks.push(event.data) }
+  voiceRecorder.onstop = () => {
+    const discard = voiceDiscard
+    const blob = new Blob(voiceChunks, { type: voiceRecorder?.mimeType || 'audio/webm' })
+    voiceChunks = []
+    voiceRecorder = undefined
+    if (discard) return
+    if (!blob.size) {
+      showVoiceMessage('没有录到音频，请重新录音')
+      return
+    }
+    if (blob.size > (voiceStatus.value?.maxBytes ?? 10 * 1024 * 1024)) {
+      showVoiceMessage('录音超过 10 MB，请缩短后重试')
+      return
+    }
+    void transcribeVoice(blob, voiceOperation)
+  }
+  voiceRecording.value = true
+  voiceSeconds.value = 0
+  voiceRecorder.start()
+  voiceTimer = setInterval(() => {
+    voiceSeconds.value += 1
+    if (voiceSeconds.value >= (voiceStatus.value?.maxSeconds ?? 60)) stopVoice()
+  }, 1000)
+}
+
+function stopVoice(discard = false) {
+  voiceDiscard = discard
+  if (voiceTimer) clearInterval(voiceTimer)
+  voiceTimer = undefined
+  voiceRecording.value = false
+  voiceStream?.getTracks().forEach(track => track.stop())
+  voiceStream = undefined
+  const recorder = voiceRecorder
+  if (recorder && recorder.state !== 'inactive') recorder.stop()
+  else if (discard) {
+    voiceChunks = []
+    voiceRecorder = undefined
+  }
+}
+
+async function transcribeVoice(blob: Blob, operation: number) {
+  voiceTranscribing.value = true
+  try {
+    const response = await fetch('/api/workbench/v1/speech-transcriptions', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': blob.type || 'audio/webm' },
+      body: blob,
+    })
+    if (operation !== voiceOperation) return
+    if (!response.ok) {
+      let message = '语音转写失败，请重试'
+      try {
+        const payload = await response.json() as { error?: { message?: string } }
+        if (payload.error?.message) message = payload.error.message
+      } catch { /* Keep the stable fallback. */ }
+      showVoiceMessage(message)
+      return
+    }
+    const payload = await response.json() as { data?: { text?: string } }
+    const text = payload.data?.text?.trim()
+    if (!text) {
+      showVoiceMessage('没有识别到文字，请重新录音')
+      return
+    }
+    await insertVoiceText(text)
+  } catch {
+    if (operation === voiceOperation) showVoiceMessage('语音转写请求失败，请重试')
+  } finally {
+    if (operation === voiceOperation) voiceTranscribing.value = false
+  }
+}
+
+async function insertVoiceText(text: string) {
+  const current = prompt.value
+  const sameDraft = current === voicePromptSnapshot
+  const position = sameDraft
+    ? Math.min(voiceInsertAt, current.length)
+    : (inputRef.value?.selectionStart ?? current.length)
+  const needsSpace = position > 0 && !/\s/.test(current[position - 1]!)
+  const insertion = `${needsSpace ? ' ' : ''}${text}`
+  prompt.value = current.slice(0, position) + insertion + current.slice(position)
+  await nextTick()
+  const caret = position + insertion.length
+  inputRef.value?.setSelectionRange(caret, caret)
+  inputRef.value?.focus()
+  if (!sameDraft) ElMessage.info('转写完成，已插入到当前光标位置')
+}
+
+function cancelVoice() {
+  voiceOperation++
+  voiceDiscard = true
+  voiceTranscribing.value = false
+  stopVoice(true)
+}
+
+async function enhancePrompt() {
+  if (!props.promptEnhancementEnabled) return
+  if (enhancing.value) {
+    await cancelEnhancement()
+    return
+  }
+  const draft = prompt.value.trim()
+  if (!draft) {
+    ElMessage.info('先输入要增强的提问')
+    return
+  }
+  const snapshot = prompt.value
+  const revision = ++enhancementRevision
+  const controller = new AbortController()
+  enhancementAbort = controller
+  enhancing.value = true
+  enhancementResult.value = ''
+  try {
+    const created = await postEnhancement({ requestId: crypto.randomUUID(), draft }, controller.signal)
+    if (revision !== enhancementRevision) return
+    enhancementId.value = created.id
+    let record = created
+    for (let attempt = 0; attempt < 75 && !['succeeded', 'failed', 'cancelled'].includes(record.status); attempt += 1) {
+      await wait(800, controller.signal)
+      if (revision !== enhancementRevision) return
+      record = await getEnhancement(created.id, controller.signal)
+    }
+    if (revision !== enhancementRevision) return
+    if (record.status === 'succeeded' && record.enhancedText) {
+      if (prompt.value === snapshot) applyEnhancement(record.enhancedText)
+      else {
+        enhancementResult.value = record.enhancedText
+        ElMessage.info('增强结果已生成，应用到输入框')
+      }
+    } else if (record.status === 'failed') {
+      ElMessage.error(record.failureCode === 'PROMPT_ENHANCEMENT_FAILED' ? '增强失败，请稍后重试' : '增强未完成，请稍后重试')
+    } else if (record.status === 'cancelled') {
+      ElMessage.info('已取消增强')
+    }
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') return
+    if (revision === enhancementRevision) ElMessage.error(error instanceof Error ? error.message : '增强失败，请稍后重试')
+  } finally {
+    if (revision === enhancementRevision) enhancing.value = false
+    enhancementAbort = undefined
+  }
+}
+
+async function cancelEnhancement() {
+  enhancementRevision++
+  enhancementAbort?.abort()
+  const id = enhancementId.value
+  enhancementId.value = ''
+  enhancing.value = false
+  if (id) await fetch(`/api/workbench/v1/prompt-enhancements/${encodeURIComponent(id)}/cancel`, { method: 'POST', credentials: 'include' }).catch(() => undefined)
+}
+
+function applyEnhancement(text: string) {
+  enhancementUndo.value = prompt.value
+  prompt.value = text
+  enhancementApplied.value = text
+  enhancementResult.value = ''
+  void nextTick(() => inputRef.value?.focus())
+}
+
+function undoEnhancement() {
+  if (!enhancementUndo.value) return
+  prompt.value = enhancementUndo.value
+  enhancementUndo.value = ''
+  enhancementApplied.value = ''
+  void nextTick(() => inputRef.value?.focus())
+}
+
+watch(prompt, value => {
+  if (enhancementUndo.value && enhancementApplied.value && value !== enhancementApplied.value) {
+    enhancementUndo.value = ''
+    enhancementApplied.value = ''
+  }
+})
+
+async function postEnhancement(input: { requestId: string; draft: string }, signal: AbortSignal) {
+  const response = await fetch('/api/workbench/v1/prompt-enhancements', {
+    method: 'POST', credentials: 'include', signal,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  })
+  return readEnhancementResponse(response)
+}
+
+async function getEnhancement(id: string, signal: AbortSignal) {
+  const response = await fetch(`/api/workbench/v1/prompt-enhancements/${encodeURIComponent(id)}`, { credentials: 'include', signal })
+  return readEnhancementResponse(response)
+}
+
+async function readEnhancementResponse(response: Response) {
+  const payload = await response.json().catch(() => undefined) as {
+    data?: { id: string; status: string; enhancedText?: string | null; failureCode?: string | null }
+    error?: { message?: string }
+  } | undefined
+  if (!response.ok || !payload?.data) throw new Error(payload?.error?.message || '提示词增强请求失败')
+  return payload.data
+}
+
+function wait(milliseconds: number, signal: AbortSignal) {
+  return new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(resolve, milliseconds)
+    signal.addEventListener('abort', () => { clearTimeout(timer); reject(new DOMException('aborted', 'AbortError')) }, { once: true })
+  })
 }
 
 function submit() {
   if (!canSubmit.value) return
+  if (voiceRecording.value || voiceTranscribing.value) cancelVoice()
+  if (enhancing.value) { enhancementRevision++; enhancementAbort?.abort(); enhancing.value = false }
   const mentions = resolveMentions(prompt.value)
   // 团队会话里带附件的消息必须 @Agent 发起执行；拦截在组件内完成，
   // 保留输入与已选文件，避免发出后才发现附件被丢弃。
@@ -319,6 +598,8 @@ function submit() {
 }
 
 function clearComposer() {
+  cancelVoice()
+  void cancelEnhancement()
   prompt.value = ''
   files.value = []
   mentionQuery.value = null
@@ -359,6 +640,17 @@ function performPrimaryAction() {
   }
   submit()
 }
+
+onMounted(() => { void loadVoiceStatus() })
+onBeforeUnmount(() => {
+  cancelVoice()
+  enhancementRevision++
+  enhancementAbort?.abort()
+})
+defineExpose({
+  getPrompt: () => prompt.value,
+  setPrompt: (value: string) => { prompt.value = value },
+})
 </script>
 
 <template>
@@ -414,6 +706,12 @@ function performPrimaryAction() {
         @click="refreshMentionState"
       ></textarea>
 
+      <div v-if="enhancementResult" class="composer__enhance-result" role="status">
+        <span>增强结果已生成</span>
+        <button type="button" @click="applyEnhancement(enhancementResult)">应用到输入框</button>
+        <button type="button" @click="enhancementResult = ''">忽略</button>
+      </div>
+
       <div class="composer__action-row">
         <div class="composer__leading-actions">
           <input
@@ -447,6 +745,19 @@ function performPrimaryAction() {
           </el-dropdown>
           <!-- 调用方附加的左侧操作（如“添加知识库”）。 -->
           <slot name="leading-actions" />
+          <button
+            v-if="promptEnhancementEnabled"
+            class="composer__icon-action composer__enhance"
+            :class="{ 'composer__enhance--active': enhancing }"
+            type="button"
+            :aria-label="enhancing ? '取消增强' : '增强提问'"
+            :title="enhancing ? '取消增强' : '增强提问'"
+            :disabled="!enhancing && !prompt.trim()"
+            @click="enhancePrompt"
+          >
+            <el-icon :class="{ 'is-loading': enhancing }"><MagicStick /></el-icon>
+          </button>
+          <button v-if="enhancementUndo" class="composer__undo-enhance" type="button" @click="undoEnhancement">撤销增强</button>
           <span v-if="selectedAgentName" class="composer__agent-reference" aria-label="已选择 AI 同事">
             <span class="composer__agent-avatar" aria-hidden="true"><el-icon><Cpu /></el-icon></span>
             <span class="composer__agent-name">{{ selectedAgentName }}</span>
@@ -472,11 +783,16 @@ function performPrimaryAction() {
         <div class="composer__trailing-actions">
           <button
             class="composer__icon-action composer__voice"
+            :class="{ 'composer__voice--recording': voiceRecording, 'composer__voice--transcribing': voiceTranscribing }"
             type="button"
-            aria-label="语音输入"
-            @click="showVoiceMessage"
+            :aria-label="voiceTranscribing ? '正在转写语音' : voiceRecording ? '停止录音' : '语音输入'"
+            :disabled="voiceTranscribing"
+            @click="toggleVoice"
           >
-            <el-icon><Microphone /></el-icon>
+            <el-icon v-if="voiceTranscribing" class="is-loading"><Loading /></el-icon>
+            <el-icon v-else-if="voiceRecording"><VideoPause /></el-icon>
+            <el-icon v-else><Microphone /></el-icon>
+            <span v-if="voiceRecording" class="composer__voice-timer" aria-hidden="true">{{ voiceSeconds }}s</span>
           </button>
           <button
             class="composer__send"
@@ -942,7 +1258,71 @@ function performPrimaryAction() {
 }
 
 .composer__voice {
+  position: relative;
   color: #696e69;
+}
+
+.composer__enhance {
+  color: #5f6b57;
+}
+
+.composer__enhance--active {
+  color: #8a5a1f;
+  background: #fff7e8;
+}
+
+.composer__undo-enhance {
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 6px;
+  color: #6b6f6b;
+  background: #f3f3f1;
+  cursor: pointer;
+  font-size: var(--dsh-font-size-micro);
+}
+
+.composer__enhance-result {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 6px 0 2px;
+  padding: 7px 10px;
+  border: 1px solid #eadfca;
+  border-radius: 8px;
+  color: #6b5736;
+  background: #fffaf0;
+  font-size: var(--dsh-font-size-caption);
+}
+
+.composer__enhance-result button {
+  border: 0;
+  color: #8a5a1f;
+  background: transparent;
+  cursor: pointer;
+  font-size: var(--dsh-font-size-caption);
+  text-decoration: underline;
+}
+
+.composer__voice--recording {
+  color: #b42318;
+  background: #fff1f0;
+}
+
+.composer__voice--transcribing {
+  color: #6b7280;
+}
+
+.composer__voice-timer {
+  position: absolute;
+  top: -18px;
+  right: -6px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  color: #fff;
+  background: #b42318;
+  font-size: var(--dsh-font-size-micro);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .composer__send {

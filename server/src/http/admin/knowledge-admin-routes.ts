@@ -54,12 +54,13 @@ export function registerKnowledgeAdminRoutes(
     }))
   })
 
-  router.get(`${basePath}/bases`, async () => ok(await knowledge.listBases()))
+  router.get(`${basePath}/bases`, async (_request, context) => ok(await knowledge.listBases(actor(context))))
 
   router.get(`${basePath}/departments`, async () => ok(await knowledge.departments()))
 
   router.post(`${basePath}/bases`, async (request, context) => {
     const body = await readJsonBody<Record<string, unknown>>(request)
+    if ('ownerUserId' in body || 'scope' in body) throw routeValidationFailed('管理端只能新建部门库，不能指定 ownerUserId 或 scope')
     if (typeof body.name !== 'string' || typeof body.ownerDepartmentId !== 'string') throw routeValidationFailed('name 与 ownerDepartmentId 必须为字符串')
     return ok(await knowledge.createBase(actor(context), {
       name: body.name,
@@ -70,8 +71,14 @@ export function registerKnowledgeAdminRoutes(
 
   router.patch(`${basePath}/bases/:knowledgeBaseId`, async (request, context) => {
     const body = await readJsonBody<Record<string, unknown>>(request)
+    if ('ownerUserId' in body || 'scope' in body) throw routeValidationFailed('归属由服务端管理，不能指定 ownerUserId 或 scope')
     if (typeof body.ownerDepartmentId !== 'string') throw routeValidationFailed('ownerDepartmentId 必须为字符串')
-    return ok(await knowledge.updateOwner(actor(context), context.params['knowledgeBaseId'] ?? '', body.ownerDepartmentId))
+    if (body.convertToDepartment !== undefined && typeof body.convertToDepartment !== 'boolean') {
+      throw routeValidationFailed('convertToDepartment 必须为布尔值')
+    }
+    return ok(await knowledge.updateOwner(
+      actor(context), context.params['knowledgeBaseId'] ?? '', body.ownerDepartmentId, body.convertToDepartment === true,
+    ))
   })
 
   router.delete(`${basePath}/bases/:knowledgeBaseId`, async (_request, context) =>

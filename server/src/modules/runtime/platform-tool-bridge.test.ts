@@ -36,6 +36,35 @@ test('memory proposal operation keys are scoped to an Attempt without changing o
     platformToolOperationKey('python_execute', digest, 'attempt-2'))
 })
 
+test('platform bridge uses the native local transport name and removes the listener on close', async () => {
+  const bridge = await createPlatformToolBridge({ sample: {
+    contract: baseContract,
+    handler: async input => ({ result: input['value'] }),
+  } }, 1)
+  const socket = bridge.socket
+  try {
+    if (process.platform === 'win32') {
+      const prefix = '\\\\.\\pipe\\dsh-tool-'
+      assert.equal(socket.slice(0, prefix.length), prefix)
+      assert.match(socket.slice(prefix.length), /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i)
+    } else {
+      assert.match(socket, /[\\/]dsh-tool-[^\\/]+[\\/]bridge\.sock$/)
+    }
+    assert.deepEqual(await call(socket, 'sample', { value: 'native transport' }), {
+      status: 200,
+      body: { result: 'native transport' },
+    })
+  } finally {
+    await bridge.close()
+  }
+  await assert.rejects(call(socket, 'sample', { value: 'after close' }), error => {
+    const code = typeof error === 'object' && error !== null && 'code' in error ? error.code : undefined
+    return process.platform === 'win32'
+      ? code === 'ENOENT' || code === 'ECONNREFUSED'
+      : code === 'ENOENT'
+  })
+})
+
 test('all governed platform tool contracts compile in strict JSON Schema mode', () => {
   for (const contract of Object.values(platformToolContracts)) assert.doesNotThrow(() => compileToolContract(contract))
   assert.equal(platformToolContracts.propose_memory.completionSemantics, 'completed',

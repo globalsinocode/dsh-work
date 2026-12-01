@@ -342,3 +342,47 @@ test('KB-06 WeKnora 不可用时返回明确提示，不含密钥与正文', asy
     await database`update external_knowledge_connections set status = 'active' where tenant_id = ${tenantId}`
   }
 })
+
+test('KB-09 个人库：不带部门创建，仅本人可见并可管理，不能授权', async () => {
+  const created = await ok(users.bases, 'POST', `${base}/knowledge-bases`, { name: '个人笔记库', description: '只给自己看' })
+  assert.equal(created.scope, 'personal')
+  assert.equal(created.ownerUserId, users.bases)
+  assert.equal(created.ownerDepartmentId, null)
+  assert.equal(created.ownerDepartmentName, null)
+  assert.deepEqual(created.grants, [])
+  assert.equal(created.canManageBase, true)
+
+  // 没有部门的员工也可以创建个人库，但仍然不能建部门库。
+  const noDepartment = await ok(users.nodept, 'POST', `${base}/knowledge-bases`, { name: '无部门个人库' })
+  assert.equal(noDepartment.scope, 'personal')
+  assert.equal((await api(users.nodept, 'POST', `${base}/knowledge-bases`, { name: '无部门部门库', ownerDepartmentId: 'dept-plan' })).status, 422)
+
+  // 创建请求不能绕过服务端指定所有者或 scope。
+  assert.equal((await api(users.bases, 'POST', `${base}/knowledge-bases`, { name: '伪造个人库', ownerUserId: users.viewer })).status, 422)
+  assert.equal((await api(users.bases, 'POST', `${base}/knowledge-bases`, { name: '伪造个人库', scope: 'personal' })).status, 422)
+
+  const names = async (user: string) => (await ok(user, 'GET', `${base}/knowledge-bases`)).map((item: any) => item.name)
+  assert.ok((await names(users.bases)).includes('个人笔记库'))
+  assert.ok((await names(users.nodept)).includes('无部门个人库'))
+  assert.ok(!(await names(users.outsider)).includes('个人笔记库'))
+  assert.equal((await api(users.outsider, 'GET', `${base}/knowledge-bases/${created.id}`)).status, 404)
+  assert.equal((await api(users.outsider, 'GET', `${base}/knowledge-bases/${created.id}/documents`)).status, 404)
+  assert.doesNotMatch((await api(users.outsider, 'GET', `${base}/knowledge-bases/${created.id}`)).text, /个人笔记库/)
+
+  // 所有者可以管理文档；他人不能访问。
+  const upload = (user: string) => api(user, 'POST', `${base}/knowledge-bases/${created.id}/documents`, Buffer.from('私密内容'),
+    { 'X-File-Name': encodeURIComponent('私密.txt'), 'Content-Type': 'text/plain' })
+  const uploaded = await upload(users.bases)
+  assert.equal(uploaded.status, 201, uploaded.text)
+  assert.equal((await upload(users.outsider)).status, 404)
+
+  // 个人库不能授权；撤销不存在的授权同样是 404。
+  const grant = await api(users.bases, 'POST', `${base}/knowledge-bases/${created.id}/grants`, { departmentId: 'dept-plan' })
+  assert.equal(grant.status, 409)
+  assert.match(grant.error?.message ?? '', /个人库只能自己使用/)
+  assert.equal((await api(users.bases, 'DELETE', `${base}/knowledge-bases/${created.id}/grants/none`)).status, 404)
+
+  // 删除后所有者不再可见，另一名员工也不受影响。
+  await ok(users.bases, 'DELETE', `${base}/knowledge-bases/${created.id}`)
+  assert.ok(!(await names(users.bases)).includes('个人笔记库'))
+})

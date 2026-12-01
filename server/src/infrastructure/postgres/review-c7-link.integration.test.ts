@@ -42,7 +42,7 @@ function service(download = acquire) {
 function source(files: Record<string, string> = {}, instruction = 'Return a deterministic text answer from the provided input.') {
   const name = `link-${randomUUID().slice(0, 8)}`, url = `https://github.com/fixture/${name}`
   fixtures.set(`${url}`, zipSync({ 'SKILL.md': strToU8(`---\nname: ${name}\ndescription: Synthetic deterministic link import fixture.\n---\n${instruction}\n`), ...Object.fromEntries(Object.entries(files).map(([p, s]) => [p, strToU8(s)])) }))
-  return { url }
+  return { url, category: '其他' as const }
 }
 before(async () => {
   db = await createThrowawayDatabase({ namePrefix: 'dsh_review_c7' })
@@ -101,7 +101,7 @@ test('C7 RED: HTTP link endpoint returns an authenticated deterministic installa
 test('illegal sources and non-admin identities never trigger acquisition or save an installation', async () => {
   const svc = service(), count = acquireCount
   for (const url of ['https://127.0.0.1/skill.zip', 'https://unapproved.example/skill.zip', 'curl https://github.com/fixture/repo', 'https://user:secret@github.com/fixture/repo']) {
-    await assert.rejects(svc.prepareLink(actor, { url }), { code: 'skill_source_invalid' })
+    await assert.rejects(svc.prepareLink(actor, { url, category: '其他' }), { code: 'skill_source_invalid' })
   }
   await assert.rejects(svc.prepareLink('U00001', source()), { status: 403 })
   assert.equal(acquireCount, count)
@@ -197,7 +197,7 @@ test('publication closure checks link-origin dependencies even when the root cam
   const svc = service(), childPlan = await svc.prepareLink(actor, source())
   const child = await svc.confirmDirect(actor, childPlan.id, childPlan.planSha256!)
   const input = source()
-  const zip = await svc.prepareZip(actor, { fileName: 'parent.zip', bytes: fixtures.get(input.url)! })
+  const zip = await svc.prepareZip(actor, { fileName: 'parent.zip', bytes: fixtures.get(input.url)!, category: '其他' })
   const parent = await svc.confirmZip(actor, zip.id, zip.planSha256!)
   // Isolated domain graph fixture: no real Agent or unpublished production content.
   await db.client`insert into skill_version_dependencies (tenant_id, skill_version_id, dependency_skill_version_id, dependency_type, evidence)
@@ -242,7 +242,7 @@ test('write permission is rechecked after preview; an installed plan cannot be c
 
 test('a duplicate link import cannot evade the publication gate by reusing an older ZIP draft without a link manifest flag', async () => {
   const svc = service(), input = source()
-  const zipPlan = await svc.prepareZip(actor, { fileName: 'existing-draft.zip', bytes: fixtures.get(input.url)! })
+  const zipPlan = await svc.prepareZip(actor, { fileName: 'existing-draft.zip', bytes: fixtures.get(input.url)!, category: '其他' })
   const zip = await svc.confirmZip(actor, zipPlan.id, zipPlan.planSha256!)
   const linkPlan = await svc.prepareLink(actor, input)
   const reused = await svc.confirmDirect(actor, linkPlan.id, linkPlan.planSha256!)

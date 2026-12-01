@@ -422,6 +422,7 @@ defineExpose({ useWorkspaceFile })
           :blocked-reason="blockedReason"
           :mention-options="workspaceLocked ? composerMentionOptions : []"
           :files-require-mention="workspaceLocked && requiresAgentMember && effectivePresetAgentMember?.status !== 'available'"
+          :prompt-enhancement-enabled="!workspaceLocked"
           @submit="submitTask"
           @clear-skill="clearSelectedSkill"
           @clear-agent="clearSelectedAgent"

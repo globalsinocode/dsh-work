@@ -190,7 +190,7 @@ function loadBuiltinSkill(root: string, definition: { id: string; scenario: Buil
   const files = listFiles(directory).map(path => {
     try { assertPackagePath(path) } catch { fail(`不安全的文件路径：${path}`) }
     if (!allowedExtensions.test(path)) fail(`不允许的文件类型：${path}`)
-    const content = readFileSync(join(directory, path), 'utf8')
+    const content = readFileSync(join(directory, path), 'utf8').replace(/\r\n/g, '\n')
     return { path, content, sha256: hash(content), size: Buffer.byteLength(content) }
   })
   if (files.length > MAX_SKILL_FILES) fail(`最多 ${MAX_SKILL_FILES} 个文件`)

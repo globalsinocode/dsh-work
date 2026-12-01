@@ -109,6 +109,7 @@ export async function migrateSkillFilesToFileSystem(database: DatabaseClient, st
         artifact = await store.put({
           name: metadata.name,
           description: metadata.description,
+          category: metadata.category,
           instructions: metadata.instructions,
           version: skill.version,
           toolIds: [],

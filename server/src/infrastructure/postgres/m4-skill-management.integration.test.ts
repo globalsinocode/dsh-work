@@ -174,3 +174,25 @@ test('旧文本接口留下的草稿不能试运行或发布，只能放弃；�
   assert.equal((await skills.startSkillTest({ skillId, actor })).status, 'passed')
   assert.equal((await skills.setStatus({ skillId, status: 'published', actor })).skill.activeVersion, '0.4.0')
 })
+
+test('Skill 分类：历史自由文本在读取投影中归“其他”，新版本写规范分类', async () => {
+  const actor = 'U00008'
+  const { skillId } = await insertSkillDraft(database, artifactStore, {
+    name: '分类投影验证', category: '供应链', description: '验证历史自由文本分类的读取投影。',
+    instructions: '读取当前输入并按固定格式输出结论，不得补充输入中不存在的数据。',
+    toolIds: ['read@1.0.0'], testPrompt: '输出分类验证结论。', actor,
+  })
+  const listed = (await skills.getSkills()).find(skill => skill.id === skillId)
+  assert.equal(listed?.category, '其他')
+  assert.equal((await skills.getSkillVersions()).find(version => version.skillId === skillId)?.category, '其他')
+
+  await insertSkillDraft(database, artifactStore, {
+    name: '规范分类验证', category: '办公与文档',
+    description: '验证新版本写规范分类。',
+    instructions: '读取当前输入并按固定格式输出结论，不得补充输入中不存在的数据。',
+    toolIds: ['read@1.0.0'], testPrompt: '输出分类验证结论。', actor,
+  })
+  const newSkill = (await skills.getSkills()).find(skill => skill.name === '规范分类验证')
+  assert.equal(newSkill?.category, '办公与文档')
+  assert.equal((await skills.getSkillVersions()).find(version => version.skillId === newSkill?.id)?.category, '办公与文档')
+})

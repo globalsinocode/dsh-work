@@ -100,6 +100,7 @@ test('administrator can navigate governance modules and switch Skill tabs', asyn
   await expect(skillTabs.getByRole('tab', { name: /Skill 列表/ })).toHaveAttribute('aria-selected', 'true')
   await skillTabs.getByRole('tab', { name: '新增 Skill' }).click()
   await expect(page).toHaveURL(/\/skills\/install$/)
+  await expect(page.getByRole('combobox', { name: '根包分类' })).toBeVisible()
 
   await page.getByRole('button', { name: 'MCP 连接器', exact: true }).click()
   await expect(page).toHaveURL(/\/connectors$/)
@@ -118,6 +119,16 @@ test('administrator can navigate governance modules and switch Skill tabs', asyn
   await expect(builtinTools.getByText('任务进度清单', { exact: true })).toBeVisible()
   await expect(builtinTools.getByText('联网搜索', { exact: true })).toBeVisible()
   await expect(builtinTools.getByText('随平台代码发布', { exact: false })).toBeVisible()
+})
+
+test('administrator sees the speech transcription configuration tab (VOICE-ADM-P0)', async ({ page }) => {
+  await page.goto(`${adminUrl}/model-governance`)
+  await page.getByRole('tab', { name: '语音转写' }).click()
+  const panel = page.getByRole('region', { name: '语音转写配置' })
+  await expect(panel).toBeVisible()
+  await expect(panel.getByText('尚未配置。保存地址、模型、API Key 与供应商策略后，必须通过真实连通检查才能启用员工端语音。')).toBeVisible()
+  await expect(panel.getByLabel('服务地址')).toBeVisible()
+  await expect(panel.getByRole('button', { name: '保存配置' })).toBeVisible()
 })
 
 test('administrator sees pending Skill submissions and their content (SKC-01 P0)', async ({ page }) => {

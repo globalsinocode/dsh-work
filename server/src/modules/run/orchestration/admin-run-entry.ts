@@ -33,7 +33,7 @@ export class AdminRunEntry implements AdminRunLauncher {
     this.cancellation = cancellation
   }
 
-  async startAdminRun(input: { userId: string; sessionId: string; prompt: string; idempotencyKey: string; source: string; purpose?: AdminRunPurpose; testSkill?: RuntimeSkillConfiguration; history?: RuntimeManifest['input']['conversation_history'] }) {
+  async startAdminRun(input: { userId: string; sessionId: string; prompt: string; idempotencyKey: string; source: string; purpose?: AdminRunPurpose; testSkill?: RuntimeSkillConfiguration; installationCategory?: string; history?: RuntimeManifest['input']['conversation_history'] }) {
     assertPrompt(input.prompt)
     const purpose = input.testSkill ? 'admin-skill-test' : input.purpose ?? 'admin-skill-install'
     await this.deps.authorization?.requireAdminRunPurpose(input.userId, purpose)
@@ -42,7 +42,7 @@ export class AdminRunEntry implements AdminRunLauncher {
     const run = await this.deps.runs.createRun({ tenantId, sessionId: input.sessionId, requestedBy: input.userId, idempotencyKey: input.idempotencyKey })
     if (run.currentAttemptId || run.status !== 'queued') return run
     await this.deps.conversations.appendMessage({ sessionId: run.sessionId!, runId: run.id, role: 'user', content: input.prompt, messageId: `message-user-${run.id}` })
-    await this.dispatcher.failUndispatchedRun(run, () => this.dispatchAdmin(run, input.prompt, input.source, purpose, input.testSkill, input.history))
+    await this.dispatcher.failUndispatchedRun(run, () => this.dispatchAdmin(run, input.prompt, input.source, purpose, input.testSkill, input.history, input.installationCategory))
     return (await this.deps.runs.getRun(tenantId, run.id))!
   }
 
@@ -98,7 +98,7 @@ export class AdminRunEntry implements AdminRunLauncher {
         adminContinuationBounds,
       )
       const retryPurpose: AdminRunPurpose = manifest.purpose && isAdminRunPurpose(manifest.purpose) ? manifest.purpose : 'admin-skill-install'
-      await this.dispatchAdmin(run, continued.message, manifest.installation_source ?? '', retryPurpose, undefined, continued.history)
+      await this.dispatchAdmin(run, continued.message, manifest.installation_source ?? '', retryPurpose, undefined, continued.history, manifest.installation_category)
     }
     return this.deps.runs.getRun(tenantId, runId)
   }
@@ -114,12 +114,13 @@ export class AdminRunEntry implements AdminRunLauncher {
     return run
   }
 
-  private async dispatchAdmin(run: RunRecord, prompt: string, source: string, purpose: AdminRunPurpose, testSkill?: RuntimeSkillConfiguration, history?: RuntimeManifest['input']['conversation_history']) {
+  private async dispatchAdmin(run: RunRecord, prompt: string, source: string, purpose: AdminRunPurpose, testSkill?: RuntimeSkillConfiguration, history?: RuntimeManifest['input']['conversation_history'], installationCategory?: string) {
     const route = await this.deps.models.resolveDefaultRoute()
     const runtimePolicy = await this.deps.operations?.getRuntimePolicy(runtimeId)
     const limits = { timeout_seconds: Math.min(180, runtimePolicy?.timeoutSeconds ?? 180), max_output_bytes: 65536, max_tool_calls: purpose === 'admin-assistant' ? 5 : 4 }
     const manifest: RuntimeManifest = {
       manifest_version: '1.0', purpose, installation_source: source,
+      ...(installationCategory ? { installation_category: installationCategory } : {}),
       run_id: run.id, attempt_id: `attempt-${randomUUID()}`, task_id: run.taskId, session_id: run.sessionId,
       workspace_id: '', agent_version_id: null,
       agent_configuration: {

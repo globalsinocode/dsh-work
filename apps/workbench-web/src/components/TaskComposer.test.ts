@@ -1,6 +1,6 @@
 import ElementPlus from 'element-plus'
-import { mount } from '@vue/test-utils'
-import { describe, expect, it } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { TaskComposer } from '@dsh-work/workbench-components'
 
@@ -19,6 +19,21 @@ function submitPayload(wrapper: ReturnType<typeof mountComposer>) {
     mentions: string[]
     confirm: () => void
   }
+}
+
+afterEach(() => { vi.unstubAllGlobals() })
+
+function stubEnhancementFetch(result: { ok: boolean; status?: number; text?: string; message?: string }) {
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.includes('/speech-transcription/status')) {
+      return new Response(JSON.stringify({ data: { enabled: false, maxSeconds: 60, maxBytes: 10 * 1024 * 1024, supportedFormats: [] } }))
+    }
+    if (url.endsWith('/prompt-enhancements') && init?.method === 'POST') {
+      if (!result.ok) return new Response(JSON.stringify({ error: { message: result.message ?? '增强失败' } }), { status: result.status ?? 500 })
+      return new Response(JSON.stringify({ data: { id: 'enh-1', status: 'succeeded', enhancedText: result.text ?? '增强后的提问' } }), { status: 202 })
+    }
+    return new Response('{}', { status: 404 })
+  }))
 }
 
 describe('TaskComposer', () => {
@@ -288,5 +303,30 @@ describe('TaskComposer', () => {
 
     expect(wrapper.text()).toContain('我的空间')
     expect(wrapper.text()).not.toContain('未加入工作空间')
+  })
+
+  it('applies a successful prompt enhancement and allows one undo', async () => {
+    stubEnhancementFetch({ ok: true, text: '增强后的提问：请补充目标与交付格式' })
+    const wrapper = mountComposer({ promptEnhancementEnabled: true, initialPrompt: '帮我写周报' })
+    const input = wrapper.get<HTMLTextAreaElement>('[aria-label="对话输入"]')
+    await flushPromises()
+    await wrapper.get('[aria-label="增强提问"]').trigger('click')
+    await flushPromises()
+
+    expect(input.element.value).toBe('增强后的提问：请补充目标与交付格式')
+    await wrapper.get('.composer__undo-enhance').trigger('click')
+    expect(input.element.value).toBe('帮我写周报')
+  })
+
+  it('leaves the draft unchanged when prompt enhancement fails', async () => {
+    stubEnhancementFetch({ ok: false, status: 503, message: '增强服务不可用' })
+    const wrapper = mountComposer({ promptEnhancementEnabled: true, initialPrompt: '帮我写周报' })
+    const input = wrapper.get<HTMLTextAreaElement>('[aria-label="对话输入"]')
+    await flushPromises()
+    await wrapper.get('[aria-label="增强提问"]').trigger('click')
+    await flushPromises()
+
+    expect(input.element.value).toBe('帮我写周报')
+    expect(wrapper.find('.composer__undo-enhance').exists()).toBe(false)
   })
 })

@@ -1241,6 +1241,61 @@
         }
       }
     },
+    "/speech-transcription": {
+      "get": {
+        "operationId": "getSpeechTranscriptionAdmin",
+        "summary": "读取语音转写配置（admin:model read）",
+        "responses": { "200": { "$ref": "#/components/responses/Ok" }, "403": { "$ref": "#/components/responses/Error" } }
+      },
+      "put": {
+        "operationId": "saveSpeechTranscriptionAdmin",
+        "summary": "保存语音转写配置与加密 API Key（admin:model write）",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["baseUrl", "model", "enabled"],
+                "properties": {
+                  "displayName": { "type": "string" },
+                  "baseUrl": { "type": "string" },
+                  "model": { "type": "string" },
+                  "apiKey": { "type": "string" },
+                  "enabled": { "type": "boolean" },
+                  "approvedHost": { "type": "string" },
+                  "dataRegion": { "type": "string" },
+                  "retentionPolicy": { "type": "string" },
+                  "trainingUse": { "type": "string" },
+                  "subprocessors": { "type": "string" },
+                  "zeroRetentionVerified": { "type": "boolean" },
+                  "approvalRef": { "type": "string" }
+                }
+              }
+            }
+          }
+        },
+        "responses": { "200": { "$ref": "#/components/responses/Ok" }, "403": { "$ref": "#/components/responses/Error" }, "422": { "$ref": "#/components/responses/Error" } }
+      }
+    },
+    "/speech-transcription/check": {
+      "post": {
+        "operationId": "checkSpeechTranscriptionAdmin",
+        "summary": "用固定模型与安全最小音频检查语音转写鉴权和实际连通性",
+        "responses": { "200": { "$ref": "#/components/responses/Ok" }, "403": { "$ref": "#/components/responses/Error" } }
+      }
+    },
+    "/skill-categories": {
+      "get": {
+        "operationId": "listAdminSkillCategories",
+        "summary": "查询服务端维护的 Skill 分类清单（功能规则第 5 节）",
+        "responses": {
+          "200": { "$ref": "#/components/responses/Ok" },
+          "401": { "$ref": "#/components/responses/Error" },
+          "403": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
     "/skills": {
       "get": {
         "operationId": "listSkills",
@@ -4079,6 +4134,24 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "category",
+            "in": "query",
+            "required": true,
+            "description": "管理员为根包选择的分类，覆盖 ZIP 中根包声明；依赖包保留各自声明或缺省“其他”。清单由 /skill-categories 返回。",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "办公与文档",
+                "数据与分析",
+                "写作与内容",
+                "研发与技术",
+                "业务与客户",
+                "沟通与协作",
+                "其他"
+              ]
+            }
           }
         ],
         "requestBody": {
@@ -4117,7 +4190,8 @@
                 "type": "object",
                 "additionalProperties": false,
                 "required": [
-                  "url"
+                  "url",
+                  "category"
                 ],
                 "properties": {
                   "url": {
@@ -4128,6 +4202,19 @@
                   "selected": {
                     "type": "string",
                     "maxLength": 80
+                  },
+                  "category": {
+                    "type": "string",
+                    "enum": [
+                      "办公与文档",
+                      "数据与分析",
+                      "写作与内容",
+                      "研发与技术",
+                      "业务与客户",
+                      "沟通与协作",
+                      "其他"
+                    ],
+                    "description": "管理员为根包选择的分类，覆盖根包声明；依赖包保留各自声明或缺省“其他”。"
                   }
                 }
               }
@@ -5047,7 +5134,7 @@
       "get": {
         "operationId": "listKnowledgeAdminBases",
         "summary": "全部知识库",
-        "description": "所有经平台创建、未删除的知识库，标出无可见部门、归属部门已删除与需重建；WeKnora 不可用时 statsAvailable 为 false。",
+        "description": "所有经平台创建、未删除的部门库；个人库仅平台管理员可见并标出所属员工，且不进入“需要处理”。标出无可见部门、归属部门已删除与需重建；WeKnora 不可用时 statsAvailable 为 false。",
         "responses": {
           "200": {
             "description": "成功",
@@ -5158,8 +5245,8 @@
     "/knowledge/bases/{knowledgeBaseId}": {
       "patch": {
         "operationId": "updateKnowledgeAdminBaseOwner",
-        "summary": "修改归属部门",
-        "description": "需要企业知识库的修改权限（admin:knowledge:write）；归属部门须为有效的非根部门，不改变可见部门。",
+        "summary": "修改归属部门或把个人库转为部门库",
+        "description": "需要企业知识库的修改权限（admin:knowledge:write）；个人库转部门库还必须由平台管理员带 convertToDepartment=true 确认。转换会清空 owner_user_id、作废遗留授权，只保留目标部门的管理员授权（含下级）。普通部门库修改归属不改变可见部门。请求不接受 ownerUserId 或 scope。",
         "responses": {
           "200": {
             "description": "成功",
@@ -5187,6 +5274,9 @@
             "$ref": "#/components/responses/Error"
           },
           "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "409": {
             "$ref": "#/components/responses/Error"
           },
           "422": {
@@ -5217,7 +5307,12 @@
                 ],
                 "properties": {
                   "ownerDepartmentId": {
-                    "type": "string"
+                    "type": "string",
+                    "description": "目标部门；个人转部门时同时传 convertToDepartment=true。"
+                  },
+                  "convertToDepartment": {
+                    "type": "boolean",
+                    "description": "仅在当前为个人库时允许为 true；部门库重复转换返回 409。"
                   }
                 }
               }
@@ -6231,9 +6326,12 @@
                 "id",
                 "name",
                 "description",
+                "scope",
                 "ownerDepartmentId",
                 "ownerDepartmentName",
                 "ownerDepartmentActive",
+                "ownerUserId",
+                "ownerName",
                 "grants",
                 "documentCount",
                 "updatedAt",
@@ -6252,14 +6350,42 @@
                 "description": {
                   "type": "string"
                 },
+                "scope": {
+                  "type": "string",
+                  "enum": [
+                    "department",
+                    "personal"
+                  ]
+                },
                 "ownerDepartmentId": {
-                  "type": "string"
+                  "type": [
+                    "string",
+                    "null"
+                  ]
                 },
                 "ownerDepartmentName": {
-                  "type": "string"
+                  "type": [
+                    "string",
+                    "null"
+                  ]
                 },
                 "ownerDepartmentActive": {
-                  "type": "boolean"
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "ownerUserId": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "ownerName": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
                 },
                 "grants": {
                   "type": "array",
@@ -6908,6 +7034,7 @@
           "requestId"
         ],
         "additionalProperties": false,
+        "description": "条件契约：普通非安装聊天只需 sessionId/message/requestId；message 包含平台可识别的 Skill 安装来源时，服务端额外要求 installationCategory。",
         "properties": {
           "sessionId": {
             "type": "string",
@@ -6922,6 +7049,19 @@
             "type": "string",
             "minLength": 16,
             "maxLength": 80
+          },
+          "installationCategory": {
+            "type": "string",
+            "enum": [
+              "办公与文档",
+              "数据与分析",
+              "写作与内容",
+              "研发与技术",
+              "业务与客户",
+              "沟通与协作",
+              "其他"
+            ],
+            "description": "消息包含可识别的 Skill 安装来源时必填；普通非安装聊天可省略。管理员选择覆盖根包声明，只作为平台参数，模型不能生成或覆盖。"
           }
         }
       },

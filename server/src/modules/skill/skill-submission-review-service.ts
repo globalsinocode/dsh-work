@@ -14,9 +14,9 @@ import type { SkillArtifactStore } from './skill-artifact-store.ts'
 import { skillConflict, skillInvalid } from './skill-errors.ts'
 import { recordUserNotification } from '../notification/user-notification-writer.ts'
 import { DEFAULT_SKILL_TEST_PROMPT, installationKey, lockInstallationKey, nextInstalledVersion } from './skill-identity.ts'
+import { normalizeSkillCategory } from './skill-categories.ts'
 
 const tenantId = 'tenant-dsh-work'
-const SUBMISSION_CATEGORY = '员工创建 Skill'
 
 type SkillService = Pick<PostgresSkillService,
   'requireSkillAdmin' | 'normalizeVisibleRoles' | 'startSkillTest' | 'getSkillTestProgress' | 'publishSubmissionDraft'>
@@ -77,6 +77,7 @@ export class SkillSubmissionReviewService {
     const trial = await this.trialState(row.skillVersionId)
     return {
       ...toItem(row),
+      category: normalizeSkillCategory(row.artifact.category),
       files: row.artifact.files.map(file => ({ path: file.path, size: file.size, script: file.path.endsWith('.py') })),
       compatibility: row.compatibility,
       trial: {
@@ -102,8 +103,26 @@ export class SkillSubmissionReviewService {
   }
 
   /** 开始严格试运行：先把提交的当前版本存为 Skill 待发布版本（已存过则沿用），再复用管理员试运行。 */
-  async startTrial(actorId: string, submissionId: string, versionId: string): Promise<SkillTestRunProgress> {
+  async startTrial(actorId: string, submissionId: string, versionId: string, category?: string): Promise<SkillTestRunProgress> {
     const actor = await this.skills.requireSkillAdmin(actorId)
+    if (category !== undefined) {
+      const normalized = normalizeSkillCategory(category)
+      await this.database.begin(async transaction => {
+        const submission = await lockPending(transaction, submissionId, versionId)
+        if (submission.artifact.category === normalized) return
+        await transaction`
+          update skill_submission_versions set artifact = ${transaction.json(JSON.parse(JSON.stringify({ ...submission.artifact, category: normalized })))}
+           where tenant_id = ${tenantId} and id = ${versionId} and submission_id = ${submissionId}
+        `
+        if (submission.skillVersionId) {
+          // 分类进入配置指纹：改动后旧证据不再匹配，必须重新试运行。
+          await transaction`update skill_versions set category = ${normalized} where tenant_id = ${tenantId} and id = ${submission.skillVersionId}`
+          if (submission.skillId) await transaction`update skills set category = ${normalized}, updated_at = now() where tenant_id = ${tenantId} and id = ${submission.skillId}`
+        }
+        await this.audit?.appendAudit(actor.id, 'skill.submission.category', submissionId, 'success',
+          `trace-skill-${randomUUID()}`, `审核前把分类调整为${normalized}`, 'skill_submission')
+      })
+    }
     const skillId = await this.database.begin(transaction => this.materialize(transaction, actor.id, submissionId, versionId))
     return this.skills.startSkillTest({ skillId, actor: actor.id })
   }
@@ -240,7 +259,7 @@ export class SkillSubmissionReviewService {
       // 通过审核前不占用 installation_key：未通过的提交不阻止管理员安装同名 Skill，通过时再核对重名。
       await transaction`
         insert into skills (id, tenant_id, key, installation_key, name, category, description, owner_user_id, created_by, status)
-        values (${skillId}, ${tenantId}, ${skillId}, null, ${pkg.name}, ${SUBMISSION_CATEGORY}, ${pkg.description},
+        values (${skillId}, ${tenantId}, ${skillId}, null, ${pkg.name}, ${pkg.category}, ${pkg.description},
                 ${submission.submitterUserId}, ${actorId}, 'draft')
       `
       await transaction`update skill_submissions set skill_id = ${skillId} where tenant_id = ${tenantId} and id = ${submissionId}`
@@ -250,7 +269,7 @@ export class SkillSubmissionReviewService {
     await transaction`
       insert into skill_versions (id, tenant_id, skill_id, version, name, category, description, instructions, manifest,
                                   artifact_ref, package_sha256, tool_refs, test_prompt, status, created_by, change_summary)
-      values (${skillVersionId}, ${tenantId}, ${skillId}, ${version}, ${pkg.name}, ${SUBMISSION_CATEGORY}, ${pkg.description}, '',
+      values (${skillVersionId}, ${tenantId}, ${skillId}, ${version}, ${pkg.name}, ${pkg.category}, ${pkg.description}, '',
               ${transaction.json(JSON.parse(JSON.stringify({
                 artifact: submission.artifact, installationId, dependencies: [],
                 submissionId, submissionVersionId: versionId,

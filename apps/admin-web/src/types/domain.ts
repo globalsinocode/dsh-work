@@ -688,9 +688,31 @@ export interface SkillSubmissionReviewItem {
 }
 
 export interface SkillSubmissionReviewDetail extends SkillSubmissionReviewItem {
+  category: string
   files: Array<{ path: string; size: number; script: boolean }>
   compatibility: { status: 'compatible' | 'needs_review' | 'incompatible'; issues: Array<{ code: string; severity: 'warning' | 'error'; message: string }> }
   trial: SkillSubmissionReviewItem['trial'] & { skillId?: string; resultSummary?: string }
+}
+
+/** 语音转写管理配置（功能规则第 2.5 节）。 */
+export interface SpeechTranscriptionAdmin {
+  configured: boolean
+  displayName: string
+  baseUrl: string | null
+  model: string | null
+  enabled: boolean
+  credentialHint: string | null
+  credentialReadable: boolean
+  approvedHost: string | null
+  dataRegion: string | null
+  retentionPolicy: string | null
+  trainingUse: string | null
+  subprocessors: string | null
+  zeroRetentionVerified: boolean
+  approvalRef: string | null
+  lastCheckAt: string | null
+  lastCheckOk: boolean | null
+  lastCheckReason: string | null
 }
 
 export interface SkillDependencySummary {

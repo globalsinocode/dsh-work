@@ -32,9 +32,12 @@ export interface KnowledgeAdminBase {
   id: string
   name: string
   description: string
-  ownerDepartmentId: string
-  ownerDepartmentName: string
-  ownerDepartmentActive: boolean
+  scope: 'department' | 'personal'
+  ownerDepartmentId: string | null
+  ownerDepartmentName: string | null
+  ownerDepartmentActive: boolean | null
+  ownerUserId: string | null
+  ownerName: string | null
   grants: KnowledgeAdminGrant[]
   documentCount: number | null
   updatedAt: string | null

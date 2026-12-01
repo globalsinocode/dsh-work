@@ -22,6 +22,13 @@ test('P0: personal Workspace is implicit, navigation exposes work entries', asyn
   await expect(page.getByRole('menuitem', { name: '我的文件' })).toBeVisible()
   await navigation.getByRole('button', { name: 'Skill 广场', exact: true }).click()
   await expect(page.getByRole('navigation', { name: 'Skill 分类筛选' })).toBeVisible()
+  const categoryTabs = page.getByRole('navigation', { name: 'Skill 分类筛选' })
+  await expect(categoryTabs.getByRole('button')).toHaveCount(8)
+  await expect(categoryTabs.getByRole('button', { name: /^全部/ })).toContainText('3')
+  await expect(categoryTabs.getByRole('button', { name: /^数据与分析/ })).toContainText('2')
+  await page.getByLabel('搜索 Skill 名称、说明或分类').fill('不存在的 Skill')
+  await expect(page.getByText('该分类暂无 Skill，试试其他分类或清空搜索')).toBeVisible()
+  await page.getByLabel('搜索 Skill 名称、说明或分类').fill('')
   const useSkill = page.getByRole('button', { name: /^使用 Skill：/ }).first()
   await expect(useSkill).toBeVisible()
   await useSkill.click()
@@ -131,6 +138,54 @@ test('SKC-04: Skill plaza opens a new chat with the Skill creator, nothing prefi
   await expect(page.getByLabel('已选择 AI 同事', { exact: true })).toContainText('Skill 创建专家')
   await expect(page.getByText('你好，我可以帮你把常用的工作方法做成 Skill', { exact: false })).toBeVisible()
   await expect(page.getByLabel('对话输入')).toHaveValue('')
+})
+
+test('EX-ENHANCE-01 P0: enhance prompt applies to the composer and can be undone', async ({ page }) => {
+  await page.goto('/workbench')
+  const input = page.getByLabel('对话输入')
+  await input.fill('帮我写一份周报')
+  await page.getByRole('button', { name: '增强提问' }).click()
+  await expect(input).toHaveValue(/请补充目标、约束和期望的交付格式/)
+  await page.getByRole('button', { name: '撤销增强' }).click()
+  await expect(input).toHaveValue('帮我写一份周报')
+})
+
+test('VOICE-INPUT-01 P0: record, stop and insert the transcript', async ({ page }) => {
+  await page.context().grantPermissions(['microphone'])
+  await page.addInitScript(() => {
+    class FakeMediaRecorder {
+      static isTypeSupported() { return true }
+      state = 'inactive'
+      mimeType = 'audio/webm;codecs=opus'
+      ondataavailable: ((event: { data: Blob }) => void) | null = null
+      onstop: (() => void) | null = null
+      constructor(_stream: unknown, options?: { mimeType?: string }) { if (options?.mimeType) this.mimeType = options.mimeType }
+      start() {
+        this.state = 'recording'
+        setTimeout(() => this.ondataavailable?.({ data: new Blob(['audio'], { type: this.mimeType }) }), 10)
+      }
+      stop() {
+        this.state = 'inactive'
+        setTimeout(() => this.onstop?.(), 0)
+      }
+    }
+    Object.defineProperty(window, 'MediaRecorder', { value: FakeMediaRecorder, configurable: true })
+    const stream = { getTracks: () => [{ stop: () => undefined }] }
+    try {
+      Object.defineProperty(navigator.mediaDevices, 'getUserMedia', { value: async () => stream, configurable: true })
+    } catch {
+      Object.defineProperty(navigator, 'mediaDevices', { value: { getUserMedia: async () => stream }, configurable: true })
+    }
+  })
+  await page.goto('/workbench')
+  const status = await page.request.get('/api/workbench/v1/speech-transcription/status')
+  expect((await status.json()).data.enabled).toBe(true)
+  const input = page.getByLabel('对话输入')
+  await input.fill('会议记录：')
+  await page.getByRole('button', { name: '语音输入' }).click()
+  await expect(page.getByRole('button', { name: '停止录音' })).toBeVisible()
+  await page.getByRole('button', { name: '停止录音' }).click()
+  await expect(input).toHaveValue(/你好，这是语音转写/)
 })
 
 test('P0: legacy personal links redirect after the server authorizes the workspace', async ({ page }) => {

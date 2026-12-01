@@ -974,6 +974,14 @@ export interface WorkbenchAgent {
   canCreateSkills?: boolean
 }
 
+/** 语音转写能力（功能规则第 2.5 节）。 */
+export interface SpeechTranscriptionStatus {
+  enabled: boolean
+  maxSeconds: number
+  maxBytes: number
+  supportedFormats: string[]
+}
+
 export interface WorkbenchSkill {
   id: string
   name: string

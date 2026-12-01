@@ -399,3 +399,53 @@ test('KB-ADM-08 校验嵌入模型：临时库上传小文件等解析，结束�
   // 实际执行的 7 次（含未发往 WeKnora 的 api_key_required）都写审计；422 与 403 不算执行。
   assert.equal(audit?.count, 7, 'each executed check is audited')
 })
+
+test('KB-ADM-02 个人库：仅平台管理员可见，不进入需要处理，转换需显式意图', async () => {
+  await database`
+    insert into external_knowledge_bases (id, tenant_id, connection_id, external_id, name, owner_user_id, embedding_model_id, created_by)
+    values ('kb-personal', ${tenantId}, ${connection.connectionId}, 'ext-personal', '员工个人库', ${EMPLOYEE}, 'embed-2', ${EMPLOYEE})
+  `
+  const list = await ok('GET', `${adminBase}/bases`)
+  const personal = list.items.find((item: any) => item.id === 'kb-personal')
+  assert.ok(personal)
+  assert.equal(personal.scope, 'personal')
+  assert.equal(personal.ownerUserId, EMPLOYEE)
+  assert.equal(personal.ownerName, EMPLOYEE)
+  assert.equal(personal.ownerDepartmentId, null)
+  assert.equal(personal.ownerDepartmentName, null)
+  assert.equal(personal.ownerDepartmentActive, null)
+  assert.deepEqual(personal.grants, [])
+  // 只有知识模块查看权限的管理员看不到个人库。
+  const readerList = await ok('GET', `${adminBase}/bases`, undefined, READER)
+  assert.ok(!readerList.items.some((item: any) => item.id === 'kb-personal'))
+
+  // 个人库不能直接增删授权。
+  assert.equal((await api(ADMIN, 'POST', `${adminBase}/bases/kb-personal/grants`, { departmentId: 'dept-finance' })).status, 409)
+  assert.equal((await api(ADMIN, 'DELETE', `${adminBase}/bases/kb-personal/grants/none`)).status, 404)
+
+  // 未带转换意图、伪造所有者/scope 均被拒绝。
+  assert.equal((await api(ADMIN, 'PATCH', `${adminBase}/bases/kb-personal`, { ownerDepartmentId: 'dept-finance' })).status, 422)
+  assert.equal((await api(ADMIN, 'PATCH', `${adminBase}/bases/kb-personal`, { ownerUserId: EMPLOYEE, ownerDepartmentId: 'dept-finance' })).status, 422)
+  assert.equal((await api(ADMIN, 'PATCH', `${adminBase}/bases/kb-personal`, { scope: 'personal', ownerDepartmentId: 'dept-finance' })).status, 422)
+  assert.equal((await api(READER, 'PATCH', `${adminBase}/bases/kb-personal`, { ownerDepartmentId: 'dept-finance', convertToDepartment: true })).status, 403)
+
+  // 平台管理员显式转换：清空 owner_user_id，只保留目标部门的管理员授权。
+  const converted = await ok('PATCH', `${adminBase}/bases/kb-personal`, { ownerDepartmentId: 'dept-finance', convertToDepartment: true })
+  const after = converted.items.find((item: any) => item.id === 'kb-personal')
+  assert.equal(after.scope, 'department')
+  assert.equal(after.ownerUserId, null)
+  assert.equal(after.ownerDepartmentName, '财务部')
+  assert.deepEqual(after.grants.map((grant: any) => [grant.departmentName, grant.includeDescendants, grant.grantedVia]), [['财务部', true, 'admin']])
+  const [convertAudit] = await database<{ text: string }[]>`
+    select safe_context::text as text from audit_events
+     where tenant_id = ${tenantId} and action = 'knowledge.base.convert' order by occurred_at desc limit 1
+  `
+  assert.match(convertAudit?.text ?? '', /转为部门库|财务部/)
+
+  // 转换后目标部门员工可见；重复转换稳定冲突。
+  const visible = (await ok('GET', '/api/workbench/v1/knowledge-bases?stats=false', undefined, EMPLOYEE)).map((item: any) => item.name)
+  assert.ok(visible.includes('员工个人库'))
+  assert.equal((await api(ADMIN, 'PATCH', `${adminBase}/bases/kb-personal`, { ownerDepartmentId: 'dept-finance', convertToDepartment: true })).status, 409)
+
+  await ok('DELETE', `${adminBase}/bases/kb-personal`)
+})

@@ -455,7 +455,7 @@ onMounted(() => {
       <div class="data-protection-search">
         <el-input v-model="termSearch" class="data-protection-input" clearable placeholder="查找词条" aria-label="查找" @input="termPage = 1" />
       </div>
-      <el-table class="data-table" :data="visibleTerms" :empty-text="termSearch.trim() ? '没有匹配的词条' : '还没有词条'">
+      <el-table class="data-table" :data="visibleTerms" row-key="id" :empty-text="termSearch.trim() ? '没有匹配的词条' : '还没有词条'">
         <el-table-column label="词条" prop="value" min-width="240" />
         <el-table-column label="区分大小写" width="120"><template #default="{ row }">{{ row.caseSensitive ? '是' : '否' }}</template></el-table-column>
         <el-table-column label="整词匹配" width="120"><template #default="{ row }">{{ row.wholeWord ? '是' : '否' }}</template></el-table-column>

@@ -204,7 +204,7 @@ export class AttemptScheduler {
       const current = await this.deps.runs.getRun(tenantId, run.id)
       if (!current || current.currentAttemptId !== manifest.attempt_id || !['queued', 'running'].includes(current.status)) return
       const handle = await this.deps.runtime.execute(manifest)
-      const unsubscribe = this.deps.runtime.subscribe(run.id, (event) => this.events.record(run, event))
+      const unsubscribe = this.deps.runtime.subscribe(run.id, (event) => this.events.record(run, event, manifest.purpose))
       try {
         await handle.done
         await this.events.flush(run.id)

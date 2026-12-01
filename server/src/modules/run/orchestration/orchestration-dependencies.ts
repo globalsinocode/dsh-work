@@ -70,6 +70,8 @@ export interface OrchestrationDependencies {
   sessionSummaries?: SessionSummaryPort
   /** 项目空间 S2 项目档案员；wired by the facade after construction. */
   projectArchivist?: ProjectArchivistPort
+  /** 提示词增强业务记录；system Run 终结与授权复核。 */
+  promptEnhancements?: PromptEnhancementPort
 }
 
 export interface SessionSummaryPort {
@@ -79,5 +81,10 @@ export interface SessionSummaryPort {
 
 export interface ProjectArchivistPort {
   afterTaskRun(run: RunRecord, output: string): Promise<void>
+  onRunTerminal(run: RunRecord, status: 'succeeded' | 'failed' | 'cancelled', output: string): Promise<boolean>
+}
+
+export interface PromptEnhancementPort {
+  assertCurrent(runId: string): Promise<boolean>
   onRunTerminal(run: RunRecord, status: 'succeeded' | 'failed' | 'cancelled', output: string): Promise<boolean>
 }

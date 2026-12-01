@@ -14,7 +14,10 @@ interface MemoryBase {
   id: string
   name: string
   description: string
-  ownerDepartmentId: string
+  scope: 'department' | 'personal'
+  ownerDepartmentId: string | null
+  ownerUserId?: string
+  ownerName?: string
   updatedAt: string
   deleted: boolean
   grants: KnowledgeGrantView[]
@@ -49,7 +52,7 @@ export class MemoryKnowledgeBaseStore implements KnowledgeBaseService {
     })
     this.bases = [
       {
-        id: 'kb-plan', name: '计划组工作手册', description: '计划组的排产、补货与例会规范', ownerDepartmentId: departments.plan.id,
+        id: 'kb-plan', name: '计划组工作手册', description: '计划组的排产、补货与例会规范', scope: 'department', ownerDepartmentId: departments.plan.id,
         updatedAt: '2026-10-28T09:30:00Z', deleted: false,
         grants: [
           { id: 'grant-plan', departmentId: departments.plan.id, departmentName: departments.plan.name, includeDescendants: true, grantedVia: 'employee' },
@@ -63,7 +66,7 @@ export class MemoryKnowledgeBaseStore implements KnowledgeBaseService {
         ],
       },
       {
-        id: 'kb-supply', name: '供应链制度库', description: '供应链部发布的制度与流程', ownerDepartmentId: departments.supply.id,
+        id: 'kb-supply', name: '供应链制度库', description: '供应链部发布的制度与流程', scope: 'department', ownerDepartmentId: departments.supply.id,
         updatedAt: '2026-10-20T10:00:00Z', deleted: false,
         grants: [{ id: 'grant-supply', departmentId: departments.supply.id, departmentName: departments.supply.name, includeDescendants: true, grantedVia: 'employee' }],
         documents: [
@@ -72,10 +75,16 @@ export class MemoryKnowledgeBaseStore implements KnowledgeBaseService {
         ],
       },
       {
-        id: 'kb-all', name: '全员制度汇编', description: '人事、行政、财务通用制度', ownerDepartmentId: departments.general.id,
+        id: 'kb-all', name: '全员制度汇编', description: '人事、行政、财务通用制度', scope: 'department', ownerDepartmentId: departments.general.id,
         updatedAt: '2026-09-30T09:00:00Z', deleted: false,
         grants: [{ id: 'grant-all', departmentId: 'dept-root', departmentName: '全公司', includeDescendants: true, grantedVia: 'admin' }],
         documents: [doc('doc-travel', '差旅报销管理办法', '差旅报销管理办法.pdf', '陈默', '2026-09-30T09:00:00Z', 'completed')],
+      },
+      {
+        id: 'kb-personal', name: '我的个人资料库', description: '只给自己看的参考资料', scope: 'personal',
+        ownerDepartmentId: null, ownerUserId: 'U00001', ownerName: '林岚',
+        updatedAt: '2026-10-31T08:00:00Z', deleted: false, grants: [],
+        documents: [doc('doc-personal-note', '个人工作笔记', '个人工作笔记.md', '林岚', '2026-10-31T08:00:00Z', 'completed')],
       },
     ]
   }
@@ -98,16 +107,24 @@ export class MemoryKnowledgeBaseStore implements KnowledgeBaseService {
     return this.view(this.find(knowledgeBaseId))
   }
 
-  async create(_userId: string, input: { name: string; description?: string; ownerDepartmentId: string; includeDescendants?: boolean }) {
+  async create(userId: string, input: { name: string; description?: string; ownerDepartmentId?: string; includeDescendants?: boolean }) {
     this.requireLevel('bases')
     const name = input.name.trim()
     if (!name || name.length > 60) throw invalidRequest('名称长度为 1～60 个字')
-    const department = myDepartments.find(item => item.id === input.ownerDepartmentId)
-    if (!department) throw invalidRequest('归属部门必须是你所属的部门（不能是根部门）')
+    const department = input.ownerDepartmentId
+      ? myDepartments.find(item => item.id === input.ownerDepartmentId)
+      : undefined
+    if (input.ownerDepartmentId && !department) throw invalidRequest('归属部门必须是你所属的部门（不能是根部门）')
     const id = `kb-new-${this.sequence++}`
     this.bases.push({
-      id, name, description: (input.description ?? '').trim(), ownerDepartmentId: department.id, updatedAt: new Date().toISOString(), deleted: false,
-      grants: [{ id: `grant-${id}`, departmentId: department.id, departmentName: department.name, includeDescendants: input.includeDescendants ?? true, grantedVia: 'employee' }],
+      id, name, description: (input.description ?? '').trim(),
+      scope: department ? 'department' : 'personal',
+      ownerDepartmentId: department?.id ?? null,
+      ...(department ? {} : { ownerUserId: userId, ownerName: '林岚' }),
+      updatedAt: new Date().toISOString(), deleted: false,
+      grants: department
+        ? [{ id: `grant-${id}`, departmentId: department.id, departmentName: department.name, includeDescendants: input.includeDescendants ?? true, grantedVia: 'employee' }]
+        : [],
       documents: [],
     })
     return this.view(this.find(id))
@@ -129,6 +146,7 @@ export class MemoryKnowledgeBaseStore implements KnowledgeBaseService {
 
   async addGrant(_userId: string, knowledgeBaseId: string, input: { departmentId: string; includeDescendants?: boolean }) {
     const base = this.manage(knowledgeBaseId, 'bases')
+    if (base.scope === 'personal') throw stateConflict('个人库只能自己使用；如需共享请联系平台管理员转为部门库')
     const department = myDepartments.find(item => item.id === input.departmentId)
     if (!department) throw accessDenied('只能授给你所属的部门；授给其他部门或全公司请联系平台管理员')
     if (!base.grants.some(grant => grant.departmentId === department.id)) {
@@ -244,7 +262,8 @@ export class MemoryKnowledgeBaseStore implements KnowledgeBaseService {
   private manage(knowledgeBaseId: string, minimum: 'docs' | 'bases') {
     this.requireLevel('view')
     const base = this.find(knowledgeBaseId)
-    if (levelRank[this.level] < levelRank[minimum] || !myDepartments.some(item => item.id === base.ownerDepartmentId)) {
+    const owned = base.scope === 'personal' || myDepartments.some(item => item.id === base.ownerDepartmentId)
+    if (levelRank[this.level] < levelRank[minimum] || !owned) {
       throw accessDenied(minimum === 'docs' ? '只能管理归属你所在部门的知识库中的文档' : '只能管理归属你所在部门的知识库')
     }
     return base
@@ -257,11 +276,13 @@ export class MemoryKnowledgeBaseStore implements KnowledgeBaseService {
   }
 
   private view(base: MemoryBase): KnowledgeBaseView {
-    const owned = myDepartments.some(item => item.id === base.ownerDepartmentId)
+    const owned = base.scope === 'personal' || myDepartments.some(item => item.id === base.ownerDepartmentId)
     const owner = Object.values(departments).find(item => item.id === base.ownerDepartmentId)
     return {
       id: base.id, name: base.name, description: base.description,
-      ownerDepartmentId: base.ownerDepartmentId, ownerDepartmentName: owner?.name ?? '',
+      scope: base.scope,
+      ownerDepartmentId: base.ownerDepartmentId, ownerDepartmentName: owner?.name ?? null,
+      ownerUserId: base.ownerUserId ?? null, ownerName: base.ownerName ?? null,
       canManageDocuments: owned && levelRank[this.level] >= levelRank.docs,
       canManageBase: owned && this.level === 'bases',
       documentCount: base.documents.length,

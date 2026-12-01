@@ -57,6 +57,7 @@ import { PostgresUserNotificationService } from '../../modules/workbench/applica
 import { SkillSubmissionService } from '../../modules/skill/skill-submission-service.ts'
 import { SkillArtifactStore } from '../../modules/skill/skill-artifact-store.ts'
 import { PostgresSkillService } from '../../modules/skill/postgres-skill-service.ts'
+import { PromptEnhancementService as PromptEnhancementServiceImpl } from '../../modules/prompt-enhancement/postgres-prompt-enhancement-service.ts'
 
 export const testTenant = 'tenant-dsh-work'
 export async function personalWorkbenchFixture(prefix: string, options: {
@@ -68,6 +69,8 @@ export async function personalWorkbenchFixture(prefix: string, options: {
   projectSpace?: boolean
   /** 二进制成果解析的测试替身（不启动容器）；未传时二进制成果没有解析文本。 */
   artifactTextExtractor?: ArtifactTextExtractorPort
+  /** 提示词增强 P1：提供 HMAC 密钥后由夹具创建业务服务并接系统运行入口。 */
+  promptEnhancementDigestKey?: string
 } = {}) {
   const db = await createThrowawayDatabase({ namePrefix: prefix, maxConnections: 6 })
   const root = await mkdtemp(join(tmpdir(), prefix))
@@ -99,6 +102,9 @@ export async function personalWorkbenchFixture(prefix: string, options: {
   const inputPolicy = new DataProtectionInputPreflight({
     store: new PostgresDataProtectionStore(db.client), tenantId: 'tenant-dsh-work', routeTrustLevel: async () => 'external',
   })
+  const promptEnhancementService = options.promptEnhancementDigestKey
+    ? new PromptEnhancementServiceImpl(db.client, options.promptEnhancementDigestKey)
+    : undefined
   const orchestration = new RunOrchestrationService(runs, conversations,
     new ModelGovernanceService(new PostgresModelGovernanceRepository(db.client)), runtime,
     content, undefined, agents, undefined, auth, {
@@ -109,6 +115,7 @@ export async function personalWorkbenchFixture(prefix: string, options: {
       projectTasks: projects,
       projectArchive,
       inputPolicy,
+      ...(promptEnhancementService ? { promptEnhancementService } : {}),
     })
   if (projects) projects.attachRunStarter(orchestration)
   const automationService = new AutomationService(
@@ -178,6 +185,7 @@ export async function personalWorkbenchFixture(prefix: string, options: {
   const origin = `http://127.0.0.1:${address.port}/api/workbench/v1`
   return {
     db, root, auth, content, conversations, runs, orchestration, agents, recommendations, skillSubmissions, automationRepository,
+    promptEnhancementService,
     automationService, origin, router,
     ...projectResources,
     async api(path: string, init?: RequestInit) {

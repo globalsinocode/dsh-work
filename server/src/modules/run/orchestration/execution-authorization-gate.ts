@@ -44,6 +44,13 @@ export class ExecutionAuthorizationGate {
       }
       await this.deps.memory?.assertCurrentReferences(manifest)
       // EX-02：摘要运行只读取清单内的对话文本，不带工具；只需确认目标会话仍可摘要。
+      if (manifest.purpose === 'prompt-enhancement') {
+        if (!manifest.prompt_enhancement_target || !this.deps.promptEnhancements
+          || !await this.deps.promptEnhancements.assertCurrent(manifest.run_id)) {
+          throw authorizationDenied('提示词增强已取消或已完成，不再执行')
+        }
+        return
+      }
       if (manifest.purpose === 'session-summary') {
         if (!await this.summarizable(manifest)) throw authorizationDenied('会话已移除或空间已归档，摘要未执行')
         return
@@ -109,6 +116,12 @@ export class ExecutionAuthorizationGate {
         }
         throw error
       }
+    }
+    if (manifest.purpose === 'prompt-enhancement') {
+      return manifest.prompt_enhancement_target && this.deps.promptEnhancements
+        && await this.deps.promptEnhancements.assertCurrent(manifest.run_id)
+        ? { denied: false }
+        : { denied: true, reason: '提示词增强已取消或已完成，不再执行' }
     }
     if (manifest.purpose === 'session-summary') {
       return await this.summarizable(manifest)

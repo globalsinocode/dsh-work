@@ -2,8 +2,8 @@ import { randomUUID } from 'node:crypto'
 
 import type { DatabaseClient } from '../../infrastructure/postgres/database.ts'
 import type { AuditTrail } from '../../domain/audit-trail.ts'
-import { dependencyUnavailable, invalidRequest, notFound, RequestError, stateConflict } from '../../domain/request-errors.ts'
-import { requireAdminModuleActor } from '../authorization/admin-actor.ts'
+import { dependencyUnavailable, accessDenied, invalidRequest, notFound, RequestError, stateConflict } from '../../domain/request-errors.ts'
+import { isPlatformAdminActor, requireAdminModuleActor } from '../authorization/admin-actor.ts'
 import type { PostgresEncryptedCredentialStore } from '../tool/postgres-encrypted-credential-store.ts'
 import { knowledgeCredentialRefId, normalizeApiKey, normalizeBaseUrl, sameBaseUrl, type PostgresKnowledgeConnection } from './knowledge-connection.ts'
 import { WeKnoraRequestError, WeKnoraUnavailableError, type WeKnoraClient } from './weknora-client.ts'
@@ -48,9 +48,12 @@ export interface KnowledgeAdminBase {
   id: string
   name: string
   description: string
-  ownerDepartmentId: string
-  ownerDepartmentName: string
-  ownerDepartmentActive: boolean
+  scope: 'department' | 'personal'
+  ownerDepartmentId: string | null
+  ownerDepartmentName: string | null
+  ownerDepartmentActive: boolean | null
+  ownerUserId: string | null
+  ownerName: string | null
   grants: KnowledgeAdminGrant[]
   /** WeKnora 不可用时为 null。 */
   documentCount: number | null
@@ -338,14 +341,21 @@ export class PostgresKnowledgeAdminService {
     }
   }
 
-  async listBases(): Promise<KnowledgeAdminBaseList> {
+  async listBases(actorId: string): Promise<KnowledgeAdminBaseList> {
+    // 个人库只对平台管理员可见；模块只读管理员看不到个人库的名称与所有者。
+    const platformAdmin = await isPlatformAdminActor(this.database, actorId)
     const rows = await this.database<(Omit<KnowledgeAdminBase, 'grants' | 'documentCount' | 'updatedAt' | 'needsRebuild' | 'summaryModelConfigured'> & { externalId: string })[]>`
       select kb.id, kb.external_id as "externalId", kb.name, kb.description,
+             case when kb.owner_user_id is not null then 'personal' else 'department' end as "scope",
              kb.owner_department_id as "ownerDepartmentId", d.name as "ownerDepartmentName",
-             d.status = 'active' as "ownerDepartmentActive", kb.embedding_model_id as "embeddingModelId", kb.status
+             d.status = 'active' as "ownerDepartmentActive",
+             kb.owner_user_id as "ownerUserId", u.display_name as "ownerName",
+             kb.embedding_model_id as "embeddingModelId", kb.status
         from external_knowledge_bases kb
-        join org_departments d on d.tenant_id = kb.tenant_id and d.id = kb.owner_department_id
+        left join org_departments d on d.tenant_id = kb.tenant_id and d.id = kb.owner_department_id
+        left join users u on u.tenant_id = kb.tenant_id and u.id = kb.owner_user_id
        where kb.tenant_id = ${tenantId} and kb.connection_id = ${this.connection.connectionId} and kb.status <> 'deleted'
+         and (${platformAdmin} or kb.owner_user_id is null)
        order by kb.created_at, kb.id
     `
     const grants = rows.length ? await this.database<(KnowledgeAdminGrant & { knowledgeBaseId: string })[]>`
@@ -431,24 +441,63 @@ export class PostgresKnowledgeAdminService {
       throw error
     }
     await this.record(actorId, 'knowledge.base.create', id, `管理员新建知识库“${name}”，归属与可见部门：${owner.label}（含下级）`)
-    return this.listBases()
+    return this.listBases(actorId)
   }
 
-  async updateOwner(actorId: string, knowledgeBaseId: string, ownerDepartmentId: string): Promise<KnowledgeAdminBaseList> {
+  async updateOwner(
+    actorId: string,
+    knowledgeBaseId: string,
+    ownerDepartmentId: string,
+    convertToDepartment = false,
+  ): Promise<KnowledgeAdminBaseList> {
     await requireAdminModuleActor(this.database, actorId, 'knowledge', 'write')
     const base = await this.requireBase(knowledgeBaseId)
     const owner = await this.requireDepartment(ownerDepartmentId, { allowRoot: false })
+    if (convertToDepartment) {
+      if (base.scope !== 'personal') throw stateConflict('知识库已经是部门库，不能重复转换')
+      if (!await isPlatformAdminActor(this.database, actorId)) throw accessDenied('只有平台管理员可以把个人库转为部门库')
+      await this.database.begin(async transaction => {
+        // 锁住知识库行，避免并发转换或与授权写入口交错。
+        const [locked] = await transaction<{ scope: 'department' | 'personal' }[]>`
+          select case when owner_user_id is not null then 'personal' else 'department' end as scope
+            from external_knowledge_bases
+           where tenant_id = ${tenantId} and id = ${base.id}
+           for update
+        `
+        if (locked?.scope !== 'personal') throw stateConflict('知识库已经是部门库，不能重复转换')
+        await transaction`
+          update external_knowledge_base_grants
+             set status = 'invalid', invalidated_at = now()
+           where tenant_id = ${tenantId} and knowledge_base_id = ${base.id} and status = 'active'
+        `
+        await transaction`
+          update external_knowledge_bases
+             set owner_department_id = ${owner.id}, owner_user_id = null, updated_by = ${actorId}, updated_at = now()
+           where tenant_id = ${tenantId} and id = ${base.id}
+        `
+        await transaction`
+          insert into external_knowledge_base_grants (id, tenant_id, knowledge_base_id, department_id, include_descendants, granted_by, granted_via)
+          values (${`knowledge-grant-${randomUUID()}`}, ${tenantId}, ${base.id}, ${owner.id}, true, ${actorId}, 'admin')
+          on conflict (tenant_id, knowledge_base_id, department_id) where status = 'active'
+          do update set include_descendants = true, granted_by = excluded.granted_by, granted_via = 'admin'
+        `
+      })
+      await this.record(actorId, 'knowledge.base.convert', base.id, `把个人库“${base.name}”转为部门库，归属与可见部门：${owner.label}（含下级）`)
+      return this.listBases(actorId)
+    }
+    if (base.scope === 'personal') throw invalidRequest('个人库转为部门库需要先确认转换为部门库')
     await this.database`
       update external_knowledge_bases set owner_department_id = ${owner.id}, updated_by = ${actorId}, updated_at = now()
        where tenant_id = ${tenantId} and id = ${base.id}
     `
     await this.record(actorId, 'knowledge.base.owner', base.id, `把知识库“${base.name}”的归属部门改为${owner.label}`)
-    return this.listBases()
+    return this.listBases(actorId)
   }
 
   async addGrant(actorId: string, knowledgeBaseId: string, input: { departmentId: string; includeDescendants?: boolean }): Promise<KnowledgeAdminBaseList> {
     await requireAdminModuleActor(this.database, actorId, 'knowledge', 'write')
     const base = await this.requireBase(knowledgeBaseId)
+    if (base.scope === 'personal') throw stateConflict('个人库只能自己使用；如需共享请先转为部门库')
     const department = await this.requireDepartment(input.departmentId, { allowRoot: true })
     // 已有有效授权时按本次选择更新“含下级”；完全相同时不写入也不记审计。
     const includeDescendants = input.includeDescendants ?? true
@@ -465,7 +514,7 @@ export class PostgresKnowledgeAdminService {
       await this.record(actorId, 'knowledge.grant.add', base.id,
         `管理员把知识库“${base.name}”授给${department.label}${input.includeDescendants === false || department.root ? '' : '（含下级）'}`)
     }
-    return this.listBases()
+    return this.listBases(actorId)
   }
 
   /** 平台管理员可以撤销任何授权，包括员工授予的，也可以撤到没有任何授权（员工都看不到）。 */
@@ -483,12 +532,15 @@ export class PostgresKnowledgeAdminService {
     `
     if (!revoked) throw notFound('授权不存在')
     await this.record(actorId, 'knowledge.grant.revoke', base.id, `管理员撤销知识库“${base.name}”对${revoked.departmentName}的授权`)
-    return this.listBases()
+    return this.listBases(actorId)
   }
 
   async deleteBase(actorId: string, knowledgeBaseId: string): Promise<KnowledgeAdminBaseList> {
     await requireAdminModuleActor(this.database, actorId, 'knowledge', 'write')
     const base = await this.requireBase(knowledgeBaseId)
+    if (base.scope === 'personal' && !await isPlatformAdminActor(this.database, actorId)) {
+      throw accessDenied('只有平台管理员可以删除个人库')
+    }
     const client = await this.requireClient()
     try {
       await this.call(() => client.deleteKnowledgeBase(base.externalId))
@@ -501,7 +553,7 @@ export class PostgresKnowledgeAdminService {
        where tenant_id = ${tenantId} and id = ${base.id}
     `
     await this.record(actorId, 'knowledge.base.delete', base.id, `管理员删除知识库“${base.name}”`)
-    return this.listBases()
+    return this.listBases(actorId)
   }
 
   /**
@@ -511,6 +563,9 @@ export class PostgresKnowledgeAdminService {
   async restoreBase(actorId: string, knowledgeBaseId: string): Promise<KnowledgeAdminBaseList> {
     await requireAdminModuleActor(this.database, actorId, 'knowledge', 'write')
     const base = await this.requireBase(knowledgeBaseId)
+    if (base.scope === 'personal' && !await isPlatformAdminActor(this.database, actorId)) {
+      throw accessDenied('只有平台管理员可以恢复个人库')
+    }
     if (base.status !== 'unavailable') throw stateConflict('知识库不需要恢复')
     const client = await this.requireClient()
     const present = (await this.call(() => client.listKnowledgeBases())).some(item => item.id === base.externalId)
@@ -520,7 +575,7 @@ export class PostgresKnowledgeAdminService {
        where tenant_id = ${tenantId} and id = ${base.id} and status = 'unavailable'
     `
     await this.record(actorId, 'knowledge.base.restore', base.id, `恢复知识库“${base.name}”（当前连接中存在）`)
-    return this.listBases()
+    return this.listBases(actorId)
   }
 
   private async row(): Promise<ConnectionRow | undefined> {
@@ -535,8 +590,10 @@ export class PostgresKnowledgeAdminService {
   }
 
   private async requireBase(knowledgeBaseId: string) {
-    const [base] = await this.database<{ id: string; externalId: string; name: string; status: string }[]>`
-      select id, external_id as "externalId", name, status from external_knowledge_bases
+    const [base] = await this.database<{ id: string; externalId: string; name: string; status: string; scope: 'department' | 'personal' }[]>`
+      select id, external_id as "externalId", name, status,
+             case when owner_user_id is not null then 'personal' else 'department' end as scope
+        from external_knowledge_bases
        where tenant_id = ${tenantId} and id = ${knowledgeBaseId} and connection_id = ${this.connection.connectionId} and status <> 'deleted'
     `
     if (!base) throw notFound('知识库不存在')

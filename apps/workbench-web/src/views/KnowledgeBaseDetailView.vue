@@ -111,9 +111,11 @@ async function onFileChosen(event: Event) {
   input.value = ''
   if (!files.length || !base.value) return
   try {
-    // WK13：上传前提示文档将对哪些部门可见。
+    // WK13：上传前提示文档将对哪些部门可见；个人库仅自己可见。
     await ElMessageBox.confirm(
-      `上传的文档将对以下部门可见：${visibleDepartments.value}。这些部门员工的 AI 同事在对话中添加此知识库后都能检索到它。`,
+      base.value.scope === 'personal'
+        ? '上传的文档仅自己可见，其他员工无法查看或检索。'
+        : `上传的文档将对以下部门可见：${visibleDepartments.value}。这些部门员工的 AI 同事在对话中添加此知识库后都能检索到它。`,
       `上传 ${files.length} 个文件到“${base.value.name}”`,
       { confirmButtonText: '上传', cancelButtonText: '取消', type: 'warning' },
     )
@@ -387,11 +389,12 @@ onMounted(() => { void reload() })
         <div class="knowledge-aside__head">
           <span class="knowledge-aside__icon"><el-icon><Notebook /></el-icon></span>
           <StatusTag status="pending" label="知识库" />
+          <StatusTag v-if="base.scope === 'personal'" status="neutral" label="个人库" />
         </div>
         <h2>{{ base.name }}</h2>
         <p>{{ base.description || '暂无说明' }}</p>
         <dl>
-          <div><dt>归属部门</dt><dd>{{ base.ownerDepartmentName }}</dd></div>
+          <div><dt>归属</dt><dd>{{ base.scope === 'personal' ? '我的个人库' : base.ownerDepartmentName }}</dd></div>
           <div><dt>文档</dt><dd>{{ base.documentCount }} 篇<template v-if="base.updatedAt"> · {{ formatKnowledgeDate(base.updatedAt) }}更新</template></dd></div>
           <div><dt>我的权限</dt><dd>{{ myRight }}</dd></div>
         </dl>
@@ -400,7 +403,11 @@ onMounted(() => { void reload() })
           <el-button size="small" @click="editDescription">修改说明</el-button>
         </div>
       </section>
-      <section class="knowledge-aside__card">
+      <section v-if="base.scope === 'personal'" class="knowledge-aside__card">
+        <div class="knowledge-aside__section-head"><span>可见范围 <em>仅自己可见</em></span></div>
+        <div class="knowledge-aside__note">个人库不会授给任何部门，其他员工无法查看；如需共享，请联系平台管理员转为部门库。</div>
+      </section>
+      <section v-else class="knowledge-aside__card">
         <div class="knowledge-aside__section-head">
           <span>可见部门 <em>{{ base.grants.length }} 个</em></span>
           <button v-if="base.canManageBase" class="knowledge-aside__link" type="button" @click="grantOpen = true">管理可见部门</button>
@@ -416,7 +423,7 @@ onMounted(() => { void reload() })
       <el-button v-if="base.canManageBase" class="knowledge-aside__delete" type="danger" plain @click="removeBase">删除知识库</el-button>
     </aside>
 
-    <KnowledgeGrantDialog v-if="base" v-model="grantOpen" :base="base" @changed="onGrantsChanged" />
+    <KnowledgeGrantDialog v-if="base && base.scope === 'department'" v-model="grantOpen" :base="base" @changed="onGrantsChanged" />
 
     <el-dialog :model-value="Boolean(preview)" :title="preview ? `预览：${preview.title}` : '预览'" width="720px" append-to-body @close="preview = null">
       <pre class="knowledge-preview">{{ preview?.text }}</pre>

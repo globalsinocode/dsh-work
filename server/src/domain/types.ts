@@ -461,6 +461,7 @@ export interface SkillSubmissionReviewItem {
 
 /** 待审核详情：文件清单、包校验结论与最近一次严格试运行。 */
 export interface SkillSubmissionReviewDetail extends SkillSubmissionReviewItem {
+  category: string
   files: Array<{ path: string; size: number; script: boolean }>
   compatibility: SkillDraftView['compatibility']
   trial: SkillSubmissionReviewItem['trial'] & { skillId?: string; resultSummary?: string }

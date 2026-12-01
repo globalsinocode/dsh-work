@@ -210,6 +210,23 @@ export function compileRuntimeManifest(input: RuntimeManifest): CompiledRuntimeM
   if ((input.purpose === 'project-archive') !== (input.archive_target !== undefined)) {
     throw new TypeError('archive_target is required for and only allowed with the project-archive purpose')
   }
+  if ((input.purpose === 'prompt-enhancement') !== (input.prompt_enhancement_target !== undefined)) {
+    throw new TypeError('prompt_enhancement_target is required for and only allowed with the prompt-enhancement purpose')
+  }
+  if (input.purpose === 'prompt-enhancement') {
+    const target = input.prompt_enhancement_target!
+    if (!target || Object.keys(target).some(key => !['enhancement_id', 'agent_version_id', 'skill_version_id'].includes(key))) {
+      throw new TypeError('prompt_enhancement_target is invalid')
+    }
+    assertId('prompt_enhancement_target.enhancement_id', target.enhancement_id)
+    if (target.agent_version_id !== undefined) assertId('prompt_enhancement_target.agent_version_id', target.agent_version_id)
+    if (target.skill_version_id !== undefined) assertId('prompt_enhancement_target.skill_version_id', target.skill_version_id)
+    if (input.agent_version_id !== null || input.workspace_id !== '' || input.session_id !== null
+      || input.tools.length || input.skills.length || input.mcp_connections?.length || input.data_scopes.length
+      || input.input.file_mounts.length || history.length || summary !== undefined || input.project_context !== undefined) {
+      throw new TypeError('prompt-enhancement runs carry no Agent, Workspace, Session, tools, data scopes, files or history')
+    }
+  }
   if (input.purpose === 'project-archive') {
     const target = input.archive_target!
     if (!target || Object.keys(target).some(key => key !== 'workspace_id' && key !== 'update_id')) throw new TypeError('archive_target is invalid')

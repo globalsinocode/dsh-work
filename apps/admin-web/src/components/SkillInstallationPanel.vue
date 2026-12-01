@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ChatDotRound, Check, Document, FolderOpened, Right, UploadFilled } from '@element-plus/icons-vue'
 import type { UploadFile, UploadInstance } from 'element-plus'
 import { adminApi } from '@/api/client'
@@ -13,6 +13,9 @@ const stage = ref<Stage>('source')
 const sourceMode = ref<'zip' | 'link'>('zip')
 const linkUrl = ref('')
 const selectedSkill = ref('')
+const category = ref('')
+const categories = ref<string[]>([])
+const categoriesError = ref('')
 let requestGeneration = 0
 onBeforeUnmount(() => { requestGeneration++ })
 const upload = ref<UploadInstance>()
@@ -54,6 +57,19 @@ function setSourceMode(value: 'zip' | 'link') {
   sourceMode.value = value
 }
 
+async function loadCategories() {
+  categoriesError.value = ''
+  try {
+    categories.value = (await adminApi.getSkillCategories()).categories
+  } catch (cause) {
+    categoriesError.value = failureMessage(cause, 'Skill 分类读取失败')
+  }
+}
+
+onMounted(() => {
+  void loadCategories()
+})
+
 function selectFile(file: UploadFile) {
   upload.value?.clearFiles()
   selectedFile.value = undefined
@@ -91,13 +107,17 @@ async function changeStage(value: Stage) {
 
 async function preview() {
   if (preparing.value || (sourceMode.value === 'zip' ? !selectedFile.value : !linkUrl.value.trim())) return
+  if (!category.value) {
+    fileError.value = '请选择根包分类。'
+    return
+  }
   const generation = ++requestGeneration
   preparing.value = true
   fileError.value = ''
   try {
     const result = sourceMode.value === 'link'
-      ? await adminApi.prepareLinkSkillInstallation({ url: linkUrl.value.trim(), ...(selectedSkill.value.trim() ? { selected: selectedSkill.value.trim() } : {}) })
-      : await adminApi.prepareZipSkillInstallation(selectedFile.value!)
+      ? await adminApi.prepareLinkSkillInstallation({ url: linkUrl.value.trim(), category: category.value, ...(selectedSkill.value.trim() ? { selected: selectedSkill.value.trim() } : {}) })
+      : await adminApi.prepareZipSkillInstallation(selectedFile.value!, category.value)
     if (generation !== requestGeneration) return
     installation.value = result
     await changeStage('preview')
@@ -163,6 +183,14 @@ function failureMessage(cause: unknown, fallback: string) {
     </div>
     <div v-if="stage === 'source'" class="installation-layout">
       <section class="source-panel">
+        <div class="category-source">
+          <label for="skill-install-category">根包分类</label>
+          <el-select id="skill-install-category" v-model="category" :disabled="preparing" placeholder="选择 Skill 分类" aria-label="根包分类" style="width: 100%">
+            <el-option v-for="item in categories" :key="item" :value="item" :label="item" />
+          </el-select>
+          <p v-if="categoriesError" class="input-error" role="alert">{{ categoriesError }}</p>
+          <p v-else>分类来自平台清单；ZIP 内各包可以声明自己的分类，根包未声明时使用这里的选择。</p>
+        </div>
         <div v-if="sourceMode === 'zip'" class="zip-source">
           <el-upload ref="upload" drag accept=".zip" :auto-upload="false" :show-file-list="false" :on-change="selectFile" aria-label="选择 ZIP 格式的 Skill 包">
             <el-icon class="upload-symbol"><UploadFilled /></el-icon>
@@ -223,6 +251,10 @@ function failureMessage(cause: unknown, fallback: string) {
 .installation-steps { background: var(--color-bg-page); }
 .installation-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(250px, .38fr); gap: calc(var(--spacing-section) * 1.5); }
 .source-panel { min-width: 0; }
+.category-source { display: flex; flex-direction: column; gap: 6px; margin-bottom: var(--spacing-section); }
+.category-source label { font-weight: var(--font-weight-title); }
+.category-source p { margin: 0; color: var(--color-text-secondary); font-size: var(--font-size-caption); }
+.category-source .input-error { color: var(--color-danger-strong); }
 .zip-source :deep(.el-upload), .zip-source :deep(.el-upload-dragger) { width: 100%; }
 .zip-source :deep(.el-upload-dragger) { padding: calc(var(--spacing-section) * 2) var(--spacing-section); background: var(--color-bg-page); }
 .upload-symbol { display: block; margin: 0 auto var(--spacing-card); color: var(--color-primary); font-size: calc(var(--font-size-heading) * 2); }

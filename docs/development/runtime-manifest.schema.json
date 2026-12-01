@@ -765,9 +765,21 @@
         "automation",
         "agent-routine",
         "session-summary",
-        "project-archive"
+        "project-archive",
+        "prompt-enhancement"
       ],
-      "description": "管理侧 purpose（admin-* 与 agent-release-trial）的运行不绑定员工 Workspace/Agent；automation 是员工拥有的自动任务，agent-routine 是 Agent Principal 拥有的主动任务，二者均要求 workspace_id 与 agent_version_id；session-summary 是平台为长对话生成摘要的系统运行，不绑定 Agent、不带工具，必须带 summary_target；project-archive 是项目空间 S2 的项目档案员系统运行，不绑定 Agent、不带工具与数据范围，必须带 archive_target。"
+      "description": "管理侧 purpose（admin-* 与 agent-release-trial）的运行不绑定员工 Workspace/Agent；automation 是员工拥有的自动任务，agent-routine 是 Agent Principal 拥有的主动任务，二者均要求 workspace_id 与 agent_version_id；session-summary 是平台为长对话生成摘要的系统运行，不绑定 Agent、不带工具，必须带 summary_target；project-archive 是项目空间 S2 的项目档案员系统运行，不绑定 Agent、不带工具与数据范围，必须带 archive_target；prompt-enhancement 是提示词增强系统运行，不绑定 Session/Agent、不带工具，必须带 prompt_enhancement_target。"
+    },
+    "prompt_enhancement_target": {
+      "type": "object",
+      "description": "提示词增强系统运行的目标业务记录；仅该 purpose 使用。",
+      "required": ["enhancement_id"],
+      "properties": {
+        "enhancement_id": { "type": "string" },
+        "agent_version_id": { "type": "string" },
+        "skill_version_id": { "type": "string" }
+      },
+      "additionalProperties": false
     },
     "archive_target": {
       "type": "object",
@@ -802,6 +814,11 @@
       "type": "string",
       "maxLength": 20000,
       "description": "平台确定性解析后的已有来源 JSON；不是模型可覆盖的参数。"
+    },
+    "installation_category": {
+      "type": "string",
+      "maxLength": 80,
+      "description": "管理端安装助手选择的根包分类；只由平台写入，不交给模型生成。"
     },
     "test_scenario": {
       "type": "object",
@@ -1155,6 +1172,55 @@
         ],
         "properties": {
           "purpose": {
+            "const": "prompt-enhancement"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "prompt_enhancement_target"
+        ],
+        "properties": {
+          "prompt_enhancement_target": {
+            "type": "object"
+          },
+          "session_id": {
+            "type": "null"
+          },
+          "tools": {
+            "type": "array",
+            "maxItems": 0
+          },
+          "skills": {
+            "type": "array",
+            "maxItems": 0
+          },
+          "data_scopes": {
+            "type": "array",
+            "maxItems": 0
+          }
+        }
+      },
+      "else": {
+        "not": {
+          "required": [
+            "prompt_enhancement_target"
+          ],
+          "properties": {
+            "prompt_enhancement_target": {
+              "type": "object"
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "purpose"
+        ],
+        "properties": {
+          "purpose": {
             "anyOf": [
               {
                 "type": "string",
@@ -1168,6 +1234,9 @@
               },
               {
                 "const": "project-archive"
+              },
+              {
+                "const": "prompt-enhancement"
               }
             ]
           }

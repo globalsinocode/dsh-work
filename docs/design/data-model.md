@@ -126,7 +126,7 @@ flowchart LR
 
 | 表 | 作用 | 关键不变量 |
 | --- | --- | --- |
-| `skills`、`skill_versions` | Skill 与其版本 | 已发布版本不可修改（触发器）；文件夹正文经存储端口按内容寻址保存，数据库只存引用与文件索引；`skills.covered_builtin_scenarios` 是管理员设置的“覆盖内置场景”（Skill 级，不随版本固定）；`skills.visible_role_ids` 是 Skill 可见范围（迁移 `0107`，null 为全员，否则为非空角色 ID 数组，同样不随版本固定）。平台内置 Skill 随代码发布，不在这两张表中 |
+| `skills`、`skill_versions` | Skill 与其版本 | 已发布版本不可修改（触发器）；文件夹正文经存储端口按内容寻址保存，数据库只存引用与文件索引；分类为服务端清单值（历史未知值在读取投影中归“其他”，已发布版本不回写）；`skills.covered_builtin_scenarios` 是管理员设置的“覆盖内置场景”（Skill 级，不随版本固定）；`skills.visible_role_ids` 是 Skill 可见范围（迁移 `0107`，null 为全员，否则为非空角色 ID 数组，同样不随版本固定）。平台内置 Skill 随代码发布，不在这两张表中 |
 | `skill_version_dependencies` | Skill 依赖 | 依赖精确版本，不能依赖自身；Skill 声明的内置工具（`tool_refs`）须在注册表中且引用它的 Agent 可装配 |
 | `skill_installations` | 管理端安装计划 | 每次安装 Run 一条；完成时必须指向已保存的版本 |
 | `skill_test_bindings` | 严格试运行与精确 Attempt 的绑定 | 不可修改（触发器）；绑定配置与 Runtime 指纹 |
@@ -145,6 +145,9 @@ flowchart LR
 | `connectors`、`connector_health_checks` | 连接器与健康检查 | 健康状态与配置分离 |
 | `mcp_connector_profiles` | MCP 连接器的发现清单与生效清单 | 只支持 Streamable HTTP；新增或输入 Schema 变化的 Tool 须确认后进入生效清单；`employee_identity_enabled` 为“发送员工身份”开关（迁移 0131，默认关闭，只能为 Bearer 认证且凭据独占的 Connector 开启） |
 | `credential_refs`、`credential_secrets` | 凭据引用与加密密文 | 密文为 AES-256-GCM；接口不回显、不导出密钥正文 |
+| `speech_transcription_settings` | 语音转写配置（功能规则第 2.5 节） | 每租户至多一条；API Key 只经 `credential_refs`/`credential_secrets` 加密保存并返回末四位；记录固定 HTTPS 地址、模型、启用状态、管理员确认的地域/留存/训练用途/子处理方/可验证 zero-retention 证据/批准引用与最近检查结果；不保存音频或转写正文 |
+| `speech_transcription_attempts`、`speech_transcription_slots` | 语音上传尝试、分钟/24 小时账本与在途槽位 | 只存次数、字节数、音频秒数、状态与稳定错误码；`ip_key` 为客户端地址不可逆摘要；不保存音频、转写正文、文件名或原始 IP；槽位按用户唯一、租约过期可回收 |
+| `prompt_enhancements`、`prompt_enhancement_slots` | 提示词增强业务记录与在途槽位（功能规则第 2.5 节） | 只保存草稿长度、HMAC 请求摘要、增强结果与安全终态，不保存原文；`(user_id, request_id)` 幂等，`run_id` 绑定后唯一；`succeeded/failed/cancelled` 为不可回退终态，终态满 7 天由独立清理服务删除；在途槽位按用户唯一并在终态释放 |
 
 ## 8. 模型与 Runtime
 
@@ -171,7 +174,7 @@ flowchart LR
 | 表 | 作用 | 关键不变量 |
 | --- | --- | --- |
 | `external_knowledge_connections` | 企业知识库（WeKnora）连接 | 每个企业最多一条；管理端保存的 API Key 经 `credential_refs`/`credential_secrets` 加密存储，本表只存引用与末四位，未保存时由部署配置提供；记录统一嵌入模型、启用状态、最近成功与失败时间，以及最近一次检索的重排序结果与时间（迁移 0127） |
-| `external_knowledge_bases` | 经平台创建的知识库 | 同一连接下外部 ID 唯一；有且只有一个归属部门；记录建库时的嵌入模型；删除为置 `deleted`，不再检索；更换连接地址后原有知识库置 `unavailable`（原连接已更换），不参与检索、员工端不显示，平台管理员确认新地址中存在后可恢复 |
+| `external_knowledge_bases` | 经平台创建的知识库 | 同一连接下外部 ID 唯一；归属为部门（`owner_department_id`）或员工（`owner_user_id`）二选一，个人库仅所有者可见且不进入部门授权计算；记录建库时的嵌入模型；删除为置 `deleted`，不再检索；更换连接地址后原有知识库置 `unavailable`（原连接已更换），不参与检索、员工端不显示，平台管理员确认新地址中存在后可恢复 |
 | `external_knowledge_base_grants` | 知识库按部门的可见范围授权 | 同一知识库同一部门只有一条有效授权；可选包含下级；区分员工与管理员授予；可见范围读取时实时计算 |
 | `session_knowledge_bases` | 会话所选知识库 | 员工在个人空间对话中添加；每次执行与员工当前可见知识库取交集后检索 |
 | `run_knowledge_citations` | Attempt 注入的企业知识引用快照 | 不依赖外部文档仍存在；同一 Attempt 内按序号唯一；`source` 区分执行前检索与 Agent 检索工具（迁移 0128），两者共用序号，同一分段在同一 Attempt 中只记一次；用于回答末尾的引用与执行详情来源 |

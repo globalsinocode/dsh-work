@@ -5,10 +5,12 @@ import { MAX_SKILL_FILES, MAX_SKILL_BYTES } from '../../domain/skill-package-lim
 import { RequestError } from '../../domain/request-errors.ts'
 import { builtinToolReference, skillToolName } from '../runtime/builtin-tools.ts'
 import { PYTHON_ENTRIES_FIELD, readPythonEntriesField } from '../../domain/skill-python-entries.ts'
+import { normalizeSkillCategory, type SkillCategory } from './skill-categories.ts'
 
 export interface SkillPackage {
   name: string
   description: string
+  category: SkillCategory
   instructions: string
   version: string | null
   toolIds: string[]
@@ -58,6 +60,7 @@ export function toSkillPackageArtifact(pkg: SkillPackage, artifactRef: string): 
   return {
     name: pkg.name,
     description: pkg.description,
+    category: pkg.category,
     version: pkg.version,
     toolIds: [...pkg.toolIds],
     files: pkg.files.map(({ path, sha256, size }) => ({ path, sha256, size })),
@@ -81,12 +84,15 @@ export function createSkillPackage(input: {
   instructions: string
   version: string | null
   toolIds: string[]
+  category?: string
 }): SkillPackage {
   const allowedTools = input.toolIds.map(reference => reference.split('@')[0]!).filter(Boolean)
+  const category = normalizeSkillCategory(input.category)
   const content = [
     '---',
     `name: ${JSON.stringify(input.name)}`,
     `description: ${JSON.stringify(input.description)}`,
+    `category: ${JSON.stringify(category)}`,
     ...(input.version ? [`version: ${JSON.stringify(input.version)}`] : []),
     ...(allowedTools.length ? [`allowed-tools: ${JSON.stringify(allowedTools)}`] : []),
     '---',
@@ -98,6 +104,7 @@ export function createSkillPackage(input: {
   return {
     name: input.name,
     description: input.description,
+    category,
     instructions: input.instructions.trim(),
     version: input.version,
     toolIds: [...input.toolIds],
@@ -386,7 +393,7 @@ function parseEntry(text: string) {
   if (typeof disableModelInvocation !== 'boolean') return fail('disable-model-invocation 必须是布尔值')
   const version = metadata['version']
   if (version !== undefined && (typeof version !== 'string' || version.length > 80)) return fail('version 格式无效')
-  return { name: name.trim(), description: description.trim(), instructions, toolIds: [...new Set(supportedTools)].map(builtinToolReference), version: typeof version === 'string' ? version : null, requirements, disableModelInvocation }
+  return { name: name.trim(), description: description.trim(), category: normalizeSkillCategory(metadata['category']), instructions, toolIds: [...new Set(supportedTools)].map(builtinToolReference), version: typeof version === 'string' ? version : null, requirements, disableModelInvocation }
 }
 
 function inferSkillDependencies(instructions: string): string[] {

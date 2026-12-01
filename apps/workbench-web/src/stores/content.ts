@@ -9,12 +9,13 @@ export const useContentStore = defineStore('workbench-content', () => {
   const artifacts = ref<Artifact[]>([])
   const agents = ref<WorkbenchAgent[]>([])
   const skills = ref<WorkbenchSkill[]>([])
+  const skillCategories = ref<string[]>([])
   const loading = ref(false)
   const initialized = ref(false)
   let generation = 0
   function reset() {
     generation++
-    workspaces.value = []; artifacts.value = []; agents.value = []; skills.value = []
+    workspaces.value = []; artifacts.value = []; agents.value = []; skills.value = []; skillCategories.value = []
     loading.value = false; initialized.value = false
   }
   const personalWorkspace = computed(() => workspaces.value.find(workspace => workspace.type === 'personal'))
@@ -47,6 +48,13 @@ export const useContentStore = defineStore('workbench-content', () => {
     const current = generation
     const loaded = await workbenchApi.getSkills()
     if (current === generation) skills.value = loaded
+    return current === generation ? loaded : []
+  }
+
+  async function refreshSkillCategories() {
+    const current = generation
+    const loaded = (await workbenchApi.getSkillCategories()).categories
+    if (current === generation) skillCategories.value = loaded
     return current === generation ? loaded : []
   }
 
@@ -98,6 +106,7 @@ export const useContentStore = defineStore('workbench-content', () => {
     artifacts,
     agents,
     skills,
+    skillCategories,
     loading,
     initialized,
     load,
@@ -107,5 +116,6 @@ export const useContentStore = defineStore('workbench-content', () => {
     refreshArtifacts,
     refreshAgents,
     refreshSkills,
+    refreshSkillCategories,
   }
 })

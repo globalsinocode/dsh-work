@@ -15,15 +15,20 @@ export interface KnowledgeGrantView {
   grantedVia: 'employee' | 'admin'
 }
 
+export type KnowledgeBaseScope = 'department' | 'personal'
+
 export interface KnowledgeBaseView {
   id: string
   name: string
   description: string
-  ownerDepartmentId: string
-  ownerDepartmentName: string
-  /** 归属部门是本人直接所属部门且具备文档管理级别。 */
+  scope: KnowledgeBaseScope
+  ownerDepartmentId: string | null
+  ownerDepartmentName: string | null
+  ownerUserId: string | null
+  ownerName: string | null
+  /** 归属部门是本人直接所属部门或本人是所有者，且具备文档管理级别。 */
   canManageDocuments: boolean
-  /** 归属部门是本人直接所属部门且具备知识库管理级别。 */
+  /** 归属部门是本人直接所属部门或本人是所有者，且具备知识库管理级别。 */
   canManageBase: boolean
   documentCount: number
   processingCount: number
@@ -62,7 +67,7 @@ export interface KnowledgeBaseService {
   listDepartments(userId: string): Promise<KnowledgeDepartmentOption[]>
   list(userId: string, options?: { withStats?: boolean }): Promise<KnowledgeBaseView[]>
   get(userId: string, knowledgeBaseId: string, options?: { withStats?: boolean }): Promise<KnowledgeBaseView>
-  create(userId: string, input: { name: string; description?: string; ownerDepartmentId: string; includeDescendants?: boolean }): Promise<KnowledgeBaseView>
+  create(userId: string, input: { name: string; description?: string; ownerDepartmentId?: string; includeDescendants?: boolean }): Promise<KnowledgeBaseView>
   update(userId: string, knowledgeBaseId: string, input: { name?: string; description?: string }): Promise<KnowledgeBaseView>
   remove(userId: string, knowledgeBaseId: string): Promise<void>
   addGrant(userId: string, knowledgeBaseId: string, input: { departmentId: string; includeDescendants?: boolean }): Promise<KnowledgeBaseView>

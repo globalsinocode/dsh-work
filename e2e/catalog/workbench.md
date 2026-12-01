@@ -66,13 +66,13 @@ P1/P2 的执行结果须单独记录数据库、身份、Runtime/DSH 版本和�
 
 **操作步骤：**
 
-1. 从员工主导航进入「Skill 广场」，按分类查看卡片并选择一个 Skill。
+1. 从员工主导航进入「Skill 广场」，分类标签由服务端分类清单驱动（含数量为 0 的分类），可按名称、说明、分类搜索；按分类查看卡片并选择一个 Skill。
 2. 回到新对话后确认所选 Skill 名称与推荐提问可见，且员工端不出现安装、版本发布或配置入口。
 3. 从员工主导航进入「AI 同事」，查看可用 Agent 卡片并选择一位同事。
 4. 回到新对话后确认所选 AI 同事以可移除的胶囊项显示在对话框操作区，名称与开场提示可见；发起对话时沿用既有 Run/Attempt → Runtime Adapter → DSH 链路。
-5. 在窄屏下重复打开导航和两个目录页，筛选、卡片、空态与错误重试不溢出且具备可访问名称。
+5. 在窄屏下重复打开导航和两个目录页，筛选、搜索、卡片、空态与错误重试不溢出且具备可访问名称；分类无结果提示“该分类暂无 Skill”，与加载失败区分。
 
-**可观察结果：** 工作模式主导航依次保留「新对话、Skill 广场、AI 同事、项目空间、知识库、定时任务」（企业知识库未启用或员工不能查看时不显示“知识库”；S5a 起“自动任务”改称“定时任务”；协作模式见 MODE-E2E-03）；目录只展示服务端按当前员工授权返回的已发布对象。卡片选择只负责预选已有 Skill/Agent，不赋予员工上传、安装、编辑、发布或调整能力依赖的权限。
+**可观察结果：** 工作模式主导航依次保留「新对话、Skill 广场、AI 同事、项目空间、知识库、定时任务」（企业知识库未启用或员工不能查看时不显示“知识库”；S5a 起“自动任务”改称“定时任务”；协作模式见 MODE-E2E-03）；目录只展示服务端按当前员工授权返回的已发布对象。Skill 分类来自服务端清单，历史未知分类显示为“其他”，分类数量由服务端返回的 Skill 列表计算。卡片选择只负责预选已有 Skill/Agent，不赋予员工上传、安装、编辑、发布或调整能力依赖的权限。
 
 **spec：** `e2e/personal-workbench.spec.ts`
 
@@ -415,3 +415,79 @@ P1/P2 的执行结果须单独记录数据库、身份、Runtime/DSH 版本和�
 
 **验收：** P0、P1 绿灯不能代替本项。当前状态见[数据防护方案](../../docs/design/model-data-protection-plan.md)第 9 节末尾。
 
+## 对话输入区增强（语音输入与提示词增强）
+
+### VOICE-INPUT-01 按住麦克风录音、停止、转写并插入输入框
+
+**优先级：** P0 · **角色：** 员工 · **运行层级：** P0 冒烟服务（假 MediaRecorder、假 ASR）<br>
+**前置数据：** 平台语音状态可用；个人空间新对话；输入框已有文字与光标位置<br>
+**spec：** `e2e/personal-workbench.spec.ts`（P0 假媒体）；`e2e/conversation-input/voice.spec.ts`（P1 浏览器，假 MediaRecorder 与假 ASR；命令：`pnpm test:e2e:conversation-input`）
+
+1. 点击“语音输入”，浏览器请求麦克风权限并开始录音；按钮切换为停止态并显示计时，再次点击停止。
+2. 转写成功后在开始录音时的光标位置插入文字，前后按需补空格；不自动发送。
+3. 达到 60 秒自动停止并转写；转写期间显示加载态且不能重复录音，但可继续编辑。
+4. 录音为零字节、无输入设备或浏览器不支持时给出可解释提示，保留原草稿。
+
+**验收：** 麦克风、停止、取消有可访问名称；插入不覆盖录音后新输入的内容；不自动发起对话。
+
+### VOICE-INPUT-02 权限拒绝、超限、ASR 失败与草稿不变
+
+**优先级：** P1 · **角色：** 员工 · **运行层级：** 浏览器、一次性 PostgreSQL、受控假 ASR（不是真实语音识别服务）<br>
+**前置数据：** 未配置/停用 ASR、权限拒绝、超过 10 MB、上游 401/429/5xx、空文本<br>
+**spec：** `e2e/conversation-input/voice.spec.ts`、`server/src/modules/speech/openai-speech-transcription.test.ts`、`server/src/modules/speech/speech-audio.test.ts`、`server/src/infrastructure/postgres/speech-transcription-limiter.integration.test.ts`（浏览器命令：`pnpm test:e2e:conversation-input`）
+
+1. 平台未配置、停用或策略未确认时点击麦克风，在录音前提示“语音转写尚未配置/暂不可用”，不采集音频。
+2. 权限拒绝、超限、上游失败、空文本分别提示稳定原因，原草稿与附件不变；不自动降级到浏览器 Web Speech 或前端直连厂商。
+3. 配置页只显示 Key 末四位；停用后员工端立即不可用。
+
+**验收：** 音频不写数据库、对象存储、日志、审计正文或 Attempt；限流与活动槽在失败后释放。
+
+### VOICE-INPUT-03 录音中编辑、路由卸载与迟到结果隔离
+
+**优先级：** P1 · **角色：** 员工 · **运行层级：** P1 浏览器 + 一次性 PostgreSQL + 受控假 ASR（不是真实语音识别服务）<br>
+**前置数据：** 录音中编辑草稿、切换会话/路由、发送、清空；ASR 延迟返回<br>
+**spec：** `e2e/conversation-input/voice.spec.ts`（命令：`pnpm test:e2e:conversation-input`）
+
+1. 录音开始后修改草稿或光标，转写返回时不覆盖新内容，显示“插入到当前光标”确认。
+2. 录音或转写期间发送、清空或切换会话/路由，迟到结果永久丢弃，不挂到新草稿。
+3. 取消录音/转写释放 track、Blob 与上游请求；页面隐藏或卸载同样停止。
+
+**验收：** operationId 与 composer generation 能隔离所有迟到结果；失败不改草稿。
+
+### EX-ENHANCE-01 提示词增强成功、并发编辑、待应用与撤销
+
+**优先级：** P0（假服务）/ P1（真实 HTTP） · **角色：** 员工 · **运行层级：** P0 冒烟服务；P1 浏览器 + 一次性 PostgreSQL + 合成 Runtime（不是真实 DSH/模型）<br>
+**前置数据：** 个人空间新对话/AI 同事单聊/续写；P1 夹具配置固定模型路由与合成终态<br>
+**spec：** `e2e/personal-workbench.spec.ts`（P0 替身）；`e2e/conversation-input/conversation-input.spec.ts`（P1；命令：`pnpm test:e2e:conversation-input`）
+
+1. 点击“增强提问”，输入区显示进行中并可取消；不锁住编辑和发送。
+2. 成功返回且文本未变时自动替换；文本已变时显示“增强结果已生成，应用到输入框”确认，不覆盖新草稿。
+3. 应用后提供一次撤销；继续编辑后撤销入口失效。
+4. 增强不触发对话执行；项目空间、群聊、任务对话、纯评论、管理端和只读会话不显示入口。
+
+**验收：** 增强内容只进入输入框；`TaskComposer` 默认关闭，只有获准个人入口传 true；服务端仍按当前用户与 Workspace 复核。
+
+### EX-ENHANCE-02 失败、取消、限流与跨用户不可读
+
+**优先级：** P1 · **角色：** 员工 · **运行层级：** P1 浏览器 + 一次性 PostgreSQL + 合成 Runtime（不是真实 DSH/模型）<br>
+**前置数据：** 数据防护拒绝、每小时配额耗尽、进行中增强、取消、合成 Run 失败、另一名测试员工与延迟终态<br>
+**spec：** `e2e/conversation-input/conversation-input.spec.ts`、`server/src/infrastructure/postgres/prompt-enhancement-service.integration.test.ts`（浏览器命令：`pnpm test:e2e:conversation-input`）
+
+1. 数据防护拒绝、429、失败和取消都不修改当前输入；60 秒超时由服务端收敛，重新打开仍可查询终态。
+2. 同一 requestId 幂等；不同草稿返回 409；跨用户读取/取消返回 404。
+3. 业务记录最多保留 7 天，`run_events` 不保存增强正文；OBS-S2 不计该 system Run。
+
+**验收：** P1 自动化覆盖失败、取消、限流、跨用户 404 与浏览器迟到结果不落入新草稿；取消、崩溃恢复与队列超时须收敛为稳定终态。该套件的假 ASR 与合成 Runtime 只证明平台契约，不能称为真实语音识别或真实 DSH；真实 DSH 另列 P2。
+
+### EX-ENHANCE-P2 真实 DSH 的增强成功与故障恢复
+
+**优先级：** P2 · **角色：** 员工、发布验收人员 · **运行层级：** 隔离验收 PostgreSQL + 真实 DSH Lock/Adapter + 真实模型<br>
+**前置数据：** 无其他任务运行的受控验收环境；可停止应用、终止本次 Worker 并读取 Enhancement/Run/Attempt 记录<br>
+**入口：** 人工、发布前 opt-in；步骤与证据字段见 `docs/development/development.md` 的“提示词增强真实 DSH P2”。当前没有安全的自动故障注入命令，不得用 P1 合成 Runtime 代替
+
+1. 从个人对话执行一次提示词增强，核对实际经过 Run/Attempt → Runtime Adapter → DSH，结果仅回填输入框；记录 Enhancement、Run、Attempt 与 DSH 精确版本。
+2. 另一次请求保持在 `pending`，停止服务超过 90 秒后重启；等待启动收敛，核对业务记录稳定失败、槽位释放，随后新请求只产生一个逻辑在途。
+3. 在 `running` 阶段终止本次 Worker或重启服务；等待 Run/Attempt 重启恢复与最长 30 秒周期收敛，核对业务记录稳定失败、槽位释放；迟到成功事件不能覆盖终态。
+4. 故障场景后再次执行增强并成功，确认旧记录、旧槽和新 Run/Attempt 不混用。
+
+**验收：** 必须留存隔离数据库、身份、应用版本、DSH Lock、Enhancement/Run/Attempt、故障时间线与槽位查询证据。正常成功用例、P1 绿灯或手工改库不能证明崩溃恢复；本条未实际执行时只能报告“入口已登记，P2 未验收”。

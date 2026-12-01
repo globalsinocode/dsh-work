@@ -25,9 +25,16 @@ const pending: SkillInstallation = {
 }
 
 function render() {
+  vi.spyOn(adminApi, 'getSkillCategories').mockResolvedValue({ categories: ['其他', '办公与文档'] })
   const wrapper = mount(SkillInstallationPanel, { global: { plugins: [ElementPlus] } })
   wrappers.push(wrapper)
   return wrapper
+}
+
+async function chooseCategory(wrapper: VueWrapper, value = '其他') {
+  await flushPromises()
+  await wrapper.findComponent({ name: 'ElSelect' }).setValue(value)
+  await flushPromises()
 }
 
 function button(wrapper: VueWrapper, label: string) {
@@ -63,10 +70,11 @@ describe('ZIP Skill installation', () => {
     const prepare = vi.spyOn(adminApi, 'prepareZipSkillInstallation').mockResolvedValue(pending)
     const confirm = vi.spyOn(adminApi, 'confirmZipSkillInstallation').mockResolvedValue({ ...pending, status: 'installed', skillId: 'skill-1', resultType: 'created', installedVersion: '0.1.0' })
     const wrapper = render()
+    await chooseCategory(wrapper)
     await chooseFile(wrapper, 'document-summary.zip', 'zip-bytes')
     await button(wrapper, '解析安装包').trigger('click')
     await flushPromises()
-    expect(prepare).toHaveBeenCalledWith(expect.objectContaining({ name: 'document-summary.zip' }))
+    expect(prepare).toHaveBeenCalledWith(expect.objectContaining({ name: 'document-summary.zip' }), '其他')
     expect(wrapper.text()).toContain('document-summary')
     expect(wrapper.text()).toContain('真实安装计划')
     expect(wrapper.text()).toContain('plan-sha')
@@ -82,6 +90,7 @@ describe('ZIP Skill installation', () => {
   it('keeps the selected file and shows actionable server errors', async () => {
     vi.spyOn(adminApi, 'prepareZipSkillInstallation').mockRejectedValue(Object.assign(new Error('Skill 包校验失败'), { suggestion: '检查 SKILL.md 后重新上传', traceId: 'trace-1' }))
     const wrapper = render()
+    await chooseCategory(wrapper)
     await chooseFile(wrapper, 'broken.zip')
     await button(wrapper, '解析安装包').trigger('click')
     await flushPromises()
@@ -94,6 +103,7 @@ describe('ZIP Skill installation', () => {
     vi.spyOn(adminApi, 'prepareZipSkillInstallation').mockResolvedValue(pending)
     vi.spyOn(adminApi, 'confirmZipSkillInstallation').mockResolvedValue({ ...pending, status: 'installed', skillId: 'skill-existing', resultType: 'duplicate', installedVersion: '1.2.0' })
     const wrapper = render()
+    await chooseCategory(wrapper)
     await chooseFile(wrapper, 'document-summary.zip')
     await button(wrapper, '解析安装包').trigger('click'); await flushPromises()
     await wrapper.get('input[type="checkbox"]').setValue(true)
@@ -108,6 +118,7 @@ describe('ZIP Skill installation', () => {
     const incompatible: SkillInstallation = { ...pending, compatibilityStatus: 'incompatible', plan: { ...pending.plan!, compatibility: { status: 'incompatible', issues: [{ code: 'python', severity: 'error', message: 'Python 沙箱不可用' }] } } }
     vi.spyOn(adminApi, 'prepareZipSkillInstallation').mockResolvedValue(incompatible)
     const wrapper = render()
+    await chooseCategory(wrapper)
     await chooseFile(wrapper, 'python-skill.zip')
     await button(wrapper, '解析安装包').trigger('click')
     await flushPromises()
@@ -128,6 +139,7 @@ const pendingLink: SkillInstallation = { ...pending, channel: 'link', source: 'h
 }
 async function linkMode(wrapper: VueWrapper) {
   await button(wrapper, '链接导入').trigger('click')
+  await chooseCategory(wrapper)
   await wrapper.get('input#skill-source-url').setValue(pendingLink.source)
 }
 
@@ -140,7 +152,7 @@ describe('C7 direct link installation', () => {
     await linkMode(wrapper)
     await wrapper.get('input#skill-source-selected').setValue('document-summary')
     await button(wrapper, '解析链接').trigger('click'); await flushPromises()
-    expect(prepare).toHaveBeenCalledWith({ url: pendingLink.source, selected: 'document-summary' })
+    expect(prepare).toHaveBeenCalledWith({ url: pendingLink.source, selected: 'document-summary', category: '其他' })
     expect(zip).not.toHaveBeenCalled(); expect(wrapper.emitted('assistant')).toBeUndefined()
     expect(wrapper.text()).toContain('当前不可发布')
     expect(wrapper.text()).toContain('DSH 执行能力不可用')

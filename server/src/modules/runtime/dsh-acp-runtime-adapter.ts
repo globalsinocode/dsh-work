@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { promisify } from 'node:util'
 import { access, chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
-import { dirname, join, relative, resolve } from 'node:path'
+import { dirname, join, relative, resolve, sep } from 'node:path'
 import {
   AcpJsonRpcClient,
   AcpProtocolError,
@@ -343,14 +343,14 @@ export class DshAcpRuntimeAdapter implements AgentRuntimePort {
     for (const file of compiled.manifest.resume?.checkpoint_context.workspace_files ?? []) {
       if (!isSafeResumeWorkspacePath(file.path)) throw new Error(`Unsafe checkpoint workspace path: ${file.path}`)
       const target = resolve(workspaceDirectory, file.path)
-      if (!target.startsWith(`${outputDirectory}/`)) throw new Error(`Unsafe checkpoint workspace path: ${file.path}`)
+      if (!target.startsWith(`${outputDirectory}${sep}`)) throw new Error(`Unsafe checkpoint workspace path: ${file.path}`)
       await mkdir(dirname(target), { recursive: true })
       await writeFile(target, file.content, { flag: 'wx', mode: 0o600 })
     }
     for (const mount of compiled.manifest.input.file_mounts) {
       const relativePath = mount.mount_path.slice('/workspace/'.length)
       const target = resolve(workspaceDirectory, relativePath)
-      if (!target.startsWith(`${workspaceDirectory}/`)) throw new Error(`Unsafe file mount path: ${mount.mount_path}`)
+      if (!target.startsWith(`${workspaceDirectory}${sep}`)) throw new Error(`Unsafe file mount path: ${mount.mount_path}`)
       await mkdir(dirname(target), { recursive: true })
       await writeFile(target, mount.content, { flag: 'wx', mode: 0o400 })
       await chmod(target, 0o400)
@@ -371,7 +371,7 @@ export class DshAcpRuntimeAdapter implements AgentRuntimePort {
         if (skill.artifact_ref && (!expected || expected.sha256 !== file.sha256 || expected.size !== file.size)) throw new Error(`Skill 文件索引不匹配：${file.path}`)
         const root = join(workspaceDirectory, 'skills', safeSegment(skill.id))
         const target = resolve(root, file.path)
-        if (!target.startsWith(`${root}/`)) throw new Error('Unsafe Skill resource path')
+        if (!target.startsWith(`${root}${sep}`)) throw new Error('Unsafe Skill resource path')
         await mkdir(dirname(target), { recursive: true })
         await writeFile(target, file.content, { flag: 'wx', mode: 0o400 })
       }
@@ -604,7 +604,7 @@ export class DshAcpRuntimeAdapter implements AgentRuntimePort {
     const originals = join(workspaceDirectory, 'input', 'original')
     for (const mount of mounts) {
       const target = resolve(workspaceDirectory, mount.mount_path.slice('/workspace/'.length))
-      if (!target.startsWith(`${originals}/`)) throw new Error(`Unsafe original mount path: ${mount.mount_path}`)
+      if (!target.startsWith(`${originals}${sep}`)) throw new Error(`Unsafe original mount path: ${mount.mount_path}`)
       const bytes = await this.configuration.loadRuntimeOriginal(record.manifest, mount.file_id)
       if (bytes.length !== mount.size_bytes || createHash('sha256').update(bytes).digest('hex') !== mount.sha256) {
         throw new Error(`输入原始文件校验失败：${mount.source_name}`)
@@ -936,7 +936,9 @@ export class DshAcpRuntimeAdapter implements AgentRuntimePort {
         console.warn('execution container release failed', safeErrorMessage(error))
       })
       // 方案 4.7：成果已入存储、检查点已读出，工作区随 Attempt 结束删除（失败的保留 3 天供排查）。
-      await retireAttemptWorkspace(record.snapshot.attemptDirectory, record.snapshot.status).catch(error => {
+      await retireAttemptWorkspace(record.snapshot.attemptDirectory, record.snapshot.status, new Date(), {
+        removeSessions: record.manifest.purpose === 'prompt-enhancement',
+      }).catch(error => {
         console.warn('attempt workspace cleanup failed', safeErrorMessage(error))
       })
       if (record.manifest.mcp_connections?.length) {

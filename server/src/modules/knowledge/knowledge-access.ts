@@ -10,7 +10,8 @@ export type KnowledgeLevel = 'none' | 'view' | 'docs' | 'bases'
 
 /**
  * 员工可见的知识库 ID（5.3）：员工所属每个有效部门上的授权，加上其上级部门中勾选了
- * “包含下级”的授权。只用有效的部门与授权；没有部门的员工没有可见知识库（WK7）。
+ * “包含下级”的授权，以及 `owner_user_id` 为当前员工的个人库。只用有效的部门与授权；
+ * 没有部门的员工没有部门库，但仍能看到自己的个人库（WK7）。
  */
 export function visibleBaseIdsSql(database: DatabaseClient, userId: string) {
   return database`
@@ -21,6 +22,10 @@ export function visibleBaseIdsSql(database: DatabaseClient, userId: string) {
       join org_departments gd on gd.tenant_id = g.tenant_id and gd.id = g.department_id and gd.status = 'active'
      where m.tenant_id = ${tenantId} and m.user_id = ${userId}
        and (gd.id = d.id or (g.include_descendants and left(d.path, length(gd.path)) = gd.path))
+    union
+    select kb.id
+      from external_knowledge_bases kb
+     where kb.tenant_id = ${tenantId} and kb.owner_user_id = ${userId}
   `
 }
 

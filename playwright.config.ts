@@ -22,7 +22,7 @@ const smokeEnvironment = {
 
 export default defineConfig({
   testDir: './e2e',
-  testIgnore: ['**/personal-integration/**', '**/*.integration.spec.ts'],
+  testIgnore: ['**/personal-integration/**', '**/knowledge-personal/**', '**/conversation-input/**', '**/*.integration.spec.ts'],
   fullyParallel: false,
   retries: process.env.CI ? 1 : 0,
   // P0 用例通过 POST /api/testing/p0/reset 重置同一份内存夹具，必须串行执行，

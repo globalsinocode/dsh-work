@@ -38,12 +38,20 @@ describe('real Skill installation conversation', () => {
     expect(wrapper.text()).toContain('前往 Skill 管理验证并发布')
     expect(wrapper.text()).toContain('查看已确认的安装计划')
   })
-  it('routes messages through the backend and preserves idempotency on a connection retry', async () => {
+  it('requires a server category before sending a Skill source, then preserves idempotency on retry', async () => {
     const send = vi.spyOn(adminApi, 'sendAssistantMessage').mockRejectedValueOnce(new Error('连接中断')).mockImplementationOnce(async input => ({ ...conversationFixture(), id: input.sessionId }))
-    const { wrapper } = await render()
+    const { wrapper, store } = await render()
     await wrapper.get('textarea').setValue('curl -L https://example.org/skill.zip')
     await wrapper.get('form').trigger('submit'); await flushPromises()
+    expect(send).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('安装已有 Skill 前请选择分类')
+    expect(button(wrapper, '发送').attributes('disabled')).toBeDefined()
+
+    store.installationCategory = '办公与文档'
+    await flushPromises()
+    await wrapper.get('form').trigger('submit'); await flushPromises()
     expect(send).toHaveBeenCalledTimes(1)
+    expect(send.mock.calls[0]![0].installationCategory).toBe('办公与文档')
     expect(wrapper.text()).toContain('连接中断')
     expect((wrapper.get('textarea').element as HTMLTextAreaElement).value).toContain('curl')
     await wrapper.get('form').trigger('submit'); await flushPromises()
@@ -73,7 +81,9 @@ describe('real Skill installation conversation', () => {
     let sessionId = ''
     vi.spyOn(adminApi, 'sendAssistantMessage').mockImplementation(async input => { sessionId = input.sessionId; return { ...proposed, id: input.sessionId } })
     const confirm = vi.spyOn(adminApi, 'confirmAssistantProposal').mockImplementation(async () => ({ ...confirmed, id: sessionId }))
-    const { wrapper } = await render()
+    const { wrapper, store } = await render()
+    store.installationCategory = '其他'
+    await flushPromises()
 
     await wrapper.get('textarea').setValue(proposal.request)
     await wrapper.get('form').trigger('submit'); await flushPromises()

@@ -158,6 +158,10 @@ jobs:
 
       - name: Run personal workbench P1 browser journeys
         run: pnpm test:e2e:personal
+      - name: Run personal knowledge base P1 browser journey
+        run: pnpm test:e2e:knowledge-personal
+      - name: Run conversation input P1 browser journey
+        run: pnpm test:e2e:conversation-input
 
       - name: Run project space P1 browser journeys
         run: pnpm test:e2e:project-space
