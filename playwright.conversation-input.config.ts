@@ -1,0 +1,37 @@
+import { defineConfig, devices } from '@playwright/test'
+
+const port = process.env.DSH_WORK_CONVERSATION_INPUT_WEB_PORT ?? '4376'
+const serverPort = process.env.DSH_WORK_CONVERSATION_INPUT_SERVER_PORT ?? '4396'
+const workbenchUrl = `http://localhost:${port}`
+const environment = { ...process.env, DSH_WORK_SERVER_PORT: serverPort, DSH_WORK_WORKBENCH_PORT: port }
+
+export default defineConfig({
+  testDir: './e2e/conversation-input',
+  fullyParallel: false,
+  workers: 1,
+  retries: 0,
+  reporter: 'list',
+  use: {
+    baseURL: workbenchUrl,
+    trace: 'retain-on-failure',
+    screenshot: 'only-on-failure',
+    ...devices['Desktop Chrome'],
+  },
+  webServer: [
+    {
+      command: 'node --experimental-strip-types scripts/testing/conversation-input-browser.ts',
+      url: `http://127.0.0.1:${serverPort}/health`,
+      env: environment,
+      reuseExistingServer: false,
+      timeout: 60_000,
+    },
+    {
+      command: 'node node_modules/vite/bin/vite.js --host 127.0.0.1',
+      cwd: 'apps/workbench-web',
+      url: `${workbenchUrl}/workbench`,
+      env: environment,
+      reuseExistingServer: false,
+      timeout: 30_000,
+    },
+  ],
+})

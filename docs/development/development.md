@@ -73,6 +73,7 @@ pnpm test:e2e
 | Agent 验证与发布（冻结、后台并行验证、判定、发布、回滚、重启收敛与车道容量；隔离 PostgreSQL） | `pnpm test:agent-release:integration` |
 | Agent 独立执行身份 P1 浏览器集成 | `pnpm test:e2e:agent-principal`（专用可丢弃 PostgreSQL 与受控服务，不并入 P0 冒烟） |
 | 个人库 P1 浏览器 | `pnpm test:e2e:knowledge-personal`（一次性 PostgreSQL、两名员工与平台管理员、WeKnora 测试替身；不连接真实 DSH） |
+| 对话输入 P1 浏览器 | `pnpm test:e2e:conversation-input`（一次性 PostgreSQL、合成 Runtime、真实提示词增强 HTTP/系统 Run；不连接真实 DSH） |
 | Agent 定义与默认工具、MCP 范围 | `pnpm test:agent-draft-policy`、`pnpm test:agent-release:integration`、`pnpm test:mcp:integration`、`pnpm test:e2e:agent-capabilities`（后者使用专用可丢弃 PostgreSQL 与合成 MCP） |
 
 `pnpm verify` 统一运行四组静态检查，也可用 `pnpm verify contracts runtime` 选择范围：
@@ -147,4 +148,4 @@ PF-07 使用 `pnpm test:pf07:matrix` 校验版本化能力矩阵，`pnpm test:pf
 
 ### 个人工作闭环增量
 
-规则见[功能规则第 2 节](feature-rules.md#2-个人工作区与内容)。运行 `pnpm test:review:batch03:integration`；浏览器分别运行 `pnpm test:e2e` 与带专用测试库的 `pnpm test:e2e:personal`；个人库 P1 运行 `pnpm test:e2e:knowledge-personal`（一次性 PostgreSQL + WeKnora 测试替身）。项目空间 P1 旅程运行 `pnpm test:e2e:project-space`（专用可丢弃 PostgreSQL + 合成 Runtime）。浏览器受策略阻塞时必须记录失败，不得换成 Mock 页面后声称通过。
+规则见[功能规则第 2 节](feature-rules.md#2-个人工作区与内容)。运行 `pnpm test:review:batch03:integration`；浏览器分别运行 `pnpm test:e2e` 与带专用测试库的 `pnpm test:e2e:personal`；个人库 P1 运行 `pnpm test:e2e:knowledge-personal`（一次性 PostgreSQL + WeKnora 测试替身）。提示词增强 P1 运行 `pnpm test:e2e:conversation-input`（一次性 PostgreSQL + 合成 Runtime）。项目空间 P1 旅程运行 `pnpm test:e2e:project-space`（专用可丢弃 PostgreSQL + 合成 Runtime）。浏览器受策略阻塞时必须记录失败，不得换成 Mock 页面后声称通过。
