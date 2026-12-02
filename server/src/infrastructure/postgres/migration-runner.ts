@@ -21,6 +21,21 @@ export function migrationChecksum(sqlText: string) {
   return createHash('sha256').update(sqlText.replaceAll('\r\n', '\n')).digest('hex')
 }
 
+/**
+ * 改过名的迁移（旧文件名 → 新文件名）。执行器按文件名识别迁移，执行过旧名的数据库会把新名当成未执行的迁移
+ * 再跑一次；启动时先把旧名记录改成新名（文件内容未变，校验和照常比对）。
+ *
+ * 2026-12-02：下游自有迁移与上游 0136～0142 撞号，重编号为 0143～0148（v2026.12.01-01 中为 0136～0141）。
+ */
+export const renamedMigrations: ReadonlyArray<readonly [string, string]> = [
+  ['0136_personal_knowledge_bases.sql', '0143_personal_knowledge_bases.sql'],
+  ['0137_skill_category_taxonomy.sql', '0144_skill_category_taxonomy.sql'],
+  ['0138_speech_transcription.sql', '0145_speech_transcription.sql'],
+  ['0139_prompt_enhancements.sql', '0146_prompt_enhancements.sql'],
+  ['0140_speech_transcription_limits.sql', '0147_speech_transcription_limits.sql'],
+  ['0141_speech_transcription_policy_evidence.sql', '0148_speech_transcription_policy_evidence.sql'],
+]
+
 export async function runMigrations(
   database: DatabaseClient,
   migrationsDirectory = resolve(import.meta.dirname, '../../../migrations'),
@@ -35,6 +50,13 @@ export async function runMigrations(
       )
     `)
     await transaction.unsafe('alter table schema_migrations add column if not exists checksum text')
+    for (const [previous, current] of renamedMigrations) {
+      await transaction`
+        update schema_migrations set version = ${current}
+         where version = ${previous}
+           and not exists (select 1 from schema_migrations where version = ${current})
+      `
+    }
   })
 
   const files = (await readdir(migrationsDirectory))

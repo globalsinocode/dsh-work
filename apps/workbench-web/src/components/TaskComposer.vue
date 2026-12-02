@@ -142,7 +142,9 @@ const inputRows = computed(() => (props.compact ? (narrow.value ? 1 : 2) : 4))
 const pillCapable = computed(() => narrow.value && props.compact)
 const expanded = ref(false)
 // 有要随消息发送的内容（文件、Skill、知识库）或不能发送的原因时保持展开，收起会把它们藏起来。
-const mustStayOpen = computed(() => files.value.length > 0 || !!props.selectedSkillName || props.pinExpanded || !!props.blockedReason)
+// 录音、转写、增强进行中或有增强结果时也保持展开：收起会把录音按钮、计时器和结果藏起来（下游同步评审）。
+const mustStayOpen = computed(() => files.value.length > 0 || !!props.selectedSkillName || props.pinExpanded || !!props.blockedReason
+  || voiceRecording.value || voiceTranscribing.value || enhancing.value || !!enhancementResult.value)
 const collapsed = computed(() => pillCapable.value && !expanded.value && !mustStayOpen.value)
 // 添加了文件或选中 Skill 即视为展开：之后移除它们时，正在输入的卡片不会突然收起。
 watch(mustStayOpen, open => { if (open) expanded.value = true }, { immediate: true })

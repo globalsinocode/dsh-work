@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { after, before, test } from 'node:test'
 
 import { createDatabase } from './database.ts'
-import { migrationChecksum, runMigrations } from './migration-runner.ts'
+import { migrationChecksum, renamedMigrations, runMigrations } from './migration-runner.ts'
 import { createThrowawayDatabase, type ThrowawayDatabase } from './test-database.ts'
 
 let db: ThrowawayDatabase
@@ -53,4 +53,23 @@ test('rows recorded before checksums are backfilled once, and an edited applied 
   await assert.rejects(runMigrations(db.client, directory), /0002_increment\.sql 已执行过，但文件内容已被修改/)
   const [counter] = await db.client<{ n: number }[]>`select n from counter`
   assert.equal(counter?.n, 1, 'the edited text never runs')
+})
+
+test('a database that ran the old migration names is upgraded without re-running them (0136～0141 → 0143～0148)', async () => {
+  const upgraded = await createThrowawayDatabase({ namePrefix: 'dsh_migration_rename_test' })
+  try {
+    // 模拟执行过 v2026.12.01-01 的库：同样的迁移内容，以旧文件名记录。
+    for (const [previous, current] of renamedMigrations) {
+      await upgraded.client`update schema_migrations set version = ${previous} where version = ${current}`
+    }
+    const results = await runMigrations(upgraded.client)
+    assert.deepEqual(results.filter(result => result.applied), [])
+    const versions = (await upgraded.client<{ version: string }[]>`select version from schema_migrations`).map(row => row.version)
+    for (const [previous, current] of renamedMigrations) {
+      assert.ok(versions.includes(current), current)
+      assert.ok(!versions.includes(previous), previous)
+    }
+  } finally {
+    await upgraded.dispose()
+  }
 })
