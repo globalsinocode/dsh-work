@@ -209,7 +209,7 @@ export const suites: Suite[] = [
     return {
       name: 'knowledge-personal',
       testDir: './e2e/knowledge-personal',
-      server: { command: 'node --experimental-strip-types scripts/testing/knowledge-personal-browser.ts', url: `http://127.0.0.1:${server}/health` },
+      server: { command: fixtureCommand('knowledge-personal-browser.ts'), url: `http://127.0.0.1:${server}/health` },
       apps: [{ app: 'workbench', port: web, readyPath: '/workbench' }, { app: 'admin', port: admin, readyPath: '/knowledge' }],
       env: { DSH_WORK_SERVER_PORT: server, DSH_WORK_WORKBENCH_PORT: web, DSH_WORK_ADMIN_PORT: admin },
       metadata: { adminBaseURL: `http://localhost:${admin}` },
@@ -222,7 +222,7 @@ export const suites: Suite[] = [
     return {
       name: 'conversation-input',
       testDir: './e2e/conversation-input',
-      server: { command: 'node --experimental-strip-types scripts/testing/conversation-input-browser.ts', url: `http://127.0.0.1:${server}/health` },
+      server: { command: fixtureCommand('conversation-input-browser.ts'), url: `http://127.0.0.1:${server}/health` },
       apps: [{ app: 'workbench', port: web, readyPath: '/workbench' }],
       env: { DSH_WORK_SERVER_PORT: server, DSH_WORK_WORKBENCH_PORT: web },
     } satisfies Suite
