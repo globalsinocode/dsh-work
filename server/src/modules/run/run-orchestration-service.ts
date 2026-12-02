@@ -79,7 +79,8 @@ export class RunOrchestrationService {
     knowledge?: KnowledgeProvider,
     authorization?: PostgresAuthorizationService,
     options?: {
-      automationMaxConcurrent?: number
+      /** 自动任务车道上限；传函数时每次调度读取（运行参数 `automation.max_concurrent`）。默认 2。 */
+      automationMaxConcurrent?: number | (() => number)
       /** TW-10：团队会话 @Agent 触发时按成员关联解析固定版本。 */
       agentMembers?: PostgresWorkspaceAgentMemberService
       /**
@@ -108,10 +109,11 @@ export class RunOrchestrationService {
       promptEnhancementService?: PromptEnhancementService
     },
   ) {
+    const automationLimit = options?.automationMaxConcurrent ?? 2
     this.deps = {
       runs, conversations, models, runtime, content, operations, agents, knowledge, authorization,
       agentMembers: options?.agentMembers,
-      automationMaxConcurrent: options?.automationMaxConcurrent ?? 2,
+      get automationMaxConcurrent() { return typeof automationLimit === 'function' ? automationLimit() : automationLimit },
       timezone: options?.timezone ?? DEFAULT_PLATFORM_TIMEZONE,
       automationStatusLookup: options?.automationStatusLookup,
       toolChecks: options?.toolChecks,
@@ -186,7 +188,13 @@ export class RunOrchestrationService {
   assertCurrentRunAuthorization(manifest: RuntimeManifest) { return this.gate.assertCurrentRunAuthorization(manifest) }
   assertWaitingRunAuthorization(manifest: RuntimeManifest) { return this.gate.assertWaitingRunAuthorization(manifest) }
 
-  close() { return this.scheduler.close() }
+  async close() {
+    await this.dispatcher.settleBackgroundDispatches()
+    return this.scheduler.close()
+  }
+
+  /** Waits until Runs accepted so far have their first Attempt (or have failed); used by tests. */
+  settleBackgroundDispatches() { return this.dispatcher.settleBackgroundDispatches() }
 
   async createSession(input: {
     userId: string
@@ -435,7 +443,8 @@ export class RunOrchestrationService {
       taskBudget: input.cumulativeBudget,
       ...(taskThread ? { requireIdleSession: { conflictMessage: TASK_THREAD_BUSY } } : {}),
     })
-    if (run.currentAttemptId || run.status !== 'queued') return run
+    // 重放同一请求时，原请求可能仍在后台检索知识、尚未创建 Attempt（审核报告 2.4.4）：直接返回，不再派发第二次。
+    if (run.currentAttemptId || run.status !== 'queued' || this.dispatcher.isDispatchingInBackground(run.id)) return run
     // 项目空间 S4：任务对话的第一次执行让待办的 Agent 任务进入进行中。
     if (taskThread) await this.deps.projectTasks?.noteTaskRunStarted?.(session.id)
     await this.deps.conversations.appendMessage({
@@ -465,10 +474,13 @@ export class RunOrchestrationService {
           ? (input.scheduled ? 'read' : 'read-write')
           : 'none',
         personalConversation: session.workspaceType === 'personal' && !input.scheduled,
+        knowledgeInBackground: true,
       })
     })
     await this.deps.operations?.appendAudit(input.userId, 'run.create', run.id, 'success', `trace-${run.id}`, '员工创建真实 Run')
-    return this.deps.runs.getRun(tenantId, run.id)
+    const accepted = await this.deps.runs.getRun(tenantId, run.id)
+    // 本次请求新受理的 Run（不是幂等重放）：调用方据此知道它还没有任何结果证据。
+    return accepted ? { ...accepted, justAccepted: true as const } : accepted
   }
 
   /** PF-01 entry for API/event work that has no product-conversation semantics. */
@@ -555,7 +567,23 @@ export class RunOrchestrationService {
     const result = await this.deps.runtime.cancel(runId, userId)
     await this.deps.operations?.appendAudit(userId, 'run.cancel.request', runId, 'success', `trace-${runId}`, '员工请求取消当前 Attempt')
     if (!result.accepted && run.status === 'queued') {
-      if (run.currentAttemptId) await this.deps.runs.transitionAttempt(tenantId, run.currentAttemptId, 'cancelled')
+      // 原子取消：Run 与 Attempt 指针都与预读一致才取消（同事务）。
+      if (await this.deps.runs.cancelQueuedRun(tenantId, runId)) return this.deps.runs.getRun(tenantId, runId)
+      // 开头读到的快照已过时：员工对话的知识检索在后台进行（审核 36），停止恰逢后台派发
+      // 刚建好 Attempt，或调度器刚领取。按最新指针收尾 Attempt 再取消 Run，不能沿用旧快照里
+      // 的「没有 Attempt」，否则 Attempt 会被领取后停在 running，一直占着 Worker 容量。
+      const latest = await this.deps.runs.getRun(tenantId, runId)
+      if (!latest || !['queued', 'running'].includes(latest.status)) return latest
+      // 已被领取并可能已交给 Runtime：先走 Runtime 取消，由它的终态事件收尾。
+      if (latest.status === 'running' && (await this.deps.runtime.cancel(runId, userId)).accepted) {
+        return this.deps.runs.getRun(tenantId, runId)
+      }
+      if (latest.currentAttemptId) {
+        const attempt = await this.deps.runs.getAttempt(tenantId, latest.currentAttemptId)
+        if (attempt && !['failed', 'cancelled', 'succeeded'].includes(attempt.status)) {
+          await this.deps.runs.transitionAttempt(tenantId, latest.currentAttemptId, 'cancelled')
+        }
+      }
       return this.deps.runs.transitionRun(tenantId, runId, 'cancelled')
     }
     return this.deps.runs.getRun(tenantId, runId)
@@ -754,6 +782,16 @@ export class RunOrchestrationService {
         `Attempt ${item.attemptId} 因服务重启终止`,
       )
     }
+    for (const runId of recovery.undispatched ?? []) {
+      await this.deps.operations?.appendAudit(
+        'system',
+        'run.recovered-after-restart',
+        runId,
+        'failed',
+        `trace-recovery-${runId}`,
+        '服务重启时 Run 尚未创建 Attempt，已终止',
+      )
+    }
     for (const item of recovery.queued) {
       const persisted = item.attempt.manifest as unknown as RuntimeManifest
       const manifest = normalizePersistedRuntimeManifest(persisted)
@@ -768,7 +806,7 @@ export class RunOrchestrationService {
       }
       this.scheduler.enqueue(item.run, manifest)
     }
-    return { failed: recovery.failed.length, resumedQueued: recovery.queued.length }
+    return { failed: recovery.failed.length + (recovery.undispatched?.length ?? 0), resumedQueued: recovery.queued.length }
   }
 
   /**

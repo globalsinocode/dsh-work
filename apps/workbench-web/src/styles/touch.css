@@ -1,0 +1,26 @@
+/*
+ * 触屏设备（钉钉内 H5、手机浏览器）的通用适配，只在触屏生效，桌面端不受影响。
+ *
+ * iOS WebView（含钉钉 iOS）在输入框字号小于 16px 时，聚焦会自动放大页面且不复原；
+ * 不用 maximum-scale 禁止缩放（影响无障碍），而是把输入字号提到 16px（共享 Token subheading，不得小于 16px）。
+ */
+@media (hover: none) and (pointer: coarse) {
+  html {
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+  }
+
+  /*
+   * Element Plus 可搜索下拉框按隐藏的测量元素（继承外框字号）计算输入宽度，只改输入框会裁掉输入的文字，
+   * 所以下拉框改外框字号，输入框与测量元素一起继承。
+   */
+  .el-select__wrapper {
+    font-size: var(--dsh-font-size-subheading) !important;
+  }
+
+  input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='file']):not(.el-select__input),
+  textarea,
+  select {
+    font-size: var(--dsh-font-size-subheading) !important;
+  }
+}

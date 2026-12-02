@@ -239,23 +239,18 @@ const router = createRouter({
       component: () => import('@/views/ErrorRecordsView.vue'),
       meta: { title: '错误记录', subtitle: '员工端、管理端与服务端的错误按问题归并，可按链路编号查到关联运行', requiresAdmin: true, module: 'ops' },
     },
+    { path: '/runtime-parameters', redirect: '/platform-config' },
+    {
+      path: '/platform-config',
+      name: 'platform-config',
+      component: () => import('@/views/PlatformConfigView.vue'),
+      meta: { title: '平台配置', subtitle: '全平台的运行参数集中在这里修改；安全类参数只有平台管理员能保存', requiresAdmin: true, module: 'config' },
+    },
     {
       path: '/health',
       name: 'health',
       component: () => import('@/views/SystemHealthView.vue'),
       meta: { title: '系统健康', requiresAdmin: true, module: 'ops' },
-    },
-    {
-      path: '/docs/guide',
-      name: 'docs-guide',
-      component: () => import('@/views/IntegrationGuideView.vue'),
-      meta: { title: '接入规范', requiresAdmin: true },
-    },
-    {
-      path: '/docs/api',
-      name: 'docs-api',
-      component: () => import('@/views/ApiDocsView.vue'),
-      meta: { title: '接口文档', requiresAdmin: true },
     },
     {
       path: '/about',

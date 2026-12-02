@@ -2,7 +2,7 @@ import ElementPlus from 'element-plus'
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { TaskComposer } from '@dsh-work/workbench-components'
+import TaskComposer from '@/components/TaskComposer.vue'
 
 function mountComposer(props: Record<string, unknown> = {}) {
   return mount(TaskComposer, {
@@ -316,6 +316,25 @@ describe('TaskComposer', () => {
     expect(input.element.value).toBe('增强后的提问：请补充目标与交付格式')
     await wrapper.get('.composer__undo-enhance').trigger('click')
     expect(input.element.value).toBe('帮我写周报')
+  })
+
+  it('keeps the narrow-screen capsule open while an enhancement is running', async () => {
+    // 手机窄屏：增强进行中（或录音、转写、有增强结果）时不能收起，否则按钮与结果被藏进一行胶囊。
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: query.includes('max-width'), addEventListener: () => undefined, removeEventListener: () => undefined }))
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.includes('/speech-transcription/status')) return new Response(JSON.stringify({ data: { enabled: false, maxSeconds: 60, maxBytes: 1, supportedFormats: [] } }))
+      if (url.endsWith('/prompt-enhancements') && init?.method === 'POST') return new Promise<Response>(() => undefined)
+      return new Response('{}', { status: 404 })
+    }))
+    const wrapper = mountComposer({ compact: true, promptEnhancementEnabled: true, initialPrompt: '帮我写周报' })
+    await flushPromises()
+    await wrapper.get('[aria-label="展开对话输入"]').trigger('click')
+    expect(wrapper.find('[aria-label="收起输入框"]').exists()).toBe(true)
+
+    await wrapper.get('[aria-label="增强提问"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[aria-label="收起输入框"]').exists()).toBe(false)
+    expect(wrapper.classes()).not.toContain('composer--pill')
   })
 
   it('leaves the draft unchanged when prompt enhancement fails', async () => {

@@ -401,7 +401,7 @@ D10 的准确边界是：
 | 本功能定向前端 | `pnpm test:m5:frontend` | 组件、Store、API 客户端交互；不能证明 PostgreSQL 或 DSH |
 | P0 浏览器冒烟 | `pnpm test:e2e` | 内存数据与测试身份，只证明页面和核心交互未断 |
 | 个人库 P1 浏览器 | 实施时新增并登记 `pnpm test:e2e:knowledge-personal` | 本批工程门禁：可丢弃 PostgreSQL + 多身份 + WeKnora 测试服务；若发布范围要求真实 WeKnora，再按知识库既有流程补 P2 |
-| Skill 分类 P1 | PostgreSQL 集成 + `pnpm test:e2e:personal` / `pnpm test:e2e:skill-review` 的相关旅程 | 本批工程门禁：真实分类落库、安装/审核和员工筛选；若发布范围要求真实 Skill 安装/发布，再按既有流程补 P2 |
+| Skill 分类 P1 | PostgreSQL 集成 + `pnpm exec playwright test --project=personal` / `--project=skill-review` 的相关旅程 | 本批工程门禁：真实分类落库、安装/审核和员工筛选；若发布范围要求真实 Skill 安装/发布，再按既有流程补 P2 |
 | 对话输入区 P1 浏览器 | 实施时新增并登记 `pnpm test:e2e:conversation-input` | HTTPS 页面 + 可丢弃 PostgreSQL + 合成 Runtime + OpenAI 兼容假 ASR；不证明真实设备、ASR 或 DSH |
 | 语音输入 P2 | 发布前按设备矩阵人工/自动证据，随实施脚本登记到[开发与测试](../development/development.md) | 目标桌面浏览器、Android/iOS 钉钉容器、真实 ASR 的权限、编码、中文转写、弱网与取消 |
 | 提示词增强 P2 | 发布前受控真实 DSH 命令与人工证据，随实施脚本登记到[开发与测试](../development/development.md) | 本批发布门禁：真实 Adapter/DSH/模型、取消与超时；未运行不得宣称通过 |

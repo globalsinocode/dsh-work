@@ -4,6 +4,7 @@ import type { DatabaseClient, DatabaseTransaction } from '../../../infrastructur
 import { redactSensitiveText } from '../../../security/safe-observability.ts'
 import { assertDraftCopyFields, assertDraftCopyPlan, DRAFT_COPY_POLICY } from '../../agent/agent-draft-copy-policy.ts'
 import { authorizationDenied, requestInvalid } from '../../../domain/authorization-errors.ts'
+import { AGENT_SPEC_BOUNDS } from '../../agent/agent-spec.ts'
 import type { PostgresAgentService } from '../../agent/postgres-agent-service.ts'
 import type { PostgresAuthorizationService } from '../../authorization/postgres-authorization-service.ts'
 import type { RuntimeManifest } from '../../runtime/runtime-types.ts'
@@ -503,13 +504,15 @@ export class AdminAssistantService {
 
   private async buildActionPlan(actionType: AdminActionType, target: string, summary: string, changes: Record<string, unknown>): Promise<StoredActionPlan> {
     if (actionType === 'runtime-update-configuration') {
-      assertOnlyKeys(changes, ['maxConcurrentWorkers', 'attemptTimeoutMinutes', 'schedulingStatus', 'disabledTools'])
+      // 容量与单次执行超时改在“平台配置”中修改（运行参数配置方案 6.6.4），平台运维计划只改调度状态与停用工具。
+      if (changes['maxConcurrentWorkers'] !== undefined || changes['attemptTimeoutMinutes'] !== undefined) {
+        throw requestInvalid('Runtime 容量与单次执行超时需在管理端“平台配置”页修改，管理助手不能修改')
+      }
+      assertOnlyKeys(changes, ['schedulingStatus', 'disabledTools'])
       const runtime = findUnique(await this.operations.getRuntimes(), target, 'Runtime')
       const before: RuntimeSnapshot = await this.operations.getRuntimeMutationSnapshot(runtime.id)
       const after = {
         ...before,
-        ...(changes['maxConcurrentWorkers'] === undefined ? {} : { maxConcurrentWorkers: readInteger(changes, 'maxConcurrentWorkers', 1, 1000) }),
-        ...(changes['attemptTimeoutMinutes'] === undefined ? {} : { attemptTimeoutMinutes: readInteger(changes, 'attemptTimeoutMinutes', 1, 60) }),
         ...(changes['schedulingStatus'] === undefined ? {} : { schedulingStatus: readEnum(changes, 'schedulingStatus', ['accepting', 'draining', 'disabled'] as const) }),
         ...(changes['disabledTools'] === undefined ? {} : { disabledTools: readDisabledTools(changes['disabledTools']) }),
         revision: before.revision + 1,
@@ -547,9 +550,9 @@ export class AdminAssistantService {
       systemPrompt: readChangedString(changes, 'systemPrompt', agent.systemPrompt, 20, 20000),
       workInstructions: agent.workInstructions ?? '',
       mcpScope: agent.mcpScope ?? { mode: 'none', connectorIds: [] },
-      maxOutputBytes: changes['maxOutputBytes'] === undefined ? agent.maxOutputBytes : readInteger(changes, 'maxOutputBytes', 1, 10_000_000),
-      maxToolCalls: changes['maxToolCalls'] === undefined ? agent.maxToolCalls : readInteger(changes, 'maxToolCalls', 1, 10_000),
-      timeoutSeconds: changes['timeoutSeconds'] === undefined ? agent.timeoutSeconds : readInteger(changes, 'timeoutSeconds', 1, 3600),
+      maxOutputBytes: changes['maxOutputBytes'] === undefined ? agent.maxOutputBytes : readInteger(changes, 'maxOutputBytes', AGENT_SPEC_BOUNDS.maxOutputBytes.min, AGENT_SPEC_BOUNDS.maxOutputBytes.max),
+      maxToolCalls: changes['maxToolCalls'] === undefined ? agent.maxToolCalls : readInteger(changes, 'maxToolCalls', AGENT_SPEC_BOUNDS.maxToolCalls.min, AGENT_SPEC_BOUNDS.maxToolCalls.max),
+      timeoutSeconds: changes['timeoutSeconds'] === undefined ? agent.timeoutSeconds : readInteger(changes, 'timeoutSeconds', AGENT_SPEC_BOUNDS.timeoutSeconds.min, AGENT_SPEC_BOUNDS.timeoutSeconds.max),
       skills: readChangedStringArray(changes, 'skills', agent.skills, 100),
       webSearchEnabled: readChangedBoolean(changes, 'webSearchEnabled', agent.webSearchEnabled),
       projectTasksEnabled: readChangedBoolean(changes, 'projectTasksEnabled', agent.projectTasksEnabled),
@@ -567,6 +570,10 @@ export class AdminAssistantService {
 
   private async assertActionPrecondition(plan: StoredActionPlan) {
     if (plan.actionType === 'runtime-update-configuration') {
+      // 升级前生成、仍待确认的计划可能包含容量或超时变更：这两项已改在“平台配置”中修改，计划不再执行（PR #180 评审 I7）。
+      if (plan.after.maxConcurrentWorkers !== plan.before.maxConcurrentWorkers || plan.after.attemptTimeoutMinutes !== plan.before.attemptTimeoutMinutes) {
+        throw stateConflict('Runtime 容量与单次执行超时已改在管理端“平台配置”页修改，本计划不再执行')
+      }
       const snapshot = await this.operations.getRuntimeMutationSnapshot(plan.before.runtimeId)
       if (canonicalJson(snapshot) !== canonicalJson(plan.before)) throw stateConflict('Runtime 状态已变化，请重新生成操作计划')
       return
@@ -582,8 +589,6 @@ export class AdminAssistantService {
     if (plan.actionType === 'runtime-update-configuration') {
       await this.operations.updateRuntimeConfiguration({
         runtimeId: plan.after.runtimeId,
-        maxConcurrentWorkers: plan.after.maxConcurrentWorkers,
-        attemptTimeoutMinutes: plan.after.attemptTimeoutMinutes,
         schedulingStatus: plan.after.schedulingStatus,
         disabledTools: plan.after.disabledTools,
         actor: userId,
@@ -639,7 +644,7 @@ export class AdminAssistantService {
 
   private async requireRun(userId: string, runId: string) {
     const [row] = await this.database<{ sessionId: string; purpose: RuntimeManifest['purpose'] }[]>`
-      select r.session_id as "sessionId", ra.manifest->>'purpose' as purpose
+      select r.session_id as "sessionId", ra.manifest_purpose as purpose
         from runs r
         join sessions s on s.tenant_id = r.tenant_id and s.id = r.session_id
         left join run_attempts ra on ra.tenant_id = r.tenant_id and ra.id = r.current_attempt_id
@@ -658,7 +663,7 @@ export class AdminAssistantService {
        where r.tenant_id = ${tenantId} and r.id = ${manifest.run_id} and r.current_attempt_id = ${manifest.attempt_id}
          and r.requested_by = ${manifest.user_context.user_id} and r.status = 'running'
          and s.id = ${manifest.session_id} and s.created_by = r.requested_by and s.audience = 'admin' and s.status = 'active'
-         and a.status = 'running' and a.manifest->>'purpose' = ${manifest.purpose ?? ''}
+         and a.status = 'running' and a.manifest_purpose = ${manifest.purpose ?? ''}
       ${lock ? sql`for update of r` : sql``}
     `
     if (!row) throw authorizationDenied('Attempt 已结束、取消或被新 Attempt 替代')
@@ -666,7 +671,7 @@ export class AdminAssistantService {
 
   private async assertConfirmationBoundary(action: ActionRow) {
     const [run] = await this.database<{ attemptId: string; purpose: RuntimeManifest['purpose'] }[]>`
-      select r.current_attempt_id as "attemptId", a.manifest->>'purpose' as purpose
+      select r.current_attempt_id as "attemptId", a.manifest_purpose as purpose
         from runs r join run_attempts a on a.tenant_id = r.tenant_id and a.id = r.current_attempt_id and a.run_id = r.id
        where r.tenant_id = ${tenantId} and r.id = ${action.runId} and r.session_id = ${action.sessionId}
          and r.requested_by = ${action.createdBy} and r.status = 'succeeded' and a.status = 'succeeded'
@@ -906,7 +911,7 @@ function agentDraftMatchesPlan(agent: AgentDefinition, after: Extract<StoredActi
 
 function actionResultSummary(plan: StoredActionPlan) {
   if (plan.actionType === 'runtime-update-configuration') {
-    return `Runtime“${plan.after.runtimeId}”配置已更新为 ${plan.after.schedulingStatus}，最大并发 ${plan.after.maxConcurrentWorkers}，Attempt 超时 ${plan.after.attemptTimeoutMinutes} 分钟，停用工具：${plan.after.disabledTools?.join('、') || '无'}。`
+    return `Runtime“${plan.after.runtimeId}”配置已更新为 ${plan.after.schedulingStatus}，停用工具：${plan.after.disabledTools?.join('、') || '无'}。`
   }
   if (plan.actionType === 'agent-set-status') return `Agent“${plan.after.agentId}”状态已更新为 ${plan.after.status}。`
   return `Agent“${plan.after.agentId}”的待发布草稿已按确认计划更新。`

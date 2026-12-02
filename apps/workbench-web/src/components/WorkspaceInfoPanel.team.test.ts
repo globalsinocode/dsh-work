@@ -2,7 +2,7 @@ import ElementPlus, { ElTooltip } from 'element-plus'
 import { mount } from '@vue/test-utils'
 import { describe, expect, it } from 'vitest'
 
-import { WorkspaceInfoPanel } from '@dsh-work/workbench-components'
+import WorkspaceInfoPanel from '@/components/WorkspaceInfoPanel.vue'
 import type { WorkspaceAgentMember } from '@/types/domain'
 
 const teamWorkspace = {

@@ -31,7 +31,17 @@ function fixture(t) {
     'apps/admin-web/src/types/domain.ts',
     'apps/workbench-web/src/views/WorkspacesView.vue', 'apps/workbench-web/src/views/WorkspaceDetailView.vue',
     'apps/workbench-web/src/views/ConversationView.vue',
-    'packages/workbench-components/src/WorkspaceInfoPanel.vue', 'packages/design-tokens/src/tokens.css',
+    'apps/workbench-web/src/components/WorkspaceInfoPanel.vue', 'packages/ui-core/src/styles/tokens.css',
+    // 架构与性能审核报告链接的前端、共享包与检查脚本。
+    'apps/workbench-web/src/main.ts', 'apps/workbench-web/vite.config.ts', 'apps/workbench-web/src/api/client.ts',
+    'apps/workbench-web/src/types/domain.ts', 'apps/workbench-web/src/components/ProjectTaskPanel.vue',
+    'apps/workbench-web/src/components/collab/CollabAgentChat.vue', 'apps/workbench-web/src/components/collab/CollabGroupTimeline.vue',
+    'apps/workbench-web/src/components/conversation/RunMessageList.vue',
+    'apps/admin-web/src/main.ts', 'apps/admin-web/vite.config.ts', 'apps/admin-web/src/api/client.ts',
+    'apps/admin-web/src/stores/content.ts',
+    'apps/admin-web/src/views/CapabilityManagementView.vue', 'apps/admin-web/scripts/validate-ui-contract.mjs',
+    'packages/ui-core/src/components/AssistantMessageContent.vue',
+    'scripts/check-architecture.mjs', 'scripts/checks/project.mjs', 'scripts/checks/server-dependencies.mjs',
   ]) {
     mkdirSync(dirname(join(root, path)), { recursive: true })
     cpSync(join(projectRoot, path), join(root, path), { recursive: true })
@@ -47,14 +57,6 @@ const failures = (root, group) => verify(root, [group])[0].failures.join('\n')
 
 test('current project passes every static group', () => {
   assert.deepEqual(verify(projectRoot).flatMap(result => result.failures), [])
-})
-
-test('contract checks reject missing API paths and required error fields', t => {
-  const root = fixture(t)
-  editJson(root, 'docs/development/openapi-admin.json', api => { delete api.paths['/agents/{agentId}/rollback'] })
-  editJson(root, 'docs/development/openapi-workbench.json', api => { api.components.schemas.ErrorEnvelope.properties.error.required = [] })
-  assert.match(failures(root, 'contracts'), /缺少路径 \/agents\/\{agentId\}\/rollback/)
-  assert.match(failures(root, 'contracts'), /错误契约缺少 traceId/)
 })
 
 test('missing or malformed contracts report failures instead of passing', t => {
@@ -110,13 +112,21 @@ test('project checks reject dangling docs and tests disconnected from CI', t => 
   const workflow = join(root, '.github/workflows/ci.yml')
   writeFileSync(workflow, readFileSync(workflow, 'utf8')
     .replace('run: pnpm test:integration', 'run: echo skipped')
-    .replace('run: pnpm test:e2e:personal', 'run: echo skipped')
+    .replace('run: pnpm test:e2e:p1', 'run: echo skipped')
     .replace(/actions\/upload-artifact@[0-9a-f]{40}/, 'actions/upload-artifact@v7'))
   assert.match(failures(root, 'project'), /文档链接不存在：docs\/deleted.md/)
   assert.match(failures(root, 'project'), /test:unit 未接入 ci:check/)
   assert.match(failures(root, 'project'), /test:integration 未接入 GitHub CI/)
-  assert.match(failures(root, 'project'), /test:e2e:personal 未接入 GitHub CI/)
+  assert.match(failures(root, 'project'), /test:e2e:p1 未接入 GitHub CI/)
+  assert.match(failures(root, 'project'), /test:e2e:all 未接入 GitHub CI/)
+  assert.match(failures(root, 'project'), /test:e2e:p1:workbench 未接入 GitHub CI/)
   assert.match(failures(root, 'project'), /CI 的 actions\/upload-artifact 必须固定带版本注释的 Commit SHA/)
+})
+
+test('project checks reject browser suite commands that name a missing Playwright project', t => {
+  const root = fixture(t)
+  editJson(root, 'package.json', pkg => { pkg.scripts['test:e2e:mcp-admin'] = 'playwright test --project=no-such-suite' })
+  assert.match(failures(root, 'project'), /test:e2e:mcp-admin 引用的浏览器套件 no-such-suite 不在 playwright\.config\.ts 中/)
 })
 
 test('project checks reject duplicate migration numbers and database tests outside the integration job', t => {

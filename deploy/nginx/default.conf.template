@@ -1,6 +1,19 @@
+# Plain requests send an empty Connection header so the upstream keepalive pool is actually reused;
+# "close" here would make nginx open a new connection to the server for every request.
 map $http_upgrade $connection_upgrade {
   default upgrade;
-  '' close;
+  '' '';
+}
+
+# Browser caching for the two SPAs. index.html (the entry page and the fallback for every client
+# route) must be revalidated on each load, otherwise browsers apply heuristic freshness from
+# Last-Modified and keep showing the previous release for hours after an upgrade. Files under
+# /assets/ carry a content hash in their names and never change, so they can be cached for a year.
+# Proxied paths (/api/, /auth/, /health) keep whatever the server sends: an empty value adds nothing.
+map $uri $dsh_work_static_cache_control {
+  default "";
+  /index.html "no-cache";
+  ~^/assets/ "public, max-age=31536000, immutable";
 }
 
 upstream dsh_work_server {
@@ -15,6 +28,7 @@ upstream dsh_work_server {
 server {
   listen 8443 ssl default_server;
   listen 8444 ssl default_server;
+  http2 on;
   server_name _;
 
   ssl_certificate /etc/dsh-work/tls/server.crt;
@@ -25,6 +39,9 @@ server {
 
 server {
   listen 8443 ssl;
+  # HTTP/2: every live-update stream (one per running task, one per open team space) shares a
+  # single connection instead of taking one of the browser's six HTTP/1.1 connections per host.
+  http2 on;
   server_name ${DSH_WORK_WORKBENCH_SERVER_NAMES};
 
   ssl_certificate /etc/dsh-work/tls/server.crt;
@@ -40,6 +57,8 @@ server {
   add_header Content-Security-Policy "frame-ancestors 'none'" always;
   add_header X-Content-Type-Options "nosniff" always;
   add_header Referrer-Policy "same-origin" always;
+  # Declared at server level (not inside a location) so the security headers above stay inherited.
+  add_header Cache-Control $dsh_work_static_cache_control;
 
   root /srv/workbench;
   index index.html;
@@ -76,6 +95,13 @@ server {
     include /etc/nginx/proxy_params;
   }
 
+  # Hashed build output. A file missing here is a chunk from an earlier release requested by a tab
+  # opened before the upgrade: answer 404 (not index.html as HTML-with-200) so the page sees a real
+  # load failure and reloads once. No add_header here, so the server-level headers stay inherited.
+  location /assets/ {
+    try_files $uri =404;
+  }
+
   location / {
     try_files $uri $uri/ /index.html;
   }
@@ -83,6 +109,9 @@ server {
 
 server {
   listen 8444 ssl;
+  # HTTP/2: every live-update stream (one per running task, one per open team space) shares a
+  # single connection instead of taking one of the browser's six HTTP/1.1 connections per host.
+  http2 on;
   server_name ${DSH_WORK_ADMIN_SERVER_NAMES};
 
   ssl_certificate /etc/dsh-work/tls/server.crt;
@@ -98,6 +127,8 @@ server {
   add_header Content-Security-Policy "frame-ancestors 'none'" always;
   add_header X-Content-Type-Options "nosniff" always;
   add_header Referrer-Policy "same-origin" always;
+  # Declared at server level (not inside a location) so the security headers above stay inherited.
+  add_header Cache-Control $dsh_work_static_cache_control;
 
   root /srv/admin;
   index index.html;
@@ -132,6 +163,13 @@ server {
   location /auth/ {
     proxy_pass http://dsh_work_server;
     include /etc/nginx/proxy_params;
+  }
+
+  # Hashed build output. A file missing here is a chunk from an earlier release requested by a tab
+  # opened before the upgrade: answer 404 (not index.html as HTML-with-200) so the page sees a real
+  # load failure and reloads once. No add_header here, so the server-level headers stay inherited.
+  location /assets/ {
+    try_files $uri =404;
   }
 
   location / {

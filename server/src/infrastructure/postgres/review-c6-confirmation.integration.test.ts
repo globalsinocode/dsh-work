@@ -148,15 +148,21 @@ test('C6 RED: an unconfirmed specialist cannot bypass the first confirmation eve
 
 test('delegated high-risk Agent and Runtime actions still require both confirmations', async () => {
   const agent = await draft(), manifest = await delegated()
+  // 运行参数配置方案 4.4：预校验与 Agent 定义、Runtime 配置的正式边界一致，越界值在准备阶段就被拒绝。
+  await assert.rejects(prepare(manifest, agent.id, { timeoutSeconds: 1200 }), /timeoutSeconds 必须是 30～600/)
+  await assert.rejects(prepare(manifest, agent.id, { maxToolCalls: 500 }), /maxToolCalls 必须是 1～100/)
   const plan = await prepare(manifest, agent.id, { systemPrompt: '这是一份经两次明确确认后才允许保存的草稿执行指令。' })
   assert.equal((await agents.getMutationSnapshot(agent.id)).agent.systemPrompt, agent.systemPrompt)
   await finish(manifest); await service.confirmAction(actor, plan.id, plan.planSha256)
   assert.notEqual((await agents.getMutationSnapshot(agent.id)).agent.systemPrompt, agent.systemPrompt)
   const runtimeManifest = await delegated('admin-platform-operations')
-  const runtimePlan = await prepare(runtimeManifest, 'runtime-local-01', { maxConcurrentWorkers: 3, schedulingStatus: 'draining' }, 'runtime-update-configuration')
+  // 运行参数配置方案 6.6.4：容量与单次执行超时改在“平台配置”中修改，平台运维计划只改调度状态与停用工具。
+  await assert.rejects(prepare(runtimeManifest, 'runtime-local-01', { maxConcurrentWorkers: 3 }, 'runtime-update-configuration'), /平台配置/)
+  const [capacityBefore] = await db.client<{ capacity: number }[]>`select capacity from runtimes where id = 'runtime-local-01'`
+  const runtimePlan = await prepare(runtimeManifest, 'runtime-local-01', { schedulingStatus: 'draining' }, 'runtime-update-configuration')
   await finish(runtimeManifest); await service.confirmAction(actor, runtimePlan.id, runtimePlan.planSha256)
-  const [runtime] = await db.client<{ n: number }[]>`select concurrency_limit as n from runtime_configurations order by revision desc limit 1`
-  assert.equal(runtime?.n, 3)
+  const [runtime] = await db.client<{ status: string; capacity: number }[]>`select scheduling_status as status, capacity from runtimes where id = 'runtime-local-01'`
+  assert.deepEqual({ status: runtime?.status, capacity: runtime?.capacity }, { status: 'draining', capacity: capacityBefore?.capacity })
 })
 
 test('cancelled plans, stale state, digest tampering, new attempts and other users never write', async () => {

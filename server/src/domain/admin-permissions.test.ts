@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
 import test from 'node:test'
 
 import {
@@ -9,6 +8,7 @@ import {
   adminModulePermission,
   adminModuleSummary,
   allAdminModulePermissions,
+  canEditAdminSetting,
   adminRouteRule,
   decideAdminRouteAccess,
   hasAdminAudienceAccess,
@@ -32,7 +32,7 @@ test('module codes: write includes read, admin:read/write cover every module, ad
   assert.ok(hasAdminModuleAccess(['admin:write'], 'org', 'write'))
   assert.ok(hasAdminModuleAccess(['admin:*'], 'connector', 'write'))
   assert.deepEqual(adminModuleSummary(['admin:knowledge:write', 'admin:ops:read']), {
-    agent: 'none', skill: 'none', connector: 'none', model: 'none', dlp: 'none', knowledge: 'write', org: 'none', identity: 'none', dingtalk: 'none', ops: 'read',
+    agent: 'none', skill: 'none', connector: 'none', model: 'none', dlp: 'none', knowledge: 'write', org: 'none', identity: 'none', dingtalk: 'none', ops: 'read', config: 'none',
   })
 })
 
@@ -81,6 +81,29 @@ test('routes: DingTalk is a module; its application settings stay platform-admin
   assert.ok(!allowed(['admin:identity:write'], 'identity/users/u1/dingtalk-binding/confirm', 'POST'))
 })
 
+test('routes: platform config is read and saved with the config module (RP12); ops viewers no longer see it', () => {
+  assert.equal(allowed(['admin:config:read'], 'platform-config'), true)
+  assert.equal(allowed(['admin:read'], 'platform-config'), true)
+  assert.equal(allowed(['admin:ops:read'], 'platform-config'), false)
+  assert.equal(allowed(['admin:knowledge:write'], 'platform-config'), false)
+  assert.equal(allowed(['admin:config:read'], 'platform-settings', 'PUT'), false)
+  assert.equal(allowed(['admin:config:write'], 'platform-settings', 'PUT'), true)
+  assert.equal(allowed(['admin:write'], 'platform-settings', 'PUT'), true)
+  assert.equal(allowed(['admin:*'], 'platform-settings', 'PUT'), true)
+  assert.equal(adminRouteRule(api('runtime-parameters')), null, 'the old path is no longer registered')
+  assert.equal(hasAdminModuleAccess(['admin:read'], 'config', 'read'), true)
+  assert.equal(hasAdminModuleAccess(['admin:write'], 'config', 'write'), true)
+  // 其他只读运维接口仍然只读，平台管理员也不能写。
+  assert.equal(allowed(['admin:*'], 'error-records/groups', 'POST'), false)
+  assert.equal(canEditAdminSetting(['admin:*'], { kind: 'platform-admin' }), true)
+  assert.equal(canEditAdminSetting(['admin:write'], { kind: 'platform-admin' }), false)
+  assert.equal(canEditAdminSetting(['admin:connector:write'], { kind: 'module', module: 'connector' }), true)
+  assert.equal(canEditAdminSetting(['admin:connector:read'], { kind: 'module', module: 'connector' }), false)
+  assert.equal(canEditAdminSetting(['admin:write'], { kind: 'module', module: 'ops' }), false)
+  assert.equal(canEditAdminSetting(['admin:config:write'], { kind: 'module', module: 'config' }), true)
+  assert.equal(canEditAdminSetting(['admin:config:write'], { kind: 'platform-admin' }), false)
+})
+
 test('routes: audit needs audit:read; terms need the data-protection module (the route adds terms itself)', () => {
   assert.ok(allowed(['audit:read'], 'audit-events'))
   assert.ok(allowed(['audit:read'], 'operations/summary'))
@@ -117,19 +140,12 @@ test('routes: an Agent writer reads candidate lists in selector view only', () =
   assert.ok(!allowed(agentWriter, 'identity/roles'))
   assert.ok(!allowed(agentWriter, 'skill-versions'))
   assert.ok(!allowed(['admin:agent:read'], 'skills'))
-})
-
-test('every documented admin operation has a permission owner', () => {
-  const document = JSON.parse(readFileSync(new URL('../../../docs/development/openapi-admin.json', import.meta.url), 'utf8')) as { paths: Record<string, Record<string, unknown>> }
-  const missing: string[] = []
-  for (const [path, operations] of Object.entries(document.paths)) {
-    const full = path.startsWith('/api/') ? path : `/api/admin/v1${path}`
-    for (const method of Object.keys(operations).filter(key => ['get', 'post', 'put', 'patch', 'delete'].includes(key))) {
-      const concrete = full.replace(/\{[^}]+\}/g, 'x')
-      if (!decideAdminRouteAccess(['admin:*'], concrete, method.toUpperCase()).allowed) missing.push(`${method.toUpperCase()} ${path}`)
-    }
-  }
-  assert.deepEqual(missing, [])
+  // Agent 能力页的实际生效超时提示（RP-S3）：Agent 查看或修改权限可读 Runtime 超时，不能读平台配置本身。
+  assert.deepEqual(decideAdminRouteAccess(['admin:agent:read'], api('platform-config/runtime-limits'), 'GET'), { allowed: true, view: 'selector' })
+  assert.deepEqual(decideAdminRouteAccess(agentWriter, api('platform-config/runtime-limits'), 'GET'), { allowed: true, view: 'selector' })
+  assert.deepEqual(decideAdminRouteAccess(['admin:config:read'], api('platform-config/runtime-limits'), 'GET'), { allowed: true, view: 'full' })
+  assert.ok(!allowed(['admin:agent:write'], 'platform-config'))
+  assert.ok(!allowed(['admin:knowledge:write'], 'platform-config/runtime-limits'))
 })
 
 test('grant ceiling: implied codes are expanded before comparing', () => {

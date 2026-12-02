@@ -54,6 +54,20 @@ async function setup(role: 'employee' | 'platform_admin', path = '/c/chats') {
 }
 
 describe('CollabShell', () => {
+  it('turns off nav tooltips on narrow screens, where the tab bar already shows labels', async () => {
+    const matchMedia = (matches: boolean) => vi.fn().mockReturnValue({ matches, addEventListener: vi.fn(), removeEventListener: vi.fn() })
+    vi.stubGlobal('matchMedia', matchMedia(true))
+    const narrow = await setup('employee')
+    expect(narrow.wrapper.findAllComponents({ name: 'ElTooltip' }).map(t => t.props('disabled'))).toEqual([true, true, true, true])
+    narrow.wrapper.unmount()
+
+    vi.stubGlobal('matchMedia', matchMedia(false))
+    const wide = await setup('employee')
+    expect(wide.wrapper.findAllComponents({ name: 'ElTooltip' }).map(t => t.props('disabled'))).toEqual([false, false, false, false])
+    wide.wrapper.unmount()
+    vi.unstubAllGlobals()
+  })
+
   it('renders the four primary nav buttons in order', async () => {
     const { wrapper } = await setup('employee')
     const nav = wrapper.findAll('nav[aria-label="协作模式主导航"]')
@@ -98,5 +112,20 @@ describe('CollabShell', () => {
     const { wrapper } = await setup('platform_admin')
     expect(wrapper.get('.menu').text()).toContain('打开管理后台')
     wrapper.unmount()
+  })
+
+  it('renders no rail, tab bar, logout or admin entry inside the Android App (mobile plan M0)', async () => {
+    vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 (Linux; Android 14; wv) Chrome/130 Mobile DshWorkAndroid/0.1.0' })
+    try {
+      const { wrapper } = await setup('platform_admin')
+      expect(wrapper.find('.collab-shell--app').exists()).toBe(true)
+      expect(wrapper.find('nav[aria-label="协作模式主导航"]').exists()).toBe(false)
+      expect(wrapper.text()).not.toContain('退出登录')
+      expect(wrapper.text()).not.toContain('打开管理后台')
+      expect(wrapper.text()).toContain('页面')
+      wrapper.unmount()
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 })

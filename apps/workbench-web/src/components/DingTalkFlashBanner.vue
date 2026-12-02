@@ -27,7 +27,8 @@ const copy = {
   border-radius: 10px; background: #f0fdf4; color: #166534; font-size: var(--dsh-font-size-caption); line-height: 1.5;
   box-shadow: 0 4px 16px rgb(15 23 42 / 12%);
 }
-@media (max-width: 820px) { .dingtalk-flash { top: 60px; left: 12px; } }
+/* 窄屏在顶栏之下；对话整页显示时没有顶栏，偏移为安全区顶部。 */
+@media (max-width: 820px) { .dingtalk-flash { top: calc(var(--dsh-page-topbar-offset, 52px) + 8px); left: 12px; } }
 .dingtalk-flash--warning { background: #fffbeb; color: #92400e; }
 .dingtalk-flash button { min-width: 32px; min-height: 32px; border: 0; background: none; color: inherit; font-size: var(--dsh-font-size-subheading); line-height: 1; cursor: pointer; }
 </style>

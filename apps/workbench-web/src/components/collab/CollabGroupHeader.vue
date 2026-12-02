@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { ArrowLeft, MoreFilled, Plus } from '@element-plus/icons-vue'
 
+import { useContainerPageTitle } from '@/composables/useContainerPageTitle'
 import type { Workspace } from '@/types/domain'
 
 /**
  * 群组头部（S5d，12.3）：群组名称与成员数、其后“＋”添加成员（负责人与管理员）、右侧“⋯”群信息，其下为
  * “对话 / 任务 / 文件 / 成果 / 档案”页签。数据来自项目空间详情的同一份状态。
  */
-defineProps<{
+const props = defineProps<{
   workspace: Workspace
   tabs: Array<{ id: string; label: string; count: number | string }>
   activeTab: string
@@ -21,6 +22,8 @@ const emit = defineEmits<{
   back: []
 }>()
 
+// 钉钉内导航栏显示群组名称（页内名称在钉钉窄屏隐藏）。
+useContainerPageTitle(() => props.workspace.name)
 </script>
 
 <template>

@@ -3,6 +3,7 @@ import { createRouter, createWebHistory } from 'vue-router'
 import { pinia } from '@/stores'
 import { useAuthStore } from '@/stores/auth'
 import { setContainerTitle } from '@/container/dingtalk'
+import { handOffAgentChat, handOffAuthExpired, handOffChatList, handOffPasswordChange, isAndroidAppContainer } from '@/container/android'
 import { useUiModeStore } from '@/stores/ui-mode'
 import { locationForMode } from './mode-routes'
 
@@ -15,6 +16,8 @@ const router = createRouter({
   scrollBehavior: () => ({ top: 0 }),
   routes: [
     { path: '/login', name: 'local-login', component: () => import('@/views/LocalLoginView.vue'), meta: { title: '登录', public: true } },
+    // Android App 下载页（无需登录，扫码打开）。
+    { path: '/app/android', name: 'android-download', component: () => import('@/views/AndroidDownloadView.vue'), meta: { title: '下载手机 App', public: true } },
     { path: '/change-password', name: 'change-password', component: () => import('@/views/LocalLoginView.vue'), meta: { title: '修改密码', public: true } },
     { path: '/', redirect: '/workbench' },
     {
@@ -125,6 +128,10 @@ const router = createRouter({
         },
       ],
     },
+    // 通知整页（移动端方案 v0.1）：Android App 隐藏了带铃铛的导航栏，通知由 App 底部标签打开这一页；浏览器里也可直接访问。
+    { path: '/c/notifications', name: 'collab-notifications', component: () => import('@/views/collab/CollabNotificationsView.vue'), meta: { title: '通知', section: '协作模式', mode: 'collab' } },
+    // 钉钉内底部“我的”（功能规则：B 主导航的钉钉例外）：通知、定时任务与原头像菜单的入口。
+    { path: '/c/me', name: 'collab-me', component: () => import('@/views/collab/CollabMeView.vue'), meta: { title: '我的', section: '协作模式', mode: 'collab' } },
     { path: '/c/groups', name: 'collab-groups', component: collabGroups, meta: { title: '群组', section: '协作模式', mode: 'collab' } },
     { path: '/c/groups/:id', name: 'collab-group', component: collabGroups, meta: { title: '群组', section: '协作模式', mode: 'collab' } },
     { path: '/c/agents', name: 'collab-agents', component: collabAgents, meta: { title: 'AI 同事', section: '协作模式', mode: 'collab' } },
@@ -166,12 +173,26 @@ const router = createRouter({
 })
 
 router.beforeEach(async (to) => {
+  // Android App 内登录与改密都在原生页面完成（移动端方案 M0）。
+  if (isAndroidAppContainer() && (to.name === 'local-login' || to.name === 'change-password')) {
+    if (to.name === 'local-login' ? handOffAuthExpired() : handOffPasswordChange()) return false
+  }
+  // Android App 里对话列表与 AI 同事单聊是原生页面（移动端方案 v0.1）：网页内跳往这两处时交给原生，网页停在原处。
+  // 带 conversation / skill 参数的列表地址要先在网页里解析成具体对话，不拦截。
+  if (isAndroidAppContainer()) {
+    if (to.name === 'collab-agent-chat') {
+      const session = typeof to.query.session === 'string' ? to.query.session : undefined
+      if (handOffAgentChat(String(to.params.agentId ?? ''), session)) return false
+    }
+    if (to.name === 'collab-chats' && !to.query.conversation && !to.query.skill && handOffChatList()) return false
+  }
   if (to.meta.public) return true
   const authStore = useAuthStore(pinia)
   try {
     await authStore.load()
   } catch (cause) {
     if (cause instanceof Error && 'code' in cause && cause.code === 'password_change_required') {
+      if (handOffPasswordChange()) return false
       return { name: 'change-password', query: { return_to: to.fullPath } }
     }
     const status = errorStatus(cause)

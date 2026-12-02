@@ -2,7 +2,7 @@ import ElementPlus from 'element-plus'
 import { mount } from '@vue/test-utils'
 import { describe, expect, it } from 'vitest'
 
-import { WorkspaceInfoPanel } from '@dsh-work/workbench-components'
+import WorkspaceInfoPanel from '@/components/WorkspaceInfoPanel.vue'
 import type { WorkspaceActivityDisplayItem } from '@/utils/workspace-activity'
 
 const teamWorkspace = {

@@ -40,11 +40,16 @@ interface SelectedBaseRow {
  * 检索范围 = 会话所选知识库 ∩ 当前可见知识库（5.7）；返回结果再按本次传入的知识库校验一次
  * （4.4 第 4 步）。员工与 Agent 都须具备查看级别（5.1、WK14）。
  */
+/** 连续检索成功时，最多每隔这么久改写一次连接行的 last_success_at。 */
+const successRecordIntervalMs = 60_000
+
 export class WeKnoraKnowledgeProvider implements KnowledgeProvider {
   readonly connectionId: string
   private readonly database: DatabaseClient
   private readonly connection: PostgresKnowledgeConnection
   private readonly audit: AuditTrail | undefined
+  /** 本进程最近一次写入连接行的检索成功（见 recordSuccess）。 */
+  private lastRecordedSuccess: { at: number; rerankOutcome: string | null } | null = null
 
   constructor(database: DatabaseClient, connection: PostgresKnowledgeConnection, audit?: AuditTrail) {
     this.database = database
@@ -133,6 +138,9 @@ export class WeKnoraKnowledgeProvider implements KnowledgeProvider {
     const skips = { skippedBases, ...(movedBases.length ? { movedBases } : {}) }
     if (!scope.length) return { status: 'skipped', documents: [], citations: [], ...skips }
 
+    // 补充检索（带上一条提问）共用一次检索超时的整体时限：首次检索照旧，补充检索只用剩余时间，
+    // 发消息前最坏的同步等待不再叠加成两轮完整超时。
+    const fallbackDeadline = Date.now() + client.searchTimeoutMs
     let retrieved: Awaited<ReturnType<WeKnoraKnowledgeProvider['retrieve']>>
     try {
       retrieved = await this.retrieve(client, input.query, scope)
@@ -147,7 +155,7 @@ export class WeKnoraKnowledgeProvider implements KnowledgeProvider {
     const fallbackQuery = input.fallbackQuery?.trim()
     if (!retrieved.documents.length && fallbackQuery && fallbackQuery !== input.query.trim()) {
       try {
-        const second = await this.retrieve(client, fallbackQuery, scope)
+        const second = await this.retrieve(client, fallbackQuery, scope, fallbackDeadline)
         if (second.documents.length) retrieved = second
         else retrieved = { ...retrieved, rerankOutcome: second.rerankOutcome ?? retrieved.rerankOutcome }
       } catch (error) {
@@ -318,7 +326,7 @@ export class WeKnoraKnowledgeProvider implements KnowledgeProvider {
     return answer.trim() ? `${answer.trim()}\n\n${sections.join('\n\n')}` : sections.join('\n\n')
   }
 
-  private async retrieve(client: WeKnoraClient, query: string, scope: SelectedBaseRow[]): Promise<{
+  private async retrieve(client: WeKnoraClient, query: string, scope: SelectedBaseRow[], deadline?: number): Promise<{
     documents: RuntimeKnowledgeDocument[]
     citations: KnowledgeCitation[]
     rerankOutcome: string | null
@@ -328,6 +336,7 @@ export class WeKnoraKnowledgeProvider implements KnowledgeProvider {
       query,
       knowledgeBaseIds: scope.map(base => base.externalId),
       matchCount: searchMatchCount,
+      ...(deadline === undefined ? {} : { deadline }),
     })
     // 4.4：去掉弱相关分段，每篇文档只留得分最高的分段；校验后取前 3 篇，被丢弃的由后面的候选补上。
     const best = new Map<string, typeof results[number]>()
@@ -340,7 +349,7 @@ export class WeKnoraKnowledgeProvider implements KnowledgeProvider {
       best.set(result.knowledge_id, result)
     }
     if (!best.size) return { documents: [], citations: [], rerankOutcome }
-    const metadata = new Map((await client.knowledgeBatch([...best.keys()])).map(item => [item.id, item]))
+    const metadata = new Map((await client.knowledgeBatch([...best.keys()], deadline === undefined ? {} : { deadline })).map(item => [item.id, item]))
     const documents: RuntimeKnowledgeDocument[] = []
     const citations: KnowledgeCitation[] = []
     for (const result of best.values()) {
@@ -394,17 +403,30 @@ export class WeKnoraKnowledgeProvider implements KnowledgeProvider {
 
   /** 记录成功与本次重排序结果（功能规则第 11 节）：WeKnora 重排序降级时检索照常返回，只能靠这里让管理员看到。 */
   private async recordSuccess(rerankOutcome: string | null) {
-    await this.database`
-      update external_knowledge_connections
-         set last_success_at = now(),
-             last_rerank_outcome = coalesce(${rerankOutcome}, last_rerank_outcome),
-             last_rerank_at = case when ${rerankOutcome}::text is null then last_rerank_at else now() end
-       where tenant_id = ${tenantId} and id = ${this.connectionId}
-    `
+    // 审核报告 2.4.4：检索成功不必每次都改写连接行。管理端只用它显示“最近成功”与“暂不可用”是否已恢复，
+    // 一分钟内重复成功、重排序结果也没变时跳过；本进程记过失败后的第一次成功照常立即写入。
+    const now = Date.now()
+    const last = this.lastRecordedSuccess
+    if (last && now - last.at < successRecordIntervalMs && (rerankOutcome === null || rerankOutcome === last.rerankOutcome)) return
+    this.lastRecordedSuccess = { at: now, rerankOutcome: rerankOutcome ?? last?.rerankOutcome ?? null }
+    // 只是管理端的健康状态：写不进去不能让已经取回知识的对话失败，下次成功再补写。
+    try {
+      await this.database`
+        update external_knowledge_connections
+           set last_success_at = now(),
+               last_rerank_outcome = coalesce(${rerankOutcome}, last_rerank_outcome),
+               last_rerank_at = case when ${rerankOutcome}::text is null then last_rerank_at else now() end
+         where tenant_id = ${tenantId} and id = ${this.connectionId}
+      `
+    } catch (error) {
+      this.lastRecordedSuccess = last
+      console.warn('WeKnora success status write failed', error)
+    }
   }
 
   private async recordFailure(reason: WeKnoraFailureReason) {
     console.warn(`WeKnora unavailable: ${reason}`)
+    this.lastRecordedSuccess = null
     await this.database`
       update external_knowledge_connections set last_failure_at = now(), last_failure_reason = ${reason}
        where tenant_id = ${tenantId} and id = ${this.connectionId}

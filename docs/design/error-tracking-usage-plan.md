@@ -37,7 +37,7 @@
 | OB7 | 压缩后的前端堆栈如何还原 | (a) 不还原；(b) 构建生成源码映射，只留在服务端，查看详情时还原；(c) 排障时用本地脚本还原 | **已确认（2026-11-26）：** (b) |
 | OB8 | 是否采集页面访问 | (a) 不采集；(b) 采集路由切换（页面名、用户、时间），不采集点击 | **已确认（2026-11-26）：** (b) |
 | OB9 | 使用情况展示到什么粒度 | (a) 全员汇总 + 按部门；(b) 另加按人明细 | **已确认（2026-11-26）：** (b)。汇总、部门与按人明细都展示，包括“期间内未使用的员工” |
-| OB10 | 保留多久 | 错误记录与页面访问各保留多少天 | **已确认（2026-11-26）：** 错误记录 90 天、页面访问 180 天，按天清理；不设企业评审前置条件 |
+| OB10 | 保留多久 | 错误记录与页面访问各保留多少天 | **已确认（2026-11-26）：** 错误记录 90 天、页面访问 180 天，按天清理；不设企业评审前置条件。2026-11-26 [运行参数配置方案](runtime-parameters-plan.md) RP6 改为可在“运行参数”页配置（下限 90 天，只有平台管理员能保存），以上为默认值；RP-S1 已实现 |
 | OB11 | 页面放在哪里、由谁可见 | (a) 已有的只读模块“运营”（`ops`）；(b) 新增模块 | **已确认（2026-11-26，原型确认时改判）：** 使用情况页**替代现有“运营概览”**，名称仍为“运营概览”、位置不变（导航“概览”分组，路由 `/overview`），原页面的当前运行状态、需关注事项与最近审计不再保留；“错误记录”放在“安全与运维”下（与审计记录、系统健康同组）；两页可见权限都用模块 `ops`（只读，与 Session 列表、系统健康相同），不改权限目录 |
 | OB12 | 员工看到的业务失败提示是否记录 | (a) 不记，只记 5xx 与前端异常；(b) 记录统一失败提示入口展示的错误（权限不足、校验失败、资源不存在等），单独标为“提示”类 | **已确认（2026-11-26）：** (b)。员工端 31 个文件经 `utils/feedback.ts` 的 `notifyActionFailure` 展示失败提示，这类错误不抛异常、不是 5xx，前两类捕获点都收不到，但员工实际看到了“操作失败”。错误记录页默认不显示“提示”类，可按类筛选 |
 | OB13 | 页面整体打不开如何发现 | (a) 不处理；(b) `index.html` 内联一段极小脚本：脚本或样式加载失败、应用 15 秒内未完成挂载时直接上报；另处理升级后旧页面加载新分片失败（`vite:preloadError`），提示员工刷新并上报 | **已确认（2026-11-26）：** (b)。白屏时应用代码本身没有运行，应用内的上报器也就不存在；升级后分片失效是自托管单页应用最常见的白屏原因 |
@@ -87,7 +87,7 @@
 - **`error_occurrences`**：每次发生的样本。`group_id`、`occurred_at`、`user_id`（未登录为空）、`release`、`route`（前端路由名或服务端路由模板）、`trace_id`、`run_id`、`client`（浏览器与系统的简称，如“钉钉 iOS”“Chrome 131 / macOS”，不存完整 UA）、`stack`（按 6.3 只保留帧位置的堆栈，≤8,192 字符）、`repeat_count`。
 - **`product_events`**（OB8，OBS-S2 迁移 `0134_product_events`）：`tenant_id`、`user_id`、`app`（`workbench`/`admin`）、`page`（路由名）、`in_dingtalk`、`occurred_at`。同一员工同一端同一页面 30 分钟内只记一次。
 - 索引：`error_occurrences (tenant_id, occurred_at)`、`error_occurrences (tenant_id, trace_id)`、`error_occurrences (tenant_id, run_id)`、`product_events (tenant_id, occurred_at)`、`product_events (tenant_id, user_id, occurred_at)`。
-- 清理（OB10）：新增专用清理任务（服务启动后与每天一次，不并入现有的工作区清扫定时器），错误样本 90 天、页面访问 180 天，每批最多删除 5,000 行、批间让出，直到删完；之后删除没有样本的 `error_groups`。
+- 清理（OB10）：新增专用清理任务（服务启动后与每天一次，不并入现有的工作区清扫定时器），错误样本 90 天、页面访问 180 天（默认值；RP-S1 起按运行参数中的保留天数），每批最多删除 5,000 行、批间让出，直到删完；之后删除没有样本的 `error_groups`。
 
 ### 6.2 采集与归并
 
@@ -205,7 +205,7 @@
 - [内部端口与契约](../development/internal-ports.md)：上报接口与脱敏函数。
 - [功能规则](../development/feature-rules.md)：采集范围、按人明细的可见范围、保留期、不采集内容的约定。
 - [架构总览第 10 节](../development/overview.md#10-当前边界与独立开发)：第一期不做告警、日志集中存放与性能监控。
-- 管理端导航（`packages/admin-components/src/AdminShell.vue` 的“安全与运维”分组）、管理端路由（`apps/admin-web/src/router/index.ts`，`module: 'ops'`）与 `apps/admin-web/src/App.test.ts`。
+- 管理端导航（`apps/admin-web/src/layouts/AdminShell.vue` 的“安全与运维”分组）、管理端路由（`apps/admin-web/src/router/index.ts`，`module: 'ops'`）与 `apps/admin-web/src/App.test.ts`。
 - 管理端接口路径对照表（`server/src/domain/admin-permissions.ts` 的 `ROUTE_SEGMENT_RULES`，登记 `usage-analytics`、`error-records`；未登记的路径一律拒绝）与[功能规则第 13 节](../development/feature-rules.md#13-管理端模块权限amp-s1amp-s2)。
 - 员工端主导航不变，不涉及 `personal-workbench.spec.ts`、`collab-mode.spec.ts` 的导航断言。
 - 验收目录 `e2e/catalog/admin-platform.md`；P0 冒烟服务的确定性数据。

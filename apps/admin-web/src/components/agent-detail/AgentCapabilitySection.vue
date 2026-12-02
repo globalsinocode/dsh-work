@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
+
+import { adminApi } from '@/api/client'
 
 import { AGENT_DRAFT_BOUNDS, useAgentDraftEditor } from '@/composables/use-agent-draft'
 import { useContentStore } from '@/stores/content'
-import type { AgentMcpScope, ConnectorDefinition } from '@/types/domain'
+import type { AgentMcpScope, ConnectorDefinition, RuntimeLimit } from '@/types/domain'
 
 const editor = useAgentDraftEditor()
 const form = editor.form
@@ -21,6 +23,19 @@ const restrictedSelectedSkills = computed(() => publishedSkills.value.filter(ski
 const mcpConnectors = computed(() => contentStore.connectors.filter(connector => connector.protocol === 'mcp'))
 const selectedMcpConnectors = computed(() => form.mcpScope.connectorIds.map(id =>
   mcpConnectors.value.find(connector => connector.id === id)))
+/** 接受调度的 Runtime 中最短的单次执行超时（只读选择器）：运行可能落到任一 Runtime；读取失败时不提示。 */
+const runtimeLimit = ref<RuntimeLimit | null>(null)
+onMounted(async () => {
+  try {
+    const limits = await adminApi.getRuntimeLimits()
+    runtimeLimit.value = limits.reduce<RuntimeLimit | null>((shortest, item) => !shortest || item.timeoutSeconds < shortest.timeoutSeconds ? item : shortest, null)
+  } catch {
+    runtimeLimit.value = null
+  }
+})
+/** 运行超时大于 Runtime 单次执行超时时实际按 Runtime 截断（运行参数配置方案 RP7）。 */
+const effectiveTimeout = computed(() => runtimeLimit.value && form.timeoutSeconds > runtimeLimit.value.timeoutSeconds
+  ? runtimeLimit.value : null)
 const limitsSummary = computed(() =>
   `${form.timeoutSeconds} 秒 · ${form.maxToolCalls} 次工具调用 · ${form.maxOutputBytes.toLocaleString()} 字节输出`)
 
@@ -64,7 +79,7 @@ function showMcpTools(connector: ConnectorDefinition) {
 
       <el-form-item label="读取网页">
         <el-switch v-model="form.webFetchEnabled" :disabled="readonly" active-text="允许读取网页" aria-label="允许读取网页" data-testid="agent-web-fetch-switch" />
-        <p class="field-help">开启后 Agent 可打开公网网页读取正文，但只能打开员工在对话中给出的网址，以及联网搜索结果中的网址；网址含密钥、个人信息或保密词时不会打开，每次运行最多读取 10 次。内网页面与需要登录的页面打不开，请改用附件或知识库。</p>
+        <p class="field-help">开启后 Agent 可打开公网网页读取正文，但只能打开员工在对话中给出的网址，以及联网搜索结果中的网址；网址含密钥、个人信息或保密词时不会打开，每次运行的读取次数有上限，在管理端“平台配置”中设定（默认 10 次）。内网页面与需要登录的页面打不开，请改用附件或知识库。</p>
       </el-form-item>
 
       <el-form-item label="项目任务管理">
@@ -108,6 +123,7 @@ function showMcpTools(connector: ConnectorDefinition) {
         <div class="limits__grid">
           <el-form-item label="运行超时（秒）" :error="editor.errors.timeoutSeconds">
             <el-input-number v-model="form.timeoutSeconds" :min="AGENT_DRAFT_BOUNDS.timeoutSeconds.min" :max="AGENT_DRAFT_BOUNDS.timeoutSeconds.max" :step="30" :disabled="readonly" aria-label="运行超时（秒）" />
+            <p v-if="effectiveTimeout" class="field-help field-help--warning" role="status" data-testid="agent-effective-timeout">实际生效 {{ effectiveTimeout.timeoutSeconds }} 秒：Runtime“{{ effectiveTimeout.name }}”的单次执行超时为 {{ effectiveTimeout.timeoutSeconds }} 秒，运行到时会被结束。</p>
           </el-form-item>
           <el-form-item label="工具调用上限" :error="editor.errors.maxToolCalls">
             <el-input-number v-model="form.maxToolCalls" :min="AGENT_DRAFT_BOUNDS.maxToolCalls.min" :max="AGENT_DRAFT_BOUNDS.maxToolCalls.max" :disabled="readonly" aria-label="工具调用上限" />

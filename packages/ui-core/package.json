@@ -5,7 +5,8 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./base.css": "./src/styles/base.css"
+    "./base.css": "./src/styles/base.css",
+    "./tokens.css": "./src/styles/tokens.css"
   },
   "peerDependencies": {
     "@element-plus/icons-vue": "^2.3.2",
