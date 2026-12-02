@@ -11,7 +11,9 @@ const props = withDefaults(defineProps<{
   rows: ProgressRow[]
   now?: number
   clockOffsetMs?: number
-}>(), { now: 0, clockOffsetMs: 0 })
+  /** 列表的可访问名称；同一处有两份列表时（执行中卡片）分别命名，读屏可区分。 */
+  ariaLabel?: string
+}>(), { now: 0, clockOffsetMs: 0, ariaLabel: '执行步骤' })
 
 const stateText: Record<ProgressRow['state'], string> = { active: '进行中', done: '已完成', failed: '失败', unknown: '未收到结果' }
 
@@ -24,7 +26,7 @@ const items = computed(() => props.rows.map(row => ({
 </script>
 
 <template>
-  <ol class="run-progress-steps" aria-label="执行步骤">
+  <ol class="run-progress-steps" :aria-label="ariaLabel">
     <li
       v-for="item in items"
       :key="item.key"

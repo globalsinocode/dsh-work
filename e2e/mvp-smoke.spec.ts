@@ -420,11 +420,16 @@ test('employee sees each step and a running timer while a run is in progress (EX
   }
 
   await page.goto('/conversations/run-260828-002')
-  const steps = page.getByRole('list', { name: '执行步骤' })
-  await expect(steps.getByRole('listitem')).toHaveCount(4)
-  await expect(steps.getByRole('listitem').first()).toContainText('理解问题')
+  // 已结束的步骤默认收起为一行，只显示当前步骤与计时；展开后按顺序列出已结束的步骤。
+  await expect(page.getByRole('list', { name: '已完成的步骤' })).toHaveCount(0)
+  const steps = page.getByRole('list', { name: '当前步骤' })
+  await expect(steps.getByRole('listitem')).toHaveCount(1)
   const current = steps.getByRole('listitem').last()
   await expect(current).toContainText('正在调用 mes.get_work_order_progress')
+  await page.getByText('已完成 3 个步骤（调用工具 1 次）').click()
+  const finishedSteps = page.getByRole('list', { name: '已完成的步骤' })
+  await expect(finishedSteps.getByRole('listitem')).toHaveCount(3)
+  await expect(finishedSteps.getByRole('listitem').first()).toContainText('理解问题')
   const before = await current.textContent()
   await expect.poll(() => current.textContent()).not.toBe(before)
   await expect(page.getByText(/正在处理 · 已用/)).toBeVisible()

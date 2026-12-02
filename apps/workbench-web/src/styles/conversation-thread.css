@@ -640,6 +640,39 @@
   margin-top: 4px;
 }
 
+/* 执行中已结束的步骤默认收起，写法与结束后的步骤摘要一致。 */
+.run-progress__finished {
+  margin-bottom: 4px;
+  color: var(--dsh-color-muted);
+  font-size: var(--dsh-font-size-caption);
+}
+
+.run-progress__finished > summary {
+  width: fit-content;
+  cursor: pointer;
+}
+
+/* 触屏上整行可点，点击区域至少 32px 高。 */
+@media (pointer: coarse) {
+  .run-progress__finished > summary {
+    display: flex;
+    align-items: center;
+    min-height: 32px;
+  }
+}
+
+.run-progress__finished > summary:hover {
+  color: #34705f;
+}
+
+.run-progress__finished .run-progress-steps {
+  margin-top: 4px;
+}
+
+.run-progress__failed {
+  color: var(--dsh-color-danger);
+}
+
 .run-progress-sr {
   position: absolute;
   top: 0;
