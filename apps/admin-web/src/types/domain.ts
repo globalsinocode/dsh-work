@@ -887,6 +887,8 @@ export interface SessionListPage extends ListPage<SessionDefinition> {
   facets: {
     workspaces: { id: string; name: string }[]
   }
+  /** 按员工筛选时的员工；员工不存在时为 null。 */
+  filterUser?: { id: string; name: string } | null
 }
 
 /** 数据防护页（管理端）：与服务端 domain/data-protection.ts 同构。 */
@@ -1280,9 +1282,10 @@ export interface ErrorLookupResult {
   runs: Array<{ runId: string; status: string; errorCode: string | null; agentName: string | null; requestedBy: string | null; createdAt: string }>
 }
 
-/** 运营概览的使用情况（OBS-S2），与 Admin OpenAPI 的 usage-analytics 接口对应。 */
+/** 运营概览与员工使用（OBS-S2、UO-S1/S2），与服务端 domain/usage-analytics.ts 同构。 */
 export type UsageRange = '7d' | '30d' | '90d'
 export type UsageEntry = 'personal' | 'project' | 'automation' | 'routine'
+export type ClientTerminal = 'desktop-browser' | 'dingtalk-desktop' | 'dingtalk-mobile' | 'mobile-browser' | 'android-app'
 
 export interface UsageOverview {
   range: UsageRange
@@ -1298,12 +1301,14 @@ export interface UsageOverview {
     finishedRuns: number
     tokens: number
     dingtalkEmployees: number
+    /** 不来自终端的员工侧运行（定时任务、主动任务等）。 */
+    scheduledRuns: number
   }
   daily: Array<{ day: string; activeEmployees: number; runs: number }>
   agents: Array<{ name: string; runs: number; people: number }>
   pages: Array<{ page: string; people: number; views: number }>
   entries: Array<{ entry: UsageEntry; runs: number }>
-  failures: Array<{ code: string; runs: number }>
+  terminals: Array<{ terminal: ClientTerminal; people: number; runs: number }>
   departments: Array<{ name: string; employees: number; activeEmployees: number }>
   departmentOptions: string[]
 }
@@ -1332,7 +1337,8 @@ export interface UsageIdlePerson {
 }
 
 export interface UsagePersonDetail extends UsagePerson {
-  daily: Array<{ day: string; runs: number }>
+  daily: Array<{ day: string; runs: number; failedRuns: number }>
+  terminals: Array<{ terminal: ClientTerminal; runs: number }>
   pages: Array<{ page: string; views: number }>
   entries: Array<{ entry: UsageEntry; runs: number }>
 }

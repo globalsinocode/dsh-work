@@ -128,7 +128,6 @@ test('usage counts only employee-side activity, by entry, department and person'
   assert.equal(sales.daily.at(-1)!.activeEmployees, 2)
   assert.deepEqual(Object.fromEntries(sales.entries.map(item => [item.entry, item.runs])), { personal: 2, project: 1, automation: 1 })
   // alice 的运行都是历史记录（没有终端）：对话与项目空间计为电脑浏览器，定时任务不计入终端。
-  assert.deepEqual([...sales.failures], [{ code: 'RUN_TIMEOUT', runs: 1 }])
   assert.equal(sales.totals.scheduledRuns, 1)
   assert.deepEqual(sales.terminals.map(item => [item.terminal, item.people, item.runs]),
     [['desktop-browser', 1, 3], ['dingtalk-mobile', 1, 0]])

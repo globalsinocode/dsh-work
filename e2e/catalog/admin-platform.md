@@ -467,6 +467,8 @@
 
 ### OBS-E2E-04 管理员在“运营概览”查看一段时间的使用情况
 
+> **已被取代（UO-S2）：** 页面改版后，运营概览以 UO-E2E-02、按人明细与员工详情以 UO-E2E-03 为准；下列步骤记录 OBS-S2 原版页面，`e2e/usage-overview.spec.ts` 不再覆盖其中的 Token 指标、失败原因列表与概览页内的员工明细。
+
 **优先级：** P0 · **角色：** 有“运营”查看权限的管理员 · **运行层级：** P0 冒烟（确定性内存数据）；统计口径由 PostgreSQL 集成测试补充（`usage-analytics.integration.test.ts`）<br>
 **前置数据：** 近 90 天内多名员工的对话、运行（含失败）、模型用量与页面访问；两个部门；至少一名有账号但期间内没有任何活动的员工<br>
 **spec：** `e2e/usage-overview.spec.ts`
@@ -491,7 +493,7 @@
 
 ## 运营概览改版与终端统计（UO-S1、UO-S2）
 
-方案：[运营概览改版与终端统计方案](../../docs/design/usage-overview-revamp-plan.md)。UO-S2 上线后，OBS-E2E-04 中的按人明细与员工详情由 UO-E2E-03 取代，运营概览的指标与卡片以 UO-E2E-02 为准。
+方案：[运营概览改版与终端统计方案](../../docs/design/usage-overview-revamp-plan.md)。UO-S2 起，OBS-E2E-04 中的按人明细与员工详情由 UO-E2E-03 取代，运营概览的指标与卡片以 UO-E2E-02 为准。
 
 ### UO-E2E-01 员工使用的终端随页面访问与运行被记录并统计
 

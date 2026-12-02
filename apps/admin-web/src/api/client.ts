@@ -207,7 +207,7 @@ export const adminApi = {
     request<RuntimeDefinition>('/runtimes/check', { method: 'POST', body: JSON.stringify(input) }),
   updateRuntimeConfiguration: (input: UpdateRuntimeConfigurationInput) =>
     request<RuntimeDefinition>('/runtimes/configuration', { method: 'PATCH', body: JSON.stringify(input) }),
-  getSessions: (input: { query?: string; status?: string; workspace?: string; page?: number; pageSize?: number } = {}) =>
+  getSessions: (input: { query?: string; status?: string; workspace?: string; user?: string; page?: number; pageSize?: number } = {}) =>
     request<SessionListPage>(`/sessions${listQuery(input)}`),
   getWorkspaces: () => request<ManagedWorkspaceDefinition[]>('/workspaces'),
   getAgents: () => request<AgentDefinition[]>('/agents'),

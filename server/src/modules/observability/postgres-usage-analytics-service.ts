@@ -114,7 +114,7 @@ export class PostgresUsageAnalyticsService implements UsageAnalyticsQueryPort {
     const days = USAGE_RANGE_DAYS[filter.range]
     const scope = this.scope(filter)
     // 各统计先按员工或按天聚合一次（PR #172 评审）：不对每个员工、每一天重复扫描期间内的记录。
-    const [windowRows, totals, daily, agents, pages, entries, terminals, failures, departments, options] = await Promise.all([
+    const [windowRows, totals, daily, agents, pages, entries, terminals, departments, options] = await Promise.all([
       sql<{ from: string; to: string }[]>`
         select to_char(now() at time zone ${tz} - make_interval(days => ${days - 1}), 'YYYY-MM-DD') as "from",
                to_char(now() at time zone ${tz}, 'YYYY-MM-DD') as "to"
@@ -179,11 +179,6 @@ export class PostgresUsageAnalyticsService implements UsageAnalyticsQueryPort {
           from terminal_people tp left join terminal_runs tr on tr.terminal = tp.terminal
          group by tp.terminal order by people desc, runs desc, tp.terminal
       `,
-      sql<{ code: string; runs: number }[]>`
-        ${scope}
-        select coalesce(error_code, 'UNKNOWN') as code, count(*)::integer as runs
-          from employee_runs where status = 'failed' group by 1 order by runs desc limit 8
-      `,
       sql<{ name: string; employees: number; activeEmployees: number }[]>`
         ${scope},
         active_people as (select distinct user_id from activity)
@@ -207,7 +202,6 @@ export class PostgresUsageAnalyticsService implements UsageAnalyticsQueryPort {
       pages: [...pages],
       entries: [...entries],
       terminals: [...terminals],
-      failures: [...failures],
       departments: [...departments],
       departmentOptions: options,
     }

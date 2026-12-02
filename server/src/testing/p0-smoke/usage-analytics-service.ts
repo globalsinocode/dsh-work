@@ -18,7 +18,7 @@ const scale: Record<UsageRange, number> = { '7d': 0.3, '30d': 1, '90d': 2.6 }
 interface SmokePerson extends Omit<UsagePerson, 'lastActiveAt'> { hoursAgo: number }
 
 const people: SmokePerson[] = [
-  { userId: 'U00001', name: '林岚', department: '华东销售部', hoursAgo: 1, activeDays: 21, conversations: 64, runs: 214, succeededRuns: 210, finishedRuns: 214, tokens: 1_900_000, topAgent: '合同审阅助手', topPage: 'workbench' },
+  { userId: 'U10086', name: '林岚', department: '华东销售部', hoursAgo: 1, activeDays: 21, conversations: 64, runs: 214, succeededRuns: 210, finishedRuns: 214, tokens: 1_900_000, topAgent: '合同审阅助手', topPage: 'workbench' },
   { userId: 'U00002', name: '赵宁', department: '研发中心', hoursAgo: 3, activeDays: 18, conversations: 41, runs: 388, succeededRuns: 361, finishedRuns: 388, tokens: 3_200_000, topAgent: '数据分析师', topPage: 'workspaces' },
   { userId: 'U00003', name: '周航', department: '财务部', hoursAgo: 26, activeDays: 9, conversations: 20, runs: 61, succeededRuns: 61, finishedRuns: 61, tokens: 600_000, topAgent: '财务报销核对', topPage: 'workbench' },
   { userId: 'U00004', name: '马骏', department: '华东销售部', hoursAgo: 60, activeDays: 4, conversations: 6, runs: 12, succeededRuns: 10, finishedRuns: 12, tokens: 100_000, topAgent: '周报写作', topPage: 'knowledge' },
@@ -84,7 +84,6 @@ export class SmokeUsageAnalyticsService implements UsageAnalyticsQueryPort {
         { entry: 'personal', runs: Math.round(runs * 0.62) }, { entry: 'project', runs: Math.round(runs * 0.21) },
         { entry: 'automation', runs: Math.round(runs * 0.11) }, { entry: 'routine', runs: Math.round(runs * 0.06) },
       ],
-      failures: [{ code: 'RUN_TIMEOUT', runs: Math.round(61 * factor) }, { code: 'MODEL_CREDENTIAL_INVALID', runs: Math.round(12 * factor) }],
       terminals: [
         { terminal: 'desktop-browser', people: Math.round(58 * share), runs: Math.round(runs * 0.48) },
         { terminal: 'dingtalk-mobile', people: Math.round(19 * share), runs: Math.round(runs * 0.17) },

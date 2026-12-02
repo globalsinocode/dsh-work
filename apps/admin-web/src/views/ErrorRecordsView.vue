@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { Search } from '@element-plus/icons-vue'
 
 import { adminApi } from '@/api/client'
@@ -19,8 +20,10 @@ import type {
  */
 type ViewMode = 'issues' | 'runs'
 
-const view = ref<ViewMode>('issues')
-const range = ref<ErrorRange>('7d')
+const route = useRoute()
+// 运营概览“运行成功率”跳转带 `?view=runs&range=<周期>`（运营概览改版方案 6.4）。
+const view = ref<ViewMode>(route.query.view === 'runs' ? 'runs' : 'issues')
+const range = ref<ErrorRange>(['7d', '30d', '90d'].includes(String(route.query.range)) ? route.query.range as ErrorRange : '7d')
 const source = ref<ErrorSource | 'all'>('all')
 const includeNotice = ref(false)
 const release = ref('')
@@ -167,6 +170,16 @@ const lookupEmpty = computed(() => lookup.value
   && !lookup.value.serverFailures.length && !lookup.value.clientReports.length && !lookup.value.runs.length)
 
 onMounted(reload)
+// 已在本页时从运营概览等处带参数进入，按新参数切换视图与周期。
+watch(() => [route.query.view, route.query.range], ([nextView, nextRange]) => {
+  if (nextView === undefined && nextRange === undefined) return
+  const targetView: ViewMode = nextView === 'runs' ? 'runs' : 'issues'
+  const targetRange = ['7d', '30d', '90d'].includes(String(nextRange)) ? nextRange as ErrorRange : range.value
+  if (targetView === view.value && targetRange === range.value) return
+  view.value = targetView
+  range.value = targetRange
+  void reload()
+})
 </script>
 
 <template>

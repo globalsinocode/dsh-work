@@ -63,8 +63,6 @@ export interface UsageOverview {
   entries: Array<{ entry: UsageEntry; runs: number }>
   /** 各终端的使用人数与运行次数；一人多端时各端都计入（UO4）。 */
   terminals: Array<{ terminal: ClientTerminal; people: number; runs: number }>
-  /** 运行失败原因。UO-S2 页面改版后不再显示，届时删除（运营概览改版方案 6.3）。 */
-  failures: Array<{ code: string; runs: number }>
   departments: Array<{ name: string; employees: number; activeEmployees: number }>
   departmentOptions: string[]
 }
