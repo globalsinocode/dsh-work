@@ -10,7 +10,7 @@ import { createThrowawayDatabase, type ThrowawayDatabase } from './test-database
 
 const tenantId = 'tenant-dsh-work'
 const migrationsDirectory = resolve(import.meta.dirname, '../../../migrations')
-const baseline = '0137_skill_category_taxonomy.sql'
+const baseline = '0144_skill_category_taxonomy.sql'
 
 let database: DatabaseClient
 let throwaway: ThrowawayDatabase
@@ -37,7 +37,7 @@ after(async () => {
   await rm(baselineDirectory, { recursive: true, force: true })
 })
 
-test('0137 只把 skills 历史自由文本分类归为其他，规范分类保持不变', async () => {
+test('0144 只把 skills 历史自由文本分类归为其他，规范分类保持不变', async () => {
   await runMigrations(database)
   const rows = await database<{ id: string; category: string }[]>`
     select id, category from skills where tenant_id = ${tenantId} and id like 'skill-%'

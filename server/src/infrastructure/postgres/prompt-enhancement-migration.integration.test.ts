@@ -23,7 +23,7 @@ after(async () => {
   await throwaway?.dispose()
 })
 
-test('0139：增强记录、请求幂等、终态约束与在途槽位', async () => {
+test('0146：增强记录、请求幂等、终态约束与在途槽位', async () => {
   const digest = 'a'.repeat(64)
   await database`
     insert into prompt_enhancements (
