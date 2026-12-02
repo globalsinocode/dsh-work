@@ -1058,14 +1058,20 @@ test('cancel and retry keep one Run and create a new immutable Attempt', async (
   assert.ok(contextRun)
   await waitForTask(contextRun.id, 'succeeded')
   const created = await orchestration.startRun({
-    userId: 'U00001', sessionId: session.id, prompt: '等待取消', idempotencyKey: randomUUID(),
+    userId: 'U00001', sessionId: session.id, prompt: '等待取消', idempotencyKey: randomUUID(), clientTerminal: 'dingtalk-mobile',
   })
   assert.ok(created)
   await waitForTask(created.id, 'running')
   await orchestration.cancel(created.id, 'U00001')
   await waitForTask(created.id, 'cancelled')
-  await orchestration.retry(created.id, 'U00001')
+  // 本人重新运行在原 Run 上增加 Attempt，终端沿用发起时的终端（UO-S1）。
+  await orchestration.retry(created.id, 'U00001', undefined, 'desktop-browser')
   await waitForTask(created.id, 'succeeded')
+  const [terminals] = await database<{ created: string | null; context: string | null }[]>`
+    select (select client_terminal from runs where id = ${created.id}) as created,
+           (select client_terminal from runs where id = ${contextRun.id}) as context
+  `
+  assert.deepEqual(terminals, { created: 'dingtalk-mobile', context: 'none' })
   const [count] = await database<{ count: number }[]>`
     select count(*)::integer as count from run_attempts
      where tenant_id = 'tenant-dsh-work' and run_id = ${created.id}

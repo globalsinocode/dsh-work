@@ -67,6 +67,7 @@ export class SmokeUsageAnalyticsService implements UsageAnalyticsQueryPort {
         averageDailyActive: Math.round(daily.reduce((sum, item) => sum + item.activeEmployees, 0) / days * 10) / 10,
         newConversations: Math.round(1_284 * factor * share), runs, succeededRuns: Math.round(runs * 0.961), finishedRuns: runs,
         tokens: Math.round(18_400_000 * factor * share), dingtalkEmployees: Math.round(23 * share),
+        scheduledRuns: Math.round(runs * 0.17),
       },
       daily,
       agents: [
@@ -84,6 +85,13 @@ export class SmokeUsageAnalyticsService implements UsageAnalyticsQueryPort {
         { entry: 'automation', runs: Math.round(runs * 0.11) }, { entry: 'routine', runs: Math.round(runs * 0.06) },
       ],
       failures: [{ code: 'RUN_TIMEOUT', runs: Math.round(61 * factor) }, { code: 'MODEL_CREDENTIAL_INVALID', runs: Math.round(12 * factor) }],
+      terminals: [
+        { terminal: 'desktop-browser', people: Math.round(58 * share), runs: Math.round(runs * 0.48) },
+        { terminal: 'dingtalk-mobile', people: Math.round(19 * share), runs: Math.round(runs * 0.17) },
+        { terminal: 'dingtalk-desktop', people: Math.round(12 * share), runs: Math.round(runs * 0.13) },
+        { terminal: 'android-app', people: Math.round(4 * share), runs: Math.round(runs * 0.04) },
+        { terminal: 'mobile-browser', people: Math.round(2 * share), runs: Math.round(runs * 0.01) },
+      ],
       departments: depts.map(item => ({ name: item.name, employees: item.employees, activeEmployees: item.active })),
       departmentOptions: departments.map(item => item.name),
     }
@@ -104,7 +112,10 @@ export class SmokeUsageAnalyticsService implements UsageAnalyticsQueryPort {
     const days = USAGE_RANGE_DAYS[range]
     return {
       ...toPerson(found, scale[range]),
-      daily: Array.from({ length: days }, (_, index) => ({ day: dayString(days - 1 - index), runs: index % 7 > 4 ? 0 : 3 + (index * 5) % 9 })),
+      daily: Array.from({ length: days }, (_, index) => ({
+        day: dayString(days - 1 - index), runs: index % 7 > 4 ? 0 : 3 + (index * 5) % 9, failedRuns: index % 7 === 2 ? 1 : 0,
+      })),
+      terminals: [{ terminal: 'desktop-browser', runs: Math.round(found.runs * 0.7) }, { terminal: 'dingtalk-mobile', runs: Math.round(found.runs * 0.3) }],
       pages: [{ page: found.topPage ?? 'workbench', views: 62 }, { page: 'knowledge', views: 9 }],
       entries: [{ entry: 'personal', runs: Math.round(found.runs * 0.7) }, { entry: 'project', runs: Math.round(found.runs * 0.3) }],
     }

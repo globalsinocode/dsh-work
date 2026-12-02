@@ -290,6 +290,7 @@ export class PostgresOperationsService {
     const query = input.query?.trim().slice(0, 100) ?? ''
     const status = sessionStatusFilters.has(input.status ?? '') ? (input.status ?? '') : ''
     const workspace = input.workspace?.trim().slice(0, 100) ?? ''
+    const user = input.user?.trim().slice(0, 100) ?? ''
     const page = clampInteger(input.page, 1, 1_000_000, 1)
     const pageSize = clampInteger(input.pageSize, 1, 500, 10)
     const offset = (page - 1) * pageSize
@@ -323,6 +324,8 @@ export class PostgresOperationsService {
               left join lateral (select trace_id from run_events where tenant_id = s.tenant_id and run_id = latest.id order by stream_position desc limit 1) ev on true
              where s.tenant_id = ${tenantId}
                and (${workspace} = '' or s.workspace_id = ${workspace})
+               and (${user} = '' or s.created_by = ${user}
+                    or exists (select 1 from runs ur where ur.tenant_id = s.tenant_id and ur.session_id = s.id and ur.requested_by = ${user}))
                and (${dbStatus} = '' or coalesce(latest.status, 'queued') = ${dbStatus})
                and (${query} = '' or s.title ilike ${like} or s.id ilike ${like}
                     or u.display_name ilike ${like} or a.name ilike ${like}
@@ -364,6 +367,8 @@ export class PostgresOperationsService {
           left join lateral (select trace_id from run_events where tenant_id = s.tenant_id and run_id = latest.id order by stream_position desc limit 1) ev on true
          where s.tenant_id = ${tenantId}
            and (${workspace} = '' or s.workspace_id = ${workspace})
+           and (${user} = '' or s.created_by = ${user}
+                or exists (select 1 from runs ur where ur.tenant_id = s.tenant_id and ur.session_id = s.id and ur.requested_by = ${user}))
            and (${dbStatus} = '' or coalesce(latest.status, 'queued') = ${dbStatus})
            and (${query} = '' or s.title ilike ${like} or s.id ilike ${like}
                 or u.display_name ilike ${like} or a.name ilike ${like}
@@ -378,6 +383,11 @@ export class PostgresOperationsService {
          where s.tenant_id = ${tenantId}
          order by w.name
       `
+      const [filterUser] = user
+        ? await transaction<{ id: string; name: string }[]>`
+            select id, display_name as name from users where tenant_id = ${tenantId} and id = ${user}
+          `
+        : []
       return {
         items: rows.map((row) => ({
           id: row.id,
@@ -402,6 +412,7 @@ export class PostgresOperationsService {
         pageSize,
         summary: summary ?? { total: 0, active: 0, awaitingApproval: 0, failed: 0 },
         facets: { workspaces },
+        ...(user ? { filterUser: filterUser ?? null } : {}),
       }
     })
   }

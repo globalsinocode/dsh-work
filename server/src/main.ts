@@ -216,7 +216,7 @@ async function start() {
   const usageAnalytics = new PostgresUsageAnalyticsService(database, resolvePlatformTimezone(process.env.DSH_WORK_TIMEZONE), { settings: platformSettings })
   registerClientErrorRoutes(router, {
     record: input => errorRecords.record(input),
-    recordPageViews: (userId, app, views) => usageAnalytics.recordPageViews(userId, app, views),
+    recordPageViews: (userId, app, views, terminal) => usageAnalytics.recordPageViews(userId, app, views, terminal),
     authenticate: portalAuthenticator(localAuthentication),
     validateOrigin: (request, audience) => validateRequestOrigin(request, identityConfiguration.audiences[audience]),
   })

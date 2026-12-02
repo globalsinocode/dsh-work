@@ -721,6 +721,8 @@ export interface SessionListQuery extends ListPageQuery {
   query?: string
   status?: string
   workspace?: string
+  /** 员工 ID：只列该员工创建或发起过运行的会话（运营概览改版方案 6.5）。 */
+  user?: string
 }
 
 export interface SessionListPage extends ListPage<SessionDefinition> {
@@ -733,6 +735,8 @@ export interface SessionListPage extends ListPage<SessionDefinition> {
   facets: {
     workspaces: { id: string; name: string }[]
   }
+  /** 按员工筛选时的员工姓名，供页面显示筛选标签；员工不存在时为 null。 */
+  filterUser?: { id: string; name: string } | null
 }
 
 export interface AuditEventListQuery extends ListPageQuery {

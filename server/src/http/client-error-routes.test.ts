@@ -13,16 +13,16 @@ const allowedOrigin = 'http://work.test'
 let server: Server
 let base: string
 let recorded: ErrorRecordInput[] = []
-let pageViews: Array<{ userId: string; app: string; views: PageView[] }> = []
+let pageViews: Array<{ userId: string; app: string; views: PageView[]; terminal: string }> = []
 
 before(async () => {
   const router = new Router()
   registerClientErrorRoutes(router, {
     record: async input => { recorded.push(input) },
-    recordPageViews: async (userId, app, views) => { pageViews.push({ userId, app, views }); return views.length },
+    recordPageViews: async (userId, app, views, terminal) => { pageViews.push({ userId, app, views, terminal }); return views.length },
     authenticate: async request => {
       if (request.headers.cookie !== 'session=ok') throw new Error('not signed in')
-      return { userId: 'U00001' } as RequestIdentity
+      return { userId: 'U00001', identityProvider: request.headers['x-test-provider'] ?? 'local-password' } as RequestIdentity
     },
     validateOrigin: request => {
       if (request.headers.origin !== allowedOrigin) throw Object.assign(new Error('请求来源校验失败'), { status: 403, code: 'csrf_check_failed' })
@@ -97,18 +97,24 @@ test('cross-site, wrong content type, malformed and oversized reports are reject
   assert.equal(recorded.length, 0)
 })
 
-function sendViews(body: unknown, options: { cookie?: string; origin?: string } = {}) {
+function sendViews(body: unknown, options: { cookie?: string; origin?: string; userAgent?: string; provider?: string } = {}) {
   return fetch(`${base}/auth/workbench/page-views`, {
     method: 'POST',
-    headers: { 'content-type': 'text/plain;charset=UTF-8', origin: options.origin ?? allowedOrigin, ...(options.cookie ? { cookie: options.cookie } : {}) },
+    headers: {
+      'content-type': 'text/plain;charset=UTF-8', origin: options.origin ?? allowedOrigin, ...(options.cookie ? { cookie: options.cookie } : {}),
+      ...(options.userAgent ? { 'user-agent': options.userAgent } : {}), ...(options.provider ? { 'x-test-provider': options.provider } : {}),
+    },
     body: JSON.stringify(body),
   })
 }
 
 test('page views are recorded only for signed-in employees and only by route name', async () => {
-  const ok = await sendViews({ app: 'workbench', views: [{ page: 'workbench', inDingtalk: true }, { page: 'knowledge' }] }, { cookie: 'session=ok' })
+  // 旧版上报的 inDingtalk 仍接受但不使用：终端由服务端按 User-Agent 判定（UO10）。
+  const ok = await sendViews({ app: 'workbench', views: [{ page: 'workbench', inDingtalk: true }, { page: 'knowledge' }] }, {
+    cookie: 'session=ok', userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 DingTalk(7.6.0)',
+  })
   assert.equal(ok.status, 202)
-  assert.deepEqual(pageViews, [{ userId: 'U00001', app: 'workbench', views: [{ page: 'workbench', inDingtalk: true }, { page: 'knowledge', inDingtalk: false }] }])
+  assert.deepEqual(pageViews, [{ userId: 'U00001', app: 'workbench', views: [{ page: 'workbench' }, { page: 'knowledge' }], terminal: 'dingtalk-mobile' }])
   assert.equal((await sendViews({ app: 'workbench', views: [{ page: 'workbench' }] })).status, 401)
   assert.equal((await sendViews({ app: 'workbench', views: [{ page: 'https://x/?q=1' }] }, { cookie: 'session=ok' })).status, 422)
   assert.equal((await sendViews({ app: 'workbench', views: [{ page: 'workbench', title: '合同' }] }, { cookie: 'session=ok' })).status, 422)
@@ -129,3 +135,11 @@ test('page views are limited per address before the body is read or the session 
   assert.equal(statuses.at(-1), 202)
 })
 
+
+test('page views from the Android app session count as the Android app whatever the user agent says', async () => {
+  const ok = await sendViews({ app: 'workbench', views: [{ page: 'workbench' }] }, {
+    cookie: 'session=ok', provider: 'mobile-app', userAgent: 'Mozilla/5.0 (Linux; Android 14) Chrome/131.0 Mobile Safari/537.36',
+  })
+  assert.equal(ok.status, 202)
+  assert.equal(pageViews[0]?.terminal, 'android-app')
+})

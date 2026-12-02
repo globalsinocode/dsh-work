@@ -9,6 +9,7 @@ import {
   USAGE_PEOPLE_LIMIT,
   USAGE_RANGE_DAYS,
   type IdlePerson,
+  type ClientTerminal,
   type UsageAnalyticsQueryPort,
   type UsageEntry,
   type UsageFilter,
@@ -23,7 +24,7 @@ const tenantId = 'tenant-dsh-work'
 const PURGE_BATCH = 5_000
 const UNKNOWN_AGENT = '未知 AI 同事'
 
-export interface PageViewInput { page: string; inDingtalk: boolean }
+export interface PageViewInput { page: string }
 
 interface PersonRow {
   userId: string; name: string; department: string; lastActiveAt: Date | null; activeDays: number; conversations: number
@@ -56,8 +57,12 @@ export class PostgresUsageAnalyticsService implements UsageAnalyticsQueryPort {
     this.settings = options.settings ?? defaultPlatformSettings
   }
 
-  /** 记录页面访问；同一员工同一端同一页面 30 分钟内只记一次。 */
-  async recordPageViews(userId: string, app: 'workbench' | 'admin', views: readonly PageViewInput[]): Promise<number> {
+  /**
+   * 记录页面访问；同一员工同一端同一终端同一页面 30 分钟内只记一次（UO11：先在电脑、再在手机打开同一页面各记一次）。
+   * 终端由服务端按请求判定（UO10）；`in_dingtalk` 由终端推出，保留给旧查询。
+   */
+  async recordPageViews(userId: string, app: 'workbench' | 'admin', views: readonly PageViewInput[], terminal: ClientTerminal): Promise<number> {
+    const inDingtalk = terminal === 'dingtalk-desktop' || terminal === 'dingtalk-mobile'
     // 同一批上报合并为一个事务（原先每个页面各开一个事务）；同批重复的页面只看第一条。
     const unique = [...new Map(views.map(view => [view.page, view])).values()]
       // 按页面排序依次加锁，两个标签页同时上报也不会互相死锁。
@@ -66,14 +71,15 @@ export class PostgresUsageAnalyticsService implements UsageAnalyticsQueryPort {
     return this.database.begin(async sql => {
       let recorded = 0
       for (const view of unique) {
-        // 按“员工 + 端 + 页面”加事务锁再判断，两个标签页同时上报也只记一次（PR #172 评审）。
-        await sql`select pg_advisory_xact_lock(hashtext(${`page-view:${tenantId}:${userId}:${app}:${view.page}`}))`
+        // 按“员工 + 端 + 终端 + 页面”加事务锁再判断，两个标签页同时上报也只记一次（PR #172 评审）。
+        await sql`select pg_advisory_xact_lock(hashtext(${`page-view:${tenantId}:${userId}:${app}:${terminal}:${view.page}`}))`
         const result = await sql`
-          insert into product_events (tenant_id, user_id, app, page, in_dingtalk)
-          select ${tenantId}, ${userId}, ${app}, ${view.page}, ${view.inDingtalk}
+          insert into product_events (tenant_id, user_id, app, page, in_dingtalk, terminal)
+          select ${tenantId}, ${userId}, ${app}, ${view.page}, ${inDingtalk}, ${terminal}
            where not exists (
              select 1 from product_events
               where tenant_id = ${tenantId} and user_id = ${userId} and app = ${app} and page = ${view.page}
+                and terminal = ${terminal}
                 and occurred_at > now() - make_interval(mins => ${PAGE_VIEW_DEDUPE_MINUTES})
            )
         `
@@ -108,7 +114,7 @@ export class PostgresUsageAnalyticsService implements UsageAnalyticsQueryPort {
     const days = USAGE_RANGE_DAYS[filter.range]
     const scope = this.scope(filter)
     // 各统计先按员工或按天聚合一次（PR #172 评审）：不对每个员工、每一天重复扫描期间内的记录。
-    const [windowRows, totals, daily, agents, pages, entries, failures, departments, options] = await Promise.all([
+    const [windowRows, totals, daily, agents, pages, entries, terminals, failures, departments, options] = await Promise.all([
       sql<{ from: string; to: string }[]>`
         select to_char(now() at time zone ${tz} - make_interval(days => ${days - 1}), 'YYYY-MM-DD') as "from",
                to_char(now() at time zone ${tz}, 'YYYY-MM-DD') as "to"
@@ -129,7 +135,9 @@ export class PostgresUsageAnalyticsService implements UsageAnalyticsQueryPort {
                (select count(distinct user_id) from activity)::integer as "activeEmployees",
                (select count(*) from employee_sessions)::integer as "newConversations",
                rt.runs, rt.succeeded as "succeededRuns", rt.finished as "finishedRuns", tt.tokens,
-               (select count(distinct user_id) from employee_views where in_dingtalk)::integer as "dingtalkEmployees"
+               (select count(distinct user_id) from terminal_people
+                 where terminal in ('dingtalk-desktop', 'dingtalk-mobile'))::integer as "dingtalkEmployees",
+               (select count(*) from employee_runs where terminal = 'none')::integer as "scheduledRuns"
           from run_totals rt cross join token_totals tt
       `,
       sql<{ day: string; activeEmployees: number; runs: number }[]>`
@@ -162,6 +170,15 @@ export class PostgresUsageAnalyticsService implements UsageAnalyticsQueryPort {
         ${scope}
         select entry, count(*)::integer as runs from employee_runs group by entry order by runs desc
       `,
+      sql<{ terminal: ClientTerminal; people: number; runs: number }[]>`
+        ${scope},
+        terminal_runs as (
+          select terminal, count(*)::integer as n from employee_runs where terminal <> 'none' group by terminal
+        )
+        select tp.terminal, count(distinct tp.user_id)::integer as people, coalesce(max(tr.n), 0)::integer as runs
+          from terminal_people tp left join terminal_runs tr on tr.terminal = tp.terminal
+         group by tp.terminal order by people desc, runs desc, tp.terminal
+      `,
       sql<{ code: string; runs: number }[]>`
         ${scope}
         select coalesce(error_code, 'UNKNOWN') as code, count(*)::integer as runs
@@ -189,6 +206,7 @@ export class PostgresUsageAnalyticsService implements UsageAnalyticsQueryPort {
       agents: [...agents],
       pages: [...pages],
       entries: [...entries],
+      terminals: [...terminals],
       failures: [...failures],
       departments: [...departments],
       departmentOptions: options,
@@ -231,17 +249,20 @@ export class PostgresUsageAnalyticsService implements UsageAnalyticsQueryPort {
     const [summary] = await this.personRows(filter, userId)
     if (!summary) return null
     const scope = this.scope(filter, { userIds: [userId] })
-    const [daily, pages, entries] = await Promise.all([
-      sql<{ day: string; runs: number }[]>`
+    const [daily, pages, entries, terminals] = await Promise.all([
+      sql<{ day: string; runs: number; failedRuns: number }[]>`
         ${scope},
         days as (
           select to_char(d, 'YYYY-MM-DD') as day
             from generate_series((now() at time zone ${tz})::date - ${days - 1}::integer, (now() at time zone ${tz})::date, interval '1 day') d
         ),
         runs_by_day as (
-          select to_char(created_at at time zone ${tz}, 'YYYY-MM-DD') as day, count(*)::integer as n from employee_runs group by 1
+          select to_char(created_at at time zone ${tz}, 'YYYY-MM-DD') as day, count(*)::integer as n,
+                 count(*) filter (where status = 'failed')::integer as failed
+            from employee_runs group by 1
         )
-        select days.day, coalesce(r.n, 0) as runs from days left join runs_by_day r on r.day = days.day order by days.day
+        select days.day, coalesce(r.n, 0) as runs, coalesce(r.failed, 0) as "failedRuns"
+          from days left join runs_by_day r on r.day = days.day order by days.day
       `,
       sql<{ page: string; views: number }[]>`
         ${scope}
@@ -251,8 +272,13 @@ export class PostgresUsageAnalyticsService implements UsageAnalyticsQueryPort {
         ${scope}
         select entry, count(*)::integer as runs from employee_runs group by entry order by runs desc
       `,
+      sql<{ terminal: ClientTerminal; runs: number }[]>`
+        ${scope}
+        select terminal, count(*)::integer as runs from employee_runs
+         where terminal <> 'none' group by terminal order by runs desc, terminal
+      `,
     ])
-    return { ...summary, daily: [...daily], pages: [...pages], entries: [...entries] }
+    return { ...summary, daily: [...daily], terminals: [...terminals], pages: [...pages], entries: [...entries] }
   }
 
   private async personRows(filter: UsageFilter, userId?: string): Promise<UsagePerson[]> {
@@ -343,6 +369,9 @@ export class PostgresUsageAnalyticsService implements UsageAnalyticsQueryPort {
                     when t.source_type = 'agent_routine' then 'routine'
                     when w.workspace_type = 'team' then 'project'
                     else 'personal' end as entry,
+               -- 终端（UO4、UO5）：定时与主动任务不来自终端；上线前没有终端的员工运行计为电脑浏览器。
+               case when t.source_type in ('automation', 'agent_routine') then 'none'
+                    else coalesce(r.client_terminal, 'desktop-browser') end as terminal,
                coalesce(ag.name, ${UNKNOWN_AGENT}) as agent_name
           from runs r
           join people p on p.user_id = r.requested_by
@@ -368,7 +397,7 @@ export class PostgresUsageAnalyticsService implements UsageAnalyticsQueryPort {
            )
       ),
       employee_views as (
-        select e.user_id, e.page, e.in_dingtalk, e.occurred_at
+        select e.user_id, e.page, coalesce(e.terminal, 'desktop-browser') as terminal, e.occurred_at
           from product_events e join people p on p.user_id = e.user_id
          where e.tenant_id = ${tenantId} and e.app = 'workbench' and e.occurred_at  ${inWindow}
       ),
@@ -376,6 +405,11 @@ export class PostgresUsageAnalyticsService implements UsageAnalyticsQueryPort {
         select user_id, created_at as at from employee_runs
         union all select user_id, created_at from employee_sessions
         union all select user_id, occurred_at from employee_views
+      ),
+      -- 员工用过的终端：页面访问或来自终端的运行任一有记录即计入（安卓 App 原生页面不上报页面访问）。
+      terminal_people as (
+        select user_id, terminal from employee_views
+        union select user_id, terminal from employee_runs where terminal <> 'none'
       )
     `
   }

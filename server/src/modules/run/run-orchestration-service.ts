@@ -32,6 +32,7 @@ import { AttemptScheduler } from './orchestration/attempt-scheduler.ts'
 import { BackgroundRunEntry } from './orchestration/background-run-entry.ts'
 import { withContinuationOutputs } from './orchestration/continuation.ts'
 import { buildConversationContext } from '../../domain/conversation-context.ts'
+import type { ClientTerminal } from '../../domain/usage-analytics.ts'
 import { SessionSummaryEntry } from './orchestration/session-summary-entry.ts'
 import { ProjectArchiveEntry } from './orchestration/project-archive-entry.ts'
 import { ExecutionAuthorizationGate } from './orchestration/execution-authorization-gate.ts'
@@ -336,6 +337,8 @@ export class RunOrchestrationService {
     authorizationContext?: SessionAuthorizationContext
     /** D38：同一条消息同时 @ 的同事；只为现任成员登记站内提醒，不影响执行。 */
     mentionedUserIds?: unknown
+    /** 发起的终端（UO4）；定时触发等不来自终端的执行不传，记为 `none`。 */
+    clientTerminal?: ClientTerminal
   }) {
     const prompt = assertPrompt(input.prompt)
     const mentionedUserIds = assertMentionedUserIds(input.mentionedUserIds)
@@ -433,6 +436,7 @@ export class RunOrchestrationService {
       idempotencyKey: input.idempotencyKey,
       taskBudget: input.cumulativeBudget,
       ...(taskThread ? { requireIdleSession: { conflictMessage: TASK_THREAD_BUSY } } : {}),
+      ...(input.clientTerminal && !input.scheduled ? { clientTerminal: input.clientTerminal } : {}),
     })
     // 重放同一请求时，原请求可能仍在后台检索知识、尚未创建 Attempt（审核报告 2.4.4）：直接返回，不再派发第二次。
     if (run.currentAttemptId || run.status !== 'queued' || this.dispatcher.isDispatchingInBackground(run.id)) return run
@@ -485,6 +489,7 @@ export class RunOrchestrationService {
     sourceRef?: string | null
     cumulativeBudget?: TaskBudgetInput
     authorizationContext?: SessionAuthorizationContext
+    clientTerminal?: ClientTerminal
   }) {
     if (!this.deps.tasks) throw new Error('Task 仓储未接线')
     if (!this.deps.authorization) throw new AuthorizationCheckUnavailableError()
@@ -526,6 +531,7 @@ export class RunOrchestrationService {
             'task-contract/v2', input.agentVersionId, prompt, normalizedBudget,
           ])).digest('hex'),
       taskBudget: input.cumulativeBudget,
+      ...(input.clientTerminal ? { clientTerminal: input.clientTerminal } : {}),
     })
     if (run.currentAttemptId || run.status !== 'queued') return run
     await this.dispatcher.failUndispatchedRun(run, () => this.dispatcher.dispatch(run, {
@@ -580,7 +586,11 @@ export class RunOrchestrationService {
     return this.deps.runs.getRun(tenantId, runId)
   }
 
-  async retry(runId: string, userId: string, authorizationContext?: SessionAuthorizationContext) {
+  /**
+   * `clientTerminal`：本次请求的终端。只在为当前操作者新建 Run（他人重新运行）时记录；
+   * 本人重新运行是在原 Run 上增加 Attempt，终端沿用原 Run（UO 方案 6.2）。
+   */
+  async retry(runId: string, userId: string, authorizationContext?: SessionAuthorizationContext, clientTerminal?: ClientTerminal) {
     const run = await this.requireWritableRun(runId, userId)
     if (!['failed', 'cancelled'].includes(run.status)) throw stateConflict('只有失败或已取消的 Run 可以重试')
     if (run.sessionId === null) {
@@ -701,6 +711,7 @@ export class RunOrchestrationService {
         requestedBy: userId,
         idempotencyKey: `retry-of-${run.id}-${run.currentAttemptId ?? 'none'}`,
         ...(taskThread ? { requireIdleSession: { conflictMessage: TASK_THREAD_BUSY } } : {}),
+        ...(clientTerminal ? { clientTerminal } : {}),
       })
       if (retried.currentAttemptId || retried.status !== 'queued') return retried
       await this.dispatcher.failUndispatchedRun(retried, async () => {
