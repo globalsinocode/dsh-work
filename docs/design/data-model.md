@@ -104,7 +104,7 @@ flowchart LR
 | `session_summaries` | 长对话中段的摘要（EX-02） | 覆盖首条消息之后、到 `covered_through` 为止的消息；每个会话最多一条 pending；由无 Session 的 `session-summary` 运行生成，成功后不可修改，较新的摘要取代旧的 |
 | `tasks` | 一次业务请求 | 按来源类型和关联键幂等受理；API/event 请求摘要不可漂移；可选关联 Session |
 | `task_operations` | Task 的外部动作与回执 | 按 Task + 操作键唯一，参数摘要不可漂移；效果未知必须查询后收敛 |
-| `runs` | Task 下的执行 | 每个 Run 必须归属 Task：会话 Run 未带 Task 时触发器自动创建，无会话 Run 必须显式提供；Run 状态变化由触发器同步到 Task；`client_terminal`（迁移 0143，UO-S1）记发起终端类别，不来自终端的运行为 `none`，空值只出现在迁移前的旧行 |
+| `runs` | Task 下的执行 | 每个 Run 必须归属 Task：会话 Run 未带 Task 时触发器自动创建，无会话 Run 必须显式提供；Run 状态变化由触发器同步到 Task；`client_terminal`（迁移 0149，UO-S1）记发起终端类别，不来自终端的运行为 `none`，空值只出现在迁移前的旧行 |
 | `run_attempts` | 一次实际执行 | 按序创建，Manifest 编译后以 SHA-256 锁定且不可变；重试新建 Attempt，不覆盖历史 |
 | `run_events` | 运行事件 | 先落库再推送；按整个 Run 的持久化顺序续传 |
 | `task_budget_accounts`、`attempt_budget_usage` | 累计预算与每个 Attempt 的预留/结算 | 预算范围默认是 Task 自身；Attempt 先预留后结算；Attempt 进入等待或终态而应用未结算时，触发器按时间戳兜底结算或释放 |
@@ -208,7 +208,7 @@ flowchart LR
 | `model_usage_events` | 模型用量 | 每个 Attempt 对话一行、联网搜索另一行（迁移 0122，按 `(attempt, endpoint)` 唯一）。有网关记录时 `measurement = gateway`：实际模型取厂商成功返回的请求，记录请求次数（含重试）、失败次数与缓存读写 token（厂商未返回为空，不记为 0）；没有网关记录时为 `session-log`（DSH 会话日志）或 `estimated`（按文本长度估算），`estimated` 与之一致。取消的运行有网关记录时也记录。按执行计数的聚合用 `count(distinct attempt_id)` |
 | `error_groups` | 错误记录：按指纹归并的问题（OBS-S1，迁移 0133） | 来源为员工端、管理端、服务端或服务进程；按 `(tenant, fingerprint)` 唯一；消息在服务端脱敏后保存（失败提示只存错误码与动作名）；浏览器上报每个租户每个来源每小时新增超过 200 个时并入该来源的汇总组（按租户与来源加锁计数），服务端与进程异常不受此限 |
 | `error_occurrences` | 错误记录样本 | 同一员工同一问题 1 分钟内的重复只累加 `repeat_count`；不存请求体、对话正文、查询参数与完整 User-Agent，堆栈只留帧位置；`run_id` 只来自路由参数或浏览器上报，接口链路编号经它关联运行；保留 90 天，专用任务每天分批清理 |
-| `product_events` | 页面访问（OBS-S2，迁移 0134） | 只记已登录员工的页面路由名、端（员工端/管理端）、是否在钉钉内与终端类别（`terminal`，迁移 0143，服务端按登录来源与 User-Agent 判定，不存完整 User-Agent），不记网址与页面内容；同一员工同一端同一终端同一页面 30 分钟内只记一次；保留天数按运行参数（默认 180 天），与错误记录同一清理任务分批删除 |
+| `product_events` | 页面访问（OBS-S2，迁移 0134） | 只记已登录员工的页面路由名、端（员工端/管理端）、是否在钉钉内与终端类别（`terminal`，迁移 0149，服务端按登录来源与 User-Agent 判定，不存完整 User-Agent），不记网址与页面内容；同一员工同一端同一终端同一页面 30 分钟内只记一次；保留天数按运行参数（默认 180 天），与错误记录同一清理任务分批删除 |
 | `platform_settings` | 运行参数（RP-S1，迁移 0136） | 只存页面保存过的运维参数（键、值、版本号、最后修改人）；键、默认值、范围与保存权限只在代码登记表 `domain/platform-settings.ts` 中定义，没有记录或值为 null 的键按默认值；恢复默认时保留该行、值存 null、版本号继续递增；Runtime 容量与超时、钉钉四项不在本表（分别在 `runtimes` / `runtime_configurations` 与 `dingtalk_app_configurations`），经平台配置接口读写；每次保存写审计 `platform.setting.update` |
 | `operational_events`（视图） | 运营事件投影 | 只读投影，不含业务正文 |
 

@@ -1,6 +1,6 @@
 # 运营概览改版与终端统计方案
 
-**状态：** 原型已确认（2026-12-03，Design 画布“运营概览精简原型”：运营概览与员工使用两页、终端分布、员工详情）。第 3 节 UO1～UO11 全部确认（UO1～UO8 为原型确认时拍板，UO9～UO11 同日按建议确认）。UO-S1 已实现（迁移 `0143_usage_terminals`；单元与 PostgreSQL 集成测试通过）；UO-S2 已实现（运营概览改版、“员工使用”页、接口删除 `failures`；P0 浏览器冒烟通过）。P2 真机未验收。
+**状态：** 原型已确认（2026-12-03，Design 画布“运营概览精简原型”：运营概览与员工使用两页、终端分布、员工详情）。第 3 节 UO1～UO11 全部确认（UO1～UO8 为原型确认时拍板，UO9～UO11 同日按建议确认）。UO-S1 已实现（迁移 `0149_usage_terminals`，原编号 0143 因与下游 fork 已发布的迁移撞号而改号；单元与 PostgreSQL 集成测试通过）；UO-S2 已实现（运营概览改版、“员工使用”页、接口删除 `failures`；P0 浏览器冒烟通过）。P2 真机未验收。
 **更新日期：** 2026-12-03（按 PR #217 评审修订：运行的终端在新记录上一律写值（不来自终端的写 `none`），空值只代表上线前的历史记录，避免按计划自动执行的项目任务被计为电脑浏览器；“重新运行”本人运行时沿用原终端；“钉钉内人数”改按终端口径；列出需要携带终端的编排入口；删除已不存在的 OpenAPI 文件引用）；2026-12-03（初稿）
 **依据：** [错误记录与使用情况方案](error-tracking-usage-plan.md) 6.5“运营概览（使用情况）”（OBS-S2，已实现）；2026-12-03 对现有运营概览页面信息量的评估与原型评审。
 **关联：** [功能规则第 1 节](../development/feature-rules.md#1-跨功能约束)“使用情况”、[功能规则第 13 节](../development/feature-rules.md#13-管理端模块权限amp-s1amp-s2)、[内部端口与契约](../development/internal-ports.md)、[数据模型](data-model.md)、[移动端方案](android-app-plan.md)、验收目录 `e2e/catalog/admin-platform.md`。
@@ -71,7 +71,7 @@ OBS-S2 把“运营概览”改成了使用情况页，但一页里放了 7 块�
 
 ### 6.1 数据
 
-迁移 `0143_usage_terminals`（编号以实施时为准）：
+迁移 `0149_usage_terminals`（实施时为 0143，与下游 fork 的 0143～0148 撞号后改为 0149）：
 
 - `product_events.terminal text null`，取值 `desktop-browser`、`dingtalk-desktop`、`dingtalk-mobile`、`mobile-browser`、`android-app`（check 约束）；`in_dingtalk` 保留并继续写入（由终端推出），不改已有行。
 - `runs.client_terminal text null`，取值为上述五类加 `none`。上线后**新建的运行一律写值**：员工通过员工端或安卓 App 发起时写对应终端；不来自终端的运行写 `none`，包括定时任务、主动任务、按计划自动执行的项目任务（`startRun({ scheduled: true })`，其入口在统计中属于“项目空间”）、会话总结、项目归档、管理助手与发布试运行。`createRun` 未传时按 `none` 写入，因此只有迁移前的旧行为空。
@@ -151,4 +151,4 @@ UO-S2 依赖 UO-S1 的接口字段，按顺序合入。
 - 管理端接口路径对照表不变（`usage-analytics`、`sessions` 已登记）。
 - 员工端主导航不变，不涉及 `personal-workbench.spec.ts`、`collab-mode.spec.ts`。
 - 验收目录 `e2e/catalog/admin-platform.md`、`e2e/usage-overview.spec.ts`；P0 冒烟服务的确定性数据。
-- 部署手册升级说明：迁移 `0143_usage_terminals`。
+- 部署手册升级说明：迁移 `0149_usage_terminals`。
