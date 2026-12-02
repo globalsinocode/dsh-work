@@ -17,6 +17,7 @@ import type { PostgresProjectArchiveService } from './postgres-project-archive-s
 import { activityTransitionToken, recordWorkspaceActivity } from './workspace-activity-writer.ts'
 import { recordUserNotification } from '../../notification/user-notification-writer.ts'
 import { workspaceStateConflict } from './workspace-state-conflict-error.ts'
+import type { ClientTerminal } from '../../../domain/usage-analytics.ts'
 
 const tenantId = 'tenant-dsh-work'
 
@@ -163,6 +164,8 @@ export interface ProjectRunStarter {
     /** 定时触发：只装配项目任务读工具（S6）。 */
     scheduled?: boolean
     authorizationContext?: SessionAuthorizationContext
+    /** 成员手动执行时的终端（UO4）；按计划自动执行不传。 */
+    clientTerminal?: ClientTerminal
   }): Promise<{ id: string } | null | undefined>
 }
 
@@ -310,6 +313,8 @@ export class PostgresProjectService implements ProjectTaskThreadPort {
     input: {
       title: unknown; description?: unknown; assignee: unknown; inputFileIds?: unknown; dueDate?: unknown
       schedule?: unknown; startNow?: unknown
+      /** “保存并立即执行”时发起的终端（UO4）。 */
+      clientTerminal?: ClientTerminal
     },
     authorizationContext?: SessionAuthorizationContext,
     via?: ProjectTaskVia,
@@ -387,7 +392,7 @@ export class PostgresProjectService implements ProjectTaskThreadPort {
     // S4：“保存并立即执行”。任务已建好，执行受理失败时把错误交给调用方，任务保留，可再“立即执行”。
     if (input.startNow && !via) {
       return this.startAgentTask(workspaceId, taskId, actorUserId, {
-        idempotencyKey: `project-task-start-now-${taskId}`, authorizationContext,
+        idempotencyKey: `project-task-start-now-${taskId}`, authorizationContext, clientTerminal: input.clientTerminal,
       })
     }
     return this.requireTask(workspaceId, taskId, actorUserId)
@@ -781,7 +786,7 @@ export class PostgresProjectService implements ProjectTaskThreadPort {
     workspaceId: string,
     taskId: string,
     actorUserId: string,
-    input: { idempotencyKey: unknown; prompt?: unknown; authorizationContext?: SessionAuthorizationContext },
+    input: { idempotencyKey: unknown; prompt?: unknown; authorizationContext?: SessionAuthorizationContext; clientTerminal?: ClientTerminal },
   ): Promise<ProjectTask> {
     if (!this.runs) throw new Error('项目任务执行未接线')
     if (typeof input.idempotencyKey !== 'string' || !input.idempotencyKey.trim()) {
@@ -822,6 +827,7 @@ export class PostgresProjectService implements ProjectTaskThreadPort {
       fileIds: inputFileIds,
       workspaceAgentMemberId: task.assigneeAgentMemberId,
       authorizationContext: input.authorizationContext,
+      ...(input.clientTerminal ? { clientTerminal: input.clientTerminal } : {}),
     })
     return this.requireTask(workspaceId, taskId, actorUserId)
   }

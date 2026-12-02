@@ -11,6 +11,7 @@ import type {
 import { invalidRequest, stateConflict } from '../domain/request-errors.ts'
 import { decideAdminRouteAccess, type AdminRouteView } from '../domain/admin-permissions.ts'
 import type { ServerFailure } from '../domain/error-records.ts'
+import { classifyTerminal, type ClientTerminal } from '../domain/usage-analytics.ts'
 
 export type { ServerFailure }
 
@@ -296,6 +297,11 @@ export function requireRequestIdentity(
     throw error
   }
   return identity
+}
+
+/** 本次请求的终端（运营概览改版方案 UO10）：按登录来源与 User-Agent 判定，只用于统计。 */
+export function requestTerminal(request: IncomingMessage, identity: RequestIdentity): ClientTerminal {
+  return classifyTerminal(identity.identityProvider, request.headers['user-agent'])
 }
 
 export function sessionAuthorizationContext(identity: RequestIdentity) {

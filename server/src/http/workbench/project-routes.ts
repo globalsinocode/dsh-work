@@ -12,6 +12,7 @@ import {
   readJsonBody,
   requireRequestIdentity,
   routeValidationFailed,
+  requestTerminal,
   sessionAuthorizationContext,
   type Router,
 } from '../router.ts'
@@ -87,6 +88,7 @@ export function registerProjectRoutes(
       dueDate: body.dueDate,
       schedule: body.schedule,
       startNow: body.startNow,
+      clientTerminal: requestTerminal(request, identity),
     }, sessionAuthorizationContext(identity))
     return httpResult(201, envelope('workbench', task, 'postgres'))
   })
@@ -124,6 +126,7 @@ export function registerProjectRoutes(
       idempotencyKey: body.idempotencyKey ?? (Array.isArray(headerKey) ? headerKey[0] : headerKey),
       prompt: body.prompt,
       authorizationContext: sessionAuthorizationContext(identity),
+      clientTerminal: requestTerminal(request, identity),
     })
     return httpResult(202, envelope('workbench', task, 'postgres'))
   })

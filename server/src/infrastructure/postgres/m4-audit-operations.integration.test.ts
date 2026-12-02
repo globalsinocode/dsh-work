@@ -192,6 +192,19 @@ test('admin list endpoints paginate and filter on the server', async () => {
   const empty = await operations.getSessions({ query: `trace-${runId}`, status: 'succeeded' })
   assert.ok(empty.items.every((session) => session.status === 'succeeded'))
 
+  // 按员工筛选（运营概览改版方案 6.5）：只列该员工创建或发起过运行的会话，并返回员工姓名供页面显示。
+  const byUser = await operations.getSessions({ user: 'U00001', query: `trace-${runId}` })
+  assert.ok(byUser.items.some((session) => session.runId === runId))
+  assert.equal(byUser.filterUser?.id, 'U00001')
+  assert.ok(byUser.filterUser?.name)
+  const byOther = await operations.getSessions({ user: 'U-not-a-user', query: `trace-${runId}` })
+  assert.equal(byOther.total, 0)
+  assert.equal(byOther.filterUser, null)
+  assert.equal(sessionPage.filterUser, undefined)
+  // 没有传终端的运行记为“无终端”（UO-S1）。
+  const [terminal] = await database<{ clientTerminal: string | null }[]>`select client_terminal as "clientTerminal" from runs where id = ${runId}`
+  assert.equal(terminal?.clientTerminal, 'none')
+
   const auditPage = await operations.getAuditEvents({ page: 2, pageSize: 2 })
   assert.ok(auditPage.total >= 4)
   assert.equal(auditPage.items.length, 2)

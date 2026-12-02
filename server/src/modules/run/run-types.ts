@@ -1,3 +1,4 @@
+import type { RunClientTerminal } from '../../domain/usage-analytics.ts'
 import type { JsonObject, JsonValue, RunState } from '../../domain/run-state.ts'
 import type { KnowledgeCitation } from '../knowledge/knowledge-provider.ts'
 
@@ -70,6 +71,11 @@ export interface CreateRunInput {
    * 有其他活动 Run 时以 conflictMessage 拒绝（幂等重放不受影响）。
    */
   requireIdleSession?: { conflictMessage: string }
+  /**
+   * 发起这次运行的终端（运营概览改版方案 UO4）。员工从员工端或安卓 App 发起时由 HTTP 层判定后传入；
+   * 不传按 `none`（定时任务、主动任务、按计划自动执行的项目任务与系统运行）。
+   */
+  clientTerminal?: RunClientTerminal
 }
 
 export interface CreateAttemptInput {

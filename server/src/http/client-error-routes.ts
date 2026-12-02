@@ -11,12 +11,13 @@ import {
 } from '../modules/observability/client-error-report.ts'
 import { FixedWindowLimiter } from '../modules/observability/fixed-window-limiter.ts'
 import { RequestError, invalidRequest } from '../domain/request-errors.ts'
+import { classifyTerminal, type ClientTerminal } from '../domain/usage-analytics.ts'
 import { httpResult, type Router } from './router.ts'
 
 export interface ClientErrorRouteOptions {
   record: (input: ErrorRecordInput) => Promise<void>
   /** 页面访问（OBS-S2）；不传时不注册页面访问接口。 */
-  recordPageViews?: (userId: string, app: 'workbench' | 'admin', views: PageView[]) => Promise<number>
+  recordPageViews?: (userId: string, app: 'workbench' | 'admin', views: PageView[], terminal: ClientTerminal) => Promise<number>
   authenticate?: ApiAuthenticator
   /** 校验 `Origin` 是本平台对应前端入口；不符时抛错。 */
   validateOrigin: (request: IncomingMessage, audience: 'workbench' | 'admin') => void
@@ -26,9 +27,12 @@ export interface ClientErrorRouteOptions {
 const MINUTE = 60_000
 const PAGE_NAME = /^[A-Za-z0-9_.:/-]{1,120}$/
 
-export interface PageView { page: string; inDingtalk: boolean }
+export interface PageView { page: string }
 
-/** 页面访问的结构校验：`{ app, views: [{ page, inDingtalk }] }`，最多 20 条，多余字段整批拒绝。 */
+/**
+ * 页面访问的结构校验：`{ app, views: [{ page, inDingtalk }] }`，最多 20 条，多余字段整批拒绝。
+ * `inDingtalk` 为旧版浏览器上报的字段，仍校验但不再使用：终端由服务端按请求判定（UO10）。
+ */
 export function parsePageViews(body: unknown, app: 'workbench' | 'admin'): PageView[] {
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw invalidRequest('请求内容必须是对象')
   const record = body as Record<string, unknown>
@@ -41,7 +45,7 @@ export function parsePageViews(body: unknown, app: 'workbench' | 'admin'): PageV
     if (Object.keys(item).some(key => key !== 'page' && key !== 'inDingtalk')) throw invalidRequest('页面访问包含未知字段')
     if (typeof item.page !== 'string' || !PAGE_NAME.test(item.page)) throw invalidRequest('page 必须是页面路由名')
     if (item.inDingtalk !== undefined && typeof item.inDingtalk !== 'boolean') throw invalidRequest('inDingtalk 不符合要求')
-    return { page: item.page, inDingtalk: item.inDingtalk === true }
+    return { page: item.page }
   })
 }
 
@@ -112,14 +116,15 @@ export function registerClientErrorRoutes(router: Router, options: ClientErrorRo
 
   if (options.recordPageViews) {
     const recordPageViews = options.recordPageViews
-    // 页面访问只记已登录员工（OBS-S2，OB8）：只有路由名、端与是否在钉钉内，不记网址与页面内容。
+    // 页面访问只记已登录员工（OBS-S2，OB8）：只有路由名、端与终端类别，不记网址、页面内容与完整 User-Agent。
     for (const app of ['workbench', 'admin'] as const) router.post(`/auth/${app}/page-views`, async request => {
       if (!pageViewsPerAddress.take(`ip:${clientAddress(request)}`)) return httpResult(202, { data: { recorded: 0 } })
       const views = parsePageViews(await readReport(request, app), app)
       const identity = await resolveIdentity(request, app)
       if (!identity) throw new RequestError(401, 'authentication_required', '请先登录')
       const allowed = pageViewsPerUser.take(`user:${identity.userId}`, views.length)
-      const recorded = allowed ? await recordPageViews(identity.userId, app, views.slice(0, allowed)) : 0
+      const terminal = classifyTerminal(identity.identityProvider, request.headers['user-agent'])
+      const recorded = allowed ? await recordPageViews(identity.userId, app, views.slice(0, allowed), terminal) : 0
       return httpResult(202, { data: { recorded } })
     })
   }

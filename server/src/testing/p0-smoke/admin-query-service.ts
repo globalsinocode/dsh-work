@@ -139,10 +139,15 @@ export class AdminQueryService {
       traceId: traceByRun[task.id] ?? `trace-${task.id.replace(/^run-/, '')}`,
     }))
     const keyword = normalizeKeyword(input.query)
+    // 按员工筛选（运营概览改版方案 6.5）：冒烟数据的会话只记创建人姓名，按员工 ID 查到姓名再比对。
+    const filterUser = input.user
+      ? Object.values(await this.repository.read('users')).find((user) => user.id === input.user) ?? null
+      : undefined
     const filtered = sessions.filter((session) =>
       (!keyword || `${session.title} ${session.id} ${session.user} ${session.agentName} ${session.runId} ${session.traceId}`.toLowerCase().includes(keyword))
       && (!input.status || session.status === input.status)
-      && (!input.workspace || session.workspaceId === input.workspace),
+      && (!input.workspace || session.workspaceId === input.workspace)
+      && (filterUser === undefined || session.user === filterUser?.name),
     )
     const workspaceFacets = new Map<string, string>()
     for (const session of sessions) workspaceFacets.set(session.workspaceId, session.workspaceName)
@@ -162,6 +167,7 @@ export class AdminQueryService {
           .map(([id, name]) => ({ id, name }))
           .sort((left, right) => left.name.localeCompare(right.name, 'zh-CN')),
       },
+      ...(filterUser !== undefined ? { filterUser: filterUser ? { id: filterUser.id, name: filterUser.name } : null } : {}),
     }))
   }
 

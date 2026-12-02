@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, toRef } from 'vue'
 import { Close, CopyDocument, RefreshRight, Share, Warning } from '@element-plus/icons-vue'
-import { StatusTag } from '@dsh-work/ui-core'
+import { AssistantMessageContent, StatusTag } from '@dsh-work/ui-core'
 
 import ConversationMessageItem from './ConversationMessageItem.vue'
 import RunApprovalNotice from './RunApprovalNotice.vue'
@@ -72,6 +72,26 @@ const lastAssistantMessageId = computed(() => lastAssistantIdByRun.value.get(tas
 /** EX-PROGRESS-01：本轮结束后，执行步骤摘要放在本轮第一条回复上方。 */
 const firstAssistantMessageId = computed(() =>
   task.value.messages.find(message => message.role === 'assistant' && belongsToCurrentRun(message))?.id)
+
+/**
+ * EX-PROGRESS-01：执行中（排队、运行或等待审批）本次 Attempt 已收到的回答文字，不单独成为一条
+ * 带身份行和复制、分享按钮的回复，避免看起来像另一位同事已经答完：运行中收进“正在处理”卡片，
+ * 等待审批时显示在审批说明上方；结束后按正常回复显示。只取本次 Attempt 的实时消息
+ * （`<attemptId>-streaming`），重试前的 Attempt 留下的回复照常显示。
+ */
+const isWorking = computed(() => ['queued', 'running'].includes(task.value.status))
+const holdsLiveText = computed(() => isWorking.value || task.value.status === 'awaiting_approval')
+
+function isLiveMessage(message: ChatMessage) {
+  return holdsLiveText.value && message.role === 'assistant' && task.value.attemptId !== null
+    && message.id === `${task.value.attemptId}-streaming`
+}
+
+const visibleMessages = computed(() => holdsLiveText.value
+  ? task.value.messages.filter(message => !isLiveMessage(message))
+  : task.value.messages)
+
+const liveText = computed(() => task.value.messages.find(isLiveMessage)?.content ?? '')
 
 /** 大多数消息下没有卡片：返回同一个空数组，父组件重渲染时不让每条历史消息的卡片组件都拿到“新”属性。 */
 const NONE: never[] = []
@@ -165,7 +185,7 @@ function messageBadge(message: ChatMessage) {
 </script>
 
 <template>
-  <template v-for="message in task.messages" :key="message.id">
+  <template v-for="message in visibleMessages" :key="message.id">
     <ConversationMessageItem
       :message="message"
       :own="isOwn(message)"
@@ -227,11 +247,19 @@ function messageBadge(message: ChatMessage) {
   </template>
 
   <RunProgressCard
-    v-if="['queued', 'running'].includes(task.status)"
+    v-if="isWorking"
     :task="task"
+    :live-text="liveText"
     @open-details="emit('open-details')"
   />
 
+  <div
+    v-if="task.status === 'awaiting_approval' && liveText.trim()"
+    class="run-progress__live run-progress__live--waiting"
+    data-testid="run-progress-live-text"
+  >
+    <AssistantMessageContent :text="liveText" />
+  </div>
   <RunApprovalNotice v-if="task.status === 'awaiting_approval'" :task="task" />
 
   <section v-if="task.result.error" class="conversation-notice error-notice" data-testid="run-error-notice">

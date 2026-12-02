@@ -55,6 +55,8 @@ describe('global management conversation history', () => {
     const securityOps = navigation.findAll('section').find(section => section.text().includes('安全与运维'))
     expect(navigation.text()).not.toContain('开发接入')
     expect(securityOps?.text() ?? '').toContain('Runtimes')
+    const runGovernance = navigation.findAll('section').find(section => section.text().includes('运行治理'))
+    expect(runGovernance?.text().replace(/\s+/g, '')).toContain('Session列表员工使用模型治理')
     expect(history.findAll('button').some(button => button.text() === '新对话')).toBe(false)
     await wrapper.get('[aria-label="打开导航"]').trigger('click')
     await history.findAll('.admin-conversation-item')[0]!.trigger('click')

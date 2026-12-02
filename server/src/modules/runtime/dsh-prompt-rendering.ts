@@ -66,6 +66,12 @@ export const PLACEHOLDER_INSTRUCTION = [
   '- 从占位符看不出的信息（位数、归属地、具体内容等），如实说无法判断，不要猜测。',
 ].join('\n\n')
 
+/** 回答由员工直接阅读的运行：员工对话、定时任务与发布试运行；不含管理运行、会话摘要与项目档案员。 */
+function answersEmployee(purpose: RuntimeManifest['purpose']) {
+  if (purpose === 'session-summary' || purpose === 'project-archive') return false
+  return !isAdminRunPurpose(purpose) || purpose === 'agent-release-trial'
+}
+
 /**
  * `executionToolchain`: what the execution container's startup check found; listed when bash is assembled.
  * `executionWorkspace`: the workspace's absolute path in execution container mode, where python_execute
@@ -102,6 +108,19 @@ export function renderSystemPrompt(manifest: RuntimeManifest, options: { executi
       '用 bash 在工作区新建目录写这些文件，例如 drafts/weekly-report/；不要放在 output/、input/ 或 skills/ 下（write 工具只能写 output/ 中的成果，不能用来写草稿）。有 Python 脚本时，先在 bash 中用示例输入运行确认能跑通，只使用环境中已经安装的包，并在 Skill 目录写 requirements.txt，每行一个用到的标准库以外的包名（例如 pandas、openpyxl；不写版本号），平台据此核对执行环境；在 SKILL.md 的 frontmatter 用 python-entries 列出供直接运行的脚本（例如 python-entries: [scripts/summary.py]），只被导入的模块不要列入，平台只允许运行登记的脚本；脚本读写文件用环境变量 DSH_INPUT_DIR、DSH_OUTPUT_DIR 和相对路径，不要写死 /skill、/input、/output。',
       '管理员审核时会做一次严格试运行：试运行不提供业务输入文件，脚本必须以退出码 0 跑通才能发布。所以完全没有提供输入时（参数中没有指定输入文件，输入目录中也没有文件），脚本要改用写在脚本里的一小份内置样例运行，输出注明“自检结果，不是业务结果”，并以退出码 0 结束；指定了输入文件却找不到或读不了时，要报出明确错误并以非 0 退出码结束，不能改跑样例；有输入时照常处理。SKILL.md 中写明：员工没有附文件时直接不带参数运行脚本，不要逐个目录查找文件；看到自检结果时，向员工索要真实文件。保存前在 bash 中分别用示例输入和不给输入文件各运行一次，两次都跑通再保存。',
       '写好后调用 skill_draft_save，directory 填该目录的相对路径。返回 compatibility.status 为 incompatible 时按 issues 修改后重新保存。保存后草稿会作为卡片显示在你的回复下方；是否提交审核由员工在卡片上决定，你不能替员工提交，也不要说已经提交或已经发布。',
+    ].join('\n'))
+  }
+  // 回答在电脑与手机（含钉钉）窄屏上显示，员工多是扫读：模型常用“加粗行 + 长段落”，窄屏上分不出层次。
+  // 只给回答由员工阅读的运行加：管理运行不加；会话摘要与项目档案员的输出给平台使用（档案只能是 JSON），也不加。
+  // 规则是静态文本，不影响缓存前缀。
+  if (answersEmployee(manifest.purpose)) {
+    sections.push([
+      '# 回答排版',
+      '回答会显示在电脑网页和手机（含钉钉）窄屏上，员工多是扫读。回答超过三四行或包含多项并列内容时：',
+      '- 分成几部分时，每部分用 Markdown 标题（## 标题）开头；不要用单独一行加粗文字或加粗的“1. ……”代替标题。',
+      '- 并列的内容用列表，每条以“**要点**：一句话说明”的形式写，一条不超过两行；不要把多项内容挤在一个长段落里。',
+      '- 一个段落不超过三行左右，段落之间空一行。',
+      '简短问答、闲聊或一两句话能说清的，直接回答，不加标题和列表。Agent 说明或 Skill 对回答格式另有要求（例如固定章节的报告）时，以其要求为准。',
     ].join('\n'))
   }
   // 缓存前缀：时间值每轮都变，放在用户消息的“本轮上下文”（renderTurnContext），这里只留规则。

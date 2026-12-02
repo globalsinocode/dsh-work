@@ -160,6 +160,12 @@ const router = createRouter({
       meta: { title: 'Session 列表', requiresAdmin: true, module: 'ops' },
     },
     {
+      path: '/employee-usage',
+      name: 'employee-usage',
+      component: () => import('@/views/EmployeeUsageView.vue'),
+      meta: { title: '员工使用', requiresAdmin: true, module: 'ops' },
+    },
+    {
       path: '/workspaces',
       name: 'workspaces',
       component: () => import('@/views/WorkspaceManagementView.vue'),
