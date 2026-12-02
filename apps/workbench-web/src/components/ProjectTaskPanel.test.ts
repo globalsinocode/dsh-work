@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { WorkbenchApiError, workbenchApi } from '@/api/client'
 import type { ProjectTask, ProjectTaskPage, WorkspaceAgentMember, WorkspaceMember } from '@/types/domain'
+import ProjectTaskEditorDialog from './ProjectTaskEditorDialog.vue'
 import ProjectTaskPanel from './ProjectTaskPanel.vue'
 
 const router = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn() }))
@@ -163,7 +164,7 @@ describe('ProjectTaskPanel（项目空间 S1）', () => {
     await wrapper.get('[data-testid="project-task-create"]').trigger('click')
     await flushPromises()
 
-    const vm = wrapper.vm as unknown as {
+    const vm = wrapper.findComponent(ProjectTaskEditorDialog).vm as unknown as {
       editor: { assignee: string }
       employeeOptions: Array<{ label: string }>
       agentOptions: Array<{ label: string }>
@@ -193,7 +194,7 @@ describe('ProjectTaskPanel（项目空间 S1）', () => {
     await flushPromises()
     await wrapper.get('[data-testid="project-task-create"]').trigger('click')
     await flushPromises()
-    const vm = wrapper.vm as unknown as { editor: { assignee: string; schedule: { mode: string; timeOfDay: string; weekdays: number[] } } }
+    const vm = wrapper.findComponent(ProjectTaskEditorDialog).vm as unknown as { editor: { assignee: string; schedule: { mode: string; timeOfDay: string; weekdays: number[] } } }
     await wrapper.get('input[data-testid="project-task-title"]').setValue('每日缺货汇总')
     vm.editor.assignee = 'agent:wam-1'
     await flushPromises()

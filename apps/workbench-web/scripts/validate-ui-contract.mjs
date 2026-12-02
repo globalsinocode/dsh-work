@@ -1,3 +1,4 @@
+// 员工端 UI 规则检查：字号必须使用共享 Token，不锁定具体组件名、函数名或文案（由组件单测与 E2E 覆盖）。
 import { readFileSync, readdirSync } from 'node:fs'
 import { extname, join, resolve } from 'node:path'
 
@@ -13,20 +14,6 @@ function read(path) {
   }
 }
 
-function forbidFragments(path, fragments) {
-  const content = read(path)
-  for (const fragment of fragments) {
-    if (content.includes(fragment)) failures.push(`${path} 不应包含：${fragment}`)
-  }
-}
-
-function requireFragments(path, fragments) {
-  const content = read(path)
-  for (const fragment of fragments) {
-    if (!content.includes(fragment)) failures.push(`${path} 缺少：${fragment}`)
-  }
-}
-
 function sourceFiles(directory) {
   const files = []
   for (const entry of readdirSync(directory, { withFileTypes: true })) {
@@ -37,7 +24,7 @@ function sourceFiles(directory) {
   return files
 }
 
-const typographyTokens = read('../../packages/design-tokens/src/tokens.css')
+const typographyTokens = read('../../packages/ui-core/src/styles/tokens.css')
 for (const token of [
   '--dsh-font-size-micro',
   '--dsh-font-size-badge',
@@ -56,7 +43,6 @@ for (const token of [
 
 const roots = [
   resolve(root, 'src'),
-  resolve(root, '../../packages/workbench-components/src'),
   resolve(root, '../../packages/ui-core/src/components'),
 ]
 
@@ -77,27 +63,10 @@ for (const alias of [
   if (!adminStyles.includes(alias)) failures.push(`管理端未对齐共享字体等级：${alias}`)
 }
 
-forbidFragments('src/layouts/EmployeeShell.vue', [
-  'prototype-tag',
-  '最小可行产品演示环境',
-  '真实运行链路',
-  'environment-status',
-])
-forbidFragments('src/views/SettingsView.vue', ['数据使用说明'])
-forbidFragments('src/components/ConversationStarter.vue', ['PostgreSQL 与 DSH Runtime 已连接'])
-forbidFragments('src/views/ArtifactsView.vue', ['PostgreSQL 索引'])
-forbidFragments('index.html', ['交互原型'])
-requireFragments('src/layouts/EmployeeShell.vue', [
-  'recent-conversation__menu',
-  'command="delete"',
-  'ElMessageBox.confirm',
-  'taskStore.deleteConversation',
-])
-
 if (failures.length) {
-  console.error('员工工作台 UI 契约验证失败：')
+  console.error('员工工作台 UI 规则检查失败：')
   for (const failure of failures) console.error(`- ${failure}`)
   process.exit(1)
 }
 
-console.log('员工工作台 UI 契约验证通过。')
+console.log('员工工作台 UI 规则检查通过。')

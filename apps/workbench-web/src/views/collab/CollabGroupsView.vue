@@ -2,7 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ChatLineRound } from '@element-plus/icons-vue'
-import { describeWorkspaceActivity } from '@dsh-work/workbench-components'
+import { describeWorkspaceActivity } from '@/utils/workspace-activity-copy'
 
 import { workbenchApi } from '@/api/client'
 import CreateProjectSpaceDialog from '@/components/CreateProjectSpaceDialog.vue'

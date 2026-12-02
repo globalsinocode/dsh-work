@@ -8,6 +8,7 @@ import {
   Delete as DeleteIcon,
   Download,
   Grid,
+  Iphone,
   HomeFilled,
   Menu,
   Monitor,
@@ -24,6 +25,8 @@ import { AppLogo } from '@dsh-work/ui-core'
 import ModeSwitchMenu from '@/components/ModeSwitchMenu.vue'
 import NotificationCenter from '@/components/NotificationCenter.vue'
 import { useWorkbenchBootstrap } from '@/composables/useWorkbenchBootstrap'
+import { isAndroidAppContainer } from '@/container/android'
+import { isDingTalkContainer } from '@/container/dingtalk'
 import { roleLabels, useAuthStore } from '@/stores/auth'
 import { useContentStore } from '@/stores/content'
 import { useNotificationStore } from '@/stores/notifications'
@@ -33,6 +36,7 @@ import type { TaskRun } from '@/types/domain'
 import { isTaskInArchivedWorkspace } from '@/utils/archived-workspaces'
 import { conversationRemovalNotice } from '@/utils/content-lifecycle'
 import { notifyActionFailure } from '@/utils/feedback'
+import { saveBlobAsFile } from '@/utils/save-file'
 
 const route = useRoute()
 const router = useRouter()
@@ -79,8 +83,16 @@ function siblingApplicationUrl(configured: string | undefined, port: string) {
   return url.origin
 }
 
+// 手机 App 下载页：App 和钉钉里不显示（已经在手机上用）。
+const showAppDownload = !isAndroidAppContainer() && !isDingTalkContainer()
+
+function openAppDownload() {
+  window.open(router.resolve('/app/android').href, '_blank', 'noopener')
+}
+
 function onAccountCommand(command: string | number | object) {
   const value = String(command)
+  if (value === 'app-download') return openAppDownload()
   if (value === 'user-center') navigate('/settings')
   if (value === 'admin') openAdmin()
   if (value === 'logout') authStore.logout()
@@ -97,13 +109,7 @@ function exportConversation(task: TaskRun) {
     .map((message) => `${message.role === 'user' ? '我' : 'dsh-work'}：${message.content}`)
     .join('\n\n')
   const blob = new Blob([content], { type: 'text/plain;charset=utf-8' })
-  const url = URL.createObjectURL(blob)
-  const anchor = document.createElement('a')
-  anchor.href = url
-  anchor.download = `${task.title}-对话记录.txt`
-  anchor.click()
-  URL.revokeObjectURL(url)
-  ElMessage.success('对话记录已导出')
+  void saveBlobAsFile(blob, `${task.title}-对话记录.txt`).then(() => ElMessage.success('对话记录已导出'))
 }
 
 async function deleteConversation(task: TaskRun) {
@@ -276,11 +282,15 @@ useWorkbenchBootstrap()
                 <el-icon><Setting /></el-icon>
                 个人资料与设置
               </el-dropdown-item>
+              <el-dropdown-item v-if="showAppDownload" command="app-download">
+                <el-icon><Iphone /></el-icon>
+                下载手机 App
+              </el-dropdown-item>
               <el-dropdown-item v-if="authStore.canAccessAdmin" divided command="admin">
                 <el-icon><Monitor /></el-icon>
                 打开管理后台
               </el-dropdown-item>
-              <el-dropdown-item v-if="authStore.identityProvider !== null && authStore.identityProvider !== 'prototype-sso'" divided command="logout">
+              <el-dropdown-item v-if="authStore.canLogout" divided command="logout">
                 <el-icon><SwitchButton /></el-icon>
                 退出登录
               </el-dropdown-item>

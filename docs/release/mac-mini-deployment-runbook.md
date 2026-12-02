@@ -1,6 +1,6 @@
 # Mac mini 部署手册
 
-更新时间：2026-11-20（新增 12.3 节外部业务应用调用上下文，迁移 0131）；2026-11-16（删除 AI Hub 登录：第 5 节改为账号说明，首位管理员改由 `local-bootstrap.js` 初始化；新增 12.2 节升级步骤；删除已执行的模型路由升级步骤）
+更新时间：2026-11-27（新增 12.4 节登录会话有效期改到平台配置，RP-S3）；2026-11-20（新增 12.3 节外部业务应用调用上下文，迁移 0131）；2026-11-16（删除 AI Hub 登录：第 5 节改为账号说明，首位管理员改由 `local-bootstrap.js` 初始化；新增 12.2 节升级步骤；删除已执行的模型路由升级步骤）
 
 本流程用于在**已经安装 DSH 的 Apple Silicon Mac mini** 上首次部署 dsh-work。
 所有 dsh-work 命令以本仓库现有部署脚本为准；本文统一维护首次安装、升级、恢复和地址变更。
@@ -95,7 +95,7 @@ DWP_OFFHOST='/Volumes/dsh-work-backups'
 
 此步骤在开发/运维端和 GitHub 完成，不在生产服务器构建：
 
-1. 确认部署改动已合并到 dsh-work 的 `main`，目标 Commit 的 CI 四个 Job（Static checks and build、Unit tests、PostgreSQL integration tests、Browser tests）全部成功；发布工作流会再次核对。
+1. 确认部署改动已合并到 dsh-work 的 `main`，目标 Commit 的 CI 四个 Job（Static checks and build、Unit tests、PostgreSQL integration tests、Browser tests，后两个的每个分片）全部成功；发布工作流会再次核对。
 2. 在仓库 `Settings → General → Releases` 启用 **Enable release immutability**。
    旧 Release 不会因此自动变为不可变 Release；不能用旧可变包充当新发布包。
 3. 确认 `server/package.json` 中的 `releaseVersion` 与准备发布的日期版本一致。
@@ -300,6 +300,8 @@ openssl x509 -in "${DWP_ROOT}/certs/server.crt" -noout -checkend 2592000
 | `DSH_WORK_POSTGRES_DB`、`DSH_WORK_POSTGRES_USER` | 两者均为 `dsh_work`，与同机其他应用的数据库独立 |
 | `DSH_WORK_POSTGRES_PASSWORD` | 新生成的独立随机密码，建议使用至少 32 随机字节的十六进制形式 |
 | `DSH_WORK_DATABASE_URL` | `postgres://dsh_work:<同一数据库密码>@127.0.0.1:5434/dsh_work` |
+| `DSH_WORK_DATABASE_POOL_SIZE`、`DSH_WORK_DATABASE_STATEMENT_TIMEOUT_MS`、`DSH_WORK_DATABASE_LOCK_TIMEOUT_MS`、`DSH_WORK_DATABASE_PREPARE` | 可选，通常不填。默认 30 条连接、语句超时 30 秒、等锁超时 10 秒、开启预编译语句；超时填 `0` 关闭。连接数须低于 PostgreSQL `max_connections`（默认 100）减去备份与运维连接 |
+| `DSH_WORK_PERSISTENT_APPROVALS` | 可选，默认关闭。Agent 审批开放前保持不填；开放时设为 `true`，恢复审批过期清扫和 Run 结束时的审批收尾 |
 | `DSH_WORK_DATA_ROOT` | `<dsh-work 根目录>/data`；`skills/` 保存不可变 Skill 文件夹，必须持久化并与数据库成组备份 |
 | `DSH_WORK_DSH_SESSIONS_ROOT` | `<dsh-work 根目录>/data/dsh-sessions`，保持在备份覆盖的数据目录内 |
 | `DSH_WORK_OFF_HOST_BACKUP_DIRECTORY` | 已确认的 dsh-work 异机备份目录 |
@@ -526,6 +528,12 @@ bash "${DWP_ROOT}/current/scripts/deploy/rollback.sh" "${DWP_ROLLBACK_VERSION}" 
    版本与旧 PostgreSQL Compose 配置；本次实际执行了迁移（输出含 `applied`）时，旧版本可能读取
    已删除的表或列，脚本不再自动拉起旧版本，而是保持服务停止并提示处理方式（fail-closed）。
 
+两个前端的 Nginx 对入口页 `index.html`（含所有页面路由的回退）返回 `Cache-Control: no-cache`，
+对带内容哈希的 `/assets/` 返回一年 `immutable`，因此升级后员工与管理员下次打开或刷新页面即拿到新版。
+升级前已打开、没刷新的标签页仍运行旧代码，刷新即可。从没有该响应头的版本升级上来时，浏览器可能还
+按旧响应的 `Last-Modified` 启发式缓存旧入口页数小时，这一次请用户强制刷新（macOS `Cmd+Shift+R`）。
+前置的反向代理不要缓存 `index.html`，也不要去掉上游的 `Cache-Control`。
+
 数据库迁移不会自动降级。因此每次迁移必须保持至少一个版本的向后兼容，确认新版本稳定
 后再进行破坏性清理。包含删除表或列的版本（例如 0083、0085、0087 移除委派、旧发布记录与
 Agent 数据平面）不具备向后兼容，发布前必须确认第 3～4 步的备份已异机校验；迁移后失败只有两条
@@ -569,7 +577,7 @@ bash current/scripts/deploy/restore.sh \
 
 ### 12.2 删除 AI Hub 登录（AH-S1，迁移 0129）的升级步骤
 
-适用于从 `v2026.11.09-01` 或更早版本首次升级到包含迁移 `0129_remove_ai_hub_login` 的版本（`v2026.11.16-01` 起）。该版本删除 AI Hub 登录，同时带上 `v2026.11.09-01` 之后合入的 MCP 调用对账、知识检索工具、管理端模块权限等改动（迁移 0126～0128 只新增列，可向后兼容）。之后的版本照此流程升级：`v2026.11.26-01` 还会执行 0130～0135——0130 只为空值行补写 Skill 安装名称，0131～0135 只新增列、表或索引（MCP 员工身份、读取网页、错误记录、页面访问与索引），都可向后兼容，不需要改 `runtime.env`；下游自有功能的迁移为 0143～0148（与上游 0136～0142 撞号后于 2026-12-02 重编号；`v2026.12.01-01` 中曾编为 0136～0141）——0143 为知识库归属增加个人库列并放宽部门列非空（存量部门库仍满足“仅一个归属”约束），0144 只回填 Skill 分类，0145～0148 只新增语音转写与提示词增强的表、列和索引，都可向后兼容，不需要改 `runtime.env`；不可回退的仍只有 0129。下文以 `v2026.12.01-01` 为例，换成实际要部署的版本。
+适用于从 `v2026.11.09-01` 或更早版本首次升级到包含迁移 `0129_remove_ai_hub_login` 的版本（`v2026.11.16-01` 起）。该版本删除 AI Hub 登录，同时带上 `v2026.11.09-01` 之后合入的 MCP 调用对账、知识检索工具、管理端模块权限等改动（迁移 0126～0128 只新增列，可向后兼容）。之后的版本照此流程升级：`v2026.11.26-01` 还会执行 0130～0135——0130 只为空值行补写 Skill 安装名称，0131～0135 只新增列、表或索引（MCP 员工身份、读取网页、错误记录、页面访问与索引），都可向后兼容，不需要改 `runtime.env`；包含运行参数（RP-S1）的版本还会执行 0136，只新增运行参数表，同样向后兼容、不需要改 `runtime.env`（升级后运维参数按默认值生效，与升级前一致）；包含平台配置（RP-S2）的版本还会执行 0137，只为钉钉应用配置新增参数修订号列，向后兼容。RP-S2 起钉钉会话有效期、待绑定凭证有效期、每日代绑上限与接口超时在管理端“平台配置”中修改，`DSH_WORK_DINGTALK_*` 中的这四项只在首次建立配置时生效；按模块逐项授权（未持有 `admin:read` / `admin:write`）的管理员角色需在“员工与权限”中补勾“平台配置”模块才能看到该页；0138～0142 只新增或删除重复索引、为 Attempt 新增 Manifest 派生列、新增移动端会话表与保留期清理索引，都可向后兼容。下游自有功能的迁移为 0143～0148（与上游 0136～0142 撞号后于 2026-12-02 重编号；`v2026.12.01-01` 中曾编为 0136～0141）——0143 为知识库归属增加个人库列并放宽部门列非空（存量部门库仍满足“仅一个归属”约束），0144 只回填 Skill 分类，0145～0148 只新增语音转写与提示词增强的表、列和索引，都可向后兼容，不需要改 `runtime.env`；不可回退的仍只有 0129。下文以 `v2026.12.02-01` 为例，换成实际要部署的版本。
 
 **影响：** 迁移 0129 删除表和列，**不能回退到旧版本**；失败后只能发布修复版本，或用本次升级前的备份恢复数据库再回滚应用（第 12 节）。升级过程中后端会停止几分钟，执行中的对话会中断；员工的独立账号会话 Cookie 名不变，升级后无需重新登录。
 
@@ -724,6 +732,14 @@ fi
 
 列表中标为“发送员工身份（未生效）”的连接器，表示开关已开启但当前不满足条件（如凭据与其他连接器共用），运行中不会发送员工身份；在“更多”中选“轮换 Token”换上本连接器单独的凭据即可（轮换会把共用的凭据拆开）。
 
+### 12.4 登录会话有效期改到平台配置（RP-S3）
+
+适用于升级到包含 RP-S3（PR 181）的版本。没有迁移，不需要单独的维护窗口。
+
+- 升级后登录会话有效期在管理端“平台配置 › 登录与钉钉”中由平台管理员修改（1～168 小时）。`runtime.env` 中的 `DSH_WORK_SESSION_TTL_SECONDS` 只在页面从未保存过时作为初始值，页面来源显示为“环境变量”；页面保存后以页面为准，之后改环境变量不再生效。
+- **升级前检查：** 如果 `DSH_WORK_SESSION_TTL_SECONDS` 小于 3600（不足 1 小时），升级后会按 1 小时签发会话，只在启动日志中告警“超出范围 3600–604800”，即比原来宽松。确实需要短于 1 小时的会话时，升级前先评估；无法接受时暂缓升级并反馈。
+- 知识库检索超时（默认 10 秒，3～11 秒）、知识库上传与下载超时、模型首个响应超时同样改在“平台配置 › 外部服务”中调整，默认值与升级前一致，升级后行为不变。
+
 ## 13. 多 IP、固定域名与证书
 
 入口配置由 dsh-work 自己管理，不改写同机其他应用的配置、数据库或网络；同机维护仍需协调共同的 Docker Desktop 和宿主机故障域。
@@ -820,6 +836,9 @@ Nginx 示例（域名、证书路径与上游地址按实际替换；上游证�
 # 按客户端 IP；NAT 后多人共用，额度按办公室规模调整。
 limit_req_zone $binary_remote_addr zone=dsh_work_password:10m rate=60r/m;
 limit_req_zone $binary_remote_addr zone=dsh_work_dingtalk:10m rate=300r/m;
+limit_req_zone $binary_remote_addr zone=dsh_work_telemetry:10m rate=120r/m;
+# 每个客户端 IP 的并发连接上限：事件流是长连接，按办公室规模留余量。
+limit_conn_zone $binary_remote_addr zone=dsh_work_conn:10m;
 
 upstream dsh_work_workbench {
   server 192.168.1.99:4174;
@@ -836,15 +855,19 @@ server {
   add_header X-Content-Type-Options "nosniff" always;
   add_header Referrer-Policy "same-origin" always;
   client_max_body_size 50m;
+  limit_conn dsh_work_conn 200;
 
   proxy_ssl_trusted_certificate /etc/nginx/tls/dsh-work-root-ca.crt;
   proxy_ssl_verify on;
   proxy_ssl_name m.example.com;   # 内网证书已含该 DNS SAN（14.2 第 3 项）
   proxy_ssl_server_name on;
 
-  # 认证：只放行登录、钉钉免登、绑定登录、改密、退出与配置查询。
+  # 认证：只放行登录、App 登录、钉钉免登、绑定登录、改密、退出、配置查询，以及页面访问与前端错误上报。
   location = /auth/workbench/configuration       { proxy_pass https://dsh_work_workbench; include /etc/nginx/dsh-work-public-proxy; }
   location = /auth/workbench/login               { limit_req zone=dsh_work_password burst=30 nodelay; proxy_pass https://dsh_work_workbench; include /etc/nginx/dsh-work-public-proxy; }
+  location = /auth/workbench/mobile/login        { limit_req zone=dsh_work_password burst=30 nodelay; proxy_pass https://dsh_work_workbench; include /etc/nginx/dsh-work-public-proxy; }
+  location = /auth/workbench/page-views          { limit_req zone=dsh_work_telemetry burst=60 nodelay; proxy_pass https://dsh_work_workbench; include /etc/nginx/dsh-work-public-proxy; }
+  location = /auth/workbench/client-errors       { limit_req zone=dsh_work_telemetry burst=60 nodelay; proxy_pass https://dsh_work_workbench; include /etc/nginx/dsh-work-public-proxy; }
   location = /auth/workbench/dingtalk/login      { limit_req zone=dsh_work_dingtalk burst=100 nodelay; proxy_pass https://dsh_work_workbench; include /etc/nginx/dsh-work-public-proxy; }
   location = /auth/workbench/dingtalk/bind-login { limit_req zone=dsh_work_password burst=30 nodelay; proxy_pass https://dsh_work_workbench; include /etc/nginx/dsh-work-public-proxy; }
   location = /auth/workbench/password            { limit_req zone=dsh_work_password burst=30 nodelay; proxy_pass https://dsh_work_workbench; include /etc/nginx/dsh-work-public-proxy; }
@@ -875,7 +898,7 @@ proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
 proxy_set_header Connection "";
 ```
 
-切换账号不在公网白名单内；钉钉内只用账号密码与钉钉免登。示例已在固定版本的 Nginx 镜像中做过语法检查与路径白名单探测（允许的路径带原始 Host 转发、其余返回 404、登录接口超限返回 503）；实际网关上线前仍须按 14.5 验证。
+切换账号不在公网白名单内；钉钉内只用账号密码与钉钉免登。Android App 用 `/auth/workbench/mobile/login` 登录（[移动端方案](../design/android-app-plan.md)），其余接口与网页相同；`page-views`、`client-errors` 是员工端页面访问统计与前端错误上报，未放行时公网用户的错误记录会缺失。示例（App 登录、上报接口与 `limit_conn` 加入前的版本）已在固定版本的 Nginx 镜像中做过语法检查与路径白名单探测（允许的路径带原始 Host 转发、其余返回 404、登录接口超限返回 503）；实际网关上线前仍须按 14.5 验证。
 
 ### 14.4 钉钉企业内部应用与服务端配置
 
@@ -883,7 +906,7 @@ proxy_set_header Connection "";
 2. 按方案 8.1 开通权限：免登（默认）、工作通知（默认，DT-S2 使用）、根据手机号获取成员基本信息、成员信息读权限、通讯录部门信息读权限；**通讯录权限范围设为“全部员工”**。不申请“企业员工手机号信息”与“邮箱等个人信息”。开始前在开发者后台逐项核对权限当前名称，与方案不同以后台为准并回写方案。
 3. 在“服务器出口 IP”登记 Mac mini 的公网出口 IP；服务器出站放行 `oapi.dingtalk.com:443`（与出口 IP 白名单是两件事）。
 4. 确认 `runtime.env` 已配置凭据主密钥 `DSH_CREDENTIAL_MASTER_KEY`（与 MCP Bearer Token、企业知识库 API Key 共用；没有时生成 `openssl rand -base64 32` 写入并重启后端）。没有主密钥时页面不能保存 AppSecret。
-5. 平台管理员在管理端“钉钉集成 › 应用配置”点“填写配置”：填写 CorpId、AgentId、AppKey、AppSecret，按需调整钉钉会话有效期（默认 12 小时）、待绑定凭证有效期（默认 5 分钟）、每位管理员每日代绑上限（默认 50）与接口超时（默认 10 秒），点“验证并保存”。服务端先用这组凭据向钉钉换取 access_token，失败（凭据错误、出口 IP 未登记）不保存；成功后 AppSecret 加密保存、不再显示，配置立即生效，无需重启。
+5. 平台管理员在管理端“钉钉集成 › 应用配置”点“填写配置”：填写 CorpId、AgentId、AppKey、AppSecret，点“验证并保存”。钉钉会话有效期（默认 12 小时）、待绑定凭证有效期（默认 5 分钟）、每位管理员每日代绑上限（默认 50）与接口超时（默认 10 秒）在管理端“平台配置”中调整。服务端先用这组凭据向钉钉换取 access_token，失败（凭据错误、出口 IP 未登记）不保存；成功后 AppSecret 加密保存、不再显示，配置立即生效，无需重启。
 
    已在 `runtime.env` 设置 `DSH_WORK_DINGTALK_*` 的环境：它们只在页面从未保存过时作为初始配置（页面显示“部署配置”），页面保存或清除后不再生效，之后可从 `runtime.env` 删除。钉钉开放平台地址 `DSH_WORK_DINGTALK_API_BASE_URL` 只能由部署配置决定，生产保持默认。
 

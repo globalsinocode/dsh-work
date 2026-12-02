@@ -19,6 +19,7 @@ import { TaskBudgetExceededError } from '../task/task-budget-types.ts'
 import { RequestError, accessDenied, notFound, stateConflict } from '../../domain/request-errors.ts'
 import { backgroundLaneMaxConcurrent, backgroundPurposes, isBackgroundLanePurpose, isBackgroundPurpose, type BackgroundLanePurpose } from '../../domain/background-lanes.ts'
 import { recordAutomationOutcomeNotification } from '../notification/user-notification-writer.ts'
+import { notifyRunEvent } from './run-event-notifier.ts'
 
 interface RunRow {
   id: string
@@ -290,8 +291,9 @@ export class PostgresRunRepository implements RunRepository {
         requestedBy: string
         taskId: string
         budgetScopeTaskId: string
+        currentAttemptId: string | null
       }[]>`
-        select r.status, r.session_id as "sessionId", t.workspace_id as "workspaceId",
+        select r.status, r.session_id as "sessionId", t.workspace_id as "workspaceId", r.current_attempt_id as "currentAttemptId",
                r.requested_by as "requestedBy", r.task_id as "taskId",
                t.budget_scope_task_id as "budgetScopeTaskId"
           from runs r
@@ -304,6 +306,9 @@ export class PostgresRunRepository implements RunRepository {
       if (!run) throw notFound(`Run 不存在或所属 Session 已归档：${input.runId}`)
       if (!['queued', 'waiting', 'failed', 'cancelled'].includes(run.status)) {
         throw stateConflict(`Run 当前状态不能创建 Attempt：${run.status}`)
+      }
+      if (input.requireUndispatched && (run.status !== 'queued' || run.currentAttemptId !== null)) {
+        throw stateConflict(`Run 已不在等待派发的状态：${run.status}`)
       }
       // 管理侧与自动任务运行同一 Run 只允许一个活动 Attempt；自动化重放必须
       // 复用已持久化 Attempt（恢复入队），不能在此静默产生第二个（AG-03）。
@@ -479,11 +484,25 @@ export class PostgresRunRepository implements RunRepository {
       `
       if (!runtime || runtime.schedulingStatus !== 'accepting') return false
       const [pending] = await transaction<{ purpose: string | null }[]>`
-        select manifest->>'purpose' as purpose
+        select manifest_purpose as purpose
           from run_attempts
          where tenant_id = ${tenantId} and id = ${attemptId} and status = 'queued'
       `
       if (!pending) return false
+      // Run 已结束（员工停止与后台派发同时发生时，Run 先被取消而 Attempt 刚建好）：不再领取，
+      // 把这个 Attempt 一并收为 cancelled，否则它会停在 running 一直占着 Worker 容量。
+      const [parent] = await transaction<{ status: RunState }[]>`
+        select r.status from run_attempts a
+          join runs r on r.tenant_id = a.tenant_id and r.id = a.run_id
+         where a.tenant_id = ${tenantId} and a.id = ${attemptId}
+      `
+      if (parent && (parent.status === 'cancelled' || parent.status === 'failed' || parent.status === 'succeeded')) {
+        await transaction`
+          update run_attempts set status = 'cancelled', ended_at = coalesce(ended_at, now())
+           where tenant_id = ${tenantId} and id = ${attemptId} and status = 'queued'
+        `
+        return false
+      }
       // AC-24：cancel_requested 的 Attempt 尚未释放 Worker，仍计入占用。
       const [usage] = await transaction<{ active: number }[]>`
         select count(*)::integer as active from run_attempts
@@ -502,7 +521,7 @@ export class PostgresRunRepository implements RunRepository {
             select count(*)::integer as active from run_attempts
              where tenant_id = ${tenantId} and runtime_id = ${runtimeId}
                and status in ('running', 'cancel_requested')
-               and manifest->>'purpose' = 'automation'
+               and manifest_purpose = 'automation'
           `
           if ((lane?.active ?? 0) >= laneLimit) return false
         }
@@ -514,7 +533,7 @@ export class PostgresRunRepository implements RunRepository {
           select count(*)::integer as active from run_attempts
            where tenant_id = ${tenantId} and runtime_id = ${runtimeId}
              and status in ('running', 'cancel_requested')
-             and manifest->>'purpose' = ${pending.purpose}
+             and manifest_purpose = ${pending.purpose}
         `
         if ((lane?.active ?? 0) >= laneLimit) return false
       }
@@ -524,7 +543,7 @@ export class PostgresRunRepository implements RunRepository {
           select count(*)::integer as active from run_attempts
            where tenant_id = ${tenantId} and runtime_id = ${runtimeId}
              and status in ('running', 'cancel_requested')
-             and manifest->>'purpose' in ${transaction(backgroundPurposes)}
+             and manifest_purpose in ${transaction(backgroundPurposes)}
         `
         if ((background?.active ?? 0) >= runtime.capacity - 1) return false
       }
@@ -569,11 +588,11 @@ export class PostgresRunRepository implements RunRepository {
              (select count(*)::integer from run_attempts a
                where a.tenant_id = r.tenant_id and a.runtime_id = r.id
                  and a.status in ('running', 'cancel_requested')
-                 and a.manifest->>'purpose' = ${purpose}) as running,
+                 and a.manifest_purpose = ${purpose}) as running,
              (select count(*)::integer from run_attempts a
                where a.tenant_id = r.tenant_id and a.runtime_id = r.id
                  and a.status in ('running', 'cancel_requested')
-                 and a.manifest->>'purpose' in ${this.database(backgroundPurposes)}) as background
+                 and a.manifest_purpose in ${this.database(backgroundPurposes)}) as background
         from runtimes r
        where r.tenant_id = ${tenantId} and r.id = ${runtimeId}
     `
@@ -642,9 +661,12 @@ export class PostgresRunRepository implements RunRepository {
         `
         if (attempt.count === 0) return false
       }
+      // 指针也要与预读一致：员工对话的知识检索在后台进行（审核 36），预读时还没有 Attempt、
+      // 随后后台派发刚建好 Attempt 的话，只取消 Run 会留下一个 queued Attempt 被调度器领走。
       const updated = await transaction`
         update runs set status = 'cancelled', updated_at = now()
          where tenant_id = ${tenantId} and id = ${runId} and status = 'queued'
+           and current_attempt_id is not distinct from ${peek.currentAttemptId}
       `
       return updated.count > 0
     }
@@ -694,7 +716,9 @@ export class PostgresRunRepository implements RunRepository {
     let sequence = event.sequence
     for (let attempt = 0; attempt < SEQUENCE_CONFLICT_RETRIES; attempt += 1) {
       try {
-        return await this.insertEvent({ ...event, sequence })
+        const stored = await this.insertEvent({ ...event, sequence })
+        notifyRunEvent(stored.runId)
+        return stored
       } catch (error) {
         if (!isSequenceConflict(error) || attempt === SEQUENCE_CONFLICT_RETRIES - 1) throw error
         const current = await this.maxSequenceForAttempt(event.tenantId, event.attemptId)
@@ -758,7 +782,7 @@ export class PostgresRunRepository implements RunRepository {
   async appendSystemEvent(input: AppendSystemEventInput): Promise<StoredRunEvent> {
     for (let attempt = 0; attempt < SEQUENCE_CONFLICT_RETRIES; attempt += 1) {
       try {
-        return await this.database.begin(async (transaction) => {
+        const stored = await this.database.begin(async (transaction) => {
           const [existing] = await transaction<EventRow[]>`
             select id, tenant_id as "tenantId", run_id as "runId", attempt_id as "attemptId",
                    sequence, event_type as "eventType", display_message as "displayMessage",
@@ -792,6 +816,8 @@ export class PostgresRunRepository implements RunRepository {
           if (!created) throw new Error('系统事件写入失败')
           return mapEvent(created)
         })
+        notifyRunEvent(stored.runId)
+        return stored
       } catch (error) {
         if (!isSequenceConflict(error) || attempt === SEQUENCE_CONFLICT_RETRIES - 1) throw error
       }
@@ -908,8 +934,20 @@ export class PostgresRunRepository implements RunRepository {
          order by a.created_at asc
          for update of a, r
       `
+      // 员工对话的 Attempt 在进程内准备（含返回 202 后的后台知识检索，审核报告 2.4.4）；进程中断时
+      // Run 会停在“无 Attempt 的 queued”，重启后没有谁再派发它，收敛为失败。自动任务与主动任务
+      // 由各自的受理记录收敛，这里只处理会话来源的 Run。
+      const undispatched = await transaction<{ id: string }[]>`
+        update runs r set status = 'failed', updated_at = now()
+          from tasks t
+         where r.tenant_id = ${tenantId} and t.tenant_id = r.tenant_id and t.id = r.task_id
+           and t.source_type = 'session' and r.session_id is not null
+           and r.status = 'queued' and r.current_attempt_id is null
+        returning r.id
+      `
       return {
         failed,
+        undispatched: undispatched.map(row => row.id),
         queued: queuedRows.map(row => ({
           run: mapRun({
             id: row.runId,
@@ -963,7 +1001,7 @@ export class PostgresRunRepository implements RunRepository {
         join agent_versions av on av.tenant_id = wam.tenant_id and av.agent_id = wam.agent_id
        where r.tenant_id = ${tenantId}
          and t.workspace_id = ${workspaceId}
-         and av.id = coalesce(s.agent_version_id, ra.manifest->>'agent_version_id')
+         and av.id = coalesce(s.agent_version_id, ra.manifest_agent_version_id)
          and r.status in ('queued', 'running', 'waiting', 'cancel_requested')
        order by r.created_at asc
     `
@@ -976,7 +1014,7 @@ export class PostgresRunRepository implements RunRepository {
              r.requested_by as "requestedBy", r.idempotency_key as "idempotencyKey",
              r.status, r.current_attempt_id as "currentAttemptId",
              r.created_at as "createdAt", r.updated_at as "updatedAt",
-             coalesce(s.agent_version_id, ra.manifest->>'agent_version_id') as "agentVersionId",
+             coalesce(s.agent_version_id, ra.manifest_agent_version_id) as "agentVersionId",
              coalesce(ra.manifest->'data_scopes', '[]'::jsonb) as "dataScopes"
         from runs r
         join tasks t on t.tenant_id = r.tenant_id and t.id = r.task_id
@@ -984,7 +1022,7 @@ export class PostgresRunRepository implements RunRepository {
         left join run_attempts ra on ra.tenant_id = r.tenant_id and ra.id = r.current_attempt_id
        where r.tenant_id = ${tenantId}
          and t.workspace_id = ${workspaceId}
-         and coalesce(s.agent_version_id, ra.manifest->>'agent_version_id') is not null
+         and coalesce(s.agent_version_id, ra.manifest_agent_version_id) is not null
          and r.status in ('queued', 'running', 'waiting', 'cancel_requested')
        order by r.created_at asc
     `

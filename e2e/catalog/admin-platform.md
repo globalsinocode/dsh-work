@@ -1,6 +1,6 @@
 # 管理端与平台
 
-冒烟环境、登录与身份、管理端、内置工具与操作计划、开发接入文档、MCP、持久化等待与审批、平台内置 Skill。证据层级与写法见[验收目录索引](../TEST-CATALOG.md)。
+冒烟环境、登录与身份、管理端、内置工具与操作计划、MCP、持久化等待与审批、平台内置 Skill。证据层级与写法见[验收目录索引](../TEST-CATALOG.md)。
 
 ### E2E-ENV-01 默认冒烟环境隔离
 
@@ -145,21 +145,7 @@
 
 **验收：** 本层不能称为真实 ASR 验收；配置加密、策略门禁与真实受限连通检查由 `server/src/infrastructure/postgres/speech-transcription.integration.test.ts` 和 `server/src/modules/speech/openai-speech-transcription.test.ts` 覆盖。真实厂商的识别质量、账号权限与目标网络仍需受控 P2 验收。
 
-## 开发接入文档（管理端）
-
-### ADMIN-E2E-04 管理端开发接入文档浏览
-
-**优先级：** P0
-**角色：** 平台管理员（冒烟测试身份）
-**运行层级：** P0 浏览器冒烟
-**前置数据：** 管理端 Prototype 会话
-**spec：** `e2e/mvp-smoke.spec.ts`
-
-1. 打开管理端任意页面，左侧导航「开发接入」组可见「接入规范」「接口文档」两项。
-2. 进入「接入规范」，验证认证流程、API 包络与事件流章节可见，并可下载 Markdown 版规范（`dsh-work-移动端接入规范.md`，源文件 `docs/development/mobile-integration-guide.md`）。
-3. 进入「接口文档」，验证移动端 H5 API 契约渲染且非空（`openapi-mobile-h5.json`，仅收录移动端实际调用的 Workbench 子集，含结构化入参/返回字段），并可下载该 OpenAPI JSON。
-
-**验收：** 两个页面无需离开管理平台即可阅读与下载；接口文档内容与仓库移动端 OpenAPI 契约一致（构建期内嵌，同版本发布）；下载产物适合 Agent/其他工程直接消费（Markdown 规范 + OpenAPI JSON）。
+## 模型用量
 
 ### ADMIN-E2E-06 模型用量按时间范围、维度与下钻查看
 
@@ -514,3 +500,75 @@
 1. 已登录时切换页面，记录页面路由名、所在端（员工端或管理端）与是否在钉钉内打开；同一员工同一页面 30 分钟内只记一次。
 2. 未登录的页面访问不记录；来自其他网站或结构不符的请求被拒绝。
 3. 不记录网址、查询参数与页面内容。
+
+## 平台配置（RP-S1～RP-S3）
+
+方案：[运行参数配置方案](../../docs/design/runtime-parameters-plan.md) 6.6“集中到平台配置”、RP12（平台配置模块权限）、RP14、RP16、RP17。RP-S1 时页面名为“运行参数”。
+
+### RP-E2E-01 平台管理员在“平台配置”修改参数并在总览中看到新值
+
+**优先级：** P0 · **角色：** 平台管理员 · **运行层级：** P0 冒烟（确定性内存数据）；读写、乐观锁与审计由 PostgreSQL 集成测试补充（`platform-settings.integration.test.ts`）<br>
+**前置数据：** 运维参数均为默认值；一个 Runtime 的单次执行超时短于一个已发布 Agent 的运行超时；钉钉应用已配置<br>
+**spec：** `e2e/platform-config.spec.ts`
+
+1. 进入“安全与运维 › 平台配置”，默认在“配置”：按“磁盘与工作区”“并发与运行”“数据保留”“Runtime”“登录与钉钉”分组列出参数，每项显示当前值、默认值、范围与生效时机；安全类参数标“只有平台管理员能保存”。
+2. 修改“每次运行最多读取网页次数”，该行标为已修改，底部显示未保存的修改数；输入超出范围的值时提示范围且不能保存。
+3. 缩短“站内通知保留天数”，保存时确认框逐项列出旧值与新值，并对缩短保留期给出影响说明；勾选已了解后才能确认。
+4. 修改 Runtime 容量与钉钉接口超时，与上一步一起保存成功。
+5. 确认后提示已保存；切到“总览”，修改过的参数显示新值、来源为“页面配置”。
+6. 总览顶部“超时链路”标出员工对话被 Runtime 单次执行超时截断；表格可按来源筛选、按名称搜索。
+7. 已修改的运维参数显示“恢复默认”（Runtime 的两项没有统一默认值，不提供）。
+8. 打开旧地址“运行参数”时跳到“平台配置”。
+
+**验收：** 页面不出现任何密钥或环境变量中的敏感值；保存后刷新页面值保持。
+
+### RP-E2E-02 平台配置管理员不能保存安全类参数，只读管理员只能查看
+
+**优先级：** P0 · **角色：** 平台配置管理员（持有“修改平台配置”，非平台管理员）；只读管理员（查看全部模块） · **运行层级：** P0 冒烟；接口拒绝由服务端路由测试与 PostgreSQL 集成测试补充<br>
+**前置数据：** 同 RP-E2E-01<br>
+**spec：** `e2e/platform-config.spec.ts`
+
+1. 平台配置管理员进入“平台配置”：可以修改并保存运维参数与 Runtime 容量；钉钉会话有效期、待绑定凭证有效期、每日代绑上限不可编辑，并说明只有平台管理员能保存；直接调用保存接口修改这些项返回 403。
+2. 只读管理员进入“平台配置”：看到“修改需要平台配置修改权限”的说明，输入与保存不可用；直接调用保存接口返回 403。
+
+### RP-E2E-04 原页面不再显示或修改集中后的参数
+
+**优先级：** P0 · **角色：** 平台管理员 · **运行层级：** P0 冒烟（Runtimes 页）；钉钉集成页由前端组件测试与 P1 钉钉旅程覆盖（冒烟服务没有钉钉应用配置）；接口拒绝由服务端测试补充<br>
+**前置数据：** 一个 Runtime；钉钉应用已配置<br>
+**spec：** `e2e/platform-config.spec.ts`、`apps/admin-web/src/components/dingtalk/DingTalkSettingsDialog.test.ts`、`e2e/dingtalk.integration.spec.ts`、`server/src/infrastructure/postgres/platform-settings.integration.test.ts`
+
+1. Runtimes 页仍显示“活动 / 容量”负载与最大并发概况（RP17）；配置弹窗没有容量与单次执行超时，详情不显示单次执行超时；修改调度状态仍可保存。
+2. 钉钉集成页的应用配置与编辑对话框不再出现钉钉会话有效期、待绑定凭证有效期、每日代绑上限与接口超时；保存凭据后这四项保持原值。
+3. 直接调用 Runtime 配置接口带上容量或超时、或调用钉钉应用配置接口带上这四项，返回请求无效。
+
+### RP-E2E-05 登录会话有效期、知识库与模型超时在平台配置中修改（RP-S3）
+
+**优先级：** P0 · **角色：** 平台管理员；平台配置管理员 · **运行层级：** P0 冒烟（页面与权限）；读取时机由服务端单元与 PostgreSQL 集成测试补充<br>
+**前置数据：** 登录会话有效期未在页面保存过（沿用环境变量）；知识库与模型超时为默认值<br>
+**spec：** `e2e/platform-config.spec.ts`、`server/src/infrastructure/postgres/platform-settings.integration.test.ts`
+
+1. “登录与钉钉”组出现“登录会话有效期”，来源为“环境变量”，标注“只有平台管理员能保存”；平台配置管理员不可编辑。
+2. 新组“外部服务”列出知识库检索超时（3～11 秒）、知识库上传与下载超时（30～300 秒）、模型首个响应超时（30～300 秒），平台配置管理员可以修改并保存。
+3. 保存后总览中这些参数来源为“页面配置”；“知识库检索”与“模型请求”超时链路按新值显示。
+4. 总览超时链路包含“发布试运行”；“自动任务与主动任务”列出预算超过 Runtime 超时的任务数。
+
+**验收：** 登录会话有效期只影响之后签发的会话；知识库与模型超时下一次请求即按新值；环境变量只在页面从未保存过时作为初始值。
+
+### RP-E2E-06 Agent 能力页显示实际生效的运行超时（RP7）
+
+**优先级：** P1 · **角色：** 有 Agent 修改权限的管理员 · **运行层级：** 前端组件测试 + 路由单元测试<br>
+**前置数据：** 一个 Runtime 的单次执行超时短于 Agent 的运行超时<br>
+**spec：** `apps/admin-web/src/components/agent-detail/AgentCapabilitySection.test.ts`、`server/src/domain/admin-permissions.test.ts`
+
+1. Agent 详情 › 能力中运行超时大于接受调度的 Runtime 中最短的单次执行超时时，旁边提示“实际生效 N 秒”与原因；不大于时不提示。
+2. 只有 Agent 权限的管理员也能读到 Runtime 的单次执行超时（只读选择器，不含其他平台配置）。
+
+### RP-E2E-03 修改后的参数在运行中生效
+
+**优先级：** P1 · **角色：** 平台管理员；员工 · **运行层级：** PostgreSQL 集成测试 + 单元测试（受控 Runtime 的真实取页验证随 P2 另行执行）<br>
+**前置数据：** 专用可丢弃 PostgreSQL；运维参数表为空<br>
+**spec：** `server/src/infrastructure/postgres/platform-settings.integration.test.ts`（保存、平台管理员复核、通知/页面访问/错误记录保留）、`server/src/modules/observability/postgres-data-retention-service.integration.test.ts`（高频大表保留期清理）、`server/src/modules/runtime/runtime-adapter.test.ts`（读取网页上限在受理时固定并写入系统提示）、`server/src/modules/runtime/web-fetch-check.test.ts`、`server/src/modules/runtime/workspace-usage.test.ts`（磁盘阈值）、`server/src/modules/run/run-orchestration-options.test.ts`（自动任务并发每次调度读取）；失败工作区保留天数只经代码传入清扫函数，清扫规则本身由 `workspace-usage.test.ts` 覆盖
+
+1. 读取网页上限改为 1：之后新建的运行在第二次读取时被拒，拒绝原因与系统提示都写“1 次”；改值前已开始的运行仍按原上限。
+2. 通知保留天数缩短后，员工通知列表与未读数立即只统计新保留期内的通知；清理任务按新天数删除。
+3. 错误记录、页面访问、已结束登录会话、模型请求明细、数据防护记录与运行期复权审计保留天数，失败工作区保留天数、磁盘最低剩余空间与比例、自动任务并发按保存值生效；未保存时按默认值。

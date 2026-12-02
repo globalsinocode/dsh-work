@@ -5,9 +5,8 @@ import { checkProject } from './checks/project.mjs'
 import { checkContracts } from './checks/contracts.mjs'
 import { checkRuntime } from './checks/runtime.mjs'
 import { checkSecurity } from './checks/security.mjs'
-import { checkTeamWorkspace1a } from './checks/team-workspace-1a.mjs'
 
-const groups = { project: checkProject, contracts: checkContracts, runtime: checkRuntime, security: checkSecurity, 'team-workspace-1a': checkTeamWorkspace1a }
+const groups = { project: checkProject, contracts: checkContracts, runtime: checkRuntime, security: checkSecurity }
 
 export function verify(root, selected = Object.keys(groups)) {
   return selected.map(name => {
@@ -21,7 +20,7 @@ export function verify(root, selected = Object.keys(groups)) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const args = process.argv.slice(2).filter(argument => argument !== '--')
   if (args.length === 1 && ['--help', '-h'].includes(args[0])) {
-    console.log('Usage: pnpm verify [project|contracts|runtime|security|team-workspace-1a ...]\nWithout arguments, checks all groups. Does not run tests or contact external services.')
+    console.log('Usage: pnpm verify [project|contracts|runtime|security ...]\nWithout arguments, checks all groups. Does not run tests or contact external services.')
   } else if (args.some(name => !Object.hasOwn(groups, name))) {
     console.error('Unknown verification group. Use pnpm verify --help.')
     process.exitCode = 2

@@ -2,7 +2,7 @@ import ElementPlus from 'element-plus'
 import { mount } from '@vue/test-utils'
 import { describe, expect, it, vi } from 'vitest'
 
-import { WorkspaceInfoPanel } from '@dsh-work/workbench-components'
+import WorkspaceInfoPanel from '@/components/WorkspaceInfoPanel.vue'
 
 const teamWorkspace = {
   id: 'ws-team',

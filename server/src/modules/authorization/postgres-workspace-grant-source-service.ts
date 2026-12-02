@@ -247,4 +247,16 @@ export async function bumpTeamAuthRevision(tx: DatabaseTransaction, workspaceId:
      where tenant_id = ${tenantId} and id = ${workspaceId}
        and workspace_type = 'team'
   `
+  await signalTeamAuthChange(tx, workspaceId)
+}
+
+/** 撤权扫描（RunRevocationSweep）监听的通知频道。 */
+export const TEAM_AUTH_CHANGE_CHANNEL = 'dsh_work_team_auth_change'
+
+/**
+ * 通知撤权扫描该空间的成员、角色或授权有变（审核 35）。`pg_notify` 在事务提交后才投递、回滚则丢弃，
+ * 所以扫描读到的一定是已提交状态；事务外调用时立即投递。
+ */
+export async function signalTeamAuthChange(tx: DatabaseTransaction | DatabaseClient, workspaceId: string) {
+  await tx`select pg_notify(${TEAM_AUTH_CHANGE_CHANNEL}, ${workspaceId})`
 }

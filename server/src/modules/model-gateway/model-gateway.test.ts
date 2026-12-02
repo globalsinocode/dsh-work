@@ -407,6 +407,36 @@ describe('模型网关（DLP-S1 最小链路）', () => {
     }
   })
 
+  it('首个响应超时每次请求读取平台配置（RP-S3）', async () => {
+    let configuredMs = 50
+    let reads = 0
+    const configured = new ModelGateway({
+      dataProtection: new DataProtectionService(new MemoryDataProtectionStore(), Buffer.alloc(32, 1)),
+      log, credentials: { readSecret: async () => 'sk' },
+      headersTimeoutMs: () => { reads += 1; return configuredMs },
+      fetch: (_url, init) => new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')))
+      }),
+    })
+    const configuredBase = await configured.start()
+    try {
+      const send = async (attemptId: string) => {
+        const token = configured.issueToken(deepSeekBinding({ attemptId }))
+        const response = await fetch(`${configuredBase}/v1/chat/completions`, {
+          method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ model: 'deepseek-v4-pro' }),
+        })
+        await response.text()
+        return response.status
+      }
+      assert.equal(await send('attempt-timeout-1'), 502)
+      configuredMs = 60
+      assert.equal(await send('attempt-timeout-2'), 502)
+      assert.equal(reads, 2)
+    } finally {
+      await configured.stop()
+    }
+  })
+
   it('签发新令牌时清理已过期的令牌', async () => {
     let now = Date.now()
     const clocked = new ModelGateway({ dataProtection: new DataProtectionService(new MemoryDataProtectionStore(), Buffer.alloc(32, 1)), log, credentials: { readSecret: async () => 'sk' }, now: () => now })
@@ -452,6 +482,28 @@ describe('用量解析', () => {
     const usage = new UsageAccumulator()
     usage.acceptSseChunk('data: {"usage":{"prompt_tokens":100,"completion_tokens":5,"prompt_cache_hit_tokens":64}}\n')
     assert.deepEqual(usage.finish(), { inputTokens: 100, outputTokens: 5, cacheReadTokens: 64, cacheWriteTokens: null })
+  })
+
+  it('DeepSeek 每帧带 "usage":null 时只解析带用量对象的帧', () => {
+    const usage = new UsageAccumulator()
+    const parse = JSON.parse
+    let parsed = 0
+    JSON.parse = ((text: string, reviver?: Parameters<typeof JSON.parse>[1]) => { parsed += 1; return parse(text, reviver) }) as typeof JSON.parse
+    try {
+      for (let index = 0; index < 50; index += 1) usage.acceptSseChunk(`data: {"choices":[{"index":0,"delta":{"content":"usage"}}],"usage":null}\n\n`)
+      usage.acceptSseChunk('data: {"choices":[],"usage":{"prompt_tokens":100,"completion_tokens":50,"prompt_cache_hit_tokens":64}}\n\ndata: [DONE]\n\n')
+    } finally {
+      JSON.parse = parse
+    }
+    assert.equal(parsed, 1)
+    assert.deepEqual(usage.finish(), { inputTokens: 100, outputTokens: 50, cacheReadTokens: 64, cacheWriteTokens: null })
+  })
+
+  it('Anthropic 流的 message_start 与 message_delta 用量仍被读取', () => {
+    const usage = new UsageAccumulator()
+    usage.acceptSseChunk('event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":9,"cache_read_input_tokens":3,"output_tokens":1}}}\n\n')
+    usage.acceptSseChunk('event: message_delta\ndata: {"type":"message_delta","usage": {"output_tokens":6}}\n\n')
+    assert.deepEqual(usage.finish(), { inputTokens: 12, outputTokens: 6, cacheReadTokens: 3, cacheWriteTokens: null })
   })
 
   it('没有用量时全部为 null', () => {

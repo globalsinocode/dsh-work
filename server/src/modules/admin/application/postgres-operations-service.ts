@@ -75,8 +75,8 @@ export class PostgresOperationsService {
       select r.id, r.node_name as "nodeName", r.runtime_version as "runtimeVersion",
              r.health_status as "healthStatus", r.scheduling_status as "schedulingStatus",
              r.capacity, r.last_heartbeat_at as "lastHeartbeatAt",
-             count(a.id) filter (where a.status = 'running')::integer as "activeWorkers",
-             count(a.id) filter (where a.status = 'queued')::integer as "queuedRuns",
+             coalesce(a.running, 0)::integer as "activeWorkers",
+             coalesce(a.queued, 0)::integer as "queuedRuns",
              coalesce((select timeout_seconds from runtime_configurations c
                         where c.tenant_id = r.tenant_id and c.runtime_id = r.id
                         order by revision desc limit 1), 300)::integer as "timeoutSeconds",
@@ -87,9 +87,14 @@ export class PostgresOperationsService {
                         where c.tenant_id = r.tenant_id and c.runtime_id = r.id
                         order by revision desc limit 1), '[]'::jsonb) as "disabledBuiltinSkills"
         from runtimes r
-        left join run_attempts a on a.tenant_id = r.tenant_id and a.runtime_id = r.id
+        -- 只数进行中的 Attempt，不再把全部历史 Attempt 连进来再分组。
+        left join lateral (
+          select count(*) filter (where status = 'running') as running,
+                 count(*) filter (where status = 'queued') as queued
+            from run_attempts
+           where tenant_id = r.tenant_id and runtime_id = r.id and status in ('running', 'queued')
+        ) a on true
        where r.tenant_id = ${tenantId}
-       group by r.id
        order by r.id
     `
     return rows.map((row) => ({
@@ -147,6 +152,10 @@ export class PostgresOperationsService {
     return snapshot
   }
 
+  /**
+   * Runtimes 页与管理助手的运行操作：调度状态、停用工具与停用内置 Skill。容量与单次执行超时已改在“平台配置”中修改
+   * （运行参数配置方案 RP11、6.6.5）：带上与当前不同的值即拒绝（与当前相同时忽略，兼容旧客户端），写新修订时原样保留当前值。
+   */
   async updateRuntimeConfiguration(input: UpdateRuntimeConfigurationInput, expected?: RuntimeMutationSnapshot) {
     const actor = await this.requireConnectorAdmin(input.actor)
     assertRuntimeConfiguration(input)
@@ -167,6 +176,10 @@ export class PostgresOperationsService {
         if (expected && !sameRuntimeMutationSnapshot(runtime, expected)) {
           throw stateConflict('Runtime 状态已变化，请重新生成操作计划')
         }
+        if ((input.maxConcurrentWorkers !== undefined && input.maxConcurrentWorkers !== runtime.maxConcurrentWorkers)
+          || (input.attemptTimeoutMinutes !== undefined && input.attemptTimeoutMinutes !== runtime.attemptTimeoutMinutes)) {
+          throw invalidRequest('Runtime 容量与单次执行超时已改在“平台配置”中修改')
+        }
 
         if (input.schedulingStatus === 'accepting') {
           const health = await this.runtime?.health()
@@ -175,20 +188,13 @@ export class PostgresOperationsService {
           }
         }
 
-        const [active] = await transaction<{ count: number }[]>`
-          select count(*)::integer as count from run_attempts
-           where tenant_id = ${tenantId} and runtime_id = ${input.runtimeId} and status = 'running'
-        `
-        if (input.maxConcurrentWorkers < (active?.count ?? 0)) {
-          throw stateConflict('最大并发数不能小于当前活动 Worker 数')
-        }
-
+        const timeoutSeconds = await currentRuntimeTimeoutSeconds(transaction, input.runtimeId)
         await transaction`
           insert into runtime_configurations (
             tenant_id, runtime_id, revision, concurrency_limit, timeout_seconds, sandbox_policy, disabled_tools,
             disabled_builtin_skills, updated_by
           ) select ${tenantId}, ${input.runtimeId}, coalesce(max(revision), 0) + 1,
-                   ${input.maxConcurrentWorkers}, ${input.attemptTimeoutMinutes * 60},
+                   ${runtime.maxConcurrentWorkers}, ${timeoutSeconds},
                    '{"network":"deny","write":"workspace_only","approval":"risk_based"}',
                    ${transaction.json(disabledTools ?? runtime.disabledTools)},
                    ${transaction.json(disabledBuiltinSkills ?? runtime.disabledBuiltinSkills ?? [])}, ${actor.id}
@@ -196,8 +202,7 @@ export class PostgresOperationsService {
            where tenant_id = ${tenantId} and runtime_id = ${input.runtimeId}
         `
         const updated = await transaction`
-          update runtimes set capacity = ${input.maxConcurrentWorkers},
-                              scheduling_status = ${input.schedulingStatus}
+          update runtimes set scheduling_status = ${input.schedulingStatus}
            where tenant_id = ${tenantId} and id = ${input.runtimeId}
            returning id
         `
@@ -215,7 +220,7 @@ export class PostgresOperationsService {
       }
       throw error
     }
-    await this.appendAudit(actor.id, 'runtime.configuration.update', input.runtimeId, 'success', `trace-runtime-${input.runtimeId}`, `${input.schedulingStatus} · 并发 ${input.maxConcurrentWorkers} · 超时 ${input.attemptTimeoutMinutes} 分钟 · 停用工具 ${(disabledTools ?? []).join('、') || '无'}${disabledBuiltinSkills ? ` · 停用内置 Skill ${disabledBuiltinSkills.join('、') || '无'}` : ''}`)
+    await this.appendAudit(actor.id, 'runtime.configuration.update', input.runtimeId, 'success', `trace-runtime-${input.runtimeId}`, `${input.schedulingStatus} · 停用工具 ${(disabledTools ?? []).join('、') || '无'}${disabledBuiltinSkills ? ` · 停用内置 Skill ${disabledBuiltinSkills.join('、') || '无'}` : ''}`)
     return (await this.getRuntimes()).find((runtime) => runtime.id === input.runtimeId)
   }
 
@@ -289,13 +294,17 @@ export class PostgresOperationsService {
     const pageSize = clampInteger(input.pageSize, 1, 500, 10)
     const offset = (page - 1) * pageSize
     const like = `%${query}%`
+    // 接口沿用 awaiting_approval，库里的等待态是 'waiting'（0061 迁移约束），此前该计数与筛选恒为 0。
+    const dbStatus = status === 'awaiting_approval' ? 'waiting' : status
     return this.database.begin(async (transaction) => {
       const [summary] = await transaction<{
         total: number; active: number; awaitingApproval: number; failed: number
       }[]>`
         select count(*)::integer as total,
-               count(*) filter (where coalesce(latest.status, 'queued') in ('queued', 'running'))::integer as active,
-               count(*) filter (where coalesce(latest.status, 'queued') = 'awaiting_approval')::integer as "awaitingApproval",
+               -- “活动 Session”只数真有排队或执行中 Run 的未归档会话；还没发过消息的空会话（没有 Run）
+               -- 和已归档会话不算。
+               count(*) filter (where s.status = 'active' and latest.status in ('queued', 'running'))::integer as active,
+               count(*) filter (where coalesce(latest.status, 'queued') = 'waiting')::integer as "awaitingApproval",
                count(*) filter (where coalesce(latest.status, 'queued') = 'failed')::integer as failed
           from sessions s
           left join lateral (select id, status from runs where tenant_id = s.tenant_id and session_id = s.id order by created_at desc limit 1) latest on true
@@ -307,40 +316,44 @@ export class PostgresOperationsService {
             select s.id
               from sessions s
               join users u on u.tenant_id = s.tenant_id and u.id = s.created_by
-              join agent_versions av on av.tenant_id = s.tenant_id and av.id = s.agent_version_id
-              join agents a on a.tenant_id = av.tenant_id and a.id = av.agent_id
+              left join agent_versions av on av.tenant_id = s.tenant_id and av.id = s.agent_version_id
+              left join agents a on a.tenant_id = av.tenant_id and a.id = av.agent_id
+              join workspaces w on w.tenant_id = s.tenant_id and w.id = s.workspace_id
               left join lateral (select id, status from runs where tenant_id = s.tenant_id and session_id = s.id order by created_at desc limit 1) latest on true
               left join lateral (select trace_id from run_events where tenant_id = s.tenant_id and run_id = latest.id order by stream_position desc limit 1) ev on true
              where s.tenant_id = ${tenantId}
                and (${workspace} = '' or s.workspace_id = ${workspace})
-               and (${status} = '' or coalesce(latest.status, 'queued') = ${status})
+               and (${dbStatus} = '' or coalesce(latest.status, 'queued') = ${dbStatus})
                and (${query} = '' or s.title ilike ${like} or s.id ilike ${like}
                     or u.display_name ilike ${like} or a.name ilike ${like}
                     or latest.id ilike ${like} or ev.trace_id ilike ${like})
-             group by s.id
           ) filtered
       `
       const rows = await transaction<{
         id: string; title: string; user: string; workspaceId: string; workspaceName: string;
-        agentId: string; agentName: string; agentVersion: string; runId: string | null; status: SessionDefinition['status'] | null;
+        agentId: string | null; agentName: string | null; agentVersion: string | null; runId: string | null; status: SessionDefinition['status'] | 'waiting' | null;
         runCount: number; messageCount: number; tokenUsage: number; createdAt: Date; updatedAt: Date;
         traceId: string | null
       }[]>`
         select s.id, s.title, u.display_name as "user", s.workspace_id as "workspaceId",
                w.name as "workspaceName",
                a.id as "agentId", a.name as "agentName", av.version as "agentVersion",
-               latest.id as "runId", latest.status, count(distinct r.id)::integer as "runCount",
-               count(distinct m.id)::integer as "messageCount",
+               latest.id as "runId", latest.status, counts.runs as "runCount",
+               counts.messages as "messageCount",
                coalesce(usage.tokens, 0)::integer as "tokenUsage",
                s.created_at as "createdAt", s.last_active_at as "updatedAt", ev.trace_id as "traceId"
           from sessions s
           join users u on u.tenant_id = s.tenant_id and u.id = s.created_by
-          join agent_versions av on av.tenant_id = s.tenant_id and av.id = s.agent_version_id
-          join agents a on a.tenant_id = av.tenant_id and a.id = av.agent_id
+          -- 未绑默认 Agent 的团队会话也要列出（原内连接会漏掉）。
+          left join agent_versions av on av.tenant_id = s.tenant_id and av.id = s.agent_version_id
+          left join agents a on a.tenant_id = av.tenant_id and a.id = av.agent_id
           join workspaces w on w.tenant_id = s.tenant_id and w.id = s.workspace_id
           left join lateral (select id, status, current_attempt_id from runs where tenant_id = s.tenant_id and session_id = s.id order by created_at desc limit 1) latest on true
-          left join runs r on r.tenant_id = s.tenant_id and r.session_id = s.id
-          left join messages m on m.tenant_id = s.tenant_id and m.session_id = s.id
+          -- Run 数与消息数各自计数，避免 runs × messages 的乘积再 count(distinct)。
+          left join lateral (
+            select (select count(*) from runs r where r.tenant_id = s.tenant_id and r.session_id = s.id)::integer as runs,
+                   (select count(*) from messages m where m.tenant_id = s.tenant_id and m.session_id = s.id)::integer as messages
+          ) counts on true
           -- 会话 Token 合计单独汇总：与 runs/messages 的连接会把用量行重复，sum(distinct) 又会吞掉数值相同的行。
           left join lateral (
             select sum(mu.input_tokens + mu.output_tokens) as tokens
@@ -351,11 +364,10 @@ export class PostgresOperationsService {
           left join lateral (select trace_id from run_events where tenant_id = s.tenant_id and run_id = latest.id order by stream_position desc limit 1) ev on true
          where s.tenant_id = ${tenantId}
            and (${workspace} = '' or s.workspace_id = ${workspace})
-           and (${status} = '' or coalesce(latest.status, 'queued') = ${status})
+           and (${dbStatus} = '' or coalesce(latest.status, 'queued') = ${dbStatus})
            and (${query} = '' or s.title ilike ${like} or s.id ilike ${like}
                 or u.display_name ilike ${like} or a.name ilike ${like}
                 or latest.id ilike ${like} or ev.trace_id ilike ${like})
-         group by s.id, u.display_name, w.name, a.id, a.name, av.version, latest.id, latest.status, ev.trace_id, usage.tokens
          order by s.last_active_at desc
          limit ${pageSize} offset ${offset}
       `
@@ -373,11 +385,11 @@ export class PostgresOperationsService {
           user: row.user,
           workspaceId: row.workspaceId,
           workspaceName: row.workspaceName,
-          agentId: row.agentId,
-          agentName: row.agentName,
-          agentVersion: row.agentVersion,
+          agentId: row.agentId ?? '',
+          agentName: row.agentName ?? '未绑定 Agent',
+          agentVersion: row.agentVersion ?? '—',
           runId: row.runId ?? '—',
-          status: row.status ?? 'queued',
+          status: row.status === 'waiting' ? 'awaiting_approval' : row.status ?? 'queued',
           runCount: row.runCount,
           messageCount: row.messageCount,
           tokenUsage: row.tokenUsage,
@@ -399,17 +411,23 @@ export class PostgresOperationsService {
       id: string; name: string; description: string; creator: string; memberCount: number;
       sessionCount: number; artifactCount: number; fileCount: number; createdAt: Date; updatedAt: Date
     }[]>`
+      -- 成员、会话、成果、文件各自计数：同级 left join 四张一对多表会产生乘积后再 count(distinct)。
       select w.id, w.name, w.description, u.display_name as creator,
-             count(distinct wm.user_id)::integer as "memberCount", count(distinct s.id)::integer as "sessionCount",
-             count(distinct a.id)::integer as "artifactCount", count(distinct f.id)::integer as "fileCount",
-             w.created_at as "createdAt", greatest(w.created_at, coalesce(max(s.last_active_at), w.created_at)) as "updatedAt"
+             (select count(distinct wm.user_id) from workspace_members wm
+               where wm.tenant_id = w.tenant_id and wm.workspace_id = w.id)::integer as "memberCount",
+             coalesce(s.count, 0)::integer as "sessionCount",
+             (select count(*) from artifacts a
+               where a.tenant_id = w.tenant_id and a.workspace_id = w.id)::integer as "artifactCount",
+             (select count(*) from file_objects f
+               where f.tenant_id = w.tenant_id and f.workspace_id = w.id and f.session_id is null)::integer as "fileCount",
+             w.created_at as "createdAt", greatest(w.created_at, coalesce(s.last_active_at, w.created_at)) as "updatedAt"
         from workspaces w join users u on u.tenant_id = w.tenant_id and u.id = w.created_by
-        left join workspace_members wm on wm.tenant_id = w.tenant_id and wm.workspace_id = w.id
-        left join sessions s on s.tenant_id = w.tenant_id and s.workspace_id = w.id
-        left join artifacts a on a.tenant_id = w.tenant_id and a.workspace_id = w.id
-        left join file_objects f on f.tenant_id = w.tenant_id and f.workspace_id = w.id and f.session_id is null
+        left join lateral (
+          select count(*) as count, max(last_active_at) as last_active_at from sessions
+           where tenant_id = w.tenant_id and workspace_id = w.id
+        ) s on true
        where w.tenant_id = ${tenantId} and w.workspace_type = 'team'
-       group by w.id, u.display_name order by w.created_at desc
+       order by w.created_at desc
     `
     return rows.map((row) => ({
       id: row.id, name: row.name, description: row.description, type: 'team',
@@ -468,8 +486,8 @@ export class PostgresOperationsService {
     const offset = (page - 1) * pageSize
     const like = `%${query}%`
     return this.database.begin(async (transaction) => {
-      const [count] = await transaction<{ total: number }[]>`
-        select count(*)::integer as total
+      const filtered = (columns: ReturnType<typeof transaction>) => transaction`
+        select ${columns}
           from operational_events oe
           left join users u on u.tenant_id = oe.tenant_id and u.id = oe.actor_id
          where oe.tenant_id = ${tenantId}
@@ -484,32 +502,24 @@ export class PostgresOperationsService {
                 or coalesce(oe.attempt_id, '') ilike ${like}
                 or oe.safe_context::text ilike ${like})
       `
+      // 总数随本页一起用窗口函数取回：带搜索词时整视图的文本扫描只做一遍，不再计数、取页各扫一遍。
       const rows = await transaction<{
         id: string; occurredAt: Date; actor: string; category: AuditEvent['category']; action: string;
         objectType: string; objectId: string; result: AuditEvent['status']; traceId: string;
-        runId: string | null; attemptId: string | null; safeContext: Record<string, unknown>
+        runId: string | null; attemptId: string | null; safeContext: Record<string, unknown>; total: number
       }[]>`
-        select oe.id, oe.occurred_at as "occurredAt",
+        ${filtered(transaction`oe.id, oe.occurred_at as "occurredAt",
                case when oe.actor_id = 'system' then '系统' else coalesce(u.display_name, oe.actor_id) end as actor,
                oe.category, oe.action, oe.object_type as "objectType", oe.object_id as "objectId", oe.result,
                oe.trace_id as "traceId", oe.run_id as "runId", oe.attempt_id as "attemptId",
-               oe.safe_context as "safeContext"
-          from operational_events oe
-          left join users u on u.tenant_id = oe.tenant_id and u.id = oe.actor_id
-         where oe.tenant_id = ${tenantId}
-           and (${runId ?? null}::text is null or oe.run_id = ${runId ?? null})
-           and (${status} = '' or oe.result = ${status})
-           and (${category} = '' or oe.category = ${category})
-           and (${query} = '' or
-                (case when oe.actor_id = 'system' then '系统' else coalesce(u.display_name, oe.actor_id) end) ilike ${like}
-                or (oe.object_type || ' · ' || oe.object_id) ilike ${like}
-                or oe.trace_id ilike ${like}
-                or coalesce(oe.run_id, '') ilike ${like}
-                or coalesce(oe.attempt_id, '') ilike ${like}
-                or oe.safe_context::text ilike ${like})
+               oe.safe_context as "safeContext", (count(*) over ())::integer as total`)}
          order by oe.occurred_at desc
          limit ${pageSize} offset ${offset}
       `
+      // 翻过最后一页时本页为空、拿不到窗口总数，才单独计数一次。
+      const total = rows[0]?.total ?? (page > 1
+        ? (await transaction<{ total: number }[]>`${filtered(transaction`count(*)::integer as total`)}`)[0]?.total ?? 0
+        : 0)
       return {
         items: rows.map((row) => ({
           id: row.id, time: formatDateTime(row.occurredAt), actor: row.actor, department: 'dsh-work',
@@ -518,7 +528,7 @@ export class PostgresOperationsService {
           traceId: row.traceId, runId: row.runId, attemptId: row.attemptId,
           detail: JSON.stringify(sanitizeSafeMetadata(row.safeContext)),
         })),
-        total: count?.total ?? 0,
+        total,
         page,
         pageSize,
       }
@@ -700,13 +710,73 @@ function sameRuntimeMutationSnapshot(left: RuntimeMutationSnapshot, right: Runti
     && left.revision === right.revision
 }
 
+async function currentRuntimeTimeoutSeconds(transaction: DatabaseTransaction, runtimeId: string) {
+  const [row] = await transaction<{ timeoutSeconds: number }[]>`
+    select coalesce((select timeout_seconds from runtime_configurations
+                      where tenant_id = ${tenantId} and runtime_id = ${runtimeId}
+                      order by revision desc limit 1), 300)::integer as "timeoutSeconds"
+  `
+  return row?.timeoutSeconds ?? 300
+}
+
+/**
+ * 平台配置写入 Runtime 容量与单次执行超时（运行参数配置方案 6.6.2）：调用方已在同一事务内判定“平台配置”修改权限。
+ * 锁住 `runtimes` 行，比对配置修订号（容量与超时作为一组），容量不小于当前活动 Worker 数；同时更新 `runtimes.capacity`
+ * （调度读取的值）并以最新修订为基础新建一条修订，调度状态、停用工具与停用内置 Skill 原样复制；不切换调度，离线也能修改。
+ */
+export async function writeRuntimeCapacityAndTimeout(transaction: DatabaseTransaction, input: {
+  runtimeId: string
+  capacity?: number
+  timeoutSeconds?: number
+  expectedRevision: number
+  actorId: string
+}): Promise<{ changed: boolean }> {
+  // 先单独锁住 Runtime 行，再用新语句读最新修订：READ COMMITTED 下同一语句等锁后不会重读 lateral 子查询，
+  // 合在一起会让两个并发保存都通过版本比对、后者插入时撞主键（PR #180 评审 I2）。Runtimes 页的写入锁同一行。
+  const [locked] = await transaction<{ capacity: number }[]>`
+    select capacity from runtimes where tenant_id = ${tenantId} and id = ${input.runtimeId} for update
+  `
+  if (!locked) throw notFound(`Runtime 不存在：${input.runtimeId}`)
+  const [latest] = await transaction<{ revision: number; timeoutSeconds: number }[]>`
+    select coalesce(max(revision), 0)::integer as revision,
+           coalesce((select timeout_seconds from runtime_configurations
+                      where tenant_id = ${tenantId} and runtime_id = ${input.runtimeId} order by revision desc limit 1), 300)::integer as "timeoutSeconds"
+      from runtime_configurations where tenant_id = ${tenantId} and runtime_id = ${input.runtimeId}
+  `
+  const current = { capacity: locked.capacity, revision: latest?.revision ?? 0, timeoutSeconds: latest?.timeoutSeconds ?? 300 }
+  if (current.revision !== input.expectedRevision) throw stateConflict('Runtime 配置已被其他管理员修改，请刷新后重试')
+  const capacity = input.capacity ?? current.capacity
+  const timeoutSeconds = input.timeoutSeconds ?? current.timeoutSeconds
+  if (capacity === current.capacity && timeoutSeconds === current.timeoutSeconds) return { changed: false }
+  const [active] = await transaction<{ count: number }[]>`
+    select count(*)::integer as count from run_attempts
+     where tenant_id = ${tenantId} and runtime_id = ${input.runtimeId} and status = 'running'
+  `
+  if (capacity < (active?.count ?? 0)) throw stateConflict(`Runtime 容量不能小于当前活动 Worker 数 ${active?.count ?? 0}`)
+  await transaction`
+    insert into runtime_configurations (
+      tenant_id, runtime_id, revision, concurrency_limit, timeout_seconds, sandbox_policy, disabled_tools,
+      disabled_builtin_skills, updated_by
+    ) select ${tenantId}, ${input.runtimeId}, ${current.revision + 1}, ${capacity}, ${timeoutSeconds},
+             coalesce(latest.sandbox_policy, '{"network":"deny","write":"workspace_only","approval":"risk_based"}'::jsonb),
+             coalesce(latest.disabled_tools, '[]'::jsonb), coalesce(latest.disabled_builtin_skills, '[]'::jsonb), ${input.actorId}
+        from (select 1) one
+        left join lateral (
+          select sandbox_policy, disabled_tools, disabled_builtin_skills from runtime_configurations
+           where tenant_id = ${tenantId} and runtime_id = ${input.runtimeId} order by revision desc limit 1
+        ) latest on true
+  `
+  await transaction`update runtimes set capacity = ${capacity} where tenant_id = ${tenantId} and id = ${input.runtimeId}`
+  await transaction`
+    insert into audit_events (id, tenant_id, actor_type, actor_id, action, object_type, object_id, result, trace_id, safe_context)
+    values (${`audit-${randomUUID()}`}, ${tenantId}, 'user', ${input.actorId}, 'runtime.capacity.update', 'runtime', ${input.runtimeId},
+      'success', ${`trace-runtime-${input.runtimeId}`},
+      ${transaction.json({ capacity: `${current.capacity} → ${capacity}`, timeoutSeconds: `${current.timeoutSeconds} → ${timeoutSeconds}`, via: 'platform-config' })})
+  `
+  return { changed: true }
+}
+
 function assertRuntimeConfiguration(input: UpdateRuntimeConfigurationInput) {
-  if (!Number.isInteger(input.maxConcurrentWorkers) || input.maxConcurrentWorkers < 1 || input.maxConcurrentWorkers > 128) {
-    throw invalidRequest('最大并发 Worker 数必须是 1～128 之间的整数')
-  }
-  if (!Number.isInteger(input.attemptTimeoutMinutes) || input.attemptTimeoutMinutes < 1 || input.attemptTimeoutMinutes > 60) {
-    throw invalidRequest('单次执行超时时间必须是 1～60 分钟之间的整数')
-  }
   if (!['accepting', 'draining', 'disabled'].includes(input.schedulingStatus)) {
     throw invalidRequest('Runtime 调度状态无效')
   }

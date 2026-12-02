@@ -109,3 +109,11 @@ test('提示词增强终结时删除 sessions/，保留 manifest 与 attempt-end
   await access(join(attempt, 'attempt-end.json'))
   await access(join(attempt, 'manifest.json'))
 })
+
+// 运行参数 RP-S1：磁盘阈值由调用方传入（运行参数 disk.*），未传时用默认值。
+test('free space is low against the thresholds passed in', async t => {
+  const root = await scratch(t)
+  assert.equal((await freeSpace(root, { minFreeBytes: Number.MAX_SAFE_INTEGER, minFreeRatio: 0 })).low, true)
+  assert.equal((await freeSpace(root, { minFreeBytes: 0, minFreeRatio: 0 })).low, false)
+  assert.equal((await freeSpace(root, { minFreeBytes: 0, minFreeRatio: 1 })).low, true)
+})

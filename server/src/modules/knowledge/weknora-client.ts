@@ -90,13 +90,15 @@ export interface WeKnoraClientConfig {
   apiKey: string
   /** 检索超时（4.3）：10 秒，不重试（2026-11-12 由 5 秒放宽，在线嵌入模型时约 3% 的检索超过 5 秒）。 */
   timeoutMs?: number
+  /** 平台配置“知识库检索超时 / 知识库上传下载超时”（毫秒），每次请求时读取；`timeoutMs` 显式给出时检索以它为准（测试用）。 */
+  timeouts?: () => { searchMs: number; uploadMs: number }
   fetch?: typeof fetch
 }
 
 export const weknoraSearchTimeoutMs = 10000
 /** 员工端管理操作不在执行链路上，可以多等一会儿；上传与下载按文件大小再放宽。 */
 const managementTimeoutMs = 15000
-const uploadTimeoutMs = 120000
+export const uploadTimeoutMs = 120000
 
 /**
  * WeKnora 服务根地址：去掉末尾斜杠与 `/api/v1`（WeKnora 文档给出的地址常带这一段，客户端自己拼接）。
@@ -116,23 +118,30 @@ export function weknoraServiceRoot(value: string): string {
 export class WeKnoraClient {
   private readonly baseUrl: string
   private readonly apiKey: string
-  private readonly timeoutMs: number
+  private readonly fixedSearchTimeoutMs: number | undefined
+  private readonly timeouts: (() => { searchMs: number; uploadMs: number }) | undefined
   private readonly fetchImpl: typeof fetch
 
   constructor(config: WeKnoraClientConfig) {
     this.baseUrl = weknoraServiceRoot(config.baseUrl)
     this.apiKey = config.apiKey
-    this.timeoutMs = config.timeoutMs ?? weknoraSearchTimeoutMs
+    this.fixedSearchTimeoutMs = config.timeoutMs
+    this.timeouts = config.timeouts
     this.fetchImpl = config.fetch ?? fetch
   }
 
-  async search(input: { query: string; knowledgeBaseIds: string[]; matchCount: number }): Promise<WeKnoraSearchResponse> {
+  /** 检索请求的单次超时（毫秒），供调用方计算整体时限。 */
+  get searchTimeoutMs(): number {
+    return this.timeoutMs
+  }
+
+  async search(input: { query: string; knowledgeBaseIds: string[]; matchCount: number; deadline?: number }): Promise<WeKnoraSearchResponse> {
     // rerank 不传：沿用 WeKnora 工作空间默认的重排序配置（4.3）。
     const body = await this.request('POST', '/api/v1/knowledge-search', {
       query: input.query,
       knowledge_base_ids: input.knowledgeBaseIds,
       match_count: input.matchCount,
-    })
+    }, this.boundedTimeout(input.deadline))
     const data = arrayData(body)
     const outcome = ((body as { meta?: { rerank?: { outcome?: unknown } } }).meta?.rerank?.outcome)
     const rerankOutcome = typeof outcome === 'string' && /^[a-z0-9_]{1,40}$/.test(outcome) ? outcome : null
@@ -155,11 +164,11 @@ export class WeKnoraClient {
     return { results, rerankOutcome }
   }
 
-  async knowledgeBatch(ids: string[]): Promise<WeKnoraKnowledge[]> {
+  async knowledgeBatch(ids: string[], options: { deadline?: number } = {}): Promise<WeKnoraKnowledge[]> {
     if (!ids.length) return []
     const query = new URLSearchParams()
     for (const id of ids) query.append('ids', id)
-    const body = await this.request('GET', `/api/v1/knowledge/batch?${query.toString()}`)
+    const body = await this.request('GET', `/api/v1/knowledge/batch?${query.toString()}`, undefined, this.boundedTimeout(options.deadline))
     return arrayData(body).map(item => {
       const row = item as Record<string, unknown>
       if (typeof row.id !== 'string' || typeof row.knowledge_base_id !== 'string' || typeof row.updated_at !== 'string'
@@ -230,7 +239,7 @@ export class WeKnoraClient {
   async uploadDocument(knowledgeBaseId: string, input: { fileName: string; mimeType: string; bytes: Buffer }): Promise<WeKnoraDocument> {
     const form = new FormData()
     form.append('file', new Blob([new Uint8Array(input.bytes)], { type: input.mimeType }), input.fileName)
-    const body = await this.request('POST', `/api/v1/knowledge-bases/${encodeURIComponent(knowledgeBaseId)}/knowledge/file`, form, uploadTimeoutMs)
+    const body = await this.request('POST', `/api/v1/knowledge-bases/${encodeURIComponent(knowledgeBaseId)}/knowledge/file`, form, this.uploadTimeoutMs)
     return toDocument((body as { data?: unknown }).data)
   }
 
@@ -255,10 +264,26 @@ export class WeKnoraClient {
   }
 
   private async binary(path: string): Promise<{ bytes: Buffer; mimeType: string }> {
-    return this.send('GET', path, undefined, uploadTimeoutMs, async response => ({
+    return this.send('GET', path, undefined, this.uploadTimeoutMs, async response => ({
       bytes: Buffer.from(await response.arrayBuffer()),
       mimeType: response.headers.get('content-type') ?? 'application/octet-stream',
     }))
+  }
+
+  /** 单次超时与调用方整体时限（epoch 毫秒）取较小者；时限已到时按超时处理，不再发请求。 */
+  private boundedTimeout(deadline: number | undefined): number {
+    if (deadline === undefined) return this.timeoutMs
+    const remaining = deadline - Date.now()
+    if (remaining <= 0) throw new WeKnoraUnavailableError('timeout', 'WeKnora 检索已超出本次时限')
+    return Math.min(this.timeoutMs, remaining)
+  }
+
+  private get timeoutMs(): number {
+    return this.fixedSearchTimeoutMs ?? this.timeouts?.().searchMs ?? weknoraSearchTimeoutMs
+  }
+
+  private get uploadTimeoutMs(): number {
+    return this.timeouts?.().uploadMs ?? uploadTimeoutMs
   }
 
   private async request(method: string, path: string, payload?: unknown, timeoutMs = this.timeoutMs): Promise<unknown> {

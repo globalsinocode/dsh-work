@@ -47,9 +47,9 @@ function confirm() {
 </script>
 
 <template>
-  <button class="knowledge-picker__trigger" type="button" @click="show">
+  <button class="knowledge-picker__trigger" type="button" aria-label="添加知识库" title="添加知识库" @click="show">
     <el-icon aria-hidden="true"><Notebook /></el-icon>
-    <span>添加知识库</span>
+    <span class="knowledge-picker__label">添加知识库</span>
   </button>
   <el-dialog v-model="open" title="添加知识库" width="480px" append-to-body>
     <p class="knowledge-picker__hint">只列出你当前可以查看的知识库。添加后本对话的每次提问都会在其中检索，可随时移除。</p>
@@ -124,5 +124,11 @@ function confirm() {
 .knowledge-picker__meta {
   color: var(--dsh-color-muted);
   font-size: var(--dsh-font-size-badge);
+}
+
+/* 窄屏（与对话输入框胶囊同一断点）：输入框旁只显示图标，名称在可访问名称与提示中。 */
+@media (max-width: 820px) {
+  .knowledge-picker__trigger { width: 32px; height: 32px; padding: 0; justify-content: center; border-color: transparent; background: transparent; font-size: var(--dsh-font-size-section); }
+  .knowledge-picker__label { display: none; }
 }
 </style>

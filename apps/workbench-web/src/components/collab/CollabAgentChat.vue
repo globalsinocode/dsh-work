@@ -5,6 +5,7 @@ import { ArrowLeft } from '@element-plus/icons-vue'
 import ArtifactPreviewPanel from '@/components/conversation/ArtifactPreviewPanel.vue'
 import RunComposer from '@/components/conversation/RunComposer.vue'
 import RunMessageList from '@/components/conversation/RunMessageList.vue'
+import { useContainerPageTitle } from '@/composables/useContainerPageTitle'
 import { useMediaQuery } from '@/composables/useMediaQuery'
 import { useRunActions } from '@/composables/useRunActions'
 import { useOpenRecommendedAgent } from '@/composables/useOpenRecommendedAgent'
@@ -62,6 +63,8 @@ let generation = 0
 
 const agent = computed(() => conversation.value?.agent)
 const agentProfile = computed(() => contentStore.agents.find(item => item.id === props.agentId))
+// 钉钉内导航栏显示 AI 同事名称（页内对话头在钉钉窄屏隐藏）。
+useContainerPageTitle(() => agent.value?.name ?? agentProfile.value?.name)
 const displaySegments = computed(() => [...segments.value].reverse())
 const newestSegment = computed(() => segments.value[0])
 const continueSessionId = computed(() => conversation.value?.continueSessionId ?? null)
@@ -131,6 +134,8 @@ const {
   canOperate,
   onRetried: () => reloadNewest(),
 })
+// 模板里内联 .map 每次渲染都会给成果卡片一个新数组；缓存成 computed。
+const referencedArtifactFileIds = computed(() => referencedArtifacts.value.map(item => item.fileId))
 
 /** EX-ARTIFACT-08：点击成果在右栏预览；宽屏（≥1280px）作为第三栏，否则为抽屉。换 AI 同事时关闭。 */
 const previewArtifact = ref<Artifact | null>(null)
@@ -168,22 +173,37 @@ function segmentLabel(segment: AgentConversationSegment) {
   return `${segment.title} · ${time}`
 }
 
+/**
+ * 同时在途的 Run 详情请求上限。一页最多 20 段，全部并发会一次占满浏览器同源连接与服务端数据库
+ * 连接池（默认 10），挤住同页的实时流和其他请求；按新到旧限流读取，最新的几段最先就绪。
+ */
+const RUN_FETCH_CONCURRENCY = 4
+
 /** 读取分段最近一次执行；已缓存的终态执行不重复请求。 */
 async function ensureRuns(list: AgentConversationSegment[]) {
-  await Promise.all(list.map(async segment => {
+  const pending = list.filter((segment) => {
     const runId = segment.latestRun?.id
-    if (!runId) return
+    if (!runId) return false
     const cached = taskStore.getTask(runId)
-    if (cached && ['succeeded', 'failed', 'cancelled'].includes(cached.status)) return
-    try {
-      await taskStore.refreshRun(runId)
-      delete segmentErrors.value[segment.sessionId]
-    } catch (cause) {
-      if (!taskStore.getTask(runId)) {
-        segmentErrors.value[segment.sessionId] = cause instanceof Error ? cause.message : '这段对话暂时无法读取'
-      }
+    return !(cached && ['succeeded', 'failed', 'cancelled'].includes(cached.status))
+  })
+  let next = 0
+  const worker = async () => {
+    while (next < pending.length) await ensureRun(pending[next++]!)
+  }
+  await Promise.all(Array.from({ length: Math.min(RUN_FETCH_CONCURRENCY, pending.length) }, worker))
+}
+
+async function ensureRun(segment: AgentConversationSegment) {
+  const runId = segment.latestRun!.id
+  try {
+    await taskStore.refreshRun(runId)
+    delete segmentErrors.value[segment.sessionId]
+  } catch (cause) {
+    if (!taskStore.getTask(runId)) {
+      segmentErrors.value[segment.sessionId] = cause instanceof Error ? cause.message : '这段对话暂时无法读取'
     }
-  }))
+  }
 }
 
 async function load() {
@@ -262,6 +282,12 @@ async function focusSession(sessionId: string, current: number) {
   const element = scroller.value?.querySelector<HTMLElement>(`[data-session-id="${CSS.escape(sessionId)}"]`)
   if (element) element.scrollIntoView({ block: 'start' })
   else await scrollToBottom('auto')
+}
+
+/** 用户已上翻阅读历史（离底部超过 180px）时不自动贴底，与单聊页一致。 */
+function isNearBottom() {
+  const target = scroller.value
+  return !target || target.scrollHeight - target.scrollTop - target.clientHeight <= 180
 }
 
 async function scrollToBottom(behavior: 'auto' | 'smooth' = 'smooth') {
@@ -344,10 +370,16 @@ watch(() => props.focusSessionId, (sessionId) => {
   if (sessionId && !loading.value) void focusSession(sessionId, generation)
 })
 // 最近一段的回复到达或执行结束：滚到最新，执行结束后更新列表预览。
+// 回调在 DOM 更新前执行，此时量到的是新内容到达前的位置：原本在底部才跟随。
 watch(() => [latestTask.value?.messages.length, latestTask.value?.status] as const, (next, previous) => {
   if (!previous[1]) return
-  void scrollToBottom()
+  if (isNearBottom()) void scrollToBottom()
   if (next[1] !== previous[1] && ['succeeded', 'failed', 'cancelled'].includes(next[1] ?? '')) void conversations.refresh()
+})
+// 流式回答在同一条消息上追加文本（条数不变），也要跟随到底部；连续增长用瞬时滚动。
+watch(() => latestTask.value?.messages.at(-1)?.content.length, (length, previous) => {
+  if (!length || !previous || length <= previous) return
+  if (isNearBottom()) void scrollToBottom('auto')
 })
 </script>
 
@@ -404,7 +436,7 @@ watch(() => [latestTask.value?.messages.length, latestTask.value?.status] as con
                 :is-own="isOwn"
                 :can-follow-up="canFollowUp(segment)"
                 :can-retry="canRetry(segment)"
-                :referenced-file-ids="referencedArtifacts.map(item => item.fileId)"
+                :referenced-file-ids="referencedArtifactFileIds"
                 :preview-key="previewKey"
                 @preview="previewArtifact = $event"
                 @download="download"
@@ -434,6 +466,7 @@ watch(() => [latestTask.value?.messages.length, latestTask.value?.status] as con
             :placeholder="`发消息给 ${agent?.name ?? 'AI 同事'}`"
             :initial-prompt="recommendationPrefill || skillPrefill"
             :selected-skill-name="selectedSkill?.name"
+            :pin-expanded="showKnowledge && selectedKnowledge.length > 0"
             @clear-skill="emit('skill-cleared')"
             @remove-reference="removeReferencedArtifact"
             @submit="submit"
@@ -460,7 +493,7 @@ watch(() => [latestTask.value?.messages.length, latestTask.value?.status] as con
           <p v-else-if="agent" class="collab-agent-chat__notice collab-agent-chat__notice--blocked" data-testid="agent-unavailable-notice">
             该 AI 同事当前不可用，历史对话仍可查看；如需继续，请联系管理员或选择其他 AI 同事。
           </p>
-          <p class="collab-agent-chat__disclaimer">AI 生成内容可能存在误差，重要业务结论请结合来源与企业制度确认。</p>
+          <p class="collab-agent-chat__disclaimer"><span class="collab-agent-chat__disclaimer-full">AI 生成内容可能存在误差，重要业务结论请结合来源与企业制度确认。</span><span class="collab-agent-chat__disclaimer-short">AI 内容可能有误，重要结论请核实来源与制度。</span></p>
         </div>
       </div>
     </section>
@@ -645,6 +678,8 @@ watch(() => [latestTask.value?.messages.length, latestTask.value?.status] as con
   background: var(--collab-canvas, var(--dsh-color-canvas));
 }
 
+.collab-agent-chat__disclaimer-short { display: none; }
+
 .collab-agent-chat__disclaimer {
   margin: 0;
   color: var(--dsh-color-muted);
@@ -656,6 +691,11 @@ watch(() => [latestTask.value?.messages.length, latestTask.value?.status] as con
   .collab-agent-chat__header { padding: 8px 12px; }
   .collab-agent-chat__back { display: grid; }
   .collab-agent-chat__scroll { padding: 14px 12px 18px; }
-  .collab-agent-chat__dock { padding: 8px 10px 10px; }
+  /* 手机窄屏：输入框是浮起的胶囊，底部区域不再画分隔线。 */
+  .collab-agent-chat__dock { padding: 6px 12px 6px; border-top: 0; }
+  .collab-agent-chat__dock-inner { gap: 4px; }
+  /* 手机窄屏：免责提示改为一行短句（完整说明保留在宽屏）。 */
+  .collab-agent-chat__disclaimer-full { display: none; }
+  .collab-agent-chat__disclaimer-short { display: inline; }
 }
 </style>

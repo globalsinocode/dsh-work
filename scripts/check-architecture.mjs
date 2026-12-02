@@ -56,7 +56,7 @@ function templateAttributeApiRefs(path, content, apiPrefix) {
 
 for (const path of await sourceFiles('apps/workbench-web/src/')) {
   const content = codeOnly(path, await readFile(new URL(path, projectRoot), 'utf8'))
-  reject(path, content, /@dsh-work\/admin-components|apps\/admin-web|\/api\/admin\//, '员工端不得依赖管理端源码、组件或 API')
+  reject(path, content, /apps\/admin-web|\/api\/admin\//, '员工端不得依赖管理端源码、组件或 API')
   reject(path, content, /server\/src|from ['"][^'"]*server\//, '前端不得直接依赖服务端实现')
   if (templateAttributeApiRefs(path, await readFile(new URL(path, projectRoot), 'utf8'), '/api/admin/')) {
     violations.push(`${relative('.', path)}：员工端模板属性不得引用管理端 API`)
@@ -68,9 +68,9 @@ for (const path of await sourceFiles('apps/admin-web/src/')) {
   // 测试文件只断言渲染/拼接出的文本（如 API 文档、请求示例），不是运行时依赖；
   // /api/ 字面量规则豁免测试，import/包名依赖规则仍然适用。
   if (!path.endsWith('.test.ts')) {
-    reject(path, content, /@dsh-work\/workbench-components|apps\/workbench-web|\/api\/workbench\//, '管理端不得依赖员工端源码、组件或 API')
+    reject(path, content, /apps\/workbench-web|\/api\/workbench\//, '管理端不得依赖员工端源码、组件或 API')
   } else {
-    reject(path, content, /@dsh-work\/workbench-components|apps\/workbench-web/, '管理端不得依赖员工端源码、组件或 API')
+    reject(path, content, /apps\/workbench-web/, '管理端不得依赖员工端源码、组件或 API')
   }
   reject(path, content, /server\/src|from ['"][^'"]*server\//, '前端不得直接依赖服务端实现')
   if (templateAttributeApiRefs(path, await readFile(new URL(path, projectRoot), 'utf8'), '/api/workbench/')) {

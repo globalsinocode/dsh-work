@@ -217,14 +217,16 @@ test('AE-05 old scheduled slots are recorded as missed and never backfilled', as
   const [workspace] = await database<{ id: string }[]>`
     select id from workspaces where tenant_id = ${tenantId} and workspace_type = 'personal' and created_by = 'U00001'
   `
+  // 槽位取离当前时刻 12 小时的整点：CI 恰在 09:00 之后运行时，当天的正常槽位会被受理，断言随时段失败。
+  const timeOfDay = `${String((new Date().getUTCHours() + 8 + 12) % 24).padStart(2, '0')}:00`
   const draft = await service.create('U00008', {
     agentId, agentVersionId: versionId, workspaceId: workspace!.id, recipientUserId: 'U00001',
-    name: '定时巡检', schedule: { kind: 'daily', timezone: 'Asia/Shanghai', timeOfDay: '09:00' },
+    name: '定时巡检', schedule: { kind: 'daily', timezone: 'Asia/Shanghai', timeOfDay },
     inputTemplate: { prompt: '检查事项' },
   })
   const unchangedSchedule = await service.update('U00008', agentId, draft.id, {
     expectedRevision: draft.revision,
-    schedule: { timezone: 'Asia/Shanghai', timeOfDay: '09:00', kind: 'daily' },
+    schedule: { timezone: 'Asia/Shanghai', timeOfDay, kind: 'daily' },
   })
   assert.equal(unchangedSchedule.scheduleRevision, draft.scheduleRevision)
   await service.enable('U00008', agentId, draft.id, {

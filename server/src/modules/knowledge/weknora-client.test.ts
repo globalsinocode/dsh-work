@@ -77,6 +77,12 @@ test('不可用按原因分类：5xx、认证失败、限流、超时、连接�
   assert.equal(await reason(() => new WeKnoraClient({ baseUrl, apiKey: 'wrong' }).search({ query: 'q', knowledgeBaseIds: [], matchCount: 1 })), 'auth')
   double.delayMs = 200
   assert.equal(await reason(() => search(client(50))), 'timeout')
+  // 平台配置的检索超时每次请求读取（RP-S3）：调大后同一客户端的下一次检索按新值。
+  let searchMs = 50
+  const configured = new WeKnoraClient({ baseUrl, apiKey: double.apiKey, timeouts: () => ({ searchMs, uploadMs: 120_000 }) })
+  assert.equal(await reason(() => search(configured)), 'timeout')
+  searchMs = 2000
+  await search(configured)
   double.delayMs = 0
   assert.equal(await reason(() => new WeKnoraClient({ baseUrl: 'http://127.0.0.1:1', apiKey: 'k' }).search({ query: 'q', knowledgeBaseIds: [], matchCount: 1 })), 'network')
 })
@@ -86,4 +92,16 @@ test('400、404 等请求错误与不可用区分，错误信息不含 API Key',
   assert.ok(error instanceof WeKnoraRequestError)
   assert.equal(error.status, 400)
   assert.doesNotMatch(error.message, new RegExp(double.apiKey))
+})
+
+test('整体时限已到时不再发请求，按超时处理；未到时限照常检索', async () => {
+  double.requests.length = 0
+  await assert.rejects(
+    client(10_000).search({ query: 'q', knowledgeBaseIds: ['kb-1'], matchCount: 1, deadline: Date.now() - 1 }),
+    (error: unknown) => error instanceof WeKnoraUnavailableError && error.reason === 'timeout',
+  )
+  assert.equal(double.requests.length, 0)
+  const { results } = await client(10_000).search({ query: 'q', knowledgeBaseIds: ['kb-1'], matchCount: 1, deadline: Date.now() + 5_000 })
+  assert.equal(results.length, 1)
+  assert.equal(client(1234).searchTimeoutMs, 1234)
 })

@@ -5,7 +5,7 @@
  * 不再各自写 `admin:*` / `admin:write` 的组合。纯函数，不访问数据库。
  */
 
-export const ADMIN_MODULES = ['agent', 'skill', 'connector', 'model', 'dlp', 'knowledge', 'org', 'identity', 'dingtalk', 'ops'] as const
+export const ADMIN_MODULES = ['agent', 'skill', 'connector', 'model', 'dlp', 'knowledge', 'org', 'identity', 'dingtalk', 'ops', 'config'] as const
 export type AdminModule = typeof ADMIN_MODULES[number]
 export type AdminLevel = 'read' | 'write'
 
@@ -29,6 +29,7 @@ export const ADMIN_MODULE_LABELS: Record<AdminModule, string> = {
   identity: '员工与权限',
   dingtalk: '钉钉集成',
   ops: '运营',
+  config: '平台配置',
 }
 
 export function adminModulePermission(module: AdminModule, level: AdminLevel) {
@@ -89,6 +90,16 @@ export function hasAdminAudienceAccess(permissions: Iterable<string>) {
 export function hasAuditAccess(permissions: Iterable<string>) {
   const granted = toSet(permissions)
   return granted.has(PLATFORM_ADMIN_PERMISSION) || granted.has(AUDIT_READ_PERMISSION)
+}
+
+/**
+ * 平台配置里“能否修改”的判定（运行参数配置方案 RP12、RP16）：平台管理员专属，或某模块的修改权限。
+ * 只用于展示链接；真正的保存仍由路由对照表判定。
+ */
+export function canEditAdminSetting(permissions: Iterable<string>, owner: { kind: 'platform-admin' } | { kind: 'module'; module: AdminModule }) {
+  const granted = toSet(permissions)
+  if (owner.kind === 'platform-admin') return isPlatformAdmin(granted)
+  return !READ_ONLY_MODULES.has(owner.module) && hasAdminModuleAccess(granted, owner.module, 'write')
 }
 
 /** 管理类权限码（功能规则第 13 节）：不能经部门授予，非平台管理员不能授给 Agent。 */
@@ -226,6 +237,9 @@ const ROUTE_SEGMENT_RULES: Record<string, AdminRouteRule> = {
   // 系统健康（含知识库检索、执行容器等组件状态）供各模块页面提示可用性，任一模块管理员可读。
   health: { kind: 'any-admin-read' },
   'platform-status': { kind: 'module', module: 'ops' },
+  // 平台配置（运行参数配置方案 RP12）：查看与保存按“平台配置”模块；安全类参数由服务层在事务内逐项复核平台管理员（RP16）。
+  'platform-config': { kind: 'module', module: 'config' },
+  'platform-settings': { kind: 'module', module: 'config' },
   'audit-events': { kind: 'audit' },
   operations: { kind: 'audit' },
   identity: { kind: 'module', module: 'identity' },
@@ -271,6 +285,8 @@ const SELECTOR_PATHS: ReadonlyMap<string, ReadonlyArray<readonly [AdminModule, A
   [`${ADMIN_API_PREFIX}identity/roles`, [['skill', 'write']]],
   // 主动任务选择接收人
   [`${ADMIN_API_PREFIX}identity/users`, [['agent', 'write']]],
+  // Agent 能力页提示实际生效的运行超时（运行参数配置方案 RP-S3）：只返回 Runtime 名称与单次执行超时
+  [`${ADMIN_API_PREFIX}platform-config/runtime-limits`, [['agent', 'read']]],
 ])
 
 export type AdminRouteView = 'full' | 'selector'
@@ -317,10 +333,11 @@ export function decideAdminRouteAccess(permissions: Iterable<string>, path: stri
         ? ALLOW
         : { allowed: false, message: write ? '当前用户没有数据防护的修改权限' : '当前用户没有数据防护的查看权限' }
     case 'module': {
-      if (write && READ_ONLY_MODULES.has(rule.module)) return { allowed: false, message: `${ADMIN_MODULE_LABELS[rule.module]}只提供查看` }
+      // 平台管理员专属的保存（钉钉应用配置）先于只读模块判定：只读模块的这类保存仍只限平台管理员。
       if (write && rule.writePlatformOnly) {
         return isPlatformAdmin(granted) ? ALLOW : { allowed: false, message: `${ADMIN_MODULE_LABELS[rule.module]}的应用配置只有平台管理员可以修改` }
       }
+      if (write && READ_ONLY_MODULES.has(rule.module)) return { allowed: false, message: `${ADMIN_MODULE_LABELS[rule.module]}只提供查看` }
       const level: AdminLevel = write ? 'write' : 'read'
       if (hasAdminModuleAccess(granted, rule.module, level)) return ALLOW
       if (!write && (SELECTOR_PATHS.get(path) ?? []).some(([module, needed]) => hasAdminModuleAccess(granted, module, needed))) {

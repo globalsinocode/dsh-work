@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, watch, onBeforeUnmount } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { TaskComposer } from '@dsh-work/workbench-components'
+import TaskComposer from '@/components/TaskComposer.vue'
 import { workbenchApi } from '@/api/client'
 import type { UserSessionSummary } from '@/types/domain'
 import { notifyActionFailure } from '@/utils/feedback'

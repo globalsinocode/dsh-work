@@ -24,6 +24,7 @@ import {
   type Router,
 } from '../router.ts'
 import { invalidRequest } from '../../domain/request-errors.ts'
+import { armRunEventWaiter } from '../../modules/run/run-event-notifier.ts'
 
 const basePath = '/api/workbench/v1'
 const tenantId = 'tenant-dsh-work'
@@ -322,7 +323,11 @@ export function registerConversationRoutes(
       mentionedUserIds: body.mentionedUserIds,
     })
     if (!run) throw new Error('Run 创建失败')
-    const task = await attachCurrentUserRole(authorization, await conversations.getTask(run.id, userId), userId)
+    const task = await attachCurrentUserRole(
+      authorization,
+      await conversations.getTask(run.id, userId, { justAccepted: 'justAccepted' in run && run.justAccepted === true }),
+      userId,
+    )
     return httpResult(202, envelope('workbench', task, 'postgres'))
   })
 
@@ -385,7 +390,7 @@ export function registerConversationRoutes(
         if (!(await canReadWorkspaceObject(authorization, task.workspaceId, userId))) {
           throw routePermissionDenied('当前用户不能读取该团队空间运行')
         }
-        await streamRunEvents(response, request.headers['last-event-id'], runId, runs, 250, 15_000, {
+        await streamRunEvents(response, request.headers['last-event-id'], runId, runs, RUN_STREAM_FALLBACK_POLL_MS, 15_000, {
           workspaceId: task.workspaceId,
           userId,
           authorization,
@@ -397,7 +402,7 @@ export function registerConversationRoutes(
       if (workspaceType === null) {
         throw routePermissionDenied('该工作空间不存在或已归档')
       }
-      await streamRunEvents(response, request.headers['last-event-id'], runId, runs, 250, 15_000, undefined, async () => {
+      await streamRunEvents(response, request.headers['last-event-id'], runId, runs, RUN_STREAM_FALLBACK_POLL_MS, 15_000, undefined, async () => {
         // Do not reuse the role snapshot from the request that opened the stream.
         await authorization.authorizeWorkbench({ userId, workspaceId: task.workspaceId, allowArchived: true })
         return true
@@ -433,7 +438,7 @@ export function registerConversationRoutes(
     const sinceRaw = context.url.searchParams.get('since')
     const sinceParsed = sinceRaw ? Date.parse(sinceRaw) : Number.NaN
     const clientSince = Number.isNaN(sinceParsed) || sinceParsed > Date.now() ? null : new Date(sinceParsed)
-    await streamWorkspaceSessionEvents(response, workspaceId, sharedSessionActivitySource(conversations), 500, 15_000,
+    await streamWorkspaceSessionEvents(response, workspaceId, sharedSessionActivitySource(conversations), WORKSPACE_SESSION_POLL_INTERVAL_MS, 15_000,
       { workspaceId, userId, authorization }, clientSince)
   })
 }
@@ -507,8 +512,18 @@ async function attachListRoles(
     }
     return pending
   }
+  // 同一空间的读权限只查一次：50 个任务多在少数几个空间里，逐条查会多出几十条 SQL。
+  const readCache = new Map<string, Promise<boolean>>()
+  const canRead = (task: TaskRun) => {
+    let pending = readCache.get(task.workspaceId)
+    if (!pending) {
+      pending = authorizeTeamTaskRead(authorization, task, userId)
+      readCache.set(task.workspaceId, pending)
+    }
+    return pending
+  }
   const visible = await Promise.all(tasks.map(async (task): Promise<TaskRun | null> =>
-    (await authorizeTeamTaskRead(authorization, task, userId))
+    (await canRead(task))
       ? { ...task, currentUserRole: await roleOf(task.workspaceId) }
       : null,
   ))
@@ -566,6 +581,12 @@ export interface TeamStreamAccess {
 }
 
 /**
+ * 运行流的兜底轮询间隔：新事件落库后由进程内信号立即唤醒（run-event-notifier），
+ * 这里只覆盖漏信号的写入路径（重启恢复、审批终态等）与终态判定，原为每 250ms 一次。
+ */
+const RUN_STREAM_FALLBACK_POLL_MS = 1_000
+
+/**
  * SSE delivery loop. The team branch (1A-T5) re-verifies the viewer's read
  * access before each batch write AND before the heartbeat: the authorization
  * cache is keyed by (workspace, team_auth_revision) with a short TTL, so a
@@ -580,7 +601,7 @@ export async function streamRunEvents(
   lastEventHeader: string | string[] | undefined,
   runId: string,
   runs: Pick<RunRepository, 'readEventsAfterEvent' | 'getRun'>,
-  pollIntervalMs = 250,
+  pollIntervalMs = RUN_STREAM_FALLBACK_POLL_MS,
   heartbeatIntervalMs = 15_000,
   teamAccess?: TeamStreamAccess,
   personalAccess?: () => Promise<boolean>,
@@ -594,7 +615,8 @@ export async function streamRunEvents(
   response.flushHeaders()
   let cursor = Array.isArray(lastEventHeader) ? lastEventHeader[0] : lastEventHeader
   let closed = false
-  response.on('close', () => { closed = true })
+  const closeSignal = new AbortController()
+  response.on('close', () => { closed = true; closeSignal.abort() })
   let emptyTerminalPolls = 0
   let heartbeatAt = Date.now()
   const canDeliver = async () => {
@@ -606,42 +628,69 @@ export async function streamRunEvents(
     }
   }
 
-  while (!closed) {
-    const events = await runs.readEventsAfterEvent(tenantId, runId, cursor)
-    if (events.length > 0 && !(await canDeliver())) break
-    for (const event of events) {
-      cursor = event.id
-      // 迟到事件（平台已结束的 Attempt 发来的终态等）只留在日志里，不推给页面。
-      if (event.safeMetadata['late'] === true) continue
-      response.write(`id: ${event.id}\n`)
-      response.write(`event: ${event.eventType}\n`)
-      response.write(`data: ${JSON.stringify({
-        event_id: event.id,
-        run_id: event.runId,
-        attempt_id: event.attemptId,
-        sequence: event.sequence,
-        event_type: event.eventType,
-        occurred_at: event.occurredAt,
-        display_message: event.displayMessage,
-        safe_metadata: event.safeMetadata,
-        trace_id: event.traceId,
-      })}\n\n`)
+  // 读库前就挂上监听：读库到开始等待之间（中间还要查一次 Run）落库的事件不会漏掉唤醒。
+  const waiter = armRunEventWaiter(runId, closeSignal.signal)
+  try {
+    while (!closed) {
+      waiter.reset()
+      const events = await runs.readEventsAfterEvent(tenantId, runId, cursor)
+      if (events.length > 0 && !(await canDeliver())) break
+      for (const event of events) {
+        cursor = event.id
+        // 迟到事件（平台已结束的 Attempt 发来的终态等）只留在日志里，不推给页面。
+        if (event.safeMetadata['late'] === true) continue
+        response.write(`id: ${event.id}\n`)
+        response.write(`event: ${event.eventType}\n`)
+        response.write(`data: ${JSON.stringify({
+          event_id: event.id,
+          run_id: event.runId,
+          attempt_id: event.attemptId,
+          sequence: event.sequence,
+          event_type: event.eventType,
+          occurred_at: event.occurredAt,
+          display_message: event.displayMessage,
+          safe_metadata: event.safeMetadata,
+          trace_id: event.traceId,
+        })}\n\n`)
+      }
+      const run = await runs.getRun(tenantId, runId)
+      // 没有 Attempt 就结束的 Run（发消息后在后台准备执行时失败或被停止，审核报告 2.4.4）没有任何运行事件
+      // （run_events 以 Attempt 为外键）。补发一条不落库的终态事件，页面才会结束等待，而不是反复重连。
+      if (run && !run.currentAttemptId && !cursor && events.length === 0 && (run.status === 'failed' || run.status === 'cancelled')) {
+        if (!(await canDeliver())) break
+        const failed = run.status === 'failed'
+        response.write(`event: run.${run.status}\n`)
+        response.write(`data: ${JSON.stringify({
+          event_id: `event-undispatched-${run.id}`,
+          run_id: run.id,
+          attempt_id: null,
+          sequence: 0,
+          event_type: `run.${run.status}`,
+          occurred_at: run.updatedAt,
+          display_message: failed ? '执行没有开始：准备执行时出错，请重试' : '执行已停止',
+          safe_metadata: { reason: 'undispatched' },
+          trace_id: `trace-${run.id}`,
+        })}\n\n`)
+        break
+      }
+      if (run && ['succeeded', 'failed', 'cancelled'].includes(run.status) && events.length === 0) {
+        emptyTerminalPolls += 1
+        if (emptyTerminalPolls >= 2) break
+      } else {
+        emptyTerminalPolls = 0
+      }
+      if (Date.now() - heartbeatAt >= heartbeatIntervalMs) {
+        // Check the interval first: the heartbeat authorization probe is the only
+        // extra query here, so do not pay for it on every poll.
+        if (!(await canDeliver())) break
+        response.write(`: heartbeat ${Date.now()}\n\n`)
+        heartbeatAt = Date.now()
+      }
+      // 新事件落库后立即被唤醒；pollIntervalMs 只是漏信号时的兜底轮询间隔。
+      await waiter.wait(pollIntervalMs)
     }
-    const run = await runs.getRun(tenantId, runId)
-    if (run && ['succeeded', 'failed', 'cancelled'].includes(run.status) && events.length === 0) {
-      emptyTerminalPolls += 1
-      if (emptyTerminalPolls >= 2) break
-    } else {
-      emptyTerminalPolls = 0
-    }
-    if (Date.now() - heartbeatAt >= heartbeatIntervalMs) {
-      // Check the interval first: the heartbeat authorization probe is the only
-      // extra query here, so do not pay for it on every poll.
-      if (!(await canDeliver())) break
-      response.write(`: heartbeat ${Date.now()}\n\n`)
-      heartbeatAt = Date.now()
-    }
-    await wait(pollIntervalMs)
+  } finally {
+    waiter.dispose()
   }
   if (!closed) response.end()
 }
@@ -701,12 +750,22 @@ interface WorkspaceSessionActivitySource {
 }
 
 /**
- * 同一空间的活动查询在多个 SSE 订阅者之间共享：250ms 窗口内的轮询命中
- * 同一份快照、并发在途查询合并为一次——订阅者数量不再线性放大 DB 压力。
- * 只缩短「变化可见」时效到亚秒级，不改变逐批复权口径（每个订阅者仍独立
- * 做读轨检查）。快照行只读，跨订阅者复用安全。
+ * 空间会话活动流的轮询间隔。没有任何变化时每个被打开的团队空间也按此频率
+ * 查活动集，常驻成本≈被打开的空间数 × 活动查询单价（实测见
+ * docs/design/architecture-audit-baseline-2026-11-28.md「团队空间会话流」）。
+ * 2s 下单人订阅的变化可见时延 ≤2s，多人订阅叠加快照年龄 ≤3s。
  */
-const SESSION_ACTIVITY_SNAPSHOT_TTL_MS = 250
+const WORKSPACE_SESSION_POLL_INTERVAL_MS = 2_000
+
+/**
+ * 同一空间的活动查询在多个 SSE 订阅者之间共享：TTL 窗口内的轮询命中
+ * 同一份快照、并发在途查询合并为一次——订阅者数量不再线性放大 DB 压力。
+ * TTL 必须随轮询间隔同步放大：间隔变长而 TTL 不变时，人多的空间里错峰
+ * 的订阅者各自错过快照，每空间刷新频率仍逼近 1/TTL，拉长间隔几乎不省。
+ * 取间隔的一半，把每空间刷新上限压到 1 次/秒，快照年龄不超过半个间隔。
+ * 不改变逐批复权口径（每个订阅者仍独立做读轨检查）。快照行只读，跨订阅者复用安全。
+ */
+const SESSION_ACTIVITY_SNAPSHOT_TTL_MS = WORKSPACE_SESSION_POLL_INTERVAL_MS / 2
 const sessionActivitySnapshots = new Map<string, {
   at: number
   rows?: WorkspaceSessionActivityPage
@@ -769,7 +828,7 @@ export async function streamWorkspaceSessionEvents(
   response: RunEventStreamResponse,
   workspaceId: string,
   conversations: WorkspaceSessionActivitySource,
-  pollIntervalMs = 500,
+  pollIntervalMs = WORKSPACE_SESSION_POLL_INTERVAL_MS,
   heartbeatIntervalMs = 15_000,
   teamAccess?: TeamStreamAccess,
   /**

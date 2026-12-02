@@ -177,6 +177,13 @@ test('MR-S3：有网关计量时按对话、联网搜索各写一行，记录实
     })
     assert.ok(created)
     await waitForTask(created.id, 'succeeded')
+    // 用量在状态转为 succeeded 之后才写入（run-event-recorder），先等两行落库再断言（CI 偶发竞态）。
+    const deadline = Date.now() + 5000
+    while (Date.now() < deadline) {
+      const [written] = await database<{ count: number }[]>`select count(*)::integer as count from model_usage_events where run_id = ${created.id}`
+      if (written && written.count >= 2) break
+      await new Promise(resolve => setTimeout(resolve, 20))
+    }
     const rows = await database<{
       id: string; endpoint: string; measurement: string; estimated: boolean; provider: string; model: string
       inputTokens: number; outputTokens: number; cacheReadTokens: number | null; cacheWriteTokens: number | null

@@ -1,11 +1,11 @@
 import type { PendingQuery, Row } from 'postgres'
 
 import type { DatabaseClient } from '../../infrastructure/postgres/database.ts'
+import { defaultPlatformSettings, type PlatformSettingsReader } from '../../domain/platform-settings.ts'
 import { RELEASE_TRIAL_PURPOSE, UNASSIGNED_DEPARTMENT } from '../../domain/model-usage.ts'
 import { invalidRequest } from '../../domain/request-errors.ts'
 import {
   PAGE_VIEW_DEDUPE_MINUTES,
-  PRODUCT_EVENT_RETENTION_DAYS,
   USAGE_PEOPLE_LIMIT,
   USAGE_RANGE_DAYS,
   type IdlePerson,
@@ -48,41 +48,50 @@ function toPerson(row: PersonRow): UsagePerson {
 export class PostgresUsageAnalyticsService implements UsageAnalyticsQueryPort {
   private readonly database: DatabaseClient
   private readonly timezone: string
+  private readonly settings: PlatformSettingsReader
 
-  constructor(database: DatabaseClient, timezone: string) {
+  constructor(database: DatabaseClient, timezone: string, options: { settings?: PlatformSettingsReader } = {}) {
     this.database = database
     this.timezone = timezone
+    this.settings = options.settings ?? defaultPlatformSettings
   }
 
   /** 记录页面访问；同一员工同一端同一页面 30 分钟内只记一次。 */
   async recordPageViews(userId: string, app: 'workbench' | 'admin', views: readonly PageViewInput[]): Promise<number> {
-    let recorded = 0
-    for (const view of views) {
-      // 按“员工 + 端 + 页面”加事务锁再判断，两个标签页同时上报也只记一次（PR #172 评审）。
-      const result = await this.database.begin(async sql => {
+    // 同一批上报合并为一个事务（原先每个页面各开一个事务）；同批重复的页面只看第一条。
+    const unique = [...new Map(views.map(view => [view.page, view])).values()]
+      // 按页面排序依次加锁，两个标签页同时上报也不会互相死锁。
+      .sort((left, right) => (left.page < right.page ? -1 : left.page > right.page ? 1 : 0))
+    if (!unique.length) return 0
+    return this.database.begin(async sql => {
+      let recorded = 0
+      for (const view of unique) {
+        // 按“员工 + 端 + 页面”加事务锁再判断，两个标签页同时上报也只记一次（PR #172 评审）。
         await sql`select pg_advisory_xact_lock(hashtext(${`page-view:${tenantId}:${userId}:${app}:${view.page}`}))`
-        return sql`
-        insert into product_events (tenant_id, user_id, app, page, in_dingtalk)
-        select ${tenantId}, ${userId}, ${app}, ${view.page}, ${view.inDingtalk}
-         where not exists (
-           select 1 from product_events
-            where tenant_id = ${tenantId} and user_id = ${userId} and app = ${app} and page = ${view.page}
-              and occurred_at > now() - make_interval(mins => ${PAGE_VIEW_DEDUPE_MINUTES})
-         )
-      `
-      })
-      recorded += result.count
-    }
-    return recorded
+        const result = await sql`
+          insert into product_events (tenant_id, user_id, app, page, in_dingtalk)
+          select ${tenantId}, ${userId}, ${app}, ${view.page}, ${view.inDingtalk}
+           where not exists (
+             select 1 from product_events
+              where tenant_id = ${tenantId} and user_id = ${userId} and app = ${app} and page = ${view.page}
+                and occurred_at > now() - make_interval(mins => ${PAGE_VIEW_DEDUPE_MINUTES})
+           )
+        `
+        recorded += result.count
+      }
+      return recorded
+    })
   }
 
+  /** 删除保留期（运行参数 `page_views.retention_days`，默认 180 天）之前的页面访问。 */
   async purgeExpired(): Promise<{ removed: number }> {
+    const retentionDays = this.settings.get('page_views.retention_days')
     let removed = 0
     for (;;) {
       const result = await this.database`
         delete from product_events where id in (
           select id from product_events
-           where tenant_id = ${tenantId} and occurred_at < now() - make_interval(days => ${PRODUCT_EVENT_RETENTION_DAYS})
+           where tenant_id = ${tenantId} and occurred_at < now() - make_interval(days => ${retentionDays})
            limit ${PURGE_BATCH}
         )
       `
@@ -342,10 +351,10 @@ export class PostgresUsageAnalyticsService implements UsageAnalyticsQueryPort {
           left join sessions s on s.tenant_id = r.tenant_id and s.id = r.session_id
           left join workspaces w on w.tenant_id = s.tenant_id and w.id = s.workspace_id
           left join agent_versions av on av.tenant_id = r.tenant_id
-                 and av.id = coalesce(ra.manifest->>'agent_version_id', s.agent_version_id)
+                 and av.id = coalesce(ra.manifest_agent_version_id, s.agent_version_id)
           left join agents ag on ag.tenant_id = av.tenant_id and ag.id = av.agent_id
          where r.tenant_id = ${tenantId} and r.created_at  ${inWindow}
-           and coalesce(ra.manifest->>'purpose', '') <> ${RELEASE_TRIAL_PURPOSE}
+           and coalesce(ra.manifest_purpose, '') <> ${RELEASE_TRIAL_PURPOSE}
            and (s.audience = 'workbench' or t.source_type in ('automation', 'agent_routine'))
       ),
       employee_sessions as (
@@ -355,7 +364,7 @@ export class PostgresUsageAnalyticsService implements UsageAnalyticsQueryPort {
            -- 发布试运行的会话不是员工对话。
            and not exists (
              select 1 from runs tr join run_attempts ta on ta.tenant_id = tr.tenant_id and ta.run_id = tr.id
-              where tr.tenant_id = s.tenant_id and tr.session_id = s.id and ta.manifest->>'purpose' = ${RELEASE_TRIAL_PURPOSE}
+              where tr.tenant_id = s.tenant_id and tr.session_id = s.id and ta.manifest_purpose = ${RELEASE_TRIAL_PURPOSE}
            )
       ),
       employee_views as (

@@ -2,10 +2,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
-import {
-  describeWorkspaceActivity,
-  type WorkspaceActivityKind,
-} from '@dsh-work/workbench-components'
+import { describeWorkspaceActivity, type WorkspaceActivityKind } from '@/utils/workspace-activity-copy'
 import type { WorkspaceActivityItem, WorkspaceFile } from '@/types/domain'
 import { buildActivityDisplayItems, resolveActivityFileName } from './workspace-activity'
 

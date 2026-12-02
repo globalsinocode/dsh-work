@@ -64,7 +64,7 @@ export class RunCancellation {
    */
   private async cancelRunBySystem(runId: string, cause: 'system_revoke', reason?: string) {
     return this.convergeCancelledRun(runId, current => ({
-      attemptId: current.currentAttemptId ?? `attempt-${current.id}`,
+      attemptId: current.currentAttemptId,
       displayMessage: '授权已撤销，任务未执行',
       safeMetadata: { cause, reason: reason ?? '授权已撤销' },
     }))
@@ -78,7 +78,7 @@ export class RunCancellation {
    */
   async convergeCancelledRun(
     runId: string,
-    buildNote: (run: RunRecord) => { attemptId: string; displayMessage: string; safeMetadata: JsonObject },
+    buildNote: (run: RunRecord) => { attemptId: string | null; displayMessage: string; safeMetadata: JsonObject },
   ) {
     const current = await this.deps.runs.getRun(tenantId, runId)
     if (!current || !['queued', 'running', 'cancel_requested'].includes(current.status)) return current
@@ -93,6 +93,9 @@ export class RunCancellation {
       await this.deps.persistentWait?.cancelPreparingForAttempt({ runId, attemptId: current.currentAttemptId })
     }
     const note = buildNote(current)
+    // run_events.attempt_id 有外键：还没有 Attempt 的 Run（发消息后仍在准备执行）只落终态，
+    // 运行流对这种 Run 会补发一条不落库的终态事件。
+    if (!note.attemptId) return cancelled
     await this.deps.runs.appendSystemEvent({
       tenantId,
       runId,

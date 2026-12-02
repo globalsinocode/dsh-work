@@ -92,7 +92,7 @@ export interface AdminSession {
   apiAudience: 'admin'
   permissions: string[]
   /** 各模块的可用级别（功能规则第 13 节）；旧服务端没有时由前端按权限码推算。 */
-  adminModules?: Partial<Record<'agent' | 'skill' | 'connector' | 'model' | 'dlp' | 'knowledge' | 'org' | 'identity' | 'dingtalk' | 'ops', 'none' | 'read' | 'write'>>
+  adminModules?: Partial<Record<'agent' | 'skill' | 'connector' | 'model' | 'dlp' | 'knowledge' | 'org' | 'identity' | 'dingtalk' | 'ops' | 'config', 'none' | 'read' | 'write'>>
   platformAdmin?: boolean
 }
 
@@ -355,10 +355,9 @@ export interface BuiltinToolStatus {
   }
 }
 
+/** Runtime 运行操作；容量与单次执行超时改在“平台配置”中修改（运行参数配置方案 RP14）。 */
 export interface UpdateRuntimeConfigurationInput {
   runtimeId: string
-  maxConcurrentWorkers: number
-  attemptTimeoutMinutes: number
   schedulingStatus: RuntimeDefinition['schedulingStatus']
   /** 省略时保留当前停用清单。 */
   disabledTools?: string[]
@@ -1231,15 +1230,12 @@ export interface DingTalkSettings {
   updatedByName: string | null
 }
 
+/** 钉钉应用凭据；会话有效期等四项改在“平台配置”中修改（运行参数配置方案 RP14），保存时不再提交。 */
 export interface DingTalkSettingsInput {
   corpId: string
   agentId: string
   appKey: string
   appSecret?: string
-  sessionTtlSeconds: number
-  bindingTicketTtlSeconds: number
-  adminDailyBindLimit: number
-  timeoutMs: number
 }
 
 /** 错误记录（错误记录方案 6.5，OBS-S1），与 Admin OpenAPI 的 error-records 接口对应。 */
@@ -1361,4 +1357,79 @@ export interface UsagePersonDetail extends UsagePerson {
   daily: Array<{ day: string; runs: number }>
   pages: Array<{ page: string; views: number }>
   entries: Array<{ entry: UsageEntry; runs: number }>
+}
+
+/** 平台配置（运行参数配置方案 6.6）：登记表中的参数，键、范围与保存权限以服务端为准。 */
+export type PlatformSettingGroup = 'disk' | 'run' | 'retention' | 'runtime' | 'login' | 'external'
+
+export interface PlatformSetting {
+  key: string
+  storage: 'platform' | 'runtime' | 'dingtalk'
+  /** `platform-admin`：只有平台管理员能保存（安全类）；`config`：平台配置修改权限。 */
+  savePermission: 'platform-admin' | 'config'
+  /** 乐观锁分组：同一组的多项一起提交同一个版本号。 */
+  versionKey: string
+  available: boolean
+  unavailableReason?: string
+  /** 当前管理员能否修改（服务端按权限计算，只用于展示）。 */
+  canEdit: boolean
+  group: PlatformSettingGroup
+  label: string
+  description: string
+  unit: string
+  value: number
+  defaultValue: number
+  min: number
+  max: number
+  timing: string
+  lowerRisk?: string
+  belowDefaultRisk?: string
+  raiseRisk?: string
+  source: 'page' | 'default' | 'env'
+  /** 存储值不是整页面单位时为 false，`actual` 为真实值；页面不预填，填入任何值都按修改处理。 */
+  exact: boolean
+  actual?: string
+  revision: number
+  updatedAt?: string
+  updatedBy?: string
+}
+
+export type RuntimeParameterSource = 'page' | 'default' | 'env' | 'builtin' | 'deploy'
+
+export interface RuntimeParameterEntry {
+  id: string
+  group: 'config' | 'other' | 'fixed'
+  name: string
+  value: string
+  source: RuntimeParameterSource
+  timing: string
+  where: string
+  link?: string
+  owner: { kind: 'platform-admin' } | { kind: 'module'; module: 'agent' | 'config' | 'dingtalk' | 'knowledge' } | null
+  canEdit: boolean
+}
+
+export interface TimeoutChain {
+  id: string
+  name: string
+  actual: string
+  limiter: string
+  layers: string[]
+  warning?: string
+}
+
+/** Runtime 的单次执行超时（Agent 能力页提示实际生效超时，RP-S3）。 */
+export interface RuntimeLimit {
+  id: string
+  name: string
+  timeoutSeconds: number
+}
+
+export interface PlatformConfig {
+  groups: Array<{ id: PlatformSettingGroup; title: string; description: string }>
+  settings: PlatformSetting[]
+  canSave: boolean
+  /** 数据卷当前剩余空间；读取失败时为 null。 */
+  disk: { freeBytes: number; totalBytes: number } | null
+  overview: { entries: RuntimeParameterEntry[]; timeoutChains: TimeoutChain[] }
 }

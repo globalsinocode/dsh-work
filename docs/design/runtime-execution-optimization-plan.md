@@ -171,8 +171,8 @@ EX-00、EX-01 已交付部分与 EX-02 可以并行；EX-04 在 EX-00 给出结�
 | 改动 | 验证入口 |
 | --- | --- |
 | 文档与契约 | `pnpm verify`；涉及 Schema 时含 contracts 与 runtime 检查；架构改动执行 `pnpm check:architecture` |
-| Runtime 与取消 | `pnpm test:m1`、`pnpm test:m5:faults`，按改动扩展真实 DSH 探针 |
-| 故障收敛与容量 | `pnpm test:m5:faults:integration`、`pnpm test:m5:capacity:integration` |
+| Runtime 与取消 | `pnpm test:m1`、`pnpm test:unit src/http/sse-reconnect.test.ts`，按改动扩展真实 DSH 探针 |
+| 故障收敛与容量 | `pnpm test:integration src/infrastructure/postgres/m5-runtime-faults.integration.test.ts src/infrastructure/postgres/m5-capacity.integration.test.ts` |
 | 用户可见的执行步骤 | 先在验收目录对应分册（索引 `e2e/TEST-CATALOG.md`）登记旅程，再按 Spec → Code → Verify → Test → Green |
 | 真实执行 | 同一 Run/Attempt/DSH 链路与对应 Runtime Lock；留存 Run/Attempt 与 DSH 版本 |
 

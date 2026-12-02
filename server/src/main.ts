@@ -49,7 +49,7 @@ import { LocalAuthService } from './modules/identity/local-auth-service.ts'
 import { DingTalkAuthService } from './modules/identity/dingtalk/dingtalk-auth-service.ts'
 import { loadDingTalkDeploymentSettings } from './modules/identity/dingtalk/dingtalk-config.ts'
 import { DingTalkSettingsService } from './modules/identity/dingtalk/dingtalk-settings.ts'
-import { checkDatabase, createDatabase } from './infrastructure/postgres/database.ts'
+import { checkDatabase, createDatabase, serverDatabaseConfiguration } from './infrastructure/postgres/database.ts'
 import { runMigrations } from './infrastructure/postgres/migration-runner.ts'
 import { PostgresOperationsService } from './modules/admin/application/postgres-operations-service.ts'
 import { PostgresGrantReconciliationService } from './modules/admin/application/postgres-grant-reconciliation-service.ts'
@@ -60,9 +60,10 @@ import { PostgresConversationRepository } from './modules/workbench/application/
 import { PostgresRunRepository } from './modules/run/postgres-run-repository.ts'
 import type { JsonObject } from './modules/run/run-types.ts'
 import { PostgresTaskRepository, platformToolOperationKey, taskOperationParameterDigest } from './modules/task/postgres-task-repository.ts'
+import { LateBindings } from './infrastructure/late-bindings.ts'
 import { RunOrchestrationService } from './modules/run/run-orchestration-service.ts'
 import { RunRevocationSweep } from './modules/run/run-revocation-sweep.ts'
-import { PostgresPersistentWaitService } from './modules/run/postgres-persistent-wait-service.ts'
+import { PostgresPersistentWaitService, persistentApprovalsEnabled } from './modules/run/postgres-persistent-wait-service.ts'
 import { DshAcpRuntimeAdapter } from './modules/runtime/dsh-acp-runtime-adapter.ts'
 import { CapabilityGuardedRuntime, UnavailableRuntime, ExecutionCapabilityUnavailableError, probeExecutionCapability, type CapabilityState } from './modules/runtime/execution-capabilities.ts'
 import type { AgentRuntimePort } from './modules/runtime/runtime-types.ts'
@@ -112,7 +113,7 @@ import { acquireSkillSource } from './modules/skill/skill-source.ts'
 import { PostgresSkillService } from './modules/skill/postgres-skill-service.ts'
 import { SkillArtifactStore } from './modules/skill/skill-artifact-store.ts'
 import { migrateSkillFilesToFileSystem } from './modules/skill/skill-file-storage-migration.ts'
-import { builtinTools, missingDshBuiltinTools, type BuiltinToolStatus } from './modules/runtime/builtin-tools.ts'
+import { builtinToolsWithParameters, missingDshBuiltinTools, type BuiltinToolStatus } from './modules/runtime/builtin-tools.ts'
 import { PostgresMcpConnectorService } from './modules/tool/postgres-mcp-connector-service.ts'
 import { PostgresEncryptedCredentialStore } from './modules/tool/postgres-encrypted-credential-store.ts'
 import { PostgresSpeechTranscriptionSettings } from './modules/speech/postgres-speech-transcription-settings.ts'
@@ -151,10 +152,16 @@ import { PostgresErrorRecordsService } from './modules/observability/postgres-er
 import { installProcessFailureHandlers, serverFailureRecord } from './modules/observability/server-failure-records.ts'
 import { createSourceMapStackResolver } from './modules/observability/source-map-resolver.ts'
 import { registerClientErrorRoutes } from './http/client-error-routes.ts'
+import { registerMobileAppRoutes } from './http/mobile-app-routes.ts'
+import { AndroidReleaseStore, AndroidReleaseSync } from './modules/mobile-app/android-releases.ts'
 import { registerErrorRecordsRoutes } from './http/admin/error-records-routes.ts'
+import { registerPlatformConfigRoutes } from './http/admin/platform-config-routes.ts'
+import { PostgresPlatformSettingsService } from './modules/platform-settings/postgres-platform-settings-service.ts'
+import { diskThresholds } from './domain/platform-settings.ts'
 import { registerUsageAnalyticsRoutes } from './http/admin/usage-analytics-routes.ts'
 import { PostgresUsageAnalyticsService } from './modules/observability/postgres-usage-analytics-service.ts'
 import { installTimestampedConsole } from './observability/console-timestamps.ts'
+import { PostgresDataRetentionService } from './modules/observability/postgres-data-retention-service.ts'
 
 const port = Number(process.env.DSH_WORK_SERVER_PORT ?? 4190)
 // server/package.json sits one level above both src/main.ts and dist/main.js.
@@ -170,8 +177,16 @@ async function start() {
   if (!databaseUrl) throw invalidRequest('必须配置 DSH_WORK_DATABASE_URL：服务端会话与业务数据都保存在 PostgreSQL 中')
   // Validate authentication configuration before any database mutation.
   const identityConfiguration = loadStartupIdentityConfiguration()
-  const database = createDatabase({ url: databaseUrl })
+  const database = createDatabase(serverDatabaseConfiguration(databaseUrl))
   await runMigrations(database)
+  // 运行参数（运行参数配置方案 RP-S1）：启动时读入页面保存过的值，之后由保存刷新进程内快照。
+  // 钉钉四项在平台配置中保存后清除钉钉配置缓存（dingtalkSettings 在下方创建，回调只在保存时调用）。
+  const platformSettings = new PostgresPlatformSettingsService(database, {
+    onDingTalkChanged: () => dingtalkSettings.invalidate(),
+    // 登录会话有效期（RP-S3）：环境变量只是页面从未保存时的初始值，页面保存后以页面为准。
+    ...(process.env.DSH_WORK_SESSION_TTL_SECONDS !== undefined ? { sessionTtlSecondsFromEnvironment: identityConfiguration.sessionTtlSeconds } : {}),
+  })
+  await platformSettings.load()
   if (identityConfiguration.ignoredLegacySettings?.length) {
     console.warn(`AI Hub 登录已删除，以下旧配置不再读取，可从运行配置中删除：${identityConfiguration.ignoredLegacySettings.join('、')}`)
   }
@@ -192,11 +207,12 @@ async function start() {
     ...(credentialSecrets ? { credentials: credentialSecrets } : {}),
   })
   await dingtalkSettings.ensureBootstrap()
-  const localAuthentication = new LocalAuthService(identityConfiguration, database, dingtalkSettings)
+  const localAuthentication = new LocalAuthService(identityConfiguration, database, dingtalkSettings, { sessionTtlSeconds: () => platformSettings.sessionTtlSeconds() })
   const dingtalkAuthentication = new DingTalkAuthService(identityConfiguration, database, dingtalkSettings)
   // 错误记录（错误记录方案 OBS-S1）：服务端 5xx、进程异常与浏览器上报写入同一组表。
   const errorRecords = new PostgresErrorRecordsService(database, {
     resolveStack: createSourceMapStackResolver(process.env.DSH_WORK_SOURCE_MAP_DIR),
+    settings: platformSettings,
   })
   installProcessFailureHandlers({ record: input => errorRecords.record(input), release: releaseVersion })
   const router = new Router({
@@ -206,7 +222,7 @@ async function start() {
         .catch(error => console.error('error record write failed', error instanceof Error ? error.message : 'unknown'))
     },
   })
-  const usageAnalytics = new PostgresUsageAnalyticsService(database, resolvePlatformTimezone(process.env.DSH_WORK_TIMEZONE))
+  const usageAnalytics = new PostgresUsageAnalyticsService(database, resolvePlatformTimezone(process.env.DSH_WORK_TIMEZONE), { settings: platformSettings })
   registerClientErrorRoutes(router, {
     record: input => errorRecords.record(input),
     recordPageViews: (userId, app, views) => usageAnalytics.recordPageViews(userId, app, views),
@@ -215,13 +231,24 @@ async function start() {
   })
   registerErrorRecordsRoutes(router, errorRecords)
   registerUsageAnalyticsRoutes(router, usageAnalytics)
-  // 错误记录与页面访问清理：启动后与每天一次，分批删除 90 天前的错误样本与 180 天前的页面访问（与工作区清扫分开）。
+  registerPlatformConfigRoutes(router, platformSettings, {
+    // 请求时才读取（启动完成后 dataRoot 已确定）。
+    diskStatus: async () => {
+      const space = await freeSpace(dataRoot)
+      return { freeBytes: space.freeBytes, totalBytes: space.totalBytes }
+    },
+  })
+  // 错误记录、页面访问与高频大表清理：启动后与每天一次，按运行参数的保留天数分批删除（默认错误样本 90 天、页面访问 180 天；
+  // 已结束登录会话 30 天，模型请求明细、数据防护记录、运行期复权审计 180 天；与工作区清扫分开）。
+  const dataRetention = new PostgresDataRetentionService(database, { settings: platformSettings })
   let errorRetentionRun: Promise<void> | null = null
   const purgeErrorRecords = () => {
     if (errorRetentionRun) return
-    errorRetentionRun = Promise.all([errorRecords.purgeExpired(), usageAnalytics.purgeExpired()])
-      .then(([errors, pageViews]) => {
-        if (errors.removed > 0 || pageViews.removed > 0) console.warn('error record retention sweep completed', { errors: errors.removed, pageViews: pageViews.removed })
+    errorRetentionRun = Promise.all([errorRecords.purgeExpired(), usageAnalytics.purgeExpired(), dataRetention.purgeExpired()])
+      .then(([errors, pageViews, tables]) => {
+        if (errors.removed > 0 || pageViews.removed > 0 || Object.values(tables).some(count => count > 0)) {
+          console.warn('error record retention sweep completed', { errors: errors.removed, pageViews: pageViews.removed, ...tables })
+        }
       })
       .catch(error => console.error('error record retention sweep failed', error instanceof Error ? error.message : 'unknown'))
       .finally(() => { errorRetentionRun = null })
@@ -256,7 +283,6 @@ async function start() {
   // 管理端录入的厂商密钥以 DSH_CREDENTIAL_MASTER_KEY 加密保存；未配置主密钥时不能录入，模型网关也无法转发。
   const modelRepository = new PostgresModelGovernanceRepository(database, credentialSecrets)
 
-  let orchestration: RunOrchestrationService | null = null
   let revocationSweep: RunRevocationSweep | null = null
   let automationSweep: AutomationTriggerSweep | null = null
   let dshInstallation: DshRuntimeInstallation | null = null
@@ -276,6 +302,14 @@ async function start() {
   const builtinSkills = loadBuiltinSkillCatalog(resolve(projectRoot, 'server/config/builtin-skills'))
   // Agent 预置定义同样随代码发布，缺失或格式错误属于发布缺陷，服务不启动（功能规则 5.6）。
   const skillCreatorPreset = loadSkillCreatorPreset(resolve(projectRoot, 'server/config/agent-presets'))
+  // Android 内部分发：安装包放在数据目录下，GitHub 预发布（android-v*）定时同步过来；
+  // DSH_WORK_ANDROID_RELEASE_SYNC=false 时只提供手工放入的版本。
+  const androidReleases = new AndroidReleaseStore(resolve(dataRoot, 'mobile-app/android'))
+  registerMobileAppRoutes(router, androidReleases)
+  const androidRepository = process.env.DSH_WORK_ANDROID_RELEASE_REPOSITORY ?? process.env.DSH_WORK_GITHUB_REPOSITORY
+  const androidReleaseSync = androidRepository && process.env.DSH_WORK_ANDROID_RELEASE_SYNC !== 'false'
+    ? new AndroidReleaseSync({ repository: androidRepository, store: androidReleases, log: message => console.warn(message) }).start()
+    : null
   const skillArtifacts = new SkillArtifactStore(new LocalObjectStorage(resolve(dataRoot, 'skills'), { fileMode: 0o400 }))
   await migrateSkillFilesToFileSystem(database, skillArtifacts)
   // Database migrations and identity initialization above stay fail-closed.
@@ -312,7 +346,7 @@ async function start() {
   if (dsh.value) {
     const baseInstallation = dsh.value
     const probed = await probeExecutionCapability('execution-container', () => startExecutionContainers(baseInstallation, {
-      projectRoot, dataRoot, image: process.env.DSH_WORK_EXECUTION_IMAGE,
+      projectRoot, dataRoot, image: process.env.DSH_WORK_EXECUTION_IMAGE, diskThresholds: () => diskThresholds(platformSettings),
     }), error => {
       console.warn(`execution container unavailable; Agent runs are refused until it is fixed and the service restarts: ${redactSensitiveText(error instanceof Error ? error.message : String(error)).slice(0, 500)}`)
     }, startupProbeRetry('execution-container'))
@@ -360,13 +394,27 @@ async function start() {
   const runs = new PostgresRunRepository(database)
   const tasks = new PostgresTaskRepository(database)
   const taskQueries = new PostgresTaskQueryService(database, tasks, runs)
-  const mcpServiceRef: { current?: PostgresMcpConnectorService } = {}
-  const persistentWaitRef: { current?: PostgresPersistentWaitService } = {}
-  const controlledMemoryRef: { current?: PostgresControlledMemoryService } = {}
-  const projectTaskToolsRef: { current?: ProjectTaskTools } = {}
-  const agentRecommendationsRef: { current?: AgentRecommendationService } = {}
-  const knowledgeToolRef: { current?: WeKnoraKnowledgeProvider } = {}
-  const skillSubmissionsRef: { current?: SkillSubmissionService } = {}
+  // Runtime Adapter 先于依赖 Runtime 的服务构造，执行工具时再回调它们；回调目标在下方构造后登记，
+  // 开始监听前核对全部已登记（见 LateBindings）。
+  const runtimePorts = new LateBindings<{
+    orchestration: RunOrchestrationService
+    mcp: PostgresMcpConnectorService
+    persistentWait: PostgresPersistentWaitService
+    controlledMemory: PostgresControlledMemoryService
+    projectTaskTools: ProjectTaskTools
+    agentRecommendations: AgentRecommendationService
+    knowledge: WeKnoraKnowledgeProvider
+    skillSubmissions: SkillSubmissionService
+  }>({
+    orchestration: '运行授权服务',
+    mcp: 'MCP Connector 服务',
+    persistentWait: '持久化等待服务',
+    controlledMemory: '经验迭代服务',
+    projectTaskTools: '项目任务工具',
+    agentRecommendations: '推荐服务',
+    knowledge: '企业知识检索服务',
+    skillSubmissions: 'Skill 提交服务',
+  })
   // 平台模型网关（模型路由方案第 7 节、数据防护方案 DLP-S1）：正式执行的全部模型请求与联网搜索经网关，
   // 用 DSH_CREDENTIAL_MASTER_KEY 加密保存的厂商密钥转发；DSH 只持有 Attempt 短期令牌。只监听本机。
   const dataProtectionStore = new PostgresDataProtectionStore(database)
@@ -394,6 +442,7 @@ async function start() {
     host: process.env.DSH_WORK_MODEL_GATEWAY_HOST ?? '127.0.0.1',
     port: Number(process.env.DSH_WORK_MODEL_GATEWAY_PORT ?? 0),
     onError: message => { console.warn(message) },
+    headersTimeoutMs: () => platformSettings.get('model.headers_timeout_seconds') * 1000,
   }) : undefined
   if (modelGateway) {
     console.log(`dsh-work model gateway listening on ${await modelGateway.start()}`)
@@ -403,6 +452,7 @@ async function start() {
     runtimeId: 'runtime-local-01',
     runtimeRoot: resolve(dataRoot, 'dsh-attempts'),
     dshRepository: dshInstallation.home,
+    platformSettings,
     runtimeVersion: dshInstallation.version,
     runtimeCommit: dshInstallation.commit,
     protocolVersion: dshInstallation.protocolVersion,
@@ -412,35 +462,26 @@ async function start() {
     // 读取网页方案 6.2：网址的数据防护检测（只返回类别）。
     detectDataProtectionCategories: (tenantId, texts) => modelGatewayDataProtection.detectCategories(tenantId, texts),
     authorizeExecution: async manifest => {
-      if (!orchestration) throw new Error('运行授权服务尚未就绪')
-      await orchestration.assertCurrentRunAuthorization(manifest)
+      await runtimePorts.require('orchestration').assertCurrentRunAuthorization(manifest)
     },
     disabledBuiltinTools: async () => (await operations.getRuntimePolicy('runtime-local-01')).disabledTools ?? [],
     disabledBuiltinSkills: async () => (await operations.getRuntimePolicy('runtime-local-01')).disabledBuiltinSkills ?? [],
-    resolveMcpConnections: async manifest => {
-      if (!mcpServiceRef.current) throw new Error('MCP Connector 服务尚未就绪')
-      return mcpServiceRef.current.resolveRuntimeConnections(manifest)
-    },
+    resolveMcpConnections: async manifest => runtimePorts.require('mcp').resolveRuntimeConnections(manifest),
     recordMcpInvocation: async (manifest, invocation) => {
-      if (!mcpServiceRef.current) throw new Error('MCP Connector 审计服务尚未就绪')
-      await mcpServiceRef.current.recordMcpInvocation(manifest, invocation)
+      await runtimePorts.require('mcp').recordMcpInvocation(manifest, invocation)
     },
     finalizeMcpInvocationAudit: async manifest => {
-      if (!mcpServiceRef.current) throw new Error('MCP Connector 审计服务尚未就绪')
-      await mcpServiceRef.current.finalizeMcpInvocationAudit(manifest)
+      await runtimePorts.require('mcp').finalizeMcpInvocationAudit(manifest)
     },
     permissionDecision: async (_request, manifest, context) => {
-      if (!persistentWaitRef.current) return 'reject_once'
-      return persistentWaitRef.current.decidePermission(manifest, context)
+      const persistentWait = runtimePorts.optional('persistentWait')
+      return persistentWait ? persistentWait.decidePermission(manifest, context) : 'reject_once'
     },
-    proposeMemory: (input, manifest, signal) => {
-      if (!controlledMemoryRef.current) throw new Error('经验迭代服务尚未就绪')
-      return controlledMemoryRef.current.proposeFromAttempt(input as { kind: 'preference' | 'experience'; title: string; content: string }, manifest, signal)
-    },
+    proposeMemory: (input, manifest, signal) => runtimePorts.require('controlledMemory')
+      .proposeFromAttempt(input as { kind: 'preference' | 'experience'; title: string; content: string }, manifest, signal),
     projectTaskTool: async (name, input, manifest, signal) => {
-      if (!projectTaskToolsRef.current) throw new Error('项目任务工具尚未就绪')
+      const tools = runtimePorts.require('projectTaskTools')
       try {
-        const tools = projectTaskToolsRef.current
         if (name === 'project_tasks_list') return await tools.list(input, manifest, signal)
         if (name === 'project_task_get') return await tools.get(input, manifest, signal)
         if (name === 'project_task_create') return await tools.create(input, manifest, signal)
@@ -450,14 +491,14 @@ async function start() {
       }
     },
     agentRecommendationTool: async (name, input, manifest, signal) => {
-      if (!agentRecommendationsRef.current) throw new Error('推荐服务尚未就绪')
+      const recommendations = runtimePorts.require('agentRecommendations')
       return name === 'list_colleague_agents'
-        ? agentRecommendationsRef.current.listColleagues(manifest, signal)
-        : agentRecommendationsRef.current.recommend(manifest, input, signal)
+        ? recommendations.listColleagues(manifest, signal)
+        : recommendations.recommend(manifest, input, signal)
     },
     knowledgeSearchTool: async (input, manifest, callNumber, signal) => {
-      const provider = knowledgeToolRef.current
-      if (!provider?.searchForTool) throw new Error('企业知识检索服务尚未就绪')
+      const provider = runtimePorts.require('knowledge')
+      if (!provider.searchForTool) throw new Error('企业知识检索服务尚未就绪')
       if (!manifest.session_id || !manifest.agent_version_id) throw new Error('知识检索工具只用于员工个人对话')
       return provider.searchForTool({
         runId: manifest.run_id, attemptId: manifest.attempt_id, sessionId: manifest.session_id,
@@ -469,10 +510,10 @@ async function start() {
       })
     },
     skillCreationTool: async (name, input, manifest, workspaceDirectory) => {
-      if (!skillSubmissionsRef.current) throw new Error('Skill 提交服务尚未就绪')
+      const submissions = runtimePorts.require('skillSubmissions')
       return name === 'list_available_skills'
-        ? skillSubmissionsRef.current.listAvailableSkills(manifest, input)
-        : skillSubmissionsRef.current.saveDraft(manifest, input, workspaceDirectory)
+        ? submissions.listAvailableSkills(manifest, input)
+        : submissions.saveDraft(manifest, input, workspaceDirectory)
     },
     prepareSkillInstallation: (manifest, signal) => installationService.prepare(manifest, signal),
     inspectAdminState: (input, manifest, signal) => assistantService.inspectState(input, manifest, signal),
@@ -539,8 +580,7 @@ async function start() {
   )
   const runtimePolicy = await operations.getRuntimePolicy('runtime-local-01')
   await runtime.configureScheduling(runtimePolicy.schedulingStatus)
-  const mcpService = new PostgresMcpConnectorService(database, runtime, operations, credentialSecrets)
-  mcpServiceRef.current = mcpService
+  const mcpService = runtimePorts.provide('mcp', new PostgresMcpConnectorService(database, runtime, operations, credentialSecrets))
   // 内置工具由代码注册表管理；启动时尽力比对 DSH 当前工具目录，结果只用于 Runtime 详情展示，
   // 执行能力不可用不阻止核心 API 启动。
   let builtinCatalog: BuiltinToolStatus['catalog'] = null
@@ -559,10 +599,10 @@ async function start() {
   const executionContainerStatus = async () => (await currentExecutionContainerCapability()).status === 'available' ? 'available' as const : 'unavailable' as const
   // 方案 4.7：执行容器可用时报告数据卷剩余空间是否低于阈值（低时不运行命令）。
   const executionDiskLow = async () => attemptContainers
-    ? (await freeSpace(dataRoot).catch(() => null))?.low ?? false
+    ? (await freeSpace(dataRoot, diskThresholds(platformSettings)).catch(() => null))?.low ?? false
     : false
   const builtinToolStatus = async (): Promise<BuiltinToolStatus> => ({
-    tools: builtinTools,
+    tools: builtinToolsWithParameters(platformSettings.get('web_fetch.max_per_attempt')),
     disabledTools: [...(await operations.getRuntimePolicy('runtime-local-01')).disabledTools],
     catalog: builtinCatalog,
     executionContainer: { status: await executionContainerStatus(), ...((await executionDiskLow()) ? { diskLow: true } : {}) },
@@ -584,6 +624,7 @@ async function start() {
   // 企业知识库（功能规则第 11 节）：连接由管理端配置（WK-S3），API Key 加密保存；部署配置 WEKNORA_*
   // 只在管理员保存 API Key 之前提供初始连接。执行前检索、员工端与管理端共用同一连接，保存后立即生效。
   const knowledgeConnection = new PostgresKnowledgeConnection(database, {
+    timeouts: () => ({ searchMs: platformSettings.get('knowledge.search_timeout_seconds') * 1000, uploadMs: platformSettings.get('knowledge.upload_timeout_seconds') * 1000 }),
     credentials: credentialSecrets,
     bootstrap: process.env.WEKNORA_BASE_URL && process.env.WEKNORA_API_KEY
       ? {
@@ -594,8 +635,7 @@ async function start() {
       : undefined,
   })
   await knowledgeConnection.ensureBootstrap()
-  const knowledge = new WeKnoraKnowledgeProvider(database, knowledgeConnection, operations)
-  knowledgeToolRef.current = knowledge
+  const knowledge = runtimePorts.provide('knowledge', new WeKnoraKnowledgeProvider(database, knowledgeConnection, operations))
   const knowledgeBases = new PostgresKnowledgeBaseService(database, operations, knowledgeConnection)
   const knowledgeAdmin = new PostgresKnowledgeAdminService(database, operations, knowledgeConnection, credentialSecrets)
   const speechLimiter = new SpeechTranscriptionLimiter(database)
@@ -618,8 +658,7 @@ async function start() {
     promptEnhancementMaintenance = new PromptEnhancementPurge(promptEnhancements)
     promptEnhancementMaintenance.start()
   }
-  const controlledMemory = new PostgresControlledMemoryService(database, authorization, operations)
-  controlledMemoryRef.current = controlledMemory
+  const controlledMemory = runtimePorts.provide('controlledMemory', new PostgresControlledMemoryService(database, authorization, operations))
   memoryProposalSweep = setInterval(() => {
     void controlledMemory.purgeExpiredProposals().catch(error => {
       console.error('Expired memory proposal cleanup failed:', error)
@@ -630,12 +669,11 @@ async function start() {
   // 项目空间 S1：任务线程端口供编排使用，编排构造后再接回启动执行能力。
   const projectArchive = new PostgresProjectArchiveService(database)
   const projects = new PostgresProjectService(database, workspaceAgentMembers, projectArchive)
-  projectTaskToolsRef.current = new ProjectTaskTools(projects, database)
-  agentRecommendationsRef.current = new AgentRecommendationService(database, agents, authorization)
-  conversations.setRecommendationReader(agentRecommendationsRef.current)
+  runtimePorts.provide('projectTaskTools', new ProjectTaskTools(projects, database))
+  conversations.setRecommendationReader(runtimePorts.provide('agentRecommendations', new AgentRecommendationService(database, agents, authorization)))
   // AG-03：仓库先建，orchestration 的执行前复核用它反查任务状态（暂停/停用兜底）。
   const automationRepository = new PostgresAutomationRepository(database)
-  orchestration = new RunOrchestrationService(
+  const orchestration = runtimePorts.provide('orchestration', new RunOrchestrationService(
     runs,
     conversations,
     new ModelGovernanceService(modelRepository),
@@ -648,6 +686,7 @@ async function start() {
     // TW-10：团队会话 @Agent 触发经成员关联解析固定版本。
     {
       agentMembers: workspaceAgentMembers,
+      automationMaxConcurrent: () => platformSettings.get('automation.max_concurrent'),
       automationStatusLookup: runId => automationRepository.automationStatusForRun(runId),
       // 领取后、恢复前与每次工具调用时复核 MCP 连接仍有效。
       toolChecks: {
@@ -664,13 +703,13 @@ async function start() {
       ...(modelGateway ? { modelUsage: new ModelGatewayUsageMeter(new PostgresModelGatewayRequestLog(database)) } : {}),
       ...(promptEnhancements ? { promptEnhancementService: promptEnhancements } : {}),
     },
-  )
+  ))
   projects.attachRunStarter(orchestration)
   persistentWait = new PostgresPersistentWaitService(database, runs, {
-    reauthorize: manifest => orchestration!.assertWaitingRunAuthorization(manifest),
-    enqueue: (run, manifest) => orchestration!.enqueueResumedAttempt(run, manifest),
-  }, dsh.value?.version ?? 'unavailable')
-  persistentWaitRef.current = persistentWait
+    reauthorize: manifest => orchestration.assertWaitingRunAuthorization(manifest),
+    enqueue: (run, manifest) => orchestration.enqueueResumedAttempt(run, manifest),
+  }, dsh.value?.version ?? 'unavailable', { enabled: persistentApprovalsEnabled(process.env.DSH_WORK_PERSISTENT_APPROVALS) })
+  runtimePorts.provide('persistentWait', persistentWait)
   orchestration.setPersistentWaitService(persistentWait)
   persistentWait.start()
   const pythonPackages = containerPythonRunner && attemptContainers ? [...attemptContainers.pythonPackages] : []
@@ -679,12 +718,12 @@ async function start() {
   skills.setPythonEnvironment(containerPythonRunner && attemptContainers ? { image: attemptContainers.image, packages: pythonPackages, modules: pythonModules } : null)
   await skills.recheckPublishedPythonDependencies().catch(error => console.error('skill python dependency recheck failed', error))
   // Skill 创建专家：草稿用与安装相同的包规则与 Python 环境核对（功能规则 5.6）。
-  skillSubmissionsRef.current = new SkillSubmissionService({
+  const skillSubmissions = runtimePorts.provide('skillSubmissions', new SkillSubmissionService({
     database, skills, authorization, artifactStore: skillArtifacts, builtinSkills,
     pythonSandboxAvailable: Boolean(containerPythonRunner), pythonPackages, pythonModules,
-  })
-  conversations.setSkillDraftReader(skillSubmissionsRef.current)
-  registerSkillSubmissionRoutes(router, skillSubmissionsRef.current)
+  }))
+  conversations.setSkillDraftReader(skillSubmissions)
+  registerSkillSubmissionRoutes(router, skillSubmissions)
   registerSkillSubmissionReviewRoutes(router, new SkillSubmissionReviewService({
     database, skills, artifactStore: skillArtifacts, audit: operations,
   }))
@@ -776,7 +815,7 @@ async function start() {
   registerUserPreferenceRoutes(router, new PostgresUserPreferenceService(database))
   registerDingTalkBindingRoutes(router, new PostgresDingTalkSelfBindingService(database, dingtalkSettings))
   registerConversationTargetRoutes(router, new PostgresConversationTargetService(database, agents), authorization)
-  const userNotifications = new PostgresUserNotificationService(database)
+  const userNotifications = new PostgresUserNotificationService(database, { settings: platformSettings })
   registerUserNotificationRoutes(router, userNotifications, authorization)
   registerKnowledgeRoutes(router, knowledgeBases, authorization)
   registerKnowledgeAdminRoutes(router, knowledgeAdmin)
@@ -784,7 +823,7 @@ async function start() {
   registerSpeechAdminRoutes(router, speechTranscription)
   registerPromptEnhancementRoutes(router, promptEnhancements, orchestration?.promptEnhancements, authorization,
     orchestration ? (runId, userId) => orchestration!.cancel(runId, userId) : undefined)
-  // 站内通知 NC-S4：启动后与每天清扫一次 90 天前的通知，不阻塞启动；清扫可重复执行。
+  // 站内通知 NC-S4：启动后与每天按运行参数的保留天数（默认 90 天）清扫一次更早的通知，不阻塞启动；清扫可重复执行。
   const purgeNotifications = () => {
     // 上一轮还没结束时不重叠；关闭服务时等进行中的一轮结束再关数据库。
     if (notificationRetentionRun) return
@@ -862,6 +901,7 @@ async function start() {
     }, 'postgres'),
   )
 
+  runtimePorts.assertComplete()
   const server = createServer((request, response) => void router.handle(request, response))
   server.listen(port, host, () => {
     console.log(`dsh-work server listening on http://${host}:${port}`)
@@ -878,12 +918,13 @@ async function start() {
         await notificationRetentionRun
         await speechRetentionRun
         clearInterval(errorRetentionSweep)
+        if (androidReleaseSync) clearInterval(androidReleaseSync)
         await errorRetentionRun
         if (workspaceSweep) clearInterval(workspaceSweep)
         if (automationSweep) await automationSweep.close()
         if (revocationSweep) await revocationSweep.close()
         persistentWait?.close()
-        if (orchestration) await orchestration.close()
+        await orchestration.close()
         await modelGateway?.stop()
         extractionExecutor?.close()
         attemptContainers?.close()

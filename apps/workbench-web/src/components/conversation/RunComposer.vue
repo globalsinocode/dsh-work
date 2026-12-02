@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { TaskComposer } from '@dsh-work/workbench-components'
+import TaskComposer from '@/components/TaskComposer.vue'
 
 import type { ReferencedArtifact } from '@/composables/useRunActions'
 import '@/styles/conversation-thread.css'
@@ -22,6 +22,8 @@ withDefaults(defineProps<{
   selectedSkillName?: string
   /** 是否显示“增强提问”；仅个人入口显式开启。 */
   promptEnhancementEnabled?: boolean
+  /** 窄屏胶囊保持展开（已添加知识库等收起后看不到、但会随提问生效的内容）。 */
+  pinExpanded?: boolean
 }>(), {
   referencedArtifacts: () => [],
   running: false,
@@ -33,6 +35,7 @@ withDefaults(defineProps<{
   initialPrompt: '',
   selectedSkillName: undefined,
   promptEnhancementEnabled: false,
+  pinExpanded: false,
 })
 
 const emit = defineEmits<{
@@ -73,6 +76,7 @@ const emit = defineEmits<{
     :initial-prompt="initialPrompt"
     :selected-skill-name="selectedSkillName"
     :prompt-enhancement-enabled="promptEnhancementEnabled"
+    :pin-expanded="pinExpanded"
     @open-files="emit('open-files')"
     @clear-skill="emit('clear-skill')"
     @submit="emit('submit', $event)"

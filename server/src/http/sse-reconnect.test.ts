@@ -4,6 +4,7 @@ import { test } from 'node:test'
 
 import { authorizationDenied } from '../domain/authorization-errors.ts'
 import type { StoredRunEvent } from '../modules/run/run-types.ts'
+import { notifyRunEvent, runEventWaiterCount } from '../modules/run/run-event-notifier.ts'
 import { streamRunEvents, streamWorkspaceSessionEvents } from './workbench/conversation-routes.ts'
 
 test('SSE reconnect forwards Last-Event-ID and emits only later persisted events', async () => {
@@ -47,6 +48,48 @@ test('SSE reconnect forwards Last-Event-ID and emits only later persisted events
   assert.match(response.body, /id: event-after-reconnect/)
   assert.match(response.body, /SERVICE_RESTARTED/)
   assert.doesNotMatch(response.body, /id: event-before-disconnect/)
+  assert.equal(response.ended, true)
+})
+
+test('a Run that ends without an Attempt gets one unpersisted terminal event instead of an endless reconnect', { timeout: 2000 }, async () => {
+  const response = new MemorySseResponse()
+  const runs = {
+    async readEventsAfterEvent() { return [] },
+    async getRun() {
+      return {
+        id: 'run-undispatched', tenantId: 'tenant-dsh-work', taskId: 'task-undispatched', sessionId: 'session-undispatched',
+        requestedBy: 'U00001', idempotencyKey: 'idempotency-undispatched', status: 'failed' as const,
+        currentAttemptId: null, createdAt: '2026-11-28T00:00:00.000Z', updatedAt: '2026-11-28T00:00:01.000Z',
+      }
+    },
+  }
+
+  await streamRunEvents(response, undefined, 'run-undispatched', runs, 1, 60_000)
+
+  assert.match(response.body, /event: run\.failed\n/)
+  assert.match(response.body, /"attempt_id":null/)
+  assert.match(response.body, /"reason":"undispatched"/)
+  // No id line: a reconnect must not resume from a synthetic cursor.
+  assert.doesNotMatch(response.body, /^id: /m)
+  assert.equal(response.ended, true)
+})
+
+test('a resumed stream of a Run without an Attempt does not repeat the synthetic terminal event', { timeout: 2000 }, async () => {
+  const response = new MemorySseResponse()
+  const runs = {
+    async readEventsAfterEvent() { return [] },
+    async getRun() {
+      return {
+        id: 'run-undispatched', tenantId: 'tenant-dsh-work', taskId: 'task-undispatched', sessionId: 'session-undispatched',
+        requestedBy: 'U00001', idempotencyKey: 'idempotency-undispatched', status: 'cancelled' as const,
+        currentAttemptId: null, createdAt: '2026-11-28T00:00:00.000Z', updatedAt: '2026-11-28T00:00:01.000Z',
+      }
+    },
+  }
+
+  await streamRunEvents(response, 'event-seen-before', 'run-undispatched', runs, 1, 60_000)
+
+  assert.doesNotMatch(response.body, /run\.cancelled/)
   assert.equal(response.ended, true)
 })
 
@@ -366,4 +409,79 @@ test('workspace session stream stops before delivering after read access is revo
   // 读轨从第一轮起即失权：包括无内容的基线握手在内一条事件都不写。
   assert.equal(response.body, '')
   assert.equal(response.ended, true)
+})
+
+test('a persisted-event signal wakes the run stream without waiting for the fallback poll', { timeout: 3000 }, async () => {
+  const response = new MemorySseResponse()
+  let reads = 0
+  let pending: StoredRunEvent[] = []
+  let status: 'running' | 'succeeded' = 'running'
+  const runs = {
+    async readEventsAfterEvent() {
+      reads++
+      const events = pending
+      pending = []
+      return events
+    },
+    async getRun() {
+      return {
+        id: 'run-wake', tenantId: 'tenant-dsh-work', taskId: 'task-wake', sessionId: 'session-wake',
+        requestedBy: 'U00001', idempotencyKey: 'idempotency-wake', status,
+        currentAttemptId: 'attempt-wake', createdAt: '2026-08-30T00:00:00.000Z', updatedAt: '2026-08-30T00:00:00.000Z',
+      }
+    },
+  }
+  // 兜底轮询设为 60 秒：只有信号能让流在测试超时前读到新事件。
+  const streaming = streamRunEvents(response, undefined, 'run-wake', runs, 60_000, 600_000)
+  while (runEventWaiterCount('run-wake') === 0 || reads === 0) await new Promise(resolve => setImmediate(resolve))
+  assert.equal(reads, 1)
+  pending = [{
+    id: 'event-wake', tenantId: 'tenant-dsh-work', runId: 'run-wake', attemptId: 'attempt-wake', sequence: 1,
+    eventType: 'run.completed', displayMessage: '完成', safeMetadata: {}, traceId: 'trace-wake', occurredAt: '2026-08-30T00:00:01.000Z',
+  }]
+  status = 'succeeded'
+  notifyRunEvent('run-wake')
+  while (!response.body.includes('id: event-wake')) await new Promise(resolve => setImmediate(resolve))
+  assert.equal(reads, 2)
+  // 客户端断开：等待立即结束，不留下监听。
+  response.emit('close')
+  await streaming
+  assert.equal(runEventWaiterCount('run-wake'), 0)
+})
+
+test('an event signalled while the stream is between reading and waiting is not missed', { timeout: 3000 }, async () => {
+  const response = new MemorySseResponse()
+  let reads = 0
+  let pending: StoredRunEvent[] = []
+  let status: 'running' | 'succeeded' = 'running'
+  const runs = {
+    async readEventsAfterEvent() {
+      reads++
+      const events = pending
+      pending = []
+      return events
+    },
+    async getRun() {
+      // 第一轮读库之后、开始等待之前落库并发信号：以前这个信号会丢，要干等兜底轮询。
+      if (reads === 1 && status === 'running') {
+        pending = [{
+          id: 'event-gap', tenantId: 'tenant-dsh-work', runId: 'run-gap', attemptId: 'attempt-gap', sequence: 1,
+          eventType: 'run.completed', displayMessage: '完成', safeMetadata: {}, traceId: 'trace-gap', occurredAt: '2026-08-30T00:00:01.000Z',
+        }]
+        status = 'succeeded'
+        notifyRunEvent('run-gap')
+      }
+      return {
+        id: 'run-gap', tenantId: 'tenant-dsh-work', taskId: 'task-gap', sessionId: 'session-gap',
+        requestedBy: 'U00001', idempotencyKey: 'idempotency-gap', status,
+        currentAttemptId: 'attempt-gap', createdAt: '2026-08-30T00:00:00.000Z', updatedAt: '2026-08-30T00:00:00.000Z',
+      }
+    },
+  }
+  // 兜底轮询 60 秒：只有记住了那次信号，流才能在测试超时前读到事件。
+  const streaming = streamRunEvents(response, undefined, 'run-gap', runs, 60_000, 600_000)
+  while (!response.body.includes('id: event-gap')) await new Promise(resolve => setImmediate(resolve))
+  response.emit('close')
+  await streaming
+  assert.equal(runEventWaiterCount('run-gap'), 0)
 })
