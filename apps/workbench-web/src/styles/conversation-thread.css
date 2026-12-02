@@ -259,6 +259,36 @@
   font-size: var(--dsh-font-size-body);
 }
 
+/*
+ * 回答小标题与正文拉开层级（正文 15px）：## / ### 18px，# 20px；标题离上一节远、离本节近。
+ * 列表里“**要点**：说明”的加粗标签用标题色。选择器多一级类名，压过 ui-core 组件的局部样式。
+ */
+.assistant-answer.assistant-reply .assistant-message-content :is(h3, h4) {
+  margin: 24px 0 6px;
+  font-weight: 700;
+}
+
+.assistant-answer.assistant-reply .assistant-message-content > :first-child {
+  margin-top: 0;
+}
+
+/* 段落、列表的 12px 上边距会与标题下边距合并，标题后的第一块去掉上边距，实际间距才是 6px。 */
+.assistant-answer.assistant-reply .assistant-message-content :is(h3, h4) + * {
+  margin-top: 0;
+}
+
+.assistant-answer.assistant-reply .assistant-message-content h3 {
+  font-size: var(--dsh-font-size-header);
+}
+
+.assistant-answer.assistant-reply .assistant-message-content h4 {
+  font-size: var(--dsh-font-size-section);
+}
+
+.assistant-answer.assistant-reply .assistant-message-content li strong {
+  color: var(--dsh-color-ink);
+}
+
 /* 回复操作在悬停或键盘聚焦时出现；最新一条回复常显；触屏设备没有悬停，常显。 */
 .assistant-actions {
   display: flex;
