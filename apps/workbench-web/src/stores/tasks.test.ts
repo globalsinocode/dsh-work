@@ -556,6 +556,42 @@ describe('task store', () => {
     store.reset()
   })
 
+  it('names the live reply after the run\'s colleague instead of falling back to dsh-work', async () => {
+    const { useTaskStore } = await import('./tasks')
+    api.getTasks.mockResolvedValue([{ ...structuredClone(baseTask), agentVersion: '呆滞物料分析智能体@1.0.0', messages: [] }])
+    const store = useTaskStore()
+    await store.load()
+    const stream = FakeEventSource.instances[0]
+    const event = (sequence: number, type: string, text: string) => ({
+      event_id: `event-live-${sequence}`, run_id: baseTask.id, attempt_id: baseTask.attemptId,
+      sequence, event_type: type, occurred_at: new Date().toISOString(),
+      display_message: text, safe_metadata: {}, trace_id: 'trace-live',
+    })
+
+    stream?.emit('assistant.delta', event(1, 'assistant.delta', '我先激活技能。'))
+    await vi.waitFor(() => expect(store.tasks[0]?.messages.at(-1)?.agentName).toBe('呆滞物料分析智能体'))
+    stream?.emit('assistant.completed', event(2, 'assistant.completed', '分析完成'))
+    await vi.waitFor(() => expect(store.tasks[0]?.messages.at(-1)?.content).toBe('分析完成'))
+    expect(store.tasks[0]?.messages.filter(message => message.role === 'assistant')).toHaveLength(1)
+    expect(store.tasks[0]?.messages.at(-1)?.agentName).toBe('呆滞物料分析智能体')
+    store.reset()
+  })
+
+  it('leaves the live reply unnamed when only the dsh-work placeholder is known', async () => {
+    const { useTaskStore } = await import('./tasks')
+    api.getTasks.mockResolvedValue([{ ...structuredClone(baseTask), agentVersion: '', messages: [] }])
+    const store = useTaskStore()
+    await store.load()
+    FakeEventSource.instances[0]?.emit('assistant.delta', {
+      event_id: 'event-team-live', run_id: baseTask.id, attempt_id: baseTask.attemptId,
+      sequence: 1, event_type: 'assistant.delta', occurred_at: new Date().toISOString(),
+      display_message: '正在核对', safe_metadata: {}, trace_id: 'trace-team-live',
+    })
+    await vi.waitFor(() => expect(store.tasks[0]?.messages.at(-1)?.content).toBe('正在核对'))
+    expect(store.tasks[0]?.messages.at(-1)?.agentName).toBeUndefined()
+    store.reset()
+  })
+
   it('deletes every Run in the archived conversation and closes their event streams', async () => {
     const { useTaskStore } = await import('./tasks')
     const secondRun = { ...structuredClone(baseTask), id: 'run-002', attemptId: 'attempt-002' }

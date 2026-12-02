@@ -592,6 +592,25 @@
   font-weight: 400;
 }
 
+/* 执行中已收到的回答文字：在步骤下方，左侧细线表示仍是进行中的内容，结束后作为正式回复显示。 */
+.run-progress__live {
+  margin-top: 10px;
+  padding-left: 12px;
+  border-left: 2px solid #dfe6e2;
+  color: #5d625d;
+}
+
+/* 等待审批时卡片不显示，文字单独放在审批说明上方，与卡片中的位置对齐。 */
+.run-progress__live--waiting {
+  margin: 10px 0 0 42px;
+}
+
+.run-progress__live .assistant-message-content {
+  color: inherit;
+  font-size: var(--dsh-font-size-title);
+  line-height: 1.75;
+}
+
 .run-progress__details {
   margin-top: 6px;
   padding: 0;
@@ -834,6 +853,7 @@
 
   .assistant-answer:not(.message-bubble),
   .run-progress,
+  .run-progress__live--waiting,
   .run-progress-summary {
     margin-left: 0;
   }

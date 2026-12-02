@@ -121,10 +121,14 @@ export const mockTasks: TaskRun[] = [
         createdAt: '10:42',
       },
       {
-        id: 'msg-2',
+        // 冒烟服务没有事件流：用前端为实时回复生成的编号（<attemptId>-streaming）模拟执行中已收到的文字，
+        // 它收进“正在处理”卡片（EX-PROGRESS-01 第 5 条）。真实接口只在 Attempt 给出最终回答后才保存回复。
+        id: 'attempt-run-260828-002-1-streaming',
         role: 'assistant',
         content: '正在核对订单、生产工单、库存和采购到货计划。我会在数据准备完成后给出风险清单和建议。',
         createdAt: '10:42',
+        runId: 'run-260828-002',
+        agentName: 'dsh-work-assistant',
       },
     ],
     steps: shortageSteps,
