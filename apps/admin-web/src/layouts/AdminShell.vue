@@ -90,6 +90,7 @@ const navigationGroups: Array<{ label: string; items: NavigationItem[] }> = [
     label: '运行治理',
     items: [
       { label: 'Session 列表', path: '/sessions', icon: ChatDotRound, permission: 'ops' },
+      { label: '员工使用', path: '/employee-usage', icon: UserFilled, permission: 'ops' },
       { label: '模型治理', path: '/model-governance', icon: Key, permission: 'model' },
       { label: '模型用量', path: '/model-usage', icon: PieChart, permission: 'model' },
     ],

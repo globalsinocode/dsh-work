@@ -513,6 +513,15 @@ describe('RunMessageList', () => {
     ])
     expect(rows.map(row => row.find('.run-progress-step__time').text())).toEqual(['11 秒', '2 秒', '28 秒', expect.stringMatching(/秒|分/)])
     expect(running.get('[data-testid="current-step"]').text()).toBe('正在调用 erp.query')
+    // 已结束的步骤默认收起为一行，当前步骤始终可见；展开后看到同一份列表。
+    const finished = running.get('[data-testid="run-progress-finished"]')
+    expect(finished.attributes('open')).toBeUndefined()
+    // 正在调用的 erp.query 显示在下方，不计入收起行的调用次数。
+    expect(finished.get('summary').text()).toBe('已完成 3 个步骤（调用工具 1 次）')
+    expect(finished.get('ol').attributes('aria-label')).toBe('已完成的步骤')
+    expect(finished.findAll('[data-testid="run-progress-step"]')).toHaveLength(3)
+    expect(running.findAll('[data-testid="run-progress-card"] > .run-progress > .run-progress-steps [data-testid="run-progress-step"]')
+      .map(row => row.find('.run-progress-step__label').text())).toEqual(['正在调用 erp.query，进行中'])
     expect(running.text()).not.toContain('没有新的输出')
     await running.get('[data-testid="run-progress-card"] button').trigger('click')
     expect(running.emitted('open-details')).toHaveLength(1)
@@ -587,6 +596,50 @@ describe('RunMessageList', () => {
       props: { task: run({ status: 'running', agentVersion: '', result: result({ outcome: 'pending' }), steps: liveSteps }), isOwn: () => false },
     })
     expect(fallback.get('[data-testid="run-progress-card"] .assistant-identity strong').text()).toBe('库存助手')
+  })
+
+  it('EX-PROGRESS-01: keeps text received while working inside the progress card, then shows it as the reply', () => {
+    const live: ChatMessage = { id: 'attempt-1-streaming', role: 'assistant', content: '我先激活呆滞库存分析技能。', createdAt: '刚刚', runId: 'run-1', agentName: '库存助手' }
+    const earlier: ChatMessage = { id: 'm0', role: 'assistant', content: '上一轮的回答', createdAt: '09:00', runId: 'run-0', agentName: '库存助手' }
+    const thread = [earlier, messages[0]!, live]
+    const working = mount(RunMessageList, {
+      global,
+      props: { task: run({ status: 'running', messages: thread, result: result({ outcome: 'pending' }), steps: liveSteps }), isOwn: () => false },
+    })
+    // 本轮文字只在卡片里出现一次，没有单独的身份行与复制按钮；较早轮次的回答照常显示。
+    expect(working.get('[data-testid="run-progress-live-text"]').text()).toContain('我先激活呆滞库存分析技能')
+    expect(working.findAll('.conversation-message--assistant:not([data-testid="run-progress-card"])').map(item => item.text()))
+      .toEqual([expect.stringContaining('上一轮的回答')])
+    expect(working.findAll('[aria-label="复制回答"]')).toHaveLength(1)
+
+    const noText = mount(RunMessageList, {
+      global,
+      props: { task: run({ status: 'running', messages: [messages[0]!], result: result({ outcome: 'pending' }), steps: liveSteps }), isOwn: () => false },
+    })
+    expect(noText.find('[data-testid="run-progress-live-text"]').exists()).toBe(false)
+
+    const finished = mount(RunMessageList, { global, props: { task: run({ messages: thread }), isOwn: () => false } })
+    expect(finished.find('[data-testid="run-progress-card"]').exists()).toBe(false)
+    expect(finished.findAll('[aria-label="复制回答"]')).toHaveLength(2)
+    expect(finished.text()).toContain('我先激活呆滞库存分析技能')
+
+    // 等待审批时卡片不显示：文字留在审批说明上方，仍不成为一条单独的回复。
+    const waiting = mount(RunMessageList, {
+      global,
+      props: { task: run({ status: 'awaiting_approval', messages: thread, result: result({ outcome: 'pending' }) }), isOwn: () => false },
+    })
+    expect(waiting.get('[data-testid="run-progress-live-text"]').text()).toContain('我先激活呆滞库存分析技能')
+    expect(waiting.find('[data-testid="run-approval-notice"]').exists()).toBe(true)
+    expect(waiting.findAll('[aria-label="复制回答"]')).toHaveLength(1)
+
+    // 重试：上一个 Attempt 已保存的回复属于同一 Run，照常显示，不并进本次 Attempt 的卡片。
+    const savedBeforeRetry: ChatMessage = { id: 'message-assistant-old', role: 'assistant', content: '上一次尝试的回答', createdAt: '10:01', runId: 'run-1', agentName: '库存助手' }
+    const retrying = mount(RunMessageList, {
+      global,
+      props: { task: run({ status: 'running', attemptId: 'attempt-2', messages: [messages[0]!, savedBeforeRetry], result: result({ outcome: 'pending' }), steps: liveSteps }), isOwn: () => false },
+    })
+    expect(retrying.text()).toContain('上一次尝试的回答')
+    expect(retrying.find('[data-testid="run-progress-live-text"]').exists()).toBe(false)
   })
 
   it('EX-STATE-01: keeps a note under earlier rounds that were stopped or failed without a reply', () => {

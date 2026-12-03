@@ -20,6 +20,7 @@ import {
   requireRequestIdentity,
   routePermissionDenied,
   routeValidationFailed,
+  requestTerminal,
   sessionAuthorizationContext,
   type Router,
 } from '../router.ts'
@@ -321,6 +322,7 @@ export function registerConversationRoutes(
       cumulativeBudget: parseTaskBudget(body.cumulativeBudget),
       authorizationContext: sessionAuthorizationContext(identity),
       mentionedUserIds: body.mentionedUserIds,
+      clientTerminal: requestTerminal(request, identity),
     })
     if (!run) throw new Error('Run 创建失败')
     const task = await attachCurrentUserRole(
@@ -348,7 +350,7 @@ export function registerConversationRoutes(
     return httpResult(202, envelope('workbench', await attachCurrentUserRole(authorization, task, userId), 'postgres'))
   })
 
-  router.post(`${basePath}/runs/:runId/retry`, async (_request, context) => {
+  router.post(`${basePath}/runs/:runId/retry`, async (request, context) => {
     const identity = requireRequestIdentity(context, 'workbench')
     const userId = identity.userId
     // 跨成员重试创建属于当前操作者的新 Run（TW-10）：响应必须返回新 Run 的
@@ -357,6 +359,7 @@ export function registerConversationRoutes(
       context.params['runId'] ?? '',
       userId,
       sessionAuthorizationContext(identity),
+      requestTerminal(request, identity),
     )
     const task = await conversations.getTask(retried?.id ?? context.params['runId'] ?? '', userId)
     if (!task || (!(await authorizeTeamTaskRead(authorization, task, userId)))) {

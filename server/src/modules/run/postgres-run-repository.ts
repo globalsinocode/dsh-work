@@ -189,9 +189,10 @@ export class PostgresRunRepository implements RunRepository {
       }
       const [created] = await transaction<RunRow[]>`
         insert into runs (
-          id, tenant_id, task_id, session_id, requested_by, idempotency_key, status
+          id, tenant_id, task_id, session_id, requested_by, idempotency_key, status, client_terminal
         ) values (
-          ${runId}, ${input.tenantId}, ${task.id}, ${input.sessionId}, ${input.requestedBy}, ${input.idempotencyKey}, 'queued'
+          ${runId}, ${input.tenantId}, ${task.id}, ${input.sessionId}, ${input.requestedBy}, ${input.idempotencyKey}, 'queued',
+          ${input.clientTerminal ?? 'none'}
         )
         on conflict do nothing
         returning id, tenant_id as "tenantId", task_id as "taskId", session_id as "sessionId", requested_by as "requestedBy",

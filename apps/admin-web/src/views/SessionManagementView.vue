@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { Search, View } from '@element-plus/icons-vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 
 import { StatusTag } from '@dsh-work/ui-core'
 import { adminApi } from '@/api/client'
@@ -9,7 +9,10 @@ import { usePagedList } from '@/composables/use-paged-list'
 import type { SessionDefinition, SessionListPage } from '@/types/domain'
 
 const router = useRouter()
+const route = useRoute()
 const query = ref('')
+/** 按员工筛选（从“员工使用”详情跳转，`?user=<员工 ID>`，运营概览改版方案 6.5）。 */
+const userFilter = ref(typeof route.query.user === 'string' ? route.query.user : '')
 const statusFilter = ref('all')
 const workspaceFilter = ref('all')
 const selectedSession = ref<SessionDefinition>()
@@ -30,10 +33,18 @@ const {
     query: query.value,
     status: statusFilter.value,
     workspace: workspaceFilter.value,
+    user: userFilter.value || undefined,
     page,
     pageSize,
   }),
 })
+const filterUserName = computed(() => sessionResult.value?.filterUser?.name ?? userFilter.value)
+
+function clearUserFilter() {
+  userFilter.value = ''
+  void router.replace({ query: { ...route.query, user: undefined } })
+  void reloadSessions(true)
+}
 const workspaces = computed(() => sessionResult.value?.facets.workspaces ?? [])
 const summary = computed(() => sessionResult.value?.summary)
 
@@ -52,6 +63,13 @@ function formatTokens(value: number) {
 }
 
 onMounted(() => reloadSessions())
+// 同一页面内地址的员工参数变化（导航进入、浏览器后退）时跟着更新筛选。
+watch(() => route.query.user, value => {
+  const next = typeof value === 'string' ? value : ''
+  if (next === userFilter.value) return
+  userFilter.value = next
+  void reloadSessions(true)
+})
 </script>
 
 <template>
@@ -64,6 +82,7 @@ onMounted(() => reloadSessions())
         <el-select v-model="workspaceFilter" aria-label="筛选工作空间" @change="reloadSessions(true)"><el-option label="全部工作空间" value="all" /><el-option v-for="workspace in workspaces" :key="workspace.id" :label="workspace.name" :value="workspace.id" /></el-select>
         <el-select v-model="statusFilter" aria-label="筛选 Session 状态" @change="reloadSessions(true)"><el-option label="全部状态" value="all" /><el-option label="排队中" value="queued" /><el-option label="执行中" value="running" /><el-option label="等待确认" value="awaiting_approval" /><el-option label="已完成" value="succeeded" /><el-option label="失败" value="failed" /><el-option label="已停止" value="cancelled" /></el-select>
         <el-button :icon="Search" @click="reloadSessions(true)">查询</el-button>
+        <span v-if="userFilter" class="session-user-filter">员工：{{ filterUserName }}<el-button link type="primary" :aria-label="`清除员工筛选：${filterUserName}`" @click="clearUserFilter">清除</el-button></span>
         <span class="filter-bar__meta">{{ sessionTotal }} 个 Session</span>
       </div>
     </section>
@@ -117,6 +136,7 @@ onMounted(() => reloadSessions())
 <style scoped>
 .filter-bar .el-input { width: 330px; }
 .filter-bar .el-select { width: 155px; }
+.session-user-filter { display: inline-flex; gap: 6px; align-items: center; padding: 4px 10px; border-radius: 6px; background: var(--color-primary-light); color: var(--color-primary); font-size: var(--font-size-caption); }
 .session-cell { display: flex; min-width: 0; flex-direction: column; cursor: pointer; }
 .session-table :deep(.el-table__header .cell) { white-space: nowrap; }
 .session-cell strong,

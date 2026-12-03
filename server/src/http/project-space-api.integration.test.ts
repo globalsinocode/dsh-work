@@ -214,6 +214,10 @@ test('Agent 任务：启动生成任务线程并带上当前简报，线程内�
   const running = started.body.data as TaskView
   assert.equal(running.sessionId, task.sessionId, '在创建时的任务对话中执行')
   assert.ok(running.latestRunId)
+  // 成员“立即执行”记本次请求的终端（UO-S1）。
+  const [startedTerminal] = await database<{ clientTerminal: string | null }[]>`
+    select client_terminal as "clientTerminal" from runs where tenant_id = ${tenantId} and id = ${running.latestRunId}`
+  assert.equal(startedTerminal?.clientTerminal, 'desktop-browser')
   assert.equal(running.status, 'in_progress')
   assert.ok(running.allowedActions.includes('start'), 'S4：立即执行在任何规则下可用，执行中由 409 拒绝')
   assert.equal((await api('POST', `${base}/workspaces/${ws.id}/project-tasks/${task.id}/start`, {

@@ -629,6 +629,10 @@ test('共享会话取消/重试：写轨成员均可操作他人发起的 Run，
       from runs where tenant_id = ${tenantId} and id = ${retriedRunId}
   `
   assert.equal(retriedRun?.requestedBy, ownerId, '新 Run 归属本次操作者')
+  // 他人重新运行新建的 Run 记本次请求的终端（UO-S1；测试请求的 User-Agent 不是手机或钉钉，判为电脑浏览器）。
+  const [retriedTerminal] = await database<{ clientTerminal: string | null }[]>`
+    select client_terminal as "clientTerminal" from runs where tenant_id = ${tenantId} and id = ${retriedRunId}`
+  assert.equal(retriedTerminal?.clientTerminal, 'desktop-browser')
   assert.equal(retriedRun?.sessionId, (await database<{ id: string }[]>`
     select session_id as id from runs where tenant_id = ${tenantId} and id = ${runId}
   `)[0]?.id, '新 Run 留在同一共享会话')

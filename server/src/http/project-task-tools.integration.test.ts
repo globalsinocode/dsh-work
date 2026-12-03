@@ -293,7 +293,12 @@ test('装配：群聊 @Agent 与重试装配读写工具，定时执行只装配
   const scheduledRun = (await assembling.startRun({
     userId: space.owner, sessionId: scheduledSession.id, prompt: '定时检查',
     idempotencyKey: `s6-scheduled-${randomUUID()}`, workspaceAgentMemberId: member!.id, scheduled: true,
+    clientTerminal: 'dingtalk-mobile',
   }))!
+  // 按计划自动执行不来自终端（UO-S1）：即使调用方带了终端也记 none。
+  const [scheduledTerminal] = await database<{ clientTerminal: string | null }[]>`
+    select client_terminal as "clientTerminal" from runs where tenant_id = ${tenantId} and id = ${scheduledRun.id}`
+  assert.equal(scheduledTerminal?.clientTerminal, 'none')
   assert.deepEqual(taskTools(await manifestFor(scheduledRun.id)), ['project_tasks_list', 'project_task_get'])
 
   // 原运行失败后由人重试：沿用读写工具。

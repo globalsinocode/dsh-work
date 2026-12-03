@@ -5,7 +5,7 @@ import type { JsonObject } from '../../modules/run/run-types.ts'
 import type { PostgresTaskQueryService } from '../../modules/run/postgres-task-query-service.ts'
 import type { TaskRepository } from '../../modules/task/task-repository.ts'
 import type { TaskBudgetInput } from '../../modules/task/task-budget-types.ts'
-import { envelope, httpResult, readJsonBody, requireRequestIdentity, sessionAuthorizationContext, type Router } from '../router.ts'
+import { envelope, httpResult, readJsonBody, requireRequestIdentity, requestTerminal, sessionAuthorizationContext, type Router } from '../router.ts'
 
 const basePath = '/api/workbench/v1/task-executions'
 
@@ -46,6 +46,7 @@ export function registerTaskExecutionRoutes(
       correlationKey: requiredString(correlationKey, 'correlationKey 或 Idempotency-Key'),
       cumulativeBudget: parseTaskBudget(body.cumulativeBudget),
       authorizationContext: sessionAuthorizationContext(identity),
+      clientTerminal: requestTerminal(request, identity),
     })
     if (!run) throw new Error('Task Run 创建失败')
     const execution = await service.get(run.taskId)
@@ -72,11 +73,11 @@ export function registerTaskExecutionRoutes(
     return httpResult(202, envelope('workbench', await service.get(execution.task.id), 'postgres'))
   })
 
-  router.post(`${basePath}/:taskId/retry`, async (_request, context) => {
+  router.post(`${basePath}/:taskId/retry`, async (request, context) => {
     const identity = requireRequestIdentity(context, 'workbench')
     const execution = await requireReadableTask(service, authorization, context.params['taskId'] ?? '', identity.userId, sessionAuthorizationContext(identity), false)
     if (!execution.run) throw requestInvalid('Task 尚未创建 Run')
-    await orchestration.retry(execution.run.id, identity.userId, sessionAuthorizationContext(identity))
+    await orchestration.retry(execution.run.id, identity.userId, sessionAuthorizationContext(identity), requestTerminal(request, identity))
     return httpResult(202, envelope('workbench', await service.get(execution.task.id), 'postgres'))
   })
 }
