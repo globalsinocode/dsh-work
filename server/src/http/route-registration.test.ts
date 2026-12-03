@@ -51,3 +51,12 @@ test('every registered admin-audience route has a permission owner (功能规则
     .map(({ method, path }) => `${method} ${path}`)
   assert.deepEqual(unowned, [])
 })
+
+test('MCP connector enable/disable route is registered and requires connector write permission', async () => {
+  const path = '/api/admin/v1/connectors/mcp/status'
+  const route = (await applicationRoutes()).find(({ method, path: candidate }) => method === 'PATCH' && candidate === path)
+  assert.ok(route, 'PATCH /connectors/mcp/status 未注册')
+  assert.equal(decideAdminRouteAccess(['admin:write'], path, 'PATCH').allowed, true)
+  assert.equal(decideAdminRouteAccess(['admin:read'], path, 'PATCH').allowed, false)
+  assert.equal(decideAdminRouteAccess([], path, 'PATCH').allowed, false)
+})

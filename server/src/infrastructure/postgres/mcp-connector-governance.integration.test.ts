@@ -4,6 +4,8 @@ import { randomUUID } from 'node:crypto'
 import { after, before, test } from 'node:test'
 
 import { PostgresMcpConnectorService } from '../../modules/tool/postgres-mcp-connector-service.ts'
+import { mcpCapabilityDigest } from '../../modules/tool/mcp-capabilities.ts'
+import type { ConnectorDefinition } from '../../domain/types.ts'
 import { adminModulePermission } from '../../domain/admin-permissions.ts'
 import { PostgresEncryptedCredentialStore } from '../../modules/tool/postgres-encrypted-credential-store.ts'
 import { MAX_MCP_CONNECTIONS_PER_ATTEMPT, type AgentRuntimePort, type McpInspectionResult, type McpRuntimeConnection, type RuntimeManifest } from '../../modules/runtime/runtime-types.ts'
@@ -20,6 +22,7 @@ let credentialSecrets: PostgresEncryptedCredentialStore
 let discovered: McpInspectionResult['capabilities'] = []
 let lastInspectedConnection: McpRuntimeConnection | undefined
 let inspectionGate: Promise<void> | undefined
+let inspectionGateIndex: number | undefined
 let notifyInspectionStarted: (() => void) | undefined
 let inspectionFailure: Error | undefined
 let inspectionCount = 0
@@ -39,12 +42,31 @@ const runtime: AgentRuntimePort = {
   async inspectMcpConnection(connection) {
     inspectionCount += 1
     lastInspectedConnection = structuredClone(connection)
+    const blocked = inspectionGate !== undefined
+      && (inspectionGateIndex === undefined || inspectionGateIndex === inspectionCount)
     notifyInspectionStarted?.()
-    if (inspectionGate) await inspectionGate
+    if (blocked) await inspectionGate
     if (inspectionFailure) throw inspectionFailure
     return { latencyMs: 5, capabilities: structuredClone(discovered) }
   },
   async close() {},
+}
+
+/** 只挂起下一次发现，允许探测期间的其它管理操作（如重新检查）自行完成。 */
+function blockNextInspection() {
+  let release!: () => void
+  inspectionGate = new Promise<void>(resolve => { release = resolve })
+  inspectionGateIndex = inspectionCount + 1
+  const started = new Promise<void>(resolve => { notifyInspectionStarted = resolve })
+  return {
+    started,
+    release() {
+      inspectionGate = undefined
+      inspectionGateIndex = undefined
+      notifyInspectionStarted = undefined
+      release()
+    },
+  }
 }
 
 async function waitForBlockedConnectorCheck(sql: DatabaseClient) {
@@ -63,6 +85,53 @@ async function waitForBlockedConnectorCheck(sql: DatabaseClient) {
     await new Promise(resolve => setTimeout(resolve, 10))
   }
   throw new Error('等待中的 Connector 检查未进入行锁竞争')
+}
+
+/** 直接落一条历史连接器（如 user_oauth）：批准清单与摘要一致，但认证方式已不受支持。 */
+async function insertLegacyConnector(input: { id: string; name: string; authType: string; serverName: string; status?: string }) {
+  const capabilities = [{
+    name: `${input.serverName}_read`, description: 'Read legacy data.',
+    inputSchema: { type: 'object', properties: {} },
+  }]
+  const digest = mcpCapabilityDigest(capabilities)
+  await database`
+    insert into connectors (
+      id, tenant_id, key, name, connector_type, status, system, protocol, endpoint,
+      auth_type, scope_description, updated_at, created_by
+    ) values (
+      ${input.id}, 'tenant-dsh-work', ${input.serverName}, ${input.name}, 'mcp', ${input.status ?? 'healthy'},
+      'MCP', 'mcp', ${`https://${input.serverName}.example.test/mcp`}, ${input.authType}, '历史认证方式', now(), 'U00008'
+    )
+  `
+  await database`
+    insert into mcp_connector_profiles (
+      tenant_id, connector_id, server_name, approval_status,
+      capability_digest, capability_snapshot, approved_digest, approved_snapshot,
+      reviewed_by, reviewed_at, discovered_at, updated_at
+    ) values (
+      'tenant-dsh-work', ${input.id}, ${input.serverName}, 'approved',
+      ${digest}, ${database.json(capabilities)}, ${digest}, ${database.json(capabilities)},
+      'U00008', now(), now(), now()
+    )
+  `
+  return { capabilities, digest }
+}
+
+async function latestHealth(connectorId: string) {
+  const [health] = await database<{ status: string; message: string }[]>`
+    select status, message from connector_health_checks
+     where tenant_id = 'tenant-dsh-work' and connector_id = ${connectorId}
+     order by checked_at desc, id desc limit 1
+  `
+  return health
+}
+
+async function connectorStatus(connectorId: string) {
+  const [row] = await database<{ status: string; deletedAt: Date | null }[]>`
+    select status, deleted_at as "deletedAt" from connectors
+     where tenant_id = 'tenant-dsh-work' and id = ${connectorId}
+  `
+  return row
 }
 
 before(async () => {
@@ -462,7 +531,9 @@ test('PF-03 resolves only the Connectors an Agent Version selected and confirms 
   assert.equal(checkedWhileDisabled.status, 'disabled', 'discovery must not undo an explicit administrative disable')
   await assert.rejects(service.resolveConnections(selected), /已选 MCP Connector 不可用/,
     'selected must fail closed when its Connector is disabled')
+  const inspectionsBeforeEnable = inspectionCount
   assert.equal((await service.setMcpConnectorStatus({ connectorId, status: 'enabled', actor: 'U00008' })).status, 'healthy')
+  assert.equal(inspectionCount, inspectionsBeforeEnable + 1, '启用必须先通过 DSH 探测，不能用旧发现结果直接写 healthy')
   const finalPins = await service.resolveConnections(selected)
   assert.equal(finalPins.length, 1)
 
@@ -636,6 +707,257 @@ test('PF-03 has no tenant-wide Connector cap; the per-Attempt limit applies to e
   assert.ok(final!.connectorCount > MAX_MCP_CONNECTIONS_PER_ATTEMPT)
   await assert.rejects(service.resolveConnections({ mode: 'selected', connectorIds: ids }), { status: 422 })
   assert.equal((await service.resolveConnections({ mode: 'selected', connectorIds: ids.slice(0, MAX_MCP_CONNECTIONS_PER_ATTEMPT) })).length, MAX_MCP_CONNECTIONS_PER_ATTEMPT)
+})
+
+test('PF-03 enable probes before writing healthy and a failed probe keeps the Connector disabled with an offline record', async () => {
+  const suffix = randomUUID().slice(0, 8)
+  const audits: Array<{ action: string; result: string; detail: string }> = []
+  const audited = new PostgresMcpConnectorService(database, runtime, {
+    async appendAudit(_actor, action, _objectId, result, _trace, detail) {
+      audits.push({ action, result, detail })
+    },
+  }, credentialSecrets)
+  discovered = [{ name: 'enable_probe_read', description: 'Read.', inputSchema: { type: 'object', properties: {} } }]
+  const connector = await audited.registerMcpConnector({
+    name: `启用探测 MCP ${suffix}`, endpoint: `https://enable-probe-${suffix}.example.test/mcp`,
+    authType: 'none', scopeDescription: '启用即探测', actor: 'U00008',
+  })
+  await audited.setMcpConnectorStatus({ connectorId: connector.id, status: 'disabled', actor: 'U00008' })
+  audits.length = 0
+
+  const inspectionsBefore = inspectionCount
+  inspectionFailure = new Error('MCP 发现超时：https://secret.example.test/rpc?token=top-secret Bearer abc')
+  try {
+    await assert.rejects(
+      audited.setMcpConnectorStatus({ connectorId: connector.id, status: 'enabled', actor: 'U00008' }),
+      (error: Error & { status?: number; code?: string }) => {
+        assert.equal(error.status, 503)
+        assert.equal(error.code, 'MCP_CONNECTOR_ENABLE_PROBE_FAILED')
+        assert.match(error.message, new RegExp(connector.name))
+        assert.match(error.message, /timeout/)
+        assert.doesNotMatch(error.message, /secret\.example\.test|top-secret|\?token|Bearer abc/)
+        return true
+      },
+    )
+  } finally {
+    inspectionFailure = undefined
+  }
+  assert.equal(inspectionCount, inspectionsBefore + 1, '启用失败也必须真实探测一次，不能沿用旧发现结果')
+  assert.equal((await connectorStatus(connector.id))?.status, 'disabled')
+  const failedHealth = await latestHealth(connector.id)
+  assert.equal(failedHealth?.status, 'offline')
+  assert.match(failedHealth?.message ?? '', /启用探测失败（timeout）/)
+  assert.doesNotMatch(failedHealth?.message ?? '', /secret\.example\.test|top-secret|\?token/)
+  assert.ok(audits.some(item => item.action === 'connector.mcp.enable' && item.result === 'failed' && /timeout/.test(item.detail)))
+
+  // Runtime 未接入探测能力时同样 503 且保持停用。
+  const withoutRuntime = new PostgresMcpConnectorService(database, undefined, undefined, credentialSecrets)
+  await assert.rejects(
+    withoutRuntime.setMcpConnectorStatus({ connectorId: connector.id, status: 'enabled', actor: 'U00008' }),
+    (error: Error & { status?: number }) => {
+      assert.equal(error.status, 503)
+      assert.match(error.message, /discovery_unavailable/)
+      return true
+    },
+  )
+  assert.equal((await connectorStatus(connector.id))?.status, 'disabled')
+})
+
+test('PF-03 enable rejects config/status changes committed during the probe with 409', async () => {
+  const cases: Array<{
+    label: string
+    authType: 'none' | 'bearer'
+    mutate: (connector: ConnectorDefinition) => Promise<void>
+  }> = [
+    {
+      label: 'disable', authType: 'none',
+      mutate: async connector => { await service.setMcpConnectorStatus({ connectorId: connector.id, status: 'disabled', actor: 'U00008' }) },
+    },
+    {
+      label: 'delete', authType: 'none',
+      mutate: async connector => { await service.deleteMcpConnector({ connectorId: connector.id, actor: 'U00008' }) },
+    },
+    {
+      label: 'endpoint', authType: 'none',
+      mutate: async connector => {
+        await database`update connectors set endpoint = ${`https://moved-${connector.id}.example.test/mcp`} where tenant_id = 'tenant-dsh-work' and id = ${connector.id}`
+      },
+    },
+    {
+      label: 'auth_type', authType: 'none',
+      mutate: async connector => {
+        await database`update connectors set auth_type = 'bearer' where tenant_id = 'tenant-dsh-work' and id = ${connector.id}`
+      },
+    },
+    {
+      label: 'credential', authType: 'bearer',
+      mutate: async connector => {
+        await service.rotateMcpCredential({ connectorId: connector.id, bearerToken: `rotated-${randomUUID()}`, actor: 'U00008' })
+      },
+    },
+    {
+      label: 'recheck', authType: 'none',
+      mutate: async connector => { await service.checkMcpConnector({ connectorId: connector.id, actor: 'U00008' }) },
+    },
+    {
+      label: 'approval', authType: 'none',
+      mutate: async connector => {
+        const listed = (await service.getMcpConnectors()).find(item => item.id === connector.id)
+        await service.approveMcpCapabilities({
+          connectorId: connector.id, capabilityDigest: listed!.mcp!.capabilityDigest!, actor: 'U00008',
+        })
+      },
+    },
+  ]
+
+  for (const scenario of cases) {
+    const suffix = randomUUID().slice(0, 8)
+    discovered = [{
+      name: `concurrent_${scenario.label}_read`, description: 'Read.',
+      inputSchema: { type: 'object', properties: {} },
+    }]
+    const connector = await service.registerMcpConnector({
+      name: `并发 ${scenario.label} MCP ${suffix}`, endpoint: `https://concurrent-${scenario.label}-${suffix}.example.test/mcp`,
+      authType: scenario.authType,
+      ...(scenario.authType === 'bearer' ? { bearerToken: `concurrent-token-${suffix}` } : {}),
+      scopeDescription: '启用探测并发冲突', actor: 'U00008',
+    })
+    const obstruction = blockNextInspection()
+    const enabling = service.setMcpConnectorStatus({ connectorId: connector.id, status: 'enabled', actor: 'U00008' })
+    await obstruction.started
+    try {
+      await scenario.mutate(connector)
+    } finally {
+      obstruction.release()
+    }
+    await assert.rejects(
+      enabling,
+      { status: 409, message: '连接器配置或状态已变化，请重新检查' },
+      `探测期间 ${scenario.label} 变化必须返回 409`,
+    )
+    const state = await connectorStatus(connector.id)
+    if (scenario.label === 'disable') {
+      assert.equal(state?.status, 'disabled', '已提交的停用不能被迟到的启用覆盖')
+    }
+    const [enableHealth] = await database<{ count: number }[]>`
+      select count(*)::int as count from connector_health_checks
+       where tenant_id = 'tenant-dsh-work' and connector_id = ${connector.id}
+         and message like '启用探测通过%'
+    `
+    assert.equal(enableHealth?.count, 0, `${scenario.label} 冲突后不得写 healthy 健康记录`)
+  }
+})
+
+test('PF-03 enable rejects discovered capability drift with 409 until rechecked and approved', async () => {
+  const suffix = randomUUID().slice(0, 8)
+  const read = { name: 'drift_read', description: 'Read.', inputSchema: { type: 'object', properties: {} } }
+  const write = { name: 'drift_write', description: 'Write.', inputSchema: { type: 'object', properties: {} } }
+  discovered = [read]
+  const connector = await service.registerMcpConnector({
+    name: `能力漂移 MCP ${suffix}`, endpoint: `https://capability-drift-${suffix}.example.test/mcp`,
+    authType: 'none', scopeDescription: '能力清单漂移', actor: 'U00008',
+  })
+  await service.setMcpConnectorStatus({ connectorId: connector.id, status: 'disabled', actor: 'U00008' })
+  discovered = [read, write]
+  await assert.rejects(
+    service.setMcpConnectorStatus({ connectorId: connector.id, status: 'enabled', actor: 'U00008' }),
+    { status: 409, message: '能力清单已变化，请先重新检查并确认' },
+  )
+  assert.equal((await connectorStatus(connector.id))?.status, 'disabled', '能力清单不一致时不得启用')
+
+  const checked = await service.checkMcpConnector({ connectorId: connector.id, actor: 'U00008' })
+  assert.equal(checked.mcp?.approvalStatus, 'changes_pending')
+  await service.approveMcpCapabilities({
+    connectorId: connector.id, capabilityDigest: checked.mcp!.capabilityDigest!, actor: 'U00008',
+  })
+  assert.equal((await service.setMcpConnectorStatus({ connectorId: connector.id, status: 'enabled', actor: 'U00008' })).status, 'healthy')
+})
+
+test('PF-03 enable validates auth type, status and credential refs without writing healthy', async () => {
+  const suffix = randomUUID().slice(0, 8)
+  discovered = [{ name: 'validate_read', description: 'Read.', inputSchema: { type: 'object', properties: {} } }]
+  const connector = await service.registerMcpConnector({
+    name: `校验 MCP ${suffix}`, endpoint: `https://validate-${suffix}.example.test/mcp`, authType: 'bearer',
+    bearerToken: `validate-token-${suffix}`, scopeDescription: '启用前校验', actor: 'U00008',
+  })
+  await service.setMcpConnectorStatus({ connectorId: connector.id, status: 'disabled', actor: 'U00008' })
+
+  // 非法 status 返回 422，不能静默停用。
+  await assert.rejects(
+    service.setMcpConnectorStatus({ connectorId: connector.id, status: 'bogus' as never, actor: 'U00008' }),
+    { status: 422 },
+  )
+  assert.equal((await connectorStatus(connector.id))?.status, 'disabled')
+
+  const [credential] = await database<{ id: string }[]>`
+    select credential_ref_id as id from connectors where tenant_id = 'tenant-dsh-work' and id = ${connector.id}
+  `
+  const beforeProbe = inspectionCount
+  await database`update credential_refs set status = 'revoked' where tenant_id = 'tenant-dsh-work' and id = ${credential!.id}`
+  try {
+    await assert.rejects(
+      service.setMcpConnectorStatus({ connectorId: connector.id, status: 'enabled', actor: 'U00008' }),
+      { status: 409 },
+    )
+    assert.equal(inspectionCount, beforeProbe, '凭据不可用时不应先花预算探测')
+
+    await database`update credential_refs set status = 'missing' where tenant_id = 'tenant-dsh-work' and id = ${credential!.id}`
+    await assert.rejects(
+      service.setMcpConnectorStatus({ connectorId: connector.id, status: 'enabled', actor: 'U00008' }),
+      { status: 409 },
+    )
+    assert.equal((await connectorStatus(connector.id))?.status, 'disabled', '凭据 refs 为 missing/revoked 时不得写 healthy')
+  } finally {
+    await database`update credential_refs set status = 'configured' where tenant_id = 'tenant-dsh-work' and id = ${credential!.id}`
+  }
+
+  // 历史 user_oauth 认证方式：启用返回 422 且消息含连接器名；停用仍立即生效（便于运营清理）。
+  const legacyId = `connector-mcp-oauth-${suffix}`
+  const legacyName = `历史 OAuth MCP ${suffix}`
+  await insertLegacyConnector({ id: legacyId, name: legacyName, authType: 'user_oauth', serverName: `legacy_oauth_${suffix}`, status: 'disabled' })
+  await assert.rejects(
+    service.setMcpConnectorStatus({ connectorId: legacyId, status: 'enabled', actor: 'U00008' }),
+    (error: Error & { status?: number }) => {
+      assert.equal(error.status, 422)
+      assert.match(error.message, new RegExp(legacyName))
+      assert.match(error.message, /user_oauth/)
+      assert.match(error.message, /已不受支持/)
+      return true
+    },
+  )
+  assert.equal((await connectorStatus(legacyId))?.status, 'disabled')
+  assert.equal((await service.setMcpConnectorStatus({ connectorId: legacyId, status: 'disabled', actor: 'U00008' })).status, 'disabled')
+})
+
+test('PF-03 rejects historical user_oauth connectors at runtime with 422 before the generic unusable 403', async () => {
+  const suffix = randomUUID().slice(0, 8)
+  const id = `connector-mcp-oauth-runtime-${suffix}`
+  const serverName = `oauth_runtime_${suffix}`
+  const { digest } = await insertLegacyConnector({
+    id, name: `历史 OAuth 运行 MCP ${suffix}`, authType: 'user_oauth', serverName,
+  })
+  await assert.rejects(
+    service.resolveConnections({ mode: 'selected', connectorIds: [id] }),
+    (error: Error & { status?: number }) => {
+      assert.equal(error.status, 422)
+      assert.match(error.message, /历史 OAuth 运行 MCP/)
+      assert.match(error.message, /user_oauth/)
+      assert.match(error.message, /已不受支持/)
+      return true
+    },
+  )
+  // isUsable 的认证方式守卫是纵深防御：固定清单路径按既有的通用不可用 403 收口。
+  await assert.rejects(
+    service.assertPinnedConnections([{
+      connector_id: id,
+      server_name: serverName,
+      transport: 'streamable-http',
+      endpoint: `https://${serverName}.example.test/mcp`,
+      auth_type: 'user_oauth' as never,
+      capability_digest: digest,
+    }]),
+    { status: 403 },
+  )
 })
 
 test('EA-S1 sends employee identity only to enabled, Bearer, exclusive Connectors and audits the call context', async () => {

@@ -57,9 +57,12 @@ interface CredentialRevision {
 
 interface RuntimeConnectionRow {
   connectorId: string
+  /** 运行期 422 需要向用户指明是哪个连接器。 */
+  connectorName: string
   serverName: string
   endpoint: string
-  authType: 'none' | 'bearer'
+  /** 历史数据可能是 `user_oauth` 等已不支持的认证方式，不能收窄为 none/bearer。 */
+  authType: string
   approvedDigest: string | null
   approvedSnapshot: McpCapability[]
   connectorStatus: ConnectorDefinition['status']
@@ -70,6 +73,62 @@ interface RuntimeConnectionRow {
   employeeIdentityEnabled: boolean
   credentialShared: boolean
 }
+
+/** 启用探测前固定的连接器配置；成功后逐项比对，防止用旧探测结果覆盖并发变更。 */
+interface EnableConfigSnapshot {
+  connectorName: string
+  connectorStatus: ConnectorDefinition['status']
+  endpoint: string
+  authType: string
+  connectorUpdatedAt: number
+  credentialRefId: string | null
+  credentialBackend: string | null
+  credentialStatus: string | null
+  credentialVersion: number | null
+  profileServerName: string
+  employeeIdentityEnabled: boolean
+  approvalStatus: NonNullable<ConnectorDefinition['mcp']>['approvalStatus']
+  capabilityDigest: string | null
+  approvedDigest: string | null
+  capabilitySnapshot: McpCapability[]
+  approvedSnapshot: McpCapability[]
+  capabilitySnapshotDigest: string
+  approvedSnapshotDigest: string
+  profileUpdatedAt: number
+}
+
+interface EnableConnectorRow {
+  connectorName: string
+  connectorStatus: ConnectorDefinition['status']
+  endpoint: string
+  authType: string
+  connectorUpdatedAt: Date
+  credentialRefId: string | null
+  credentialBackend: string | null
+  credentialStatus: string | null
+  credentialVersion: number | null
+}
+
+interface EnableProfileRow {
+  serverName: string
+  employeeIdentityEnabled: boolean
+  approvalStatus: NonNullable<ConnectorDefinition['mcp']>['approvalStatus']
+  capabilityDigest: string | null
+  approvedDigest: string | null
+  capabilitySnapshot: McpCapability[]
+  approvedSnapshot: McpCapability[]
+  profileUpdatedAt: Date
+}
+
+interface ConnectorDiscovery {
+  status: 'healthy' | 'offline'
+  message: string
+  latencyMs: number
+  capabilities?: McpCapability[]
+}
+
+const CONFIG_CHANGED_MESSAGE = '连接器配置或状态已变化，请重新检查'
+const CAPABILITY_CHANGED_MESSAGE = '能力清单已变化，请先重新检查并确认'
 
 /** 本次 Attempt 的调用上下文来源，按需加载一次，供各 Connector 共用。 */
 interface AttemptCallContextSource {
@@ -209,25 +268,10 @@ export class PostgresMcpConnectorService implements McpScopePort {
   async checkMcpConnector(input: { connectorId: string; actor: string }): Promise<ConnectorDefinition> {
     const actor = await requireAdminModuleActor(this.database, input.actor, 'connector', 'write')
     const checkedCredential = await this.readCredentialRevision(this.database, input.connectorId)
-    const started = performance.now()
-    let status: 'healthy' | 'offline' = 'offline'
-    let message: string
-    let discovered: McpCapability[] | undefined
-    if (!this.runtime?.inspectMcpConnection) {
-      message = '当前 DSH Runtime 未接入 MCP 检查能力'
-    } else {
-      try {
-        const connection = await this.resolveRuntimeConnection(input.connectorId)
-        discovered = normalizeMcpCapabilities((await this.runtime.inspectMcpConnection(connection)).capabilities)
-        if (!discovered.length) throw invalidRequest('MCP Server 未发现任何 Tool；Resources 与 Prompts 当前不受支持')
-        status = 'healthy'
-        message = ''
-      } catch (error) {
-        discovered = undefined
-        message = error instanceof Error ? error.message : 'MCP 发现失败'
-      }
-    }
-    const latencyMs = Math.max(0, Math.round(performance.now() - started))
+    const discovery = await this.discoverConnector(input.connectorId)
+    const { status, latencyMs } = discovery
+    let message = discovery.message
+    const discovered = discovery.capabilities
 
     await this.database.begin(async transaction => {
       const [connector] = await transaction<{ status: ConnectorDefinition['status'] }[]>`
@@ -396,29 +440,59 @@ export class PostgresMcpConnectorService implements McpScopePort {
     return this.requireConnector(input.connectorId)
   }
 
+  /**
+   * 启用即探测（方案 5.3）：先固定配置、事务外通过 DSH 发现，成功后在固定锁顺序的新事务里
+   * 逐项比对固定值并核对批准清单，全部通过才写 healthy；失败保持原状态并写 offline 健康记录。
+   * 停用保持立即生效；探测期间已提交的停用不会被迟到的启用覆盖（配置版本比对）。
+   */
   async setMcpConnectorStatus(input: { connectorId: string; status: 'enabled' | 'disabled'; actor: string }): Promise<ConnectorDefinition> {
     const actor = await requireAdminModuleActor(this.database, input.actor, 'connector', 'write')
+    if (input.status !== 'enabled' && input.status !== 'disabled') {
+      throw invalidRequest('status 仅支持 enabled 或 disabled')
+    }
+    if (input.status === 'disabled') {
+      await this.database.begin(async transaction => {
+        const [connector] = await transaction<{ id: string }[]>`
+          select id from connectors
+           where tenant_id = ${tenantId} and id = ${input.connectorId}
+             and protocol = 'mcp' and deleted_at is null
+           for update
+        `
+        if (!connector) throw notFound('目标不是 MCP Connector')
+        await transaction`
+          update connectors set status = 'disabled', updated_at = now()
+           where tenant_id = ${tenantId} and id = ${input.connectorId}
+        `
+      })
+      await this.audit(actor.id, 'connector.mcp.disable', input.connectorId, 'success', 'MCP Connector 已停用')
+      return this.requireConnector(input.connectorId)
+    }
+
+    const pin = await this.readEnableConfig(this.database, input.connectorId)
+    assertEnablePreconditions(pin)
+
+    // 事务外发现：30s 端到端 deadline 由 Adapter 的 inspectMcpConnection 负责，服务只等待结果。
+    const discovery = await this.discoverConnector(input.connectorId)
+    if (discovery.status !== 'healthy' || !discovery.capabilities) {
+      await this.recordEnableProbeFailure(input.connectorId, pin.connectorName, discovery, actor.id)
+    }
+    const { latencyMs } = discovery
+    const capabilities = discovery.capabilities!
+    const approvedMessage = `启用探测通过；发现 ${capabilities.length} 个 Tool，与批准清单一致`
+
     await this.database.begin(async transaction => {
-      const [connector] = await transaction<{ authType: string; credentialBackend: string | null; credentialVersion: number | null }[]>`
-        select c.auth_type as "authType", cr.backend as "credentialBackend", cs.version as "credentialVersion"
-          from connectors c
-          left join credential_refs cr on cr.tenant_id = c.tenant_id and cr.id = c.credential_ref_id
-          left join credential_secrets cs on cs.tenant_id = c.tenant_id and cs.credential_ref_id = c.credential_ref_id
-         where c.tenant_id = ${tenantId} and c.id = ${input.connectorId}
-           and c.protocol = 'mcp' and c.deleted_at is null
-         for update of c
-      `
-      if (!connector) throw notFound('目标不是 MCP Connector')
-      if (input.status === 'enabled' && connector.authType === 'bearer'
-        && (connector.credentialBackend !== 'postgres-encrypted' || connector.credentialVersion === null)) {
-        throw stateConflict('旧版 MCP Bearer 凭据需要先重新录入 Token，不能启用')
-      }
+      // 固定锁顺序：connector → profile → credential_refs → credential_secrets。
+      const current = await this.lockEnableConfig(transaction, input.connectorId)
+      if (!sameEnableConfig(pin, current)) throw stateConflict(CONFIG_CHANGED_MESSAGE)
+      if (!capabilitiesMatchApproval(current, capabilities)) throw stateConflict(CAPABILITY_CHANGED_MESSAGE)
       await transaction`
-        update connectors set status = ${input.status === 'enabled' ? 'healthy' : 'disabled'}, updated_at = now()
+        update connectors
+           set status = 'healthy', latency_ms = ${latencyMs}, last_checked_at = now(), updated_at = now()
          where tenant_id = ${tenantId} and id = ${input.connectorId}
       `
+      await this.insertHealthCheck(transaction, input.connectorId, 'healthy', latencyMs, approvedMessage, actor.id)
     })
-    await this.audit(actor.id, `connector.mcp.${input.status}`, input.connectorId, 'success', `MCP Connector 已${input.status === 'enabled' ? '启用' : '停用'}`)
+    await this.audit(actor.id, 'connector.mcp.enable', input.connectorId, 'success', approvedMessage)
     return this.requireConnector(input.connectorId)
   }
 
@@ -532,6 +606,8 @@ export class PostgresMcpConnectorService implements McpScopePort {
     const scope = normalizeAgentMcpScope(value)
     if (scope.mode === 'none') return []
     const rows = await this.loadRuntimeRows(scope.connectorIds)
+    // 认证方式守卫必须先于 isUsable 过滤：历史 user_oauth 行应返回 422 而不是落入通用 403。
+    for (const row of rows) assertRuntimeAuthType(row)
     const usable = rows.filter(isUsable)
     if (usable.length !== scope.connectorIds.length) {
       const available = new Set(usable.map(row => row.connectorId))
@@ -664,7 +740,7 @@ export class PostgresMcpConnectorService implements McpScopePort {
 
   private async loadRuntimeRows(connectorIds: readonly string[]): Promise<RuntimeConnectionRow[]> {
     return this.database<RuntimeConnectionRow[]>`
-      select c.id as "connectorId", p.server_name as "serverName", c.endpoint, c.auth_type as "authType",
+      select c.id as "connectorId", c.name as "connectorName", p.server_name as "serverName", c.endpoint, c.auth_type as "authType",
              p.approved_digest as "approvedDigest", p.approved_snapshot as "approvedSnapshot",
              c.status as "connectorStatus", cr.id as "credentialRefId", cr.status as "credentialStatus",
              cr.backend as "credentialBackend", cs.version as "credentialVersion",
@@ -680,6 +756,130 @@ export class PostgresMcpConnectorService implements McpScopePort {
     `
   }
 
+  /**
+   * 只做发现：通过 DSH 探测当前连接器，返回状态/说明/耗时与能力清单。
+   * 不写 profile、不写健康记录；30s 发现预算由 Adapter 的 inspectMcpConnection 负责。
+   */
+  private async discoverConnector(connectorId: string): Promise<ConnectorDiscovery> {
+    const started = performance.now()
+    const elapsed = () => Math.max(0, Math.round(performance.now() - started))
+    const runtime = this.runtime
+    if (!runtime?.inspectMcpConnection) {
+      return { status: 'offline', message: '当前 DSH Runtime 未接入 MCP 检查能力', latencyMs: elapsed() }
+    }
+    try {
+      const connection = await this.resolveRuntimeConnection(connectorId)
+      const capabilities = normalizeMcpCapabilities((await runtime.inspectMcpConnection(connection)).capabilities)
+      if (!capabilities.length) throw invalidRequest('MCP Server 未发现任何 Tool；Resources 与 Prompts 当前不受支持')
+      return { status: 'healthy', message: '', latencyMs: elapsed(), capabilities }
+    } catch (error) {
+      return {
+        status: 'offline',
+        message: error instanceof Error ? error.message : 'MCP 发现失败',
+        latencyMs: elapsed(),
+      }
+    }
+  }
+
+  private async readEnableConfig(
+    sql: DatabaseClient | DatabaseTransaction,
+    connectorId: string,
+  ): Promise<EnableConfigSnapshot> {
+    const [connector] = await sql<EnableConnectorRow[]>`
+      select c.name as "connectorName", c.status as "connectorStatus", c.endpoint, c.auth_type as "authType",
+             c.updated_at as "connectorUpdatedAt", c.credential_ref_id as "credentialRefId",
+             cr.backend as "credentialBackend", cr.status as "credentialStatus",
+             cs.version as "credentialVersion"
+        from connectors c
+        left join credential_refs cr on cr.tenant_id = c.tenant_id and cr.id = c.credential_ref_id
+        left join credential_secrets cs on cs.tenant_id = c.tenant_id and cs.credential_ref_id = c.credential_ref_id
+       where c.tenant_id = ${tenantId} and c.id = ${connectorId}
+         and c.protocol = 'mcp' and c.deleted_at is null
+    `
+    if (!connector) throw notFound('目标不是 MCP Connector')
+    const profile = await this.readEnableProfile(sql, connectorId)
+    if (!profile) throw notFound('MCP Connector 缺少治理配置')
+    return toEnableConfigSnapshot(connector, profile)
+  }
+
+  /** 成功后的比对事务：固定顺序锁 connector、profile、凭据记录，再逐项核对固定值。 */
+  private async lockEnableConfig(
+    transaction: DatabaseTransaction,
+    connectorId: string,
+  ): Promise<EnableConfigSnapshot> {
+    const [connector] = await transaction<EnableConnectorRow[]>`
+      select c.name as "connectorName", c.status as "connectorStatus", c.endpoint, c.auth_type as "authType",
+             c.updated_at as "connectorUpdatedAt", c.credential_ref_id as "credentialRefId",
+             cr.backend as "credentialBackend", cr.status as "credentialStatus",
+             cs.version as "credentialVersion"
+        from connectors c
+        left join credential_refs cr on cr.tenant_id = c.tenant_id and cr.id = c.credential_ref_id
+        left join credential_secrets cs on cs.tenant_id = c.tenant_id and cs.credential_ref_id = c.credential_ref_id
+       where c.tenant_id = ${tenantId} and c.id = ${connectorId}
+         and c.protocol = 'mcp' and c.deleted_at is null
+       for update of c
+    `
+    if (!connector) throw stateConflict(CONFIG_CHANGED_MESSAGE)
+    const profile = await this.readEnableProfile(transaction, connectorId, true)
+    if (!profile) throw stateConflict(CONFIG_CHANGED_MESSAGE)
+    if (!connector.credentialRefId) return toEnableConfigSnapshot(connector, profile)
+    const [credentialRef] = await transaction<{ backend: string; status: string }[]>`
+      select backend, status from credential_refs
+       where tenant_id = ${tenantId} and id = ${connector.credentialRefId}
+       for update
+    `
+    const [credentialSecret] = await transaction<{ version: number }[]>`
+      select version from credential_secrets
+       where tenant_id = ${tenantId} and credential_ref_id = ${connector.credentialRefId}
+       for update
+    `
+    return toEnableConfigSnapshot(connector, profile, {
+      backend: credentialRef?.backend ?? null,
+      status: credentialRef?.status ?? null,
+      version: credentialSecret?.version ?? null,
+    })
+  }
+
+  private async readEnableProfile(
+    sql: DatabaseClient | DatabaseTransaction,
+    connectorId: string,
+    lock = false,
+  ): Promise<EnableProfileRow | undefined> {
+    const [profile] = await sql<EnableProfileRow[]>`
+      select p.server_name as "serverName", p.employee_identity_enabled as "employeeIdentityEnabled",
+             p.approval_status as "approvalStatus", p.capability_digest as "capabilityDigest",
+             p.approved_digest as "approvedDigest", p.capability_snapshot as "capabilitySnapshot",
+             p.approved_snapshot as "approvedSnapshot", p.updated_at as "profileUpdatedAt"
+        from mcp_connector_profiles p
+       where p.tenant_id = ${tenantId} and p.connector_id = ${connectorId}
+       ${lock ? sql`for update of p` : sql``}
+    `
+    return profile
+  }
+
+  /** 探测失败：保持连接器状态不变，写 offline 健康记录与失败审计，再返回脱敏 503。 */
+  private async recordEnableProbeFailure(
+    connectorId: string,
+    connectorName: string,
+    discovery: ConnectorDiscovery,
+    actorId: string,
+  ): Promise<never> {
+    const category = enableProbeFailureCategory(discovery.message)
+    const detail = `MCP Connector「${connectorName}」启用探测失败（${category}），连接器保持停用`
+    await this.database.begin(async transaction => {
+      const [connector] = await transaction<{ id: string }[]>`
+        select id from connectors
+         where tenant_id = ${tenantId} and id = ${connectorId}
+           and protocol = 'mcp' and deleted_at is null
+         for update
+      `
+      if (!connector) return
+      await this.insertHealthCheck(transaction, connectorId, 'offline', discovery.latencyMs, detail, actorId)
+    })
+    await this.audit(actorId, 'connector.mcp.enable', connectorId, 'failed', detail)
+    throw new RequestError(503, 'MCP_CONNECTOR_ENABLE_PROBE_FAILED', detail)
+  }
+
   private async resolveRuntimeConnection(
     connectorId: string,
     expected?: McpConnectionSnapshot,
@@ -690,6 +890,7 @@ export class PostgresMcpConnectorService implements McpScopePort {
     if (expected && (!isUsable(row) || !sameSnapshot(toSnapshot(row), expected))) {
       throw authorizationDenied(`MCP Connector 当前配置与 Attempt 快照不一致：${connectorId}`)
     }
+    assertRuntimeAuthType(row)
     const headers: Record<string, string> = {}
     if (row.authType === 'bearer') {
       assertRuntimeCredential(row)
@@ -797,7 +998,17 @@ export class PostgresMcpConnectorService implements McpScopePort {
 }
 
 function isUsable(row: RuntimeConnectionRow) {
-  return row.connectorStatus === 'healthy' && row.approvedDigest !== null && row.approvedSnapshot.length > 0
+  // authType 兜底只作纵深防御；主拦截在 resolveConnections 过滤前，保证历史 user_oauth 返回 422。
+  return (row.authType === 'none' || row.authType === 'bearer')
+    && row.connectorStatus === 'healthy' && row.approvedDigest !== null && row.approvedSnapshot.length > 0
+}
+
+/** 运行期认证类型守卫：仅 none/bearer 受支持；返回收窄后的值供快照构建使用。 */
+function assertRuntimeAuthType(row: RuntimeConnectionRow): 'none' | 'bearer' {
+  if (row.authType === 'none' || row.authType === 'bearer') return row.authType
+  throw invalidRequest(
+    `MCP Connector「${row.connectorName}」的认证方式「${row.authType}」已不受支持，请删除或改为 Bearer Token 后重新登记`,
+  )
 }
 
 function assertRuntimeCredential(row: RuntimeConnectionRow) {
@@ -814,9 +1025,91 @@ function toSnapshot(row: RuntimeConnectionRow): McpConnectionSnapshot {
     server_name: row.serverName,
     transport: 'streamable-http',
     endpoint: row.endpoint,
-    auth_type: row.authType,
+    auth_type: assertRuntimeAuthType(row),
     capability_digest: row.approvedDigest ?? '0'.repeat(64),
   }
+}
+
+/** 启用前的输入/历史数据边界校验；不静默降级为停用。 */
+function assertEnablePreconditions(pin: EnableConfigSnapshot) {
+  if (pin.authType !== 'none' && pin.authType !== 'bearer') {
+    throw invalidRequest(`MCP Connector「${pin.connectorName}」的认证方式「${pin.authType}」已不受支持，请删除或改为 Bearer Token 后重新登记`)
+  }
+  if (pin.authType !== 'bearer') return
+  if (pin.credentialRefId && pin.credentialStatus !== 'configured') {
+    throw stateConflict(`MCP Connector「${pin.connectorName}」的 Bearer 凭据不可用，请重新录入 Token 后再启用`)
+  }
+  if (pin.credentialBackend !== 'postgres-encrypted' || pin.credentialVersion === null) {
+    throw stateConflict('旧版 MCP Bearer 凭据需要先重新录入 Token，不能启用')
+  }
+}
+
+function toEnableConfigSnapshot(
+  connector: EnableConnectorRow,
+  profile: EnableProfileRow,
+  credential?: { backend: string | null; status: string | null; version: number | null },
+): EnableConfigSnapshot {
+  const capabilitySnapshot = profile.capabilitySnapshot
+  const approvedSnapshot = profile.approvedSnapshot
+  return {
+    connectorName: connector.connectorName,
+    connectorStatus: connector.connectorStatus,
+    endpoint: connector.endpoint,
+    authType: connector.authType,
+    connectorUpdatedAt: connector.connectorUpdatedAt.getTime(),
+    credentialRefId: connector.credentialRefId,
+    credentialBackend: credential ? credential.backend : connector.credentialBackend,
+    credentialStatus: credential ? credential.status : connector.credentialStatus,
+    credentialVersion: credential ? credential.version : connector.credentialVersion,
+    profileServerName: profile.serverName,
+    employeeIdentityEnabled: profile.employeeIdentityEnabled,
+    approvalStatus: profile.approvalStatus,
+    capabilityDigest: profile.capabilityDigest,
+    approvedDigest: profile.approvedDigest,
+    capabilitySnapshot,
+    approvedSnapshot,
+    capabilitySnapshotDigest: mcpCapabilityDigest(capabilitySnapshot),
+    approvedSnapshotDigest: mcpCapabilityDigest(approvedSnapshot),
+    profileUpdatedAt: profile.profileUpdatedAt.getTime(),
+  }
+}
+
+function sameEnableConfig(left: EnableConfigSnapshot, right: EnableConfigSnapshot) {
+  return left.connectorStatus === right.connectorStatus
+    && left.endpoint === right.endpoint
+    && left.authType === right.authType
+    && left.connectorUpdatedAt === right.connectorUpdatedAt
+    && left.credentialRefId === right.credentialRefId
+    && left.credentialBackend === right.credentialBackend
+    && left.credentialStatus === right.credentialStatus
+    && left.credentialVersion === right.credentialVersion
+    && left.profileServerName === right.profileServerName
+    && left.employeeIdentityEnabled === right.employeeIdentityEnabled
+    && left.approvalStatus === right.approvalStatus
+    && left.capabilityDigest === right.capabilityDigest
+    && left.approvedDigest === right.approvedDigest
+    && left.capabilitySnapshotDigest === right.capabilitySnapshotDigest
+    && left.approvedSnapshotDigest === right.approvedSnapshotDigest
+    && left.profileUpdatedAt === right.profileUpdatedAt
+}
+
+/** 启用成功的前提：批准清单当前生效，且本次探测清单与批准摘要逐字节一致。 */
+function capabilitiesMatchApproval(current: EnableConfigSnapshot, discovered: readonly McpCapability[]) {
+  return current.approvalStatus === 'approved'
+    && current.approvedDigest !== null
+    && current.approvedSnapshot.length > 0
+    && current.capabilityDigest === current.approvedDigest
+    && current.approvedSnapshotDigest === current.approvedDigest
+    && mcpCapabilityDigest(discovered) === current.approvedDigest
+}
+
+/** 固定失败类别：只回传枚举值，不把远端响应、URL 查询或凭据带入 HTTP/审计/健康记录。 */
+function enableProbeFailureCategory(message: string): string {
+  if (message.includes('未接入 MCP 检查能力')) return 'discovery_unavailable'
+  if (/认证失败|authentication/i.test(message)) return 'authentication_failed'
+  if (/超时|timeout|timed out/i.test(message)) return 'timeout'
+  if (/ECONNREFUSED|ENOTFOUND|ECONNRESET|EAI_AGAIN|fetch failed|不可达|连接失败/i.test(message)) return 'unreachable'
+  return 'discovery_failed'
 }
 
 function sameSnapshot(left: McpConnectionSnapshot, right: McpConnectionSnapshot) {

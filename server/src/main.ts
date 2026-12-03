@@ -64,7 +64,7 @@ import { LateBindings } from './infrastructure/late-bindings.ts'
 import { RunOrchestrationService } from './modules/run/run-orchestration-service.ts'
 import { RunRevocationSweep } from './modules/run/run-revocation-sweep.ts'
 import { PostgresPersistentWaitService, persistentApprovalsEnabled } from './modules/run/postgres-persistent-wait-service.ts'
-import { DshAcpRuntimeAdapter } from './modules/runtime/dsh-acp-runtime-adapter.ts'
+import { DshAcpRuntimeAdapter, resolveMcpInspectionTimeoutMs } from './modules/runtime/dsh-acp-runtime-adapter.ts'
 import { authorizationToolProbeTimeoutMs, resolveAuthorizationCheckTimeoutMs } from './modules/runtime/authorization-check.ts'
 import { CapabilityGuardedRuntime, UnavailableRuntime, ExecutionCapabilityUnavailableError, probeExecutionCapability, type CapabilityState } from './modules/runtime/execution-capabilities.ts'
 import type { AgentRuntimePort } from './modules/runtime/runtime-types.ts'
@@ -180,6 +180,8 @@ async function start() {
   // 授权复核硬超时与 DSH 启动预检预算：非法值必须在数据库迁移和监听端口之前让启动失败。
   const authorizationCheckTimeoutMs = resolveAuthorizationCheckTimeoutMs(process.env.DSH_WORK_AUTHORIZATION_CHECK_TIMEOUT_MS)
   const dshPreflightTimeoutMs = resolveDshPreflightTimeoutMs(process.env.DSH_WORK_DSH_PREFLIGHT_TIMEOUT_MS)
+  // 管理端 MCP 发现端到端 deadline；非法值同样在迁移与监听之前拒绝启动。正式 Attempt 的 setup 预算不受影响。
+  const mcpInspectionTimeoutMs = resolveMcpInspectionTimeoutMs(process.env.DSH_WORK_MCP_INSPECTION_TIMEOUT_MS)
   // Validate authentication configuration before any database mutation.
   const identityConfiguration = loadStartupIdentityConfiguration()
   const database = createDatabase(serverDatabaseConfiguration(databaseUrl))
@@ -472,6 +474,7 @@ async function start() {
     },
     authorizationCheckTimeoutMs,
     authorizationToolProbeTimeoutMs: authorizationToolProbeTimeoutMs(authorizationCheckTimeoutMs),
+    mcpInspectionTimeoutMs,
     disabledBuiltinTools: async () => (await operations.getRuntimePolicy('runtime-local-01')).disabledTools ?? [],
     disabledBuiltinSkills: async () => (await operations.getRuntimePolicy('runtime-local-01')).disabledBuiltinSkills ?? [],
     resolveMcpConnections: async manifest => runtimePorts.require('mcp').resolveRuntimeConnections(manifest),
