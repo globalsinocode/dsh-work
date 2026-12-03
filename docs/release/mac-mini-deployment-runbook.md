@@ -1,6 +1,6 @@
 # Mac mini 部署手册
 
-更新时间：2026-11-27（新增 12.4 节登录会话有效期改到平台配置，RP-S3）；2026-11-20（新增 12.3 节外部业务应用调用上下文，迁移 0131）；2026-11-16（删除 AI Hub 登录：第 5 节改为账号说明，首位管理员改由 `local-bootstrap.js` 初始化；新增 12.2 节升级步骤；删除已执行的模型路由升级步骤）
+更新时间：2026-12-03（恢复 §8.1–§8.4；上游 0149 迁移说明）；2026-11-27（新增 12.4 节登录会话有效期改到平台配置，RP-S3）；2026-11-20（新增 12.3 节外部业务应用调用上下文，迁移 0131）；2026-11-16（删除 AI Hub 登录：第 5 节改为账号说明，首位管理员改由 `local-bootstrap.js` 初始化；新增 12.2 节升级步骤；删除已执行的模型路由升级步骤）
 
 本流程用于在**已经安装 DSH 的 Apple Silicon Mac mini** 上首次部署 dsh-work。
 所有 dsh-work 命令以本仓库现有部署脚本为准；本文统一维护首次安装、升级、恢复和地址变更。
@@ -357,6 +357,256 @@ bash "${DWP_BUNDLE}/scripts/deploy/release.sh" "${DWP_VERSION}" "${DWP_ROOT}"
 失败时停止，保留目录、数据卷和日志；不能直接重新运行第 7 节覆盖配置。若已经成功启动，
 也不要重跑同版本 `release.sh`，脚本会拒绝覆盖活动 Release。`DSH_WORK_AUTO_DEPLOY_ENABLED=false`
 只暂停 watcher，不禁止这里明确执行的人工部署。
+
+### 8.1 发布前门禁：迁移账本一致与自动部署已停止
+
+发布前必须先证明 release 迁移与生产账本的完整 `(version, checksum)` 集合一致：没有待应用迁移、
+没有生产独有版本、没有已执行迁移被改过或 checksum 为 NULL。只比较文件名会漏过这些情况。
+
+```bash
+set -euo pipefail
+DWP_ROOT=<deploy_root>
+RUNTIME_ENV="${DWP_ROOT}/runtime.env"
+RELEASE_DIR=<clean-checkout-of-target-commit>
+LEDGER=$(mktemp)
+RELEASE_MIGRATIONS=$(mktemp)
+trap 'rm -f "${LEDGER}" "${RELEASE_MIGRATIONS}"' EXIT
+
+set -a
+# shellcheck disable=SC1090
+source "${RUNTIME_ENV}"
+set +a
+
+node --input-type=module - "${RELEASE_DIR}/server/migrations" > "${RELEASE_MIGRATIONS}" <<'NODE'
+import { createHash } from 'node:crypto'
+import { readdir, readFile } from 'node:fs/promises'
+import { resolve } from 'node:path'
+const directory = process.argv[2]
+const files = (await readdir(directory)).filter(name => /^\d{4}_[a-z0-9_]+\.sql$/.test(name)).sort()
+for (const version of files) {
+  const sql = await readFile(resolve(directory, version), 'utf8')
+  const checksum = createHash('sha256').update(sql.replaceAll('\r\n', '\n')).digest('hex')
+  process.stdout.write(`${version}\t${checksum}\n`)
+}
+NODE
+
+# 与 release.sh 的 run_compose 一致：base compose + 已生成端点 compose 两个 -f。
+docker compose --env-file "${RUNTIME_ENV}" \
+  -f "${RELEASE_DIR}/deploy/compose.yaml" \
+  -f "${DWP_ROOT}/generated/compose.endpoints.yaml" \
+  exec -T postgres \
+  psql -U "${DSH_WORK_POSTGRES_USER}" -d "${DSH_WORK_POSTGRES_DB}" -At -F $'\t' \
+  -c "select version, coalesce(checksum,'NULL') from schema_migrations order by version" \
+  > "${LEDGER}"
+
+! grep -q $'\tNULL$' "${LEDGER}"
+diff -u "${RELEASE_MIGRATIONS}" "${LEDGER}"
+```
+
+`diff` 无输出且退出 0 才继续；任何差异都停止发布并调查，不得为了放行而写库或修改已发布迁移。
+
+同时停止自动部署并排除在途竞态。只把 `DSH_WORK_AUTO_DEPLOY_ENABLED` 改成 `false` 或只 `grep`
+配置，不能中止已经越过入口检查的 watcher：
+
+```bash
+set -euo pipefail
+DWP_ROOT=<deploy_root>
+LABEL=com.company.dsh-work.release-watcher
+TARGET="gui/$(id -u)/${LABEL}"
+
+grep -E '^(DSH_WORK_GITHUB_REPOSITORY|DSH_WORK_AUTO_DEPLOY_ENABLED)=' "${DWP_ROOT}/runtime.env"
+grep -qx 'DSH_WORK_GITHUB_REPOSITORY=globalsinocode/dsh-work' "${DWP_ROOT}/runtime.env"
+grep -qx 'DSH_WORK_AUTO_DEPLOY_ENABLED=false' "${DWP_ROOT}/runtime.env"
+
+launchctl bootout "${TARGET}" 2>/dev/null || true
+if launchctl print "${TARGET}" >/dev/null 2>&1; then
+  echo "release watcher 仍在运行，停止发布" >&2
+  exit 1
+fi
+
+for lock in "${DWP_ROOT}/automation/.watch.lock" "${DWP_ROOT}/.release.lock"; do
+  if [[ -r "${lock}/pid" ]]; then
+    pid=$(<"${lock}/pid")
+    if [[ "${pid}" =~ ^[0-9]+$ ]] && kill -0 "${pid}" 2>/dev/null; then
+      echo "存在活动部署锁：${lock} (PID ${pid})，停止发布" >&2
+      exit 1
+    fi
+    echo "存在陈旧锁：${lock}；先按第 11 节调查和清理，不自动删除" >&2
+    exit 1
+  elif [[ -e "${lock}" ]]; then
+    echo "存在无法判定的锁：${lock}，停止发布" >&2
+    exit 1
+  fi
+done
+```
+
+恢复自动部署不是发布步骤：生产手动部署与验收完成后，由用户按第 10 节明确决定是否把
+`DSH_WORK_AUTO_DEPLOY_ENABLED` 改回 `true`，再从已验证 bundle 执行 `install-release-watcher.sh`
+并检查 `launchctl print`。
+
+### 8.2 授权复核超时热修（2026.11.24-01）的观测与验收
+
+该版本把平台授权复核从“5 秒硬失败”改为“5 秒慢日志 + 10 秒硬失败”，并补齐阶段/耗时/晚到的证据；
+发布与验收要点：
+
+1. 部署后立即记录 `DEPLOYED_AT`（UTC），例如 `date -u +%Y-%m-%dT%H:%M:%SZ`；后文查询必须用它作下界，
+   不能使用滚动 24 小时窗口混入部署前旧故障。部署脚本未落 times 文件时，用
+   `date -u -r "${DWP_ROOT}/active-release" '+%Y-%m-%dT%H:%M:%SZ'` 取 UTC（macOS 的 BSD `stat`
+   没有 `-u`，不要用 `stat -u`）。
+2. 健康检查按第 9.1 节执行：公网工作台 Origin 使用生产自管 CA 检查 `/health`，宿主回环检查
+   `http://127.0.0.1:4190/health/ready`；不要从公网 Origin 断言 `/health/ready`（Nginx 未把它定义成外部就绪契约）。
+3. 观测：结构化授权日志 `authorization.check`（`slow` / `recovered` / `late_success` / `late_error` /
+   `timeout` / `error` / `denied`）带 `run_id`、`attempt_id`、`phase`、`duration_ms`、`slow_ms`、
+   `timeout_ms`。**warn（slow/timeout/error 等）走 `server.stderr.log`，info（recovered）走
+   `server.stdout.log`，两路都要查**；只查 stderr 会把 `recovered` 漏掉。`run.failed` 事件额外带
+   `authorization_phase` / `authorization_check_ms` / `authorization_slow_ms` / `authorization_timeout_ms` / `authorization_outcome`。
+4. 以部署截点查询（psql 中先执行：`\set deployed_at '2026-11-24T...Z'`）：
+   脚本化执行时不要用 `psql -c` 配 `:'deployed_at'`（psql 不对 `-c` 字符串做变量插值，会报
+   `syntax error at or near ":"`）；用 stdin heredoc 或直接写字面量时间。建议同时给 `ended_at` 口径，
+   覆盖“部署前创建、部署后失败”的长跑 attempt。
+
+```sql
+select count(*) from run_attempts
+ where error_code = 'AUTHORIZATION_CHECK_UNAVAILABLE'
+   and created_at >= :'deployed_at'::timestamptz;
+
+select count(*) from run_attempts
+ where error_code = 'AUTHORIZATION_CHECK_UNAVAILABLE'
+   and ended_at >= :'deployed_at'::timestamptz;
+
+select occurred_at, safe_metadata from run_events
+ where event_type = 'run.failed'
+   and safe_metadata->>'error_code' = 'AUTHORIZATION_CHECK_UNAVAILABLE'
+   and occurred_at >= :'deployed_at'::timestamptz
+ order by occurred_at desc limit 20;
+```
+
+期望自部署截点起计数为 0；若不为 0，每条失败事件都必须能由 `authorization_*` 元数据和同一
+run/attempt/phase 的 slow/timeout/late 日志解释。
+
+5. 诊断期需要数据库慢查询证据时，临时开启并记录后恢复（不要在排障后长期保留）：
+
+```bash
+docker compose --env-file "${DWP_ROOT}/runtime.env" \
+  -f "${DWP_ROOT}/current/deploy/compose.yaml" \
+  -f "${DWP_ROOT}/generated/compose.endpoints.yaml" exec -T postgres \
+  psql -U "${DSH_WORK_POSTGRES_USER}" -d "${DSH_WORK_POSTGRES_DB}" -c "alter system set log_min_duration_statement = 3000"
+docker compose --env-file "${DWP_ROOT}/runtime.env" \
+  -f "${DWP_ROOT}/current/deploy/compose.yaml" \
+  -f "${DWP_ROOT}/generated/compose.endpoints.yaml" exec -T postgres \
+  psql -U "${DSH_WORK_POSTGRES_USER}" -d "${DSH_WORK_POSTGRES_DB}" -c "select pg_reload_conf()"
+# 排查结束后恢复：alter system reset log_min_duration_statement; select pg_reload_conf();
+```
+
+6. 受控 5–10 秒慢授权验收（Task 9 Step 3）：普通业务 Run 成功只能算冒烟。必须在隔离/受控环境让一次
+   `setup` 或 `scheduled` 授权稳定延迟 6～8 秒且最终成功，确认 Run 未被工具侧旧 6 秒预算拒绝、
+   日志先 `slow` 后 `recovered`、同一 run/attempt/phase 可关联、Run 最终成功且没有第二个并发授权重试。
+   没有可安全使用的受控延迟设施时，标记“环境阻塞，待专用验收环境执行”，不得用普通快速 Run 替代。
+7. 一周复核：仍以 `DEPLOYED_AT` 为下界统计；0 次，或每条都能在慢日志/事件里看到 phase、耗时与 late 结果。
+   复核完成后由用户决定是否恢复自动 watcher（按 8.1 与第 10 节）。
+
+事件背景、根因与回滚见[授权复核超时事件记录](incident-2026-11-24-authorization-timeout.md)。
+
+### 8.3 2026.11.24-02 补充：Nginx 宿主后端与启动探针
+
+该版本处理 11-24 上线后记录的三处缺陷：Nginx 上游解析到不可达 IPv6 导致 502
+`no live upstreams`；服务启动时执行能力探针偶发失败导致整个服务以
+`UnavailableRuntime` 运行到人工重启；任务线程对 Session 目标先探测 `/runs` 造成 404 噪声并
+使详情页误报“不存在”。无 schema、UI 框架或公共 API 变更。
+
+1. **部署前确认上游地址。** 默认 `DSH_WORK_UPSTREAM_HOST=host.docker.internal`；若容器内该名字
+   同时解析出不可达 IPv6（Docker Desktop 常见 `fdc4:…`），把 `runtime.env` 的
+   `DSH_WORK_UPSTREAM_HOST` 设为宿主网关 IPv4（当前现场为 `192.168.65.254`，以实测为准）：
+
+   ```bash
+   docker compose --env-file "${DWP_ROOT}/runtime.env" \
+     -f "${DWP_ROOT}/current/deploy/compose.yaml" \
+     -f "${DWP_ROOT}/generated/compose.endpoints.yaml" exec -T web sh -c \
+     'cat /etc/hosts; nslookup host.docker.internal 127.0.0.11 || true'
+   ```
+
+   只接受单个 IPv4 或可解析且可连通的 IPv4 名称；不要同时保留一个不可达 IPv6 解析。
+   `max_fails=0` 只阻止“一次失败把唯一上游标记 down 十秒”，后端真实不可用时单个请求仍返回 502。
+
+2. **启动探针有界重试。** DSH 与执行容器探针各最多 3 次、间隔 2 秒、总预算 20 秒；超过预算
+   仍按原逻辑 fail-closed（`UnavailableRuntime`，不降级到宿主执行），日志逐次记录
+   `startup probe <capability> attempt N/3 failed`。发布健康检查窗口不变，若首次启动日志出现
+   `execution container toolchain: …` 即表示执行能力可用，不需要再人工 kickstart。
+
+3. **部署前门禁与部署**：仍按 8.1；watcher 必须已停止且无活动锁。部署后立即记录新的
+   `DEPLOYED_AT`（UTC），所有观测用它作下界。
+
+4. **验收**：
+
+   - `active-release` 为 `v2026.12.03-01`，公网 `/health` 与宿主 `/health/ready` 正常；
+   - 110 次请求（60 顺序 + 50 并发，`xargs -P 10`）打员工端 `/api/workbench/v1/session`，
+     期望全部 401（或 200），**0 个 502/499**。这**只是冒烟**：11-24-01 的实测出现过
+     “探测全 401、同期 Nginx 仍 397 次 IPv6 connect 失败 + 24 次 no live upstreams”；
+     502 是否修复必须以部署后 Nginx 日志为准——`connect() to [fdc…]` 与
+     `no live upstreams` 均为 0（`docker logs` 是滚动缓冲，计数只是下限）；
+   - 以新 `DEPLOYED_AT` 执行 8.2 第 4 步 SQL，期望 0；`authorization.check` 慢日志可按
+     run/attempt/phase 关联（warn 在 stderr、recovered 在 stdout）；
+   - 吴军重跑一次：`run.started`、`assistant.delta`、`assistant.completed`、`run.completed` 均出现，
+     `run_attempts.error_code` 为空；
+   - 任务线程：任务对话仍使用 `/thread/session-…`；打开时不再出现 `/runs/<sessionId>` 404
+     或“不存在”误报；“最近执行”用 `/thread/run-…` 正常进入执行详情；旧链接仍兼容；
+   - 受控 5–10 秒慢授权：有受控环境才执行；已有真实生产慢样本（slow→recovered、Run 成功）
+     可记“真实样本验收”，否则写“环境阻塞”，不得用普通 Run 替代。
+
+5. **已知边界（P1，不属本版本）**：DSH 每次 boot 都会重写
+   `$DSH_HOME/profiles/acp/cordis.yml`，部署侧 preflight 与启动仍可能竞争；本版本只做有界重试，
+   不改变部署脚本顺序。若日志确认竞争，应另开任务做临时 `DSH_HOME` 隔离演练。
+
+6. **回滚**：无 schema，可回退 `v2026.11.24-01`；注意回退后 502/503 缺陷会回来。
+
+**11-25-01 更新（以上第 2 点与部署健康检查窗口已由 8.4 取代）**：启动探针改为按尝试次数
+重试；web 容器 healthcheck 改为静态 `/nginx-health`，不再依赖宿主探针；公网 `/health`
+等待预算与 `/health/ready` 断言迁入 `scripts/deploy/release-wait.mjs`。
+
+### 8.4 2026.11.25-01 补充：启动重试与部署就绪门禁
+
+`v2026.11.24-02` 的启动探针“有界重试”因 `deadlineMs=20 s` 小于单次 DSH preflight 的
+`30 s` 超时而未生效：首超时后 `2/3`、`3/3` 永不执行，服务以 `UnavailableRuntime` 运行约
+15 小时，直到人工 `kickstart -k` 才恢复（详见
+[启动探针重试失效事件](incident-2026-11-24-startup-probe-retry-outage.md)）。本版本修复：
+
+1. **重试预算**：启动探针不再使用总 `deadlineMs`，由尝试次数约束（3 次、间隔 2 s）；单次
+   preflight 仍为 30 s，DSH 探针最坏约 `3×30 s + 2×2 s ≈ 94 s`（仅 DSH，不含
+   execution-container 探针）。第 2/3 或 3/3 次成功会输出
+   `startup probe <capability> recovered on attempt N/3`。
+2. **健康等待与启动预算**：启动预算分为两段。
+   - **容器存活**：web 容器的 healthcheck 改为静态 `https://127.0.0.1:8443/nginx-health`
+     （`deploy/nginx/default.conf.template` 新增的 Nginx 存活端点），只验证 Nginx 容器本身，
+     秒级 healthy；不再依赖宿主服务端探针，因此不会在合法冷启动期间被判 `unhealthy`。
+     旧的 `/health/live` 后端依赖探针（约 110 s 容忍窗口）已移除。
+   - **服务就绪**：`release.sh` 调用 `scripts/deploy/release-wait.mjs`，公网 `/health` 等待
+     预算为 **1500 s（25 分钟）**，覆盖 DSH 探针（约 94 s）与 execution-container 三次探针
+     （单次上限约 400 s，总上界约 21–22 分钟）；每约 30 s 输出一次
+     `release health check waiting (…s/1500s)`，超时输出
+     `release health check failed: …` 并按 `fail_after_migration` 回滚。
+3. **部署就绪门禁**：`/health/ready` 返回 200 后，`release-wait.mjs` 一次性断言
+   `executionCapabilities.dsh.status` 与 `executionCapabilities.executionContainer.status`
+   均为 `available`；缺失时立即输出
+   `release readiness check failed: required execution capabilities unavailable (…)` 并按
+   `fail_after_migration` 回滚，**不再把“能力不可用”判为部署成功**。只有 database 检查
+   （`/health/ready` 返回 503）会重试（最多 30 次、间隔 2 s、单次 10 s 超时）；`python`
+   不可用只告警。能力项状态在服务监听后已固定，重试不会让能力恢复，因此不做能力重试。
+
+   **部署脚本注意**：11-24-02 部署用的是 11-24-01 的偏离脚本（`release.sh` 副本），
+   因此本版本新增的就绪门禁不会自动生效。部署 11-25-01 前必须从新 release bundle
+   重新生成/更新 `deviations/` 脚本（或以新 bundle 的 `scripts/deploy/release.sh` 为准），
+   并在部署日志确认出现 `release readiness check passed`；只覆盖版本号而继续使用旧副本
+   会重新失去该门禁。
+4. **验收**：首次启动（不人工 kickstart）日志出现 `execution container toolchain: …`；
+   部署日志出现 `release health check passed after …s` 与 `release readiness check passed`；
+   若启动超时或能力不可用，日志分别出现 `release health check failed` /
+   `release readiness check failed` 并回滚；`/health/ready` 三项能力状态可见。compose web
+   容器应在秒级 healthy（静态 `/nginx-health`），部署记录记录其从启动到 healthy 的时长。
+5. **边界**：启动能力持续不可用时的自动恢复（后台重探或 fail-fast 交给 launchd）仍是 P1，
+   本版本不改变“核心 API 保持可用”的现有设计。
+
+迁移账本的生产独有历史版本按[登记偏离](migration-ledger-deviation-2026-11-24.md)处理，
+每次发布仍按 8.1 的四项不变量复核。
 
 ## 9. 完成首次检查与备份
 

@@ -101,6 +101,17 @@ const reasonLabels: Record<string, string> = {
   duplicate_request: '重复请求',
 }
 
+/** reason_code 允许 `主码:detail`；detail 只有通过受控格式校验后才作为诊断码展示。 */
+const SAFE_REASON_DETAIL = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/
+
+function reasonLabel(reasonCode: string): string {
+  const separator = reasonCode.indexOf(':')
+  const primary = separator === -1 ? reasonCode : reasonCode.slice(0, separator)
+  const detail = separator === -1 ? '' : reasonCode.slice(separator + 1)
+  const label = reasonLabels[primary] ?? primary
+  return SAFE_REASON_DETAIL.test(detail) ? `${label}（诊断码：${detail}）` : label
+}
+
 /** 常用时区给中文名；其余 IANA 标识原样显示，也可在表单中直接输入。 */
 const timezoneOptions = [
   { value: 'Asia/Shanghai', label: '北京时间' },
@@ -244,7 +255,7 @@ function executionMoment(
 /** 最近一次的单一结论：未受理看受理结果，已受理先看 Run 再看业务结果。 */
 function lastSummary(last: AutomationLastExecution, timeZone: string): { label: string; type: TagType; detail: string } {
   const moment = `${executionMoment(last, timeZone)} · ${kindLabels[last.kind] ?? last.kind}`
-  const reason = last.reasonCode ? reasonLabels[last.reasonCode] ?? last.reasonCode : ''
+  const reason = last.reasonCode ? reasonLabel(last.reasonCode) : ''
   if (last.admissionStatus !== 'accepted') {
     return {
       label: admissionLabels[last.admissionStatus] ?? last.admissionStatus,
@@ -488,7 +499,7 @@ async function admitAction(action: () => Promise<AutomationExecution>, label: st
       ElMessage.success(`${label}成功，已受理`)
     } else {
       const reason = execution.reasonCode
-        ? (reasonLabels[execution.reasonCode] ?? execution.reasonCode)
+        ? reasonLabel(execution.reasonCode)
         : '未满足执行条件'
       ElMessage.warning(`${label}未受理：${reason}`)
     }
@@ -929,7 +940,7 @@ onMounted(() => {
                 disable-transitions
               >{{ outcomeMeta[row.resultOutcome as TaskResultOutcome]?.label ?? row.resultOutcome }}</el-tag>
             </div>
-            <p v-if="row.reasonCode" class="execution-timeline__reason">{{ reasonLabels[row.reasonCode] ?? row.reasonCode }}</p>
+            <p v-if="row.reasonCode" class="execution-timeline__reason">{{ reasonLabel(row.reasonCode) }}</p>
             <div v-if="row.runId" class="execution-timeline__actions">
               <el-button size="small" text type="primary" @click="openConversation(row)">查看会话</el-button>
               <el-button

@@ -65,6 +65,7 @@ import { RunOrchestrationService } from './modules/run/run-orchestration-service
 import { RunRevocationSweep } from './modules/run/run-revocation-sweep.ts'
 import { PostgresPersistentWaitService, persistentApprovalsEnabled } from './modules/run/postgres-persistent-wait-service.ts'
 import { DshAcpRuntimeAdapter } from './modules/runtime/dsh-acp-runtime-adapter.ts'
+import { authorizationToolProbeTimeoutMs, resolveAuthorizationCheckTimeoutMs } from './modules/runtime/authorization-check.ts'
 import { CapabilityGuardedRuntime, UnavailableRuntime, ExecutionCapabilityUnavailableError, probeExecutionCapability, type CapabilityState } from './modules/runtime/execution-capabilities.ts'
 import type { AgentRuntimePort } from './modules/runtime/runtime-types.ts'
 import { ContainerExecutor } from './modules/runtime/container-executor.ts'
@@ -83,6 +84,7 @@ import { registerSkillSubmissionReviewRoutes } from './http/admin/skill-submissi
 import { redactSensitiveText } from './security/safe-observability.ts'
 import {
   preflightDshRuntime,
+  resolveDshPreflightTimeoutMs,
   resolveDshRuntimeInstallation,
   type DshRuntimeInstallation,
 } from './modules/runtime/dsh-runtime-installation.ts'
@@ -175,6 +177,9 @@ async function start() {
   const databaseUrl = process.env.DSH_WORK_DATABASE_URL
   // Sessions, identities and all business data live in PostgreSQL; there is no in-memory mode.
   if (!databaseUrl) throw invalidRequest('必须配置 DSH_WORK_DATABASE_URL：服务端会话与业务数据都保存在 PostgreSQL 中')
+  // 授权复核硬超时与 DSH 启动预检预算：非法值必须在数据库迁移和监听端口之前让启动失败。
+  const authorizationCheckTimeoutMs = resolveAuthorizationCheckTimeoutMs(process.env.DSH_WORK_AUTHORIZATION_CHECK_TIMEOUT_MS)
+  const dshPreflightTimeoutMs = resolveDshPreflightTimeoutMs(process.env.DSH_WORK_DSH_PREFLIGHT_TIMEOUT_MS)
   // Validate authentication configuration before any database mutation.
   const identityConfiguration = loadStartupIdentityConfiguration()
   const database = createDatabase(serverDatabaseConfiguration(databaseUrl))
@@ -334,7 +339,7 @@ async function start() {
   })
   const dsh = await probeExecutionCapability('dsh', async () => {
     const installation = await resolveDshRuntimeInstallation({ projectRoot })
-    await preflightDshRuntime(installation)
+    await preflightDshRuntime(installation, dshPreflightTimeoutMs)
     return installation
   }, error => {
     console.warn(`DSH runtime unavailable; Agent runs are refused until it is fixed and the service restarts: ${redactSensitiveText(error instanceof Error ? error.message : String(error)).slice(0, 500)}`)
@@ -347,6 +352,7 @@ async function start() {
     const baseInstallation = dsh.value
     const probed = await probeExecutionCapability('execution-container', () => startExecutionContainers(baseInstallation, {
       projectRoot, dataRoot, image: process.env.DSH_WORK_EXECUTION_IMAGE, diskThresholds: () => diskThresholds(platformSettings),
+      preflightTimeoutMs: dshPreflightTimeoutMs,
     }), error => {
       console.warn(`execution container unavailable; Agent runs are refused until it is fixed and the service restarts: ${redactSensitiveText(error instanceof Error ? error.message : String(error)).slice(0, 500)}`)
     }, startupProbeRetry('execution-container'))
@@ -464,6 +470,8 @@ async function start() {
     authorizeExecution: async manifest => {
       await runtimePorts.require('orchestration').assertCurrentRunAuthorization(manifest)
     },
+    authorizationCheckTimeoutMs,
+    authorizationToolProbeTimeoutMs: authorizationToolProbeTimeoutMs(authorizationCheckTimeoutMs),
     disabledBuiltinTools: async () => (await operations.getRuntimePolicy('runtime-local-01')).disabledTools ?? [],
     disabledBuiltinSkills: async () => (await operations.getRuntimePolicy('runtime-local-01')).disabledBuiltinSkills ?? [],
     resolveMcpConnections: async manifest => runtimePorts.require('mcp').resolveRuntimeConnections(manifest),

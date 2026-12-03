@@ -5,7 +5,7 @@ import { after, before, test } from 'node:test'
 import { nextSlotUtc } from '../../domain/execution-schedule.ts'
 import { PostgresAgentService } from '../../modules/agent/postgres-agent-service.ts'
 import { PostgresAuthorizationService } from '../../modules/authorization/postgres-authorization-service.ts'
-import { AutomationService } from '../../modules/automation/automation-service.ts'
+import { AutomationService, automationFailureContext } from '../../modules/automation/automation-service.ts'
 import { AutomationTriggerSweep } from '../../modules/automation/automation-trigger-sweep.ts'
 import { PostgresAutomationRepository } from '../../modules/automation/postgres-automation-repository.ts'
 import { defaultAutomationConfig } from '../../modules/automation/automation-types.ts'
@@ -418,13 +418,77 @@ test('受理已提交但 Attempt 未建的执行在启动恢复时收敛为 inte
   const executions = await service.listExecutions(userId, created.id)
   const target = executions.find(item => item.runId === run.id)
   assert.equal(target?.admissionStatus, 'interrupted')
-  assert.equal(target?.reasonCode, 'dispatch_interrupted')
+  // 重启恢复没有上游错误码：保留主码语义，detail 固定 unknown。
+  assert.equal(target?.reasonCode, 'dispatch_interrupted:unknown')
   const [runRow] = await database<{ status: string }[]>`
     select status from runs where tenant_id = ${tenantId} and id = ${run.id}
   `
   assert.equal(runRow?.status, 'failed')
   // NC-04：受理后未能开始通知所有者一次（收敛 Run 为 failed 不再另发）。
   assert.deepEqual(await automationNotifications(userId), [{ outcome: 'interrupted', sessionId: session.id }])
+})
+
+test('派发失败写受控 dispatch_interrupted:<code>，真实执行记录交给扫描层并照常通知', async () => {
+  const { userId, workspaceId, agentId } = await seedOwner('dispatch-detail')
+  const created = await service.create(userId, {
+    name: '派发失败任务',
+    agentId,
+    workspaceId,
+    schedule: { kind: 'manual', timezone: 'UTC' },
+    inputTemplate: { prompt: '执行' },
+  })
+  await service.enable(userId, created.id)
+
+  // 模拟已受理并创建执行记录后 dispatch 失败：上游错误带白名单形态的错误码。
+  const dispatchError = Object.assign(new Error('runtime unavailable'), { code: 'dependency_unavailable' })
+  const failingOrchestration = new Proxy(orchestration, {
+    get(target, prop, receiver) {
+      if (prop === 'dispatchAutomation') return async () => { throw dispatchError }
+      return Reflect.get(target, prop, receiver)
+    },
+  })
+  const failingService = new AutomationService(
+    database, automations, conversations, runs, failingOrchestration,
+    authorization, agents, content, undefined, defaultAutomationConfig,
+  )
+  await assert.rejects(() => failingService.runNow(userId, created.id, randomUUID()), /runtime unavailable/)
+
+  const target = (await service.listExecutions(userId, created.id)).find(item => item.admissionStatus === 'interrupted')
+  assert.equal(target?.reasonCode, 'dispatch_interrupted:dependency_unavailable')
+  // 服务层交回真实执行记录标识与可证阶段；扫描层日志据此写 execution_id。
+  assert.equal(automationFailureContext(dispatchError)?.executionId, target?.id)
+  assert.equal(automationFailureContext(dispatchError)?.stage, 'after_execution_record')
+  // 通知判定按首个冒号前的主码：带 detail 的派发失败仍要通知。
+  assert.deepEqual(await automationNotifications(userId), [{ outcome: 'interrupted', sessionId: target?.sessionId }])
+})
+
+test('派发失败不拼接原始异常 message：不可识别错误码固定 unknown', async () => {
+  const { userId, workspaceId, agentId } = await seedOwner('dispatch-detail-unknown')
+  const created = await service.create(userId, {
+    name: '原始文案不落库任务',
+    agentId,
+    workspaceId,
+    schedule: { kind: 'manual', timezone: 'UTC' },
+    inputTemplate: { prompt: '执行' },
+  })
+  await service.enable(userId, created.id)
+
+  const dispatchError = Object.assign(new Error('token=super-secret-value'), { code: 'bad code with token=super-secret-value' })
+  const failingOrchestration = new Proxy(orchestration, {
+    get(target, prop, receiver) {
+      if (prop === 'dispatchAutomation') return async () => { throw dispatchError }
+      return Reflect.get(target, prop, receiver)
+    },
+  })
+  const failingService = new AutomationService(
+    database, automations, conversations, runs, failingOrchestration,
+    authorization, agents, content, undefined, defaultAutomationConfig,
+  )
+  await assert.rejects(() => failingService.runNow(userId, created.id, randomUUID()), /token=super-secret-value/)
+
+  const target = (await service.listExecutions(userId, created.id)).find(item => item.admissionStatus === 'interrupted')
+  assert.equal(target?.reasonCode, 'dispatch_interrupted:unknown')
+  assert.ok(!target?.reasonCode?.includes('super-secret'))
 })
 
 test('NC-04 定时执行失败、被跳过或错过时通知所有者；本人造成的跳过不通知', async () => {

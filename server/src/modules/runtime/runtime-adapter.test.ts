@@ -1971,6 +1971,75 @@ describe('DSH ACP Runtime Adapter', () => {
     assert.ok(!events.some(event => event.event_type === 'run.cancelled'))
   })
 
+  it('uses the configured authorization hard timeout, logs slow/timeout outcomes and fails the Attempt', async () => {
+    const logs: Array<{ out: string; phase: string; timeout: number; slow: number }> = []
+    const adapter = await createAdapter(100, undefined, undefined, {
+      authorizeExecution: () => new Promise<void>(() => undefined),
+      authorizationCheckTimeoutMs: 80,
+      authorizationCheckSlowMs: 20,
+      authorizationLog: entry => { logs.push({ out: entry.outcome, phase: entry.phase, timeout: entry.timeout_ms, slow: entry.slow_ms }) },
+    })
+    const input = manifest('run-auth-timeout', 'attempt-1')
+    const events: RuntimeEvent[] = []
+    const handle = await adapter.execute(input)
+    adapter.subscribe(input.run_id, event => { events.push(event) })
+    const result = await handle.done
+    assert.equal(result.status, 'failed')
+    assert.equal(result.errorCode, 'AUTHORIZATION_CHECK_UNAVAILABLE')
+    const failed = events.find(event => event.event_type === 'run.failed')
+    assert.equal(failed?.safe_metadata['authorization_phase'], 'setup')
+    assert.ok(typeof failed?.safe_metadata['authorization_check_ms'] === 'number'
+      && Number(failed?.safe_metadata['authorization_check_ms']) >= 80)
+    assert.equal(failed?.safe_metadata['authorization_timeout_ms'], 80)
+    assert.equal(failed?.safe_metadata['authorization_slow_ms'], 20)
+    assert.equal(failed?.safe_metadata['authorization_outcome'], 'timeout')
+    assert.ok(logs.some(entry => entry.out === 'slow' && entry.phase === 'setup' && entry.timeout === 80 && entry.slow === 20))
+    assert.ok(logs.some(entry => entry.out === 'timeout' && entry.phase === 'setup'))
+  })
+
+  it('records a slow authorization that recovers before the hard timeout and continues the run', async () => {
+    const logs: Array<{ out: string; phase: string }> = []
+    const adapter = await createAdapter(100, undefined, undefined, {
+      authorizeExecution: async () => { await new Promise(resolve => setTimeout(resolve, 40)) },
+      authorizationCheckTimeoutMs: 500,
+      authorizationCheckSlowMs: 10,
+      authorizationLog: entry => { logs.push({ out: entry.outcome, phase: entry.phase }) },
+    })
+    const result = await (await adapter.execute(manifest('run-auth-slow', 'attempt-1'))).done
+    assert.equal(result.status, 'completed', result.errorMessage ?? undefined)
+    assert.ok(logs.some(entry => entry.out === 'slow' && entry.phase === 'setup'))
+    assert.ok(logs.some(entry => entry.out === 'recovered' && entry.phase === 'setup'))
+  })
+
+  it('injects the authorization probe budget into the actual Worker environment', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-auth-probe-env-'))
+    const log = join(root, 'probe.log')
+    const create = async (configuration: Record<string, unknown>) => {
+      const runtimeRoot = await mkdtemp(join(tmpdir(), 'dsh-auth-probe-env-runtime-'))
+      const adapter = new DshAcpRuntimeAdapter({
+        runtimeId: 'runtime-auth-probe-env',
+        runtimeRoot,
+        dshRepository: process.cwd(),
+        process: {
+          command: process.execPath,
+          args: ['--experimental-strip-types', mockWorker],
+          cwd: process.cwd(),
+          env: { MOCK_AUTHORIZATION_PROBE_LOG: log },
+        },
+        shutdownGraceMs: 500,
+        ...configuration,
+      })
+      adapters.push(adapter)
+      return adapter
+    }
+    const defaultAdapter = await create({})
+    assert.equal((await (await defaultAdapter.execute(manifest('run-probe-default', 'attempt-1'))).done).status, 'completed')
+    assert.equal((await readFile(log, 'utf8')).trim(), '15000')
+    const customAdapter = await create({ authorizationToolProbeTimeoutMs: 21_000 })
+    assert.equal((await (await customAdapter.execute(manifest('run-probe-custom', 'attempt-1'))).done).status, 'completed')
+    assert.equal((await readFile(log, 'utf8')).trim(), '15000\n21000')
+  })
+
   it('turns a deadline into RUN_TIMEOUT and keeps attempts isolated', async () => {
     const adapter = await createAdapter(100)
     const first = manifest('run-timeout', 'attempt-1', '[hang] exceed deadline')
@@ -1994,6 +2063,32 @@ describe('DSH ACP Runtime Adapter', () => {
     assert.equal(typeof failed?.safe_metadata['elapsed_ms'], 'number')
     assert.ok(events.some(event => event.event_type === 'run.started'))
     assert.ok(!events.some(event => event.event_type === 'assistant.completed'))
+  })
+
+  it('writes a structured run.timeout line with phase, configured limit and elapsed time', async () => {
+    const warnings: string[] = []
+    const originalWarn = console.warn
+    console.warn = (...args: unknown[]) => { warnings.push(args.map(String).join(' ')) }
+    try {
+      const adapter = await createAdapter(100)
+      const input = manifest('run-timeout-log', 'attempt-1', '[hang] exceed deadline')
+      input.limits.timeout_seconds = 1
+      input.budget.reservation.duration_ms = 1000
+      const result = await (await adapter.execute(input)).done
+      assert.equal(result.status, 'failed')
+      assert.equal(result.errorCode, 'RUN_TIMEOUT')
+    } finally {
+      console.warn = originalWarn
+    }
+    const line = warnings.find(message => message.includes('"event":"run.timeout"'))
+    assert.ok(line, 'run.timeout JSON line is written')
+    const parsed = JSON.parse(line!) as Record<string, unknown>
+    assert.equal(parsed['run_id'], 'run-timeout-log')
+    assert.equal(parsed['attempt_id'], 'attempt-1')
+    assert.equal(parsed['timeout_phase'], 'execution')
+    assert.equal(parsed['timeout_ms'], 1000)
+    assert.equal(typeof parsed['elapsed_ms'], 'number')
+    assert.match(String(parsed['at']), /^\d{4}-\d{2}-\d{2}T/)
   })
 
   it('bounds Worker startup separately and reports the setup phase on timeout', async () => {

@@ -31,6 +31,15 @@ const NOTIFIED_SKIP_REASONS: ReadonlySet<string> = new Set([
 ])
 const NON_TERMINAL_RUN_STATES = ['queued', 'running', 'waiting', 'cancel_requested']
 
+/**
+ * reason_code 允许 `主码:detail`；通知判定只看首个冒号前的主码，
+ * 否则带受控 detail 的 dispatch_interrupted 会漏发通知。
+ */
+function primaryReasonCode(reasonCode: string): string {
+  const separator = reasonCode.indexOf(':')
+  return separator === -1 ? reasonCode : reasonCode.slice(0, separator)
+}
+
 interface AutomationRow {
   id: string
   tenantId: string
@@ -461,7 +470,7 @@ export class PostgresAutomationRepository {
          where tenant_id = ${tenantId} and id = ${executionId}
       `
       // 受理后未能开始（派发失败、重启后收敛）通知所有者；所有者自己暂停或停用而收敛的不通知。
-      if (status === 'interrupted' && reasonCode === AutomationReasonCodes.dispatchInterrupted) {
+      if (status === 'interrupted' && reasonCode && primaryReasonCode(reasonCode) === AutomationReasonCodes.dispatchInterrupted) {
         await recordAutomationOutcomeNotification(executor, { executionId }, 'interrupted')
       }
     }

@@ -63,8 +63,13 @@ select occurred_at, safe_metadata from run_events
 `authorization_timeout_ms`、`authorization_outcome`，并与同一 `run_id` / `attempt_id` / `phase` 的
 `authorization.check` 日志（`server.stderr.log`）可关联。
 
+生产样本边界（2026-12-02 回填）：45 天日志中真实的慢授权样本只有一条 5148 ms 的
+`authorization.check` `slow`（`2026-11-24T08:18:52Z`，`outcome=slow`）；`8636 ms` 的 `recovered`
+行在 45 天日志中**不存在**（接线丢失后不再产出 `recovered`），不能作为生产样本替代本次验收。
+
 受控 6–8 秒慢授权验收见[部署手册 8.2 节](mac-mini-deployment-runbook.md#82-授权复核超时热修20261124-01的观测与验收)；
-普通快速成功 Run 不能替代该窗口的验证。
+必须通过**受控注入**构造慢授权并确认 `slow` → `recovered`、Run 最终成功，普通快速成功 Run
+不能替代该窗口的验证，也不能声称已有 8636 ms `recovered` 生产样本。
 
 ## 6. 回滚
 
@@ -114,10 +119,13 @@ R2 / P-A 接管时，应把该值与周期复核间隔、工具探测预算一�
 - 授权观测：以部署截点 `DEPLOYED_AT=2026-11-24T06:16:13Z`（UTC）为下界查询
   `AUTHORIZATION_CHECK_UNAVAILABLE`（命令见[部署手册 8.2](mac-mini-deployment-runbook.md#82-授权复核超时热修20261124-01的观测与验收)）：
   按 `created_at` 与 `ended_at` 两种口径均为 **0**；部署后 6 次 attempt 的 `error_code` 全空。
-- 慢授权真实样本：`run-84c01904-53d0-443b-9683-fb4fedd73a79` 在 `scheduled` phase 出现
-  `authorization.check` `slow`（5148 ms，stderr/warn）→ `recovered`（8636 ms，stdout/info），
-  同一 run/attempt/phase，Run 最终 succeeded。该样本**非受控注入**，作为“真实生产慢样本”验收；
-  受控 6–8 秒注入仍是可选的后续补证，不再作为阻塞项。注意 `recovered` 走 stdout，排查时两路日志都要查。
+- 慢授权样本（2026-12-02 回填修正）：`run-84c01904-53d0-443b-9683-fb4fedd73a79` 在 `scheduled`
+  phase 只有一条 `authorization.check` `slow`（5148 ms，`2026-11-24T08:18:52Z`，stderr/warn）。
+  此前记录的 8636 ms `recovered` 行在 45 天日志中**不存在**，不能作为“真实生产慢样本”验收。
+  6–8 秒慢授权（`slow` → `recovered`、Run 最终成功）必须按
+  [部署手册 8.2](mac-mini-deployment-runbook.md#82-授权复核超时热修20261124-01的观测与验收)
+  用**受控注入**构造；受控注入不是可选的后续补证，而是该口径的阻塞验收项。注意 `recovered`
+  走 stdout，排查时两路日志都要查。
 - 吴军重跑：2026-11-24T08:13–08:20Z 在员工端重跑 5 次，4 次 succeeded；主证据
   `run-84c01904` 的 `run.started` / `assistant.delta` / `assistant.completed` / `run.completed`
   齐全、`error_code` 空。另 1 次 `RUN_TIMEOUT`（2m21s，08:07）作为观察项，不是授权失败。
@@ -125,6 +133,6 @@ R2 / P-A 接管时，应把该值与周期复核间隔、工具探测预算一�
   见[上线后 502/503 事件记录](incident-2026-11-24-post-deploy-502-503.md#5-任务线程目标探测缺陷重跑暴露20261124-02-一并修复)。
 - 上线后另发现两个与本热修无关的故障（Nginx 双栈上游 502、启动探针 503），已单独立项修复，
   见[上线后 502/503 事件记录](incident-2026-11-24-post-deploy-502-503.md)；对应版本
-  `2026.11.24-02` 的部署与验收见手册 8.3。
+  `2026.11.24-02` 的部署与验收见[手册 8.3 节](mac-mini-deployment-runbook.md#83-20261124-02-补充nginx-宿主后端与启动探针)。
 - 自动部署 watcher 在本轮验收与一周复核完成前保持关闭（`DSH_WORK_AUTO_DEPLOY_ENABLED=false`，
   且无 launchd job），复核结论明确后再按手册第 10 节决定是否恢复。

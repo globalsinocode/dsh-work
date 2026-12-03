@@ -237,6 +237,22 @@ export async function withExecutionContainerOverlay(
   }
 }
 
+/**
+ * DSH 启动预检预算（毫秒）。默认 30 秒；非法值让启动失败。首次探针与执行容器叠加层共用同一预算，
+ * 避免只改首次探针、容器叠加层仍用 30 秒默认值。
+ */
+export function resolveDshPreflightTimeoutMs(value: string | undefined): number {
+  if (value === undefined || value === '') return 30_000
+  if (!/^\d+$/.test(value)) {
+    throw new Error(`DSH_WORK_DSH_PREFLIGHT_TIMEOUT_MS 必须是无外围空白的整数毫秒：${value}`)
+  }
+  const parsed = Number(value)
+  if (!Number.isSafeInteger(parsed) || parsed < 10_000 || parsed > 120_000) {
+    throw new Error(`DSH_WORK_DSH_PREFLIGHT_TIMEOUT_MS 必须在 10000–120000 之间：${value}`)
+  }
+  return parsed
+}
+
 /** Start a short-lived ACP process and fail unless negotiation and Session creation both work. */
 export async function preflightDshRuntime(
   installation: DshRuntimeInstallation,

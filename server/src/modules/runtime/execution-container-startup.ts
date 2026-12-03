@@ -14,7 +14,14 @@ import type { DiskThresholds } from './workspace-usage.ts'
  */
 export async function startExecutionContainers(
   base: DshRuntimeInstallation,
-  options: { projectRoot: string; dataRoot: string; image: string | undefined; diskThresholds?: () => DiskThresholds },
+  options: {
+    projectRoot: string
+    dataRoot: string
+    image: string | undefined
+    diskThresholds?: () => DiskThresholds
+    /** 与首次 DSH 探针相同的预检预算；省略时保持历史 30 秒默认值。 */
+    preflightTimeoutMs?: number
+  },
 ): Promise<{ containers: AttemptExecutionContainers; installation: DshRuntimeInstallation }> {
   const containers = new AttemptExecutionContainers(new DockerExecutionBackend(), {
     image: options.image ?? '',
@@ -23,7 +30,7 @@ export async function startExecutionContainers(
   })
   await containers.preflight()
   const installation = await withExecutionContainerOverlay(base, { projectRoot: options.projectRoot })
-  await preflightDshRuntime(installation)
+  await preflightDshRuntime(installation, options.preflightTimeoutMs)
   const catalog = await new DshAcpRuntimeAdapter({
     runtimeId: 'execution-container-admission',
     runtimeRoot: resolve(options.dataRoot, 'dsh-attempts'),

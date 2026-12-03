@@ -62,10 +62,20 @@ function formatTime(value: string | null): string {
 function statusLabel(value: AgentRoutine['status']): string {
   return { draft: '草稿', enabled: '已启用', paused: '已暂停', disabled: '已停用' }[value]
 }
+const REASON_LABELS: Record<string, string> = {
+  slot_expired: '错过执行窗口', overlap: '已有执行未结束', authorization_denied: '当前授权不足',
+  agent_pending_limit: 'Agent 并发已满', global_pending_limit: '全局容量已满',
+  routine_inactive: '规则已停用', data_policy_blocked: '任务输入包含密钥，未发送给模型', dispatch_interrupted: '派发中断',
+}
+/** reason_code 允许 `主码:detail`；detail 只有通过受控格式校验后才作为诊断码展示。 */
+const SAFE_REASON_DETAIL = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/
 function reasonLabel(reason: string | null): string {
-  return ({ slot_expired: '错过执行窗口', overlap: '已有执行未结束', authorization_denied: '当前授权不足',
-    agent_pending_limit: 'Agent 并发已满', global_pending_limit: '全局容量已满',
-    routine_inactive: '规则已停用', data_policy_blocked: '任务输入包含密钥，未发送给模型', dispatch_interrupted: '派发中断' } as Record<string, string>)[reason ?? ''] ?? reason ?? '—'
+  if (!reason) return '—'
+  const separator = reason.indexOf(':')
+  const primary = separator === -1 ? reason : reason.slice(0, separator)
+  const detail = separator === -1 ? '' : reason.slice(separator + 1)
+  const label = REASON_LABELS[primary] ?? primary
+  return SAFE_REASON_DETAIL.test(detail) ? `${label}（诊断码：${detail}）` : label
 }
 
 async function load() {
