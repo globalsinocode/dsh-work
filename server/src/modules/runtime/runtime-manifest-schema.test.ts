@@ -619,6 +619,25 @@ describe('Runtime Manifest Schema / compiler boundary', () => {
     assertBothReject({ ...manifest, project_context: {} } as RuntimeManifest, /project_context|fewer than 1/, 'empty project context')
   })
 
+  it('D2 截断方案 A：knowledge_truncated 是 Manifest 根布尔字段，编译原样保留且不得放进 knowledge_context', () => {
+    const truncated = baseManifest()
+    truncated.knowledge_truncated = true
+    assertBothAccept(truncated, 'truncated knowledge scope')
+    const compiled = compileRuntimeManifest(truncated)
+    assert.equal(compiled.manifest.knowledge_truncated, true)
+    assert.deepEqual(JSON.parse(compiled.canonicalJson).knowledge_truncated, true)
+    assertBothAccept({ ...baseManifest(), knowledge_truncated: false }, 'explicitly not truncated')
+    assertBothReject({ ...baseManifest(), knowledge_truncated: 'true' } as unknown as RuntimeManifest, /knowledge_truncated/, 'string truncation flag')
+    // 截断标记只允许在 Manifest 顶层：knowledge_context 的 item schema 是封闭的。
+    const nested = baseManifest()
+    nested.knowledge_context = [{
+      documentId: 'weknora:doc-1', title: '制度', version: '1', effectiveDate: '2026-12-01',
+      dataScope: 'knowledge:制度库', contentChecksum: 'a'.repeat(64), excerpt: '内容',
+      knowledge_truncated: true,
+    } as unknown as RuntimeManifest['knowledge_context'][number]]
+    assert.equal(schemaErrors(nested).valid, false, 'knowledge_truncated must stay at the manifest root')
+  })
+
   it('rejects the removed Agent delegation fields', () => {
     const manifest = { ...baseManifest(), delegation_policy: { allowed_agent_version_ids: [] } } as unknown as RuntimeManifest
     assert.equal(schemaErrors(manifest).valid, false)

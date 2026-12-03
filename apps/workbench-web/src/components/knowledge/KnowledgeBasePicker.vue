@@ -6,9 +6,9 @@ import { workbenchApi } from '@/api/client'
 import type { KnowledgeBase, SessionKnowledgeBase } from '@/types/knowledge'
 
 /**
- * 对话输入框旁的“添加知识库”（功能规则第 11 节 / 知识库层级方案 D1）：只列出本人当前可见的知识库，
- * 提供树形浏览与直选——父库可作为独立知识库选择，**不展开子库检索、不做“已随父库包含”归一化**，
- * 也不显示含子库数量/20 库上限；同一次选择中保留用户直选的每个库。
+ * 对话输入框旁的“添加知识库”（功能规则第 11 节 / 知识库层级方案 D2 §6.4、§6.6）：
+ * 只列出本人当前可见的知识库，提供树形浏览与直选——父库仍可作为独立知识库选择，但 D2 服务端会
+ * 同时展开其可见子库（最多 20 个可见知识库）；前端不自动归一化、不丢弃用户直选，归一化由服务端保存时完成。
  */
 const props = defineProps<{ selected: SessionKnowledgeBase[] }>()
 const emit = defineEmits<{ change: [items: SessionKnowledgeBase[]] }>()
@@ -95,13 +95,18 @@ function confirm() {
   const byId = new Map<string, KnowledgeBase>()
   for (const base of bases.value) byId.set(base.id, base)
   for (const list of childrenCache.value.values()) for (const child of list) byId.set(child.id, child)
-  // D1 只保留直选库：父库与子库同时选时仍是两个库，不做“已随父库包含”的归一化。
+  // D2 只做直选提交：父库与子库同时选中时都保留，归一化（祖先覆盖后代）由服务端保存时完成，前端不自动丢弃用户选择。
   const items: SessionKnowledgeBase[] = [
     ...unavailable.value.filter(item => chosen.has(item.id)),
     ...checked.value
       .map(id => byId.get(id))
       .filter((base): base is KnowledgeBase => Boolean(base))
-      .map(base => ({ id: base.id, name: base.name, available: true })),
+      .map(base => ({
+        id: base.id,
+        name: base.name,
+        available: true,
+        includedCount: typeof base.includedCount === 'number' ? base.includedCount : 1,
+      })),
   ]
   open.value = false
   emit('change', items)
@@ -114,8 +119,8 @@ function confirm() {
     <span class="knowledge-picker__label">添加知识库</span>
   </button>
   <el-dialog v-model="open" title="添加知识库" width="520px" append-to-body>
-    <p class="knowledge-picker__hint">
-      只列出你当前可以查看的知识库，可按树展开浏览并直接选择。<strong>当前仅检索所选知识库；选择子库需单独添加</strong>，父库不会自动包含其子库。
+    <p class="knowledge-picker__hint" data-testid="knowledge-picker-hint">
+      只列出你当前可以查看的知识库，可按树展开浏览并直接选择。<strong>选择父库时将同时检索其可见子库（最多 20 个可见知识库）</strong>。
     </p>
     <el-input v-model="keyword" clearable placeholder="搜索知识库名称" aria-label="搜索知识库名称" class="knowledge-picker__search" />
     <el-skeleton v-if="loading" :rows="3" animated />

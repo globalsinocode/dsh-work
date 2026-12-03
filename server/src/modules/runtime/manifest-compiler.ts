@@ -345,6 +345,10 @@ export function compileRuntimeManifest(input: RuntimeManifest): CompiledRuntimeM
   if (input.knowledge_skipped_reason !== undefined && (
     input.knowledge_skipped_reason !== 'agent_not_permitted' || input.knowledge_status !== 'skipped'
   )) throw new TypeError('knowledge_skipped_reason is invalid')
+  // D2 截断方案 A：Manifest 顶层布尔标记，只影响回答页脚；缺省/false 都表示未截断。
+  if (input.knowledge_truncated !== undefined && typeof input.knowledge_truncated !== 'boolean') {
+    throw new TypeError('knowledge_truncated must be a boolean')
+  }
 
   if ((input.memory_context?.length ?? 0) > 3) throw new RangeError('memory_context must contain at most 3 memories')
   const memoryVersions = new Set<string>()

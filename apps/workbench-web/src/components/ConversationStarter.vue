@@ -118,7 +118,12 @@ async function syncKnowledgeFromRoute() {
   if (!id || props.workspaceLocked) return
   try {
     const base = await workbenchApi.getKnowledgeBase(id, { stats: false })
-    selectedKnowledge.value = [{ id: base.id, name: base.name, available: true }]
+    selectedKnowledge.value = [{
+      id: base.id,
+      name: base.name,
+      available: true,
+      includedCount: typeof base.includedCount === 'number' ? base.includedCount : 1,
+    }]
   } catch {
     selectedKnowledge.value = []
   }

@@ -2026,6 +2026,7 @@ function eventTitle(eventType: string) {
     'approval.required': '等待权限确认',
     'approval.resolved': '权限确认完成',
     'run.waiting': '等待动作审批',
+    'knowledge.scope.truncated': '知识库检索范围已截断',
     'run.cancel_requested': '正在取消',
     'run.cancelled': '执行已取消',
     'run.failed': '执行失败',
@@ -2036,6 +2037,8 @@ function eventTitle(eventType: string) {
 
 function eventStepStatus(eventType: string, status: RunState, isLast: boolean): RunStep['status'] {
   if (eventType === 'approval.required') return 'awaiting_approval'
+  // D2：截断提示是已发生的事实，不是进行中的步骤，也不影响 Run 终态。
+  if (eventType === 'knowledge.scope.truncated') return 'succeeded'
   if (eventType === 'run.failed' || eventType === 'run.cancelled') return 'failed'
   if (eventType === 'run.completed') return 'succeeded'
   if (isLast && ['queued', 'running', 'waiting', 'cancel_requested'].includes(status)) return status === 'waiting' ? 'awaiting_approval' : 'running'

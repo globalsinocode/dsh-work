@@ -86,6 +86,46 @@ async function adminBase(id: string, name: string, owner: string, grantTo: strin
   `
 }
 
+/** D2 会话选择测试的树节点：可指定父库、状态与是否授予计划组可见。 */
+async function d2Base(id: string, name: string, options: {
+  parentId?: string
+  status?: string
+  createdAt?: string
+  grant?: boolean
+} = {}) {
+  await database`
+    insert into external_knowledge_bases (
+      id, tenant_id, connection_id, external_id, name, owner_department_id, parent_id, status, created_by, created_at
+    ) values (
+      ${id}, ${tenantId}, ${connectionId}, ${`ext-${id}`}, ${name}, 'dept-plan',
+      ${options.parentId ?? null}, ${options.status ?? 'active'}, 'U00008',
+      ${options.createdAt ?? new Date().toISOString()}
+    )
+  `
+  if (options.grant !== false) {
+    await database`
+      insert into external_knowledge_base_grants (id, tenant_id, knowledge_base_id, department_id, include_descendants, granted_by, granted_via)
+      values (${`grant-${id}`}, ${tenantId}, ${id}, 'dept-plan', true, 'U00008', 'admin')
+    `
+  }
+}
+
+async function personalSession(id: string, createdBy: string) {
+  const [agentVersion] = await database<{ id: string }[]>`select id from agent_versions where tenant_id = ${tenantId} limit 1`
+  await database`
+    insert into sessions (id, tenant_id, workspace_id, created_by, agent_version_id, title, status)
+    values (${id}, ${tenantId}, ${`ws-personal-${createdBy}`}, ${createdBy}, ${agentVersion!.id}, 'D2 选择', 'active')
+  `
+}
+
+async function storedSelection(sessionId: string) {
+  return (await database<{ id: string }[]>`
+    select knowledge_base_id as id from session_knowledge_bases
+     where tenant_id = ${tenantId} and session_id = ${sessionId}
+     order by added_at, knowledge_base_id
+  `).map(row => row.id)
+}
+
 before(async () => {
   throwaway = await createThrowawayDatabase({ namePrefix: 'dsh_work_knowledge_api_test', maxConnections: 4 })
   database = throwaway.client
@@ -455,5 +495,67 @@ test('KB-10 D1 父子库：创建子库、树形字段、子库列表、移动�
   await ok(users.bases, 'DELETE', `${base}/knowledge-bases/${child.id}`)
   await ok(users.bases, 'DELETE', `${base}/knowledge-bases/${another.id}`)
   await ok(users.bases, 'DELETE', `${base}/knowledge-bases/${rootBase.id}`)
+})
+
+test('KB-11 D2 会话选择：includedCount、展开 20 上限 422、归一化持久化与失权提示', async () => {
+  await personalSession('session-kb-d2', users.viewer)
+  const path = `${base}/sessions/session-kb-d2/knowledge-bases`
+
+  // D2 归一化：同时选可见父库与可见子库，只持久化父库；includedCount = 自身 + 可见 active 后代。
+  await d2Base('kb-d2-norm', 'D2 归一化父库')
+  await d2Base('kb-d2-norm-child', 'D2 归一化子库', { parentId: 'kb-d2-norm' })
+  const normalized = await ok(users.viewer, 'PUT', path, { knowledgeBaseIds: ['kb-d2-norm', 'kb-d2-norm-child'] })
+  assert.deepEqual(normalized.map((item: any) => item.id), ['kb-d2-norm'])
+  assert.equal(normalized[0].includedCount, 2)
+  assert.equal(normalized[0].truncated, undefined)
+  assert.equal(normalized[0].hiddenParentSkipped, undefined)
+  assert.deepEqual(await storedSelection('session-kb-d2'), ['kb-d2-norm'], '持久化归一化后的选择')
+
+  // includedCount 排除隐藏、已删除与不可用的子库。
+  await d2Base('kb-d2-count', 'D2 计数父库')
+  await d2Base('kb-d2-count-visible', 'D2 可见子库', { parentId: 'kb-d2-count' })
+  await d2Base('kb-d2-count-hidden', 'D2 隐藏子库', { parentId: 'kb-d2-count', grant: false })
+  await d2Base('kb-d2-count-deleted', 'D2 删除子库', { parentId: 'kb-d2-count', status: 'deleted' })
+  await d2Base('kb-d2-count-unavailable', 'D2 不可用子库', { parentId: 'kb-d2-count', status: 'unavailable' })
+  const counted = await ok(users.viewer, 'PUT', path, { knowledgeBaseIds: ['kb-d2-count'] })
+  assert.equal(counted[0].includedCount, 2)
+
+  // 添加时按展开后的可见总数校验 20 上限：父库 + 21 个可见子库 = 22，返回 422 且不写入选择。
+  await d2Base('kb-d2-over', 'D2 超限父库')
+  for (let index = 0; index < 21; index += 1) {
+    await d2Base(`kb-d2-over-${String(index).padStart(2, '0')}`, `D2 超限子库${index}`, { parentId: 'kb-d2-over' })
+  }
+  const over = await api(users.viewer, 'PUT', path, { knowledgeBaseIds: ['kb-d2-over'] })
+  assert.equal(over.status, 422)
+  assert.match(over.error?.message ?? '', /选择的知识库及其可见子库共 22 个，超过单次对话 20 个上限，请改选子库/)
+  assert.deepEqual(await storedSelection('session-kb-d2'), ['kb-d2-count'], '超限请求不写入')
+
+  // 选择后新增子库导致展开超过 20：读取按实时展开标记 truncated，includedCount 仍是截断前计数。
+  await d2Base('kb-d2-grow', 'D2 增长父库')
+  await d2Base('kb-d2-grow-0', 'D2 增长子库0', { parentId: 'kb-d2-grow' })
+  assert.equal((await ok(users.viewer, 'PUT', path, { knowledgeBaseIds: ['kb-d2-grow'] }))[0].includedCount, 2)
+  for (let index = 1; index <= 20; index += 1) {
+    await d2Base(`kb-d2-grow-${index}`, `D2 增长子库${index}`, { parentId: 'kb-d2-grow', createdAt: '2026-02-01T00:00:00Z' })
+  }
+  const truncated = await ok(users.viewer, 'GET', path)
+  assert.equal(truncated[0].truncated, true)
+  assert.equal(truncated[0].includedCount, 22)
+
+  // 选中父库后父库失权：available=false + hiddenParentSkipped，执行时整棵跳过；
+  // 存储的选择保持父库 ID，不静默改写成仍可见的子库（用户需重新选择）。
+  await database`
+    update external_knowledge_base_grants set status = 'invalid'
+     where tenant_id = ${tenantId} and knowledge_base_id = 'kb-d2-grow'
+  `
+  const hidden = await ok(users.viewer, 'GET', path)
+  assert.equal(hidden[0].available, false)
+  assert.equal(hidden[0].hiddenParentSkipped, true)
+  assert.equal(hidden[0].includedCount, 1)
+  assert.deepEqual(await storedSelection('session-kb-d2'), ['kb-d2-grow'])
+  assert.doesNotMatch(JSON.stringify(hidden), /D2 增长子库/, '失权提示不泄露隐藏子库名称')
+  await database`
+    update external_knowledge_base_grants set status = 'active'
+     where tenant_id = ${tenantId} and knowledge_base_id = 'kb-d2-grow'
+  `
 })
 

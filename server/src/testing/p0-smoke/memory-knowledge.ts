@@ -8,6 +8,7 @@ import type {
   KnowledgeGrantView,
   SessionKnowledgeBaseView,
 } from '../../modules/knowledge/knowledge-base-service.ts'
+import { maxSessionKnowledgeBases } from '../../modules/knowledge/knowledge-base-service.ts'
 import { mockTasks } from './data.ts'
 
 interface MemoryBase {
@@ -311,15 +312,80 @@ export class MemoryKnowledgeBaseStore implements KnowledgeBaseService {
     const ids = [...new Set(knowledgeBaseIds)]
     const current = this.sessions.get(sessionId) ?? []
     if (ids.some(id => !current.includes(id) && !this.visible().some(base => base.id === id))) throw notFound('知识库不存在或你没有查看权限')
-    this.sessions.set(sessionId, ids)
+    const normalized = this.normalizeSessionSelection(ids)
+    const expanded = this.expandedSessionIds(normalized)
+    if (expanded.length > maxSessionKnowledgeBases) {      throw invalidRequest(`选择的知识库及其可见子库共 ${expanded.length} 个，超过单次对话 ${maxSessionKnowledgeBases} 个上限，请改选子库`)
+    }
+    this.sessions.set(sessionId, normalized)
     return this.selected(sessionId)
   }
 
-  private selected(sessionId: string): SessionKnowledgeBaseView[] {
-    return (this.sessions.get(sessionId) ?? []).flatMap(id => {
-      const base = this.visible().find(item => item.id === id)
-      return base ? [{ id: base.id, name: base.name, available: !base.deleted }] : []
+  /** 当前用户可见的 active 后代（不含自身）。 */
+  private visibleDescendants(knowledgeBaseId: string): MemoryBase[] {
+    const byParent = new Map<string, MemoryBase[]>()
+    for (const base of this.visible()) {
+      if (!base.parentId) continue
+      const list = byParent.get(base.parentId) ?? []
+      list.push(base)
+      byParent.set(base.parentId, list)
+    }
+    const result: MemoryBase[] = []
+    const stack = [...(byParent.get(knowledgeBaseId) ?? [])]
+    while (stack.length) {
+      const base = stack.shift()!
+      result.push(base)
+      stack.push(...(byParent.get(base.id) ?? []))
+    }
+    return result
+  }
+
+  /** 只有当前可见的祖先覆盖已选后代时才归一为祖先；不静默改写隐藏祖先的子树。 */
+  private normalizeSessionSelection(ids: string[]): string[] {
+    const visible = this.visible()
+    return ids.filter(id => {
+      const base = visible.find(item => item.id === id)
+      if (!base) return true
+      let parentId = base.parentId
+      while (parentId) {
+        if (ids.includes(parentId) && visible.some(item => item.id === parentId)) return false
+        parentId = visible.find(item => item.id === parentId)?.parentId ?? null
+      }
+      return true
     })
+  }
+
+  /** 按选择顺序展开可见 active 子树；调用方负责稳定截断到 20。 */
+  private expandedSessionIds(ids: string[]): string[] {
+    const result: string[] = []
+    for (const id of ids) {
+      const base = this.visible().find(item => item.id === id)
+      if (!base) continue
+      result.push(base.id, ...this.visibleDescendants(base.id).map(item => item.id))
+    }
+    return result
+  }
+
+  private selected(sessionId: string): SessionKnowledgeBaseView[] {
+    const selected = this.sessions.get(sessionId) ?? []
+    const expanded = this.expandedSessionIds(selected)
+    const truncated = expanded.length > maxSessionKnowledgeBases
+    const result: SessionKnowledgeBaseView[] = []
+    for (const id of selected) {
+      const base = this.visible().find(item => item.id === id)
+      if (!base) {
+        // 选中库当前不可见：保留用户选择，执行时整棵跳过并提示重新选择；不泄露隐藏祖先名称。
+        result.push({ id, name: '已不可见的知识库', available: false, includedCount: 1, hiddenParentSkipped: true })
+        continue
+      }
+      result.push({
+        id: base.id,
+        name: base.name,
+        available: !base.deleted,
+        includedCount: 1 + this.visibleDescendants(base.id).length,
+        ...(truncated ? { truncated: true } : {}),
+      })
+    }
+    return result
   }
 
   /** 冒烟数据中属于团队空间的会话；其余（含新建的个人对话）按个人空间处理。 */

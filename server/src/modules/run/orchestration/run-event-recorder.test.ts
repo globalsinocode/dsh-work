@@ -6,6 +6,7 @@ import type { RunRecord } from '../run-types.ts'
 import type { AttemptBudget } from './attempt-budget.ts'
 import type { OrchestrationDependencies } from './orchestration-dependencies.ts'
 import { RunEventRecorder } from './run-event-recorder.ts'
+import { knowledgeFooterHeading, knowledgeFooterNotes } from '../../../domain/citation-footer.ts'
 
 const run: RunRecord = {
   id: 'run-1', tenantId: 'tenant-dsh-work', taskId: 'task-1', sessionId: 'session-1', requestedBy: 'U00001',
@@ -205,6 +206,73 @@ test('MR-S3：有请求成功却都没带回用量时退回会话日志或估算
   recorder.record(run, event(2, 'run.failed'))
   await recorder.flush(run.id)
   assert.deepEqual(usage.at(-1)?.gatewayUsage, lines)
+})
+
+test('D2 截断方案 A：recordConfirmed 与 record 共用同一 Run 串行队列，等待落库并只在成功后返回 true', async () => {
+  const stored: string[] = []
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  let failNext = false
+  const deps = permissive<OrchestrationDependencies>({
+    runs: permissive({
+      getRun: async () => run,
+      getAttempt: async () => ({ id: 'attempt-1', status: 'running' }),
+      appendEvent: async (input: { eventType: string }) => {
+        if (input.eventType === 'knowledge.scope.truncated') await gate
+        if (failNext) throw new Error('run_events write failed')
+        stored.push(input.eventType)
+        return input
+      },
+    }),
+    operations: undefined,
+    sessionSummaries: undefined,
+    persistentWait: undefined,
+  })
+  const recorder = new RunEventRecorder(deps, permissive<AttemptBudget>())
+  let settled = false
+  const confirmed = recorder.recordConfirmed(run, event(1, 'knowledge.scope.truncated'))
+  void confirmed.then(() => { settled = true })
+  await new Promise(resolve => setTimeout(resolve, 5))
+  assert.equal(settled, false, '落库完成前不得返回确认')
+  recorder.record(run, event(2, 'tool.started'))
+  await new Promise(resolve => setTimeout(resolve, 5))
+  assert.deepEqual(stored, [], '同一 Run 的后续事件排在本事件之后，不会抢跑')
+  release()
+  assert.equal(await confirmed, true, '落库成功才返回 true')
+  await recorder.flush(run.id)
+  assert.deepEqual(stored, ['knowledge.scope.truncated', 'tool.started'])
+
+  failNext = true
+  assert.equal(await recorder.recordConfirmed(run, event(3, 'knowledge.scope.truncated')), false, '落库失败返回 false')
+  failNext = false
+  recorder.record(run, event(4, 'tool.completed'))
+  await recorder.flush(run.id)
+  assert.deepEqual(stored, ['knowledge.scope.truncated', 'tool.started', 'tool.completed'], '确认失败后队列仍可继续写入')
+})
+
+test('D2 截断方案 A：assistant.completed 重复到达时截断提示只追加一份', async () => {
+  const messages: string[] = []
+  const note = knowledgeFooterNotes.scopeTruncated
+  const deps = permissive<OrchestrationDependencies>({
+    runs: permissive({ getRun: async () => run, getAttempt: async () => ({ id: 'attempt-1', status: 'running' }) }),
+    conversations: permissive({ appendMessage: async (input: { content: string }) => { messages.push(input.content) } }),
+    knowledge: permissive({
+      addCitationFooter: async (_attempt: string, answer: string) =>
+        `${answer}\n\n${knowledgeFooterHeading}\n- 【1】差旅报销管理办法.md（更新于 2026-12-01）\n\n${note}`,
+    }),
+    memory: undefined,
+    operations: undefined,
+    sessionSummaries: undefined,
+    persistentWait: undefined,
+  })
+  const recorder = new RunEventRecorder(deps, permissive<AttemptBudget>())
+  recorder.record(run, event(1, 'assistant.completed', `回答\n\n${note}`))
+  recorder.record(run, event(2, 'assistant.completed', `回答\n\n${note}`))
+  await recorder.flush(run.id)
+
+  assert.equal(messages.length, 2)
+  for (const message of messages) assert.equal(message.split(note).length - 1, 1, '每个回答里截断提示只有一份')
+  assert.equal(messages[1]!.split('差旅报销管理办法.md').length - 1, 1, '重复到达不堆叠资料页脚')
 })
 
 test('提示词增强的 assistant.completed 不把正文写入 run_events', async () => {

@@ -12,6 +12,11 @@ export const knowledgeFooterNotes = {
   noMatch: '已查询所添加的知识库，没有找到相关内容，本次回答未引用企业知识。',
   agentNotPermitted: '当前 AI 同事未开通企业知识，本次未使用所添加的知识库。',
   unavailable: '企业知识库暂不可用，本次回答未引用企业知识。',
+  /**
+   * D2 截断方案 A：会话所选父库展开后超过单次 20 个可见知识库时，页脚说明实际检索范围。
+   * 只说明检索范围，不列知识库名称，不进入提示词。
+   */
+  scopeTruncated: '本次知识库检索范围超过单次对话上限，仅检索前 20 个可见知识库（含父库/子库）；可减少选择或改选子库后重试。',
   skipped: (name: string) => `知识库“${name}”你已无权查看，本次未使用。`,
   moved: (name: string) => `知识库“${name}”的连接已更换，暂不可用，本次未使用；如需继续使用请联系管理员。`,
 }
@@ -26,6 +31,7 @@ const footerNotes: RegExp[] = [
   exact(knowledgeFooterNotes.noMatch),
   exact(knowledgeFooterNotes.agentNotPermitted),
   exact(knowledgeFooterNotes.unavailable),
+  exact(knowledgeFooterNotes.scopeTruncated),
   /^知识库“.*”你已无权查看，本次未使用。$/,
   /^知识库“.*”的连接已更换，暂不可用，本次未使用；如需继续使用请联系管理员。$/,
 ]

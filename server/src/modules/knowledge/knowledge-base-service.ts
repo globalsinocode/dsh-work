@@ -87,6 +87,18 @@ export interface SessionKnowledgeBaseView {
   name: string
   /** 已删除或对本人已不可见时为 false，执行时跳过。 */
   available: boolean
+  /**
+   * D2：自身 + 当前可见且 `status = 'active'` 的后代数（叶子为 1，最小 1）；隐藏/已删除/不可用不计。
+   * 用于前端“含 N 个可见子库”（N = includedCount - 1）。
+   */
+  includedCount?: number
+  /** D2：所选集合展开后的可见库总数超过单次对话 20 个上限、本次检索范围被稳定截断。同一响应内各 item 取值一致。 */
+  truncated?: boolean
+  /**
+   * D2：该显式选中的库当前不可用（不可见/已删除/原连接已更换），执行时会整棵跳过其子树；
+   * 前端据此提示“父库已不可见，已跳过其子库，请重新选择”，不得泄露隐藏祖先名称。
+   */
+  hiddenParentSkipped?: boolean
 }
 
 export interface KnowledgeBaseService {

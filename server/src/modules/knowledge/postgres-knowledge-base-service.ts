@@ -21,6 +21,7 @@ import {
 import type { PostgresEncryptedCredentialStore } from '../tool/postgres-encrypted-credential-store.ts'
 import type { PostgresKnowledgeConnection } from './knowledge-connection.ts'
 import { deleteKnowledgeBaseWithPlaceholder } from './knowledge-deleting.ts'
+import { expandKnowledgeScope, normalizeSessionKnowledgeBases } from './knowledge-scope.ts'
 import { WeKnoraRequestError, WeKnoraUnavailableError, type WeKnoraClient, type WeKnoraDocument } from './weknora-client.ts'
 
 const tenantId = 'tenant-dsh-work'
@@ -493,21 +494,36 @@ export class PostgresKnowledgeBaseService implements KnowledgeBaseService {
 
   async sessionKnowledgeBases(userId: string, sessionId: string): Promise<SessionKnowledgeBaseView[]> {
     await this.requirePersonalSession(userId, sessionId)
-    return this.selectedBases(userId, sessionId)
+    return this.sessionKnowledgeBaseViews(userId, sessionId)
   }
 
   async setSessionKnowledgeBases(userId: string, sessionId: string, knowledgeBaseIds: string[]) {
     await this.requireLevel(userId, 'view')
     await this.requirePersonalSession(userId, sessionId)
-    const wanted = [...new Set(knowledgeBaseIds)]
-    if (wanted.length > maxSessionKnowledgeBases) throw invalidRequest(`一个对话最多添加 ${maxSessionKnowledgeBases} 个知识库`)
-    const current = await this.selectedBases(userId, sessionId)
+    const requested = [...new Set(knowledgeBaseIds)]
+    const current = await this.selectedSessionRows(userId, sessionId)
     const currentIds = new Set(current.map(item => item.id))
-    const added = wanted.filter(id => !currentIds.has(id))
-    const removed = current.filter(item => !wanted.includes(item.id))
     // 只能添加当前可见的知识库；保留已不可见的旧选择不会让员工重新获得访问。
     const visible = new Set((await this.visibleBases(userId)).map(row => row.id))
-    if (added.some(id => !visible.has(id))) throw notFound('知识库不存在或你没有查看权限')
+    if (requested.some(id => !currentIds.has(id) && !visible.has(id))) throw notFound('知识库不存在或你没有查看权限')
+    // D2（计划 6.4）：保存前归一化——用户可见的祖先覆盖其显式选中的后代时只保留祖先；持久化归一化结果。
+    const normalized = await normalizeSessionKnowledgeBases(this.database, {
+      userId,
+      selectedBaseIds: requested,
+      connectionId: this.connection.connectionId,
+    })
+    // D2：按展开后的可见总数校验 20 上限（父库 + 当前可见子库）；失败时不写入任何选择。
+    const scope = await expandKnowledgeScope(this.database, {
+      userId,
+      selectedBaseIds: normalized,
+      connectionId: this.connection.connectionId,
+    })
+    if (scope.total > maxSessionKnowledgeBases) {
+      throw invalidRequest(`选择的知识库及其可见子库共 ${scope.total} 个，超过单次对话 ${maxSessionKnowledgeBases} 个上限，请改选子库`)
+    }
+    const wanted = new Set(normalized)
+    const added = normalized.filter(id => !currentIds.has(id))
+    const removed = current.filter(item => !wanted.has(item.id))
     await this.database.begin(async transaction => {
       if (removed.length) {
         await transaction`
@@ -527,7 +543,7 @@ export class PostgresKnowledgeBaseService implements KnowledgeBaseService {
     if (added.length || removed.length) {
       await this.record(userId, 'knowledge.session.update', sessionId, `对话中添加 ${added.length} 个、移除 ${removed.length} 个知识库`, 'session')
     }
-    return this.selectedBases(userId, sessionId)
+    return this.sessionKnowledgeBaseViews(userId, sessionId)
   }
 
   private async requireLevel(userId: string, minimum: KnowledgeLevel): Promise<KnowledgeLevel> {
@@ -603,8 +619,8 @@ export class PostgresKnowledgeBaseService implements KnowledgeBaseService {
     if (session.workspaceType !== 'personal') throw invalidRequest('目前只能在个人空间的对话中添加知识库')
   }
 
-  private async selectedBases(userId: string, sessionId: string): Promise<SessionKnowledgeBaseView[]> {
-    return this.database<SessionKnowledgeBaseView[]>`
+  private async selectedSessionRows(userId: string, sessionId: string): Promise<Array<{ id: string; name: string; available: boolean }>> {
+    return this.database<Array<{ id: string; name: string; available: boolean }>>`
       select kb.id, kb.name,
              (kb.status = 'active' and kb.id in (${visibleBaseIdsSql(this.database, userId)})) as available
         from session_knowledge_bases skb
@@ -612,6 +628,28 @@ export class PostgresKnowledgeBaseService implements KnowledgeBaseService {
        where skb.tenant_id = ${tenantId} and skb.session_id = ${sessionId}
        order by skb.added_at, kb.id
     `
+  }
+
+  /**
+   * D2 会话选择视图：每个显式所选库附带 `includedCount`（自身 + 当前可见 active 后代数，最小 1），
+   * 整个会话的展开结果超过 20 个时附带 `truncated`，不可用的选择附带 `hiddenParentSkipped`。
+   * `includedCount` 与截断状态都按实时可见性计算，隐藏/已删除/不可用的库不计入。
+   */
+  private async sessionKnowledgeBaseViews(userId: string, sessionId: string): Promise<SessionKnowledgeBaseView[]> {
+    const rows = await this.selectedSessionRows(userId, sessionId)
+    const scope = await expandKnowledgeScope(this.database, {
+      userId,
+      selectedBaseIds: rows.map(row => row.id),
+      connectionId: this.connection.connectionId,
+    })
+    return rows.map(row => ({
+      id: row.id,
+      name: row.name,
+      available: row.available,
+      includedCount: scope.includedCounts.get(row.id) ?? 1,
+      ...(scope.truncated ? { truncated: true } : {}),
+      ...(row.available ? {} : { hiddenParentSkipped: true }),
+    }))
   }
 
   private async myDepartments(userId: string, options: { excludeRoot?: boolean } = {}): Promise<KnowledgeDepartmentOption[]> {

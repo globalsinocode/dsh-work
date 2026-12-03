@@ -485,3 +485,35 @@ test('an event signalled while the stream is between reading and waiting is not 
   await streaming
   assert.equal(runEventWaiterCount('run-gap'), 0)
 })
+
+test('D2：knowledge.scope.truncated 事件原样通过 SSE 序列化，不被终态投影丢弃', { timeout: 3000 }, async () => {
+  const response = new MemorySseResponse()
+  let delivered = false
+  const runs = {
+    async readEventsAfterEvent() {
+      if (delivered) return []
+      delivered = true
+      return [{
+        id: 'event-knowledge-truncated', tenantId: 'tenant-dsh-work', runId: 'run-truncated',
+        attemptId: 'attempt-truncated', sequence: 1, eventType: 'knowledge.scope.truncated',
+        displayMessage: '知识库检索范围超过单次对话上限，本次仅检索前 20 个可见知识库',
+        safeMetadata: { limit: 20 }, traceId: 'trace-truncated', occurredAt: '2026-12-03T00:00:00.000Z',
+      } satisfies StoredRunEvent]
+    },
+    async getRun() {
+      return {
+        id: 'run-truncated', tenantId: 'tenant-dsh-work', taskId: 'task-truncated', sessionId: 'session-truncated',
+        requestedBy: 'U00001', idempotencyKey: 'idempotency-truncated', status: 'succeeded' as const,
+        currentAttemptId: 'attempt-truncated', createdAt: '2026-12-03T00:00:00.000Z',
+        updatedAt: '2026-12-03T00:00:01.000Z',
+      }
+    },
+  }
+
+  await streamRunEvents(response, undefined, 'run-truncated', runs, 1, 60_000)
+
+  assert.match(response.body, /event: knowledge\.scope\.truncated\n/)
+  assert.match(response.body, /"event_type":"knowledge\.scope\.truncated"/)
+  assert.match(response.body, /"safe_metadata":\{"limit":20\}/)
+  assert.equal(response.ended, true)
+})

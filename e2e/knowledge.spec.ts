@@ -196,16 +196,16 @@ test('KB-10: 隐藏祖先下按 canCreateChild 隐藏“新建子库”', async 
   await expect(page.getByRole('button', { name: '新建子库' })).toHaveCount(0)
 })
 
-test('KB-10: 添加知识库选择器树形直选，不承诺父库自动包含子库', async ({ page }) => {
+test('KB-10: 添加知识库选择器树形展开，选择父库时检索其可见子库', async ({ page }) => {
   await page.goto('/knowledge/kb-plan')
   await page.getByRole('button', { name: '用这个知识库提问' }).click()
   await expect(page).toHaveURL(/\/workbench\?.*knowledgeBase=kb-plan/)
 
   await page.getByRole('button', { name: '添加知识库' }).click()
   const picker = page.getByRole('dialog', { name: '添加知识库' })
-  await expect(picker.getByText('当前仅检索所选知识库；选择子库需单独添加')).toBeVisible()
-  // D1 直选语义：不出现“父库包含子库/同时检索子库/含 N 个子库”的承诺。
-  await expect(picker.getByText(/将同时检索|含\s*\d+\s*个子库|已随父库包含|将自动包含其子库/)).toHaveCount(0)
+  // D2：选择父库时展开当前可见子库；D1 的“仅直选”文案不再出现。
+  await expect(picker.getByText('选择父库时将同时检索其可见子库（最多 20 个可见知识库）')).toBeVisible()
+  await expect(picker.getByText('当前仅检索所选知识库；选择子库需单独添加')).toHaveCount(0)
   await expect(picker.getByRole('button', { name: '展开 计划组工作手册 的子库' })).toBeVisible()
 
   // 展开父库可看到可见子库，并可与父库一起作为独立直选库勾选。
