@@ -6,6 +6,8 @@ import { toolPreconditionFailed, toolUnavailable } from '../runtime/platform-too
 import type { RuntimeKnowledgeDocument } from '../runtime/runtime-types.ts'
 import { knowledgeViewLevel, visibleBaseIdsSql } from './knowledge-access.ts'
 import type { KnowledgeCitation, KnowledgeProvider, KnowledgeResolution, KnowledgeToolResult } from './knowledge-provider.ts'
+import { maxSessionKnowledgeBases } from './knowledge-base-service.ts'
+import type { RunRepository } from '../run/run-repository.ts'
 import { expandKnowledgeScope, type ExpandedKnowledgeBase } from './knowledge-scope.ts'
 import type { PostgresKnowledgeConnection } from './knowledge-connection.ts'
 import { WeKnoraRequestError, WeKnoraUnavailableError, type WeKnoraClient, type WeKnoraFailureReason } from './weknora-client.ts'
@@ -61,14 +63,17 @@ export class WeKnoraKnowledgeProvider implements KnowledgeProvider {
   private readonly database: DatabaseClient
   private readonly connection: PostgresKnowledgeConnection
   private readonly audit: AuditTrail | undefined
+  /** 工具侧截断事件经同一 Run 事件仓储写入（计算序号、触发 SSE），不另建写入链。 */
+  private readonly runs: RunRepository | undefined
   /** 本进程最近一次写入连接行的检索成功（见 recordSuccess）。 */
   private lastRecordedSuccess: { at: number; rerankOutcome: string | null } | null = null
 
-  constructor(database: DatabaseClient, connection: PostgresKnowledgeConnection, audit?: AuditTrail) {
+  constructor(database: DatabaseClient, connection: PostgresKnowledgeConnection, audit?: AuditTrail, runs?: RunRepository) {
     this.database = database
     this.connection = connection
     this.connectionId = connection.connectionId
     this.audit = audit
+    this.runs = runs
   }
 
   /**
@@ -352,6 +357,9 @@ export class WeKnoraKnowledgeProvider implements KnowledgeProvider {
     const citations = retrieved.citations.filter(citation => recheck.baseIds.has(citation.knowledgeBaseId))
     const truncated = expanded.truncated || recheck.truncated
     input.signal?.throwIfAborted()
+    // D2：工具侧首次发生截断时，先把事件写入同一 Run 事件链，确认落库后才写引用/返回结果；
+    // 失败即关闭：不把已截断结果当作正常成功交给模型。
+    if (truncated) await this.confirmToolScopeTruncation(input)
     const ordinals = await this.appendToolCitations(input, citations)
     await this.audit?.appendAudit(input.userId, 'knowledge.search.tool', input.runId, 'success', input.traceId,
       `${auditTarget}：知识检索工具（第 ${input.callNumber} 次），检索词 ${query.length} 字，知识库 ${scope.map(base => base.id).join('、')}，`
@@ -376,6 +384,33 @@ export class WeKnoraKnowledgeProvider implements KnowledgeProvider {
    * 引用续编（KS5）：接在本 Attempt 已有引用之后编号；同一文档、同一校验值的分段已在本 Attempt 中出现时
    * 不新增行，沿用原序号。锁住 Attempt 行，序号分配与写入在同一事务中完成。
    */
+  /** 工具侧截断事件确认：每 Attempt 只写一次；落库失败让工具明确失败，不静默返回截断结果。 */
+  private async confirmToolScopeTruncation(input: { runId: string; attemptId: string; traceId: string }): Promise<void> {
+    if (!this.runs) throw toolUnavailable('知识库检索范围截断状态无法确认，本次检索不返回结果')
+    const [existing] = await this.database<{ exists: boolean }[]>`
+      select exists (
+        select 1 from run_events
+         where tenant_id = ${tenantId} and attempt_id = ${input.attemptId}
+           and event_type = 'knowledge.scope.truncated'
+      ) as exists
+    `
+    if (existing?.exists) return
+    try {
+      await this.runs.appendSystemEvent({
+        tenantId,
+        runId: input.runId,
+        attemptId: input.attemptId,
+        eventType: 'knowledge.scope.truncated',
+        displayMessage: '知识库检索范围已截断',
+        safeMetadata: { limit: maxSessionKnowledgeBases },
+        traceId: input.traceId,
+        occurredAt: new Date().toISOString(),
+      })
+    } catch {
+      throw toolUnavailable('知识库检索范围截断状态无法确认，本次检索不返回结果')
+    }
+  }
+
   private async appendToolCitations(input: { runId: string; attemptId: string }, citations: KnowledgeCitation[]): Promise<number[]> {
     if (!citations.length) return []
     return this.database.begin(async transaction => {

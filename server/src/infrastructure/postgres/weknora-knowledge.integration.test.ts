@@ -55,7 +55,7 @@ before(async () => {
   conversations = new PostgresConversationRepository(database)
   const connection = new PostgresKnowledgeConnection(database, { bootstrap: { baseUrl, apiKey: double.apiKey, embeddingModelId: 'embed-1', timeoutMs: 500 } })
   await connection.ensureBootstrap()
-  provider = new WeKnoraKnowledgeProvider(database, connection, operations)
+  provider = new WeKnoraKnowledgeProvider(database, connection, operations, new PostgresRunRepository(database))
   knowledgeAdmin = new PostgresKnowledgeAdminService(database, operations, connection)
   runtime = new CapturingRuntime()
   orchestration = new RunOrchestrationService(
