@@ -17,7 +17,7 @@ import type {
   PostgresAuthorizationService,
   SessionAuthorizationContext,
 } from '../authorization/postgres-authorization-service.ts'
-import { authorizationDenied, requestInvalid } from '../../domain/authorization-errors.ts'
+import { authorizationDenied, requestInvalid, workspaceAccessDenied } from '../../domain/authorization-errors.ts'
 import type { PostgresWorkspaceAgentMemberService } from '../workbench/application/postgres-workspace-agent-member-service.ts'
 import type { RunRepository } from './run-repository.ts'
 import type { JsonObject, RunRecord } from './run-types.ts'
@@ -245,7 +245,7 @@ export class RunOrchestrationService {
     const session = await this.deps.conversations.findSessionRow(sessionId)
     if (!session) throw authorizationDenied(`Session 不存在或不可访问：${sessionId}`)
     if (mode === 'write' && session.workspaceStatus !== 'active') {
-      throw authorizationDenied('工作空间不存在、已归档或当前用户不是成员')
+      throw workspaceAccessDenied()
     }
     if (session.workspaceType === 'team' && this.deps.authorization) {
       await this.deps.authorization.requireTeamRole(
@@ -507,7 +507,7 @@ export class RunOrchestrationService {
     const correlationKey = input.correlationKey?.trim()
     if (!correlationKey) throw requestInvalid('correlationKey 必须是非空字符串')
     const workspaceType = await this.deps.authorization.workspaceTypeOf(input.workspaceId)
-    if (!workspaceType) throw authorizationDenied('工作空间不存在或已归档')
+    if (!workspaceType) throw workspaceAccessDenied()
     const authorization = workspaceType === 'team'
       ? await this.deps.authorization.authorizeTeamRunExecution({
           userId: input.userId,

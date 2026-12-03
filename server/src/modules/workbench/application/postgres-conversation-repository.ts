@@ -6,7 +6,7 @@ import type { DatabaseClient, DatabaseTransaction } from '../../../infrastructur
 import type postgres from 'postgres'
 import type { JsonObject, RunState } from '../../../domain/run-state.ts'
 import { PostgresWorkspaceService, readableWorkspacePredicate } from './postgres-workspace-service.ts'
-import { authorizationDenied, requestInvalid } from '../../../domain/authorization-errors.ts'
+import { authorizationDenied, requestInvalid, workspaceAccessDenied } from '../../../domain/authorization-errors.ts'
 import { workspaceStateConflict } from './workspace-state-conflict-error.ts'
 import { artifactTextPreviewColumns, withTextPreview, type ArtifactTextPreviewState } from './artifact-text-preview.ts'
 import { stateConflict } from '../../../domain/request-errors.ts'
@@ -285,14 +285,15 @@ export class PostgresConversationRepository {
              for update
           `
           if (!locked || locked.status !== 'active') {
-            throw authorizationDenied('工作空间不存在、已归档或当前用户不是成员')
+            throw workspaceAccessDenied()
           }
           const [member] = await transaction<{ role: string }[]>`
             select member_role as role from workspace_members
              where tenant_id = ${tenantId} and workspace_id = ${workspaceId}
                and user_id = ${input.userId}
           `
-          if (!member || member.role === 'viewer') {
+          if (!member) throw workspaceAccessDenied()
+          if (member.role === 'viewer') {
             throw authorizationDenied('当前用户角色没有权限创建共享会话')
           }
           return insertSession(transaction)

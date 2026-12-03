@@ -258,6 +258,11 @@ async function submitTask(payload: { prompt: string; files: File[]; workspaceId:
     payload.confirm?.()
     referencedWorkspaceFileIds.value = []
   } catch (error) {
+    // 空间访问拒绝：刷新空间/内容 store，让详情页收敛到“无访问权限”结果；
+    // 其他失败保持原提示，不吞错。
+    if ((error as { code?: string }).code === 'workspace_access_denied') {
+      await contentStore.refresh().catch(() => undefined)
+    }
     notifyActionFailure('创建对话', props.workspaceLocked ? `工作空间“${props.workspaceName}”` : '新对话', error, '检查 Agent、工作空间、附件和输入内容后重新提交。')
   }
 }

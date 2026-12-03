@@ -528,6 +528,7 @@ const chatScope = computed(() => ({
     icon="warning"
     title="工作空间不存在或你没有访问权限"
     sub-title="请返回工作空间列表重新选择。"
+    data-testid="workspace-access-denied"
   >
     <template #extra>
       <el-button type="primary" @click="router.push('/workspaces')">返回工作空间</el-button>

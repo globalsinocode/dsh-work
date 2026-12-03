@@ -90,13 +90,13 @@ test('requireTeamRole enforces team member roles and rejects non-members', async
   // Non-member rejected with the existing membership wording.
   await assert.rejects(
     authorization.requireTeamRole(workspaceId, outsiderId, ['owner', 'admin', 'member', 'viewer']),
-    /不是成员/,
+    /工作空间不存在、已归档或当前用户无权访问/,
   )
 
   // Unknown workspace rejected with the existing membership wording.
   await assert.rejects(
     authorization.requireTeamRole(`ws-t2-missing-${suffix}`, ownerId, ['owner']),
-    /不是成员/,
+    /工作空间不存在、已归档或当前用户无权访问/,
   )
 })
 
@@ -121,7 +121,7 @@ test('requireTeamRole keeps rejecting archived team workspaces for the execution
   // decide stays fail-closed.
   await assert.rejects(
     authorization.requireTeamRole(workspaceId, ownerId, ['owner']),
-    /不是成员/,
+    /工作空间不存在、已归档或当前用户无权访问/,
   )
 })
 
@@ -161,14 +161,14 @@ test('requireTeamRole allows archived team workspaces only with the explicit rea
     authorization.requireTeamRole(workspaceId, outsiderId, ['owner', 'admin', 'member', 'viewer'], {
       purpose: 'read',
     }),
-    /不是成员/,
+    /工作空间不存在、已归档或当前用户无权访问/,
   )
   // An unknown workspace is denied on the read track too.
   await assert.rejects(
     authorization.requireTeamRole(`ws-t2-archived-read-missing-${suffix}`, ownerId, ['owner'], {
       purpose: 'read',
     }),
-    /不是成员/,
+    /工作空间不存在、已归档或当前用户无权访问/,
   )
 })
 

@@ -94,7 +94,7 @@ test('authorization denies non-admin changes and records blocked decisions witho
       workspaceId: 'ws-supply',
       agentVersionId: 'agent-version-dsh-work-assistant-1',
     }),
-    /不是成员/,
+    /工作空间不存在、已归档或当前用户无权访问/,
   )
 
   const [audit] = await database<{ blocked: number }[]>`

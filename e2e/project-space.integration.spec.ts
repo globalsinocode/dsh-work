@@ -876,3 +876,83 @@ test.describe('MODE-E2E-17 @ 同事站内提醒（P1）', () => {
     }
   })
 })
+
+// PS-E2E-09（P1）：页面打开后成员资格被移除，旧页面的提交必须收到不可枚举的空间拒绝
+// （403 `workspace_access_denied`），前端刷新空间 store 后收敛到“无访问权限”结果页，
+// 提示成员引导而不是角色/数据范围文案；负责人重新加入后同一路径恢复 201。
+// 员工用陈默（U00005，业务员工目录中的账号），由负责人在另一 context 中加入/移除；
+// 已归档空间成员的固定 403 body 由 API 集成测试覆盖；本用例不伪造已归档详情页上的提交入口。
+test.describe('PS-E2E-09 被移出空间后的发起对话与权限收敛', () => {
+  test.use({ extraHTTPHeaders: { 'x-test-user-id': 'U00005' } })
+  test.setTimeout(90_000)
+
+  test('成员在另一会话被移出后旧页面提交被拒并收敛，重新加入后恢复', async ({ page, browser, baseURL }) => {
+    const seed = await loadSeed(page)
+    const members = `/api/workbench/v1/workspaces/${seed.workspaceId}/members`
+    // 负责人使用独立的 browser context（与员工的测试登录态互不共享页面状态）。
+    const owner = await openAs(browser, baseURL, 'U00001')
+    let createdSessionId = ''
+    try {
+      // 前置数据：负责人把员工加入活跃空间（防御上一次中断的运行未清理成员资格）。
+      const prepared = await owner.page.request.post(members, { data: { userId: 'U00005', role: 'member' } })
+      expect(prepared.ok()).toBeTruthy()
+
+      // 第 1 步：员工打开仍活跃的空间详情，新对话入口已挂载。
+      await page.goto(`/workspaces/${seed.workspaceId}?tab=conversation`)
+      await expect(page.getByRole('heading', { name: '在“P1 项目空间”中开始对话' })).toBeVisible()
+      const composer = page.getByLabel('对话输入')
+      await expect(composer).toBeVisible()
+
+      // 第 2 步：负责人在另一 context 中移除员工成员资格；员工旧页面不刷新。
+      const removed = await owner.page.request.delete(`${members}/U00005`)
+      expect(removed.ok()).toBeTruthy()
+      await expect(composer).toBeVisible()
+
+      // 第 3 步：旧页面直接提交 → 403 workspace_access_denied；可操作提示，不是“配置角色与数据范围”。
+      const newSession = () => page.waitForResponse(response => response.request().method() === 'POST'
+        && new URL(response.url()).pathname === '/api/workbench/v1/sessions')
+      await composer.fill(uniqueTitle('PS-E2E-09 撤权后提交'))
+      const deniedResponse = newSession()
+      await page.getByRole('button', { name: '发送消息', exact: true }).click()
+      const denied = await deniedResponse
+      expect(denied.status()).toBe(403)
+      const deniedBody = await denied.json() as { error: { code: string } }
+      expect(deniedBody.error.code).toBe('workspace_access_denied')
+
+      const failure = page.getByRole('alert').filter({ hasText: '创建对话失败' })
+      await expect(failure).toBeVisible()
+      await expect(failure).toContainText('项目空间负责人或管理员')
+      await expect(failure).toContainText('空间详情中把你加入为成员')
+      await expect(failure).not.toContainText('配置角色与数据范围')
+
+      // 前端刷新空间 store 后落到“工作空间不存在或你没有访问权限”结果页。
+      const noAccess = page.getByTestId('workspace-access-denied')
+      await expect(noAccess).toBeVisible()
+      await expect(noAccess).toContainText('工作空间不存在或你没有访问权限')
+
+      // 第 4 步：负责人把员工重新加入活跃空间；员工重试同一路径恢复 201 并打开新对话。
+      const rejoined = await owner.page.request.post(members, { data: { userId: 'U00005', role: 'member' } })
+      expect(rejoined.ok()).toBeTruthy()
+      await page.reload()
+      await expect(composer).toBeVisible()
+      const prompt = uniqueTitle('PS-E2E-09 恢复后对话')
+      await composer.fill(prompt)
+      const createdResponse = newSession()
+      await page.getByRole('button', { name: '发送消息', exact: true }).click()
+      const created = await createdResponse
+      expect(created.status()).toBe(201)
+      createdSessionId = ((await created.json()) as { data: { id: string } }).data.id
+      await expect(page).toHaveURL(new RegExp(`/workspaces/${seed.workspaceId}/conversations/`))
+      const thread = page.getByRole('main', { name: '对话内容' })
+      await expect(thread.getByText(prompt).first()).toBeVisible()
+      await expect(thread.getByText(/受控测试运行已完成/).first()).toBeVisible({ timeout: 20_000 })
+    } finally {
+      // 清理用例数据：归档本用例新建的会话，并移除员工的成员资格。
+      if (createdSessionId) {
+        await page.request.delete(`/api/workbench/v1/sessions/${createdSessionId}`).catch(() => undefined)
+      }
+      await owner.page.request.delete(`${members}/U00005`).catch(() => undefined)
+      await owner.context.close()
+    }
+  })
+})

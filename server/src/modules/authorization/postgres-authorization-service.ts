@@ -3,7 +3,8 @@ import { randomUUID } from 'node:crypto'
 import type { DatabaseClient } from '../../infrastructure/postgres/database.ts'
 import { unavailableSkillTools } from '../runtime/builtin-tools.ts'
 import { redactSensitiveText } from '../../security/safe-observability.ts'
-import { authorizationDenied } from '../../domain/authorization-errors.ts'
+import { authorizationDenied, workspaceAccessDenied } from '../../domain/authorization-errors.ts'
+import { normalizeWorkspaceId } from '../../domain/workspace-id.ts'
 import { installedSkillReferences, type KnownBuiltinSkill } from '../../domain/builtin-skill-ref.ts'
 import { loadLocalAdminPermissions, requireAdminAccessActor, requireAdminModuleActor } from './admin-actor.ts'
 import { adminModuleForPurpose, type AdminLevel, type AdminModule } from '../../domain/admin-permissions.ts'
@@ -150,6 +151,12 @@ export class PostgresAuthorizationService {
   }) {
     const workspaceId = normalizeWorkspaceId(input.workspaceId)
     try {
+      // 带 workspaceId 的读/写路由不得把纯空白 id 归一成 personal 后放行：
+      // 读接口若回退到个人空间会触发个人空间创建（写副作用）。空串/standalone
+      // 仍按既有语义表示“未指定”（个人空间），只拒绝非空但纯空白的显式 id。
+      if (typeof input.workspaceId === 'string' && input.workspaceId.length > 0 && input.workspaceId.trim() === '') {
+        throw workspaceAccessDenied()
+      }
       const identity = await this.requireIdentity(input.userId, input.roleIds)
       if (!identity.permissions.includes('workbench:use')) {
         // 5-T4：授权拒绝统一类型化，HTTP 仍是 403 permission_denied，只是不再依赖
@@ -803,14 +810,14 @@ export class PostgresAuthorizationService {
            ? this.database.unsafe(`w.status in ('active', 'archived')`)
            : this.database.unsafe(`w.status = 'active'`)}
     `
-    if (!workspace) throw authorizationDenied('工作空间不存在、已归档或当前用户不是成员')
+    if (!workspace) throw workspaceAccessDenied()
     if (workspace.type === 'personal') return
     const [member] = await this.database<{ role: TeamMemberRole }[]>`
       select wm.member_role as role from workspace_members wm
        where wm.tenant_id = ${tenantId} and wm.workspace_id = ${workspaceId}
          and wm.user_id = ${userId}
     `
-    if (!member) throw authorizationDenied('工作空间不存在、已归档或当前用户不是成员')
+    if (!member) throw workspaceAccessDenied()
     if (!allowedRoles.includes(member.role)) {
       // 类型化拒绝（批次 4 评审 S2）：原先抛裸 Error，HTTP 层会把它分类成 500，
       // 调用方只能靠匹配中文消息前缀来兜。消息文本保持不变，仍满足既有调用点
@@ -942,7 +949,7 @@ export class PostgresAuthorizationService {
            )
          )
     `
-    if (!row) throw authorizationDenied('工作空间不存在、已归档或当前用户不是成员')
+    if (!row) throw workspaceAccessDenied()
     return row.type
   }
 
@@ -1128,10 +1135,6 @@ export class PostgresAuthorizationService {
       )
     `
   }
-}
-
-function normalizeWorkspaceId(workspaceId: string | null | undefined) {
-  return workspaceId && workspaceId !== 'standalone' ? workspaceId : null
 }
 
 function parseReference(reference: string, label: string) {

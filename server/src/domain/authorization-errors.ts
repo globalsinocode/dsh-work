@@ -34,6 +34,25 @@ export function isAuthorizationDenial(error: unknown): boolean {
   return error instanceof AuthorizationDeniedError
 }
 
+/** 空间访问/成员关系门禁的固定错误码：四种拒绝对用户不可区分。 */
+export const WORKSPACE_ACCESS_DENIED = 'workspace_access_denied'
+
+/**
+ * 空间访问/成员关系拒绝。固定 message/suggestion，不接受参数：不得按调用方拼出
+ * 可枚举的场景文案（不存在/已归档/非成员/他人个人空间必须同 body）。
+ */
+export function workspaceAccessDenied(): AuthorizationDeniedError {
+  return authorizationDenied('工作空间不存在、已归档或当前用户无权访问', {
+    status: 403,
+    code: WORKSPACE_ACCESS_DENIED,
+    suggestion: '请确认你已是该空间的成员。请联系项目空间负责人或管理员，在空间详情中把你加入为成员后再试；已归档空间只能查看历史内容。',
+  })
+}
+
+export function isWorkspaceAccessDenial(error: unknown): boolean {
+  return error instanceof AuthorizationDeniedError && error.code === WORKSPACE_ACCESS_DENIED
+}
+
 /**
  * Read-access check for a team-workspace object, shared by every 1A/1B read
  * surface (runs, tasks, files, artifacts). Kept in one place because the

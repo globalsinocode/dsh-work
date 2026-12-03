@@ -42,6 +42,27 @@ function wsFixture(overrides: Partial<Workspace> = {}): Workspace {
 }
 
 describe('ConversationStarter', () => {
+  it('refreshes content after a workspace_access_denied and keeps the failure visible', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const contentStore = useContentStore(pinia)
+    const refresh = vi.spyOn(contentStore, 'refresh').mockResolvedValue(undefined)
+    const createTask = vi.spyOn(useTaskStore(pinia), 'createTask')
+      .mockRejectedValue(Object.assign(new Error('工作空间不存在、已归档或当前用户无权访问'), { code: 'workspace_access_denied' }))
+    const wrapper = mount(ConversationStarter, {
+      props: { workspaceId: 'ws-supply', workspaceName: '供应链空间', workspaceLocked: true },
+      global: { plugins: [pinia, ElementPlus] },
+    })
+
+    wrapper.findComponent(TaskComposer).vm.$emit('submit', {
+      prompt: '被移出后提交', files: [], workspaceId: 'ws-supply',
+    })
+    await flushPromises()
+
+    expect(createTask).toHaveBeenCalled()
+    expect(refresh).toHaveBeenCalledTimes(1)
+  })
+
   it('does not submit a previously referenced workspace file after switching tasks', async () => {
     const pinia = createPinia()
     setActivePinia(pinia)

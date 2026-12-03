@@ -2,6 +2,7 @@ import type { DatabaseClient } from '../../../infrastructure/postgres/database.t
 import {
   AuthorizationDeniedError,
   authorizationDenied,
+  isWorkspaceAccessDenial,
   requestInvalid,
 } from '../../../domain/authorization-errors.ts'
 import type { PostgresAuthorizationService } from '../../authorization/postgres-authorization-service.ts'
@@ -204,6 +205,9 @@ export class PostgresWorkspaceUsageService {
     try {
       await this.authorization.requireTeamRole(workspaceId, actorUserId, ['owner', 'admin'], { purpose: 'read' })
     } catch (error) {
+      // 空间不存在/已归档/非成员不是“角色不足”，必须保留空间拒绝的固定 code/文案，
+      // 否则会把非成员误报成仅负责人可看。
+      if (isWorkspaceAccessDenial(error)) throw error
       if (error instanceof AuthorizationDeniedError && error.status === 403) {
         throw authorizationDenied('仅负责人或管理员可以查看空间用量')
       }

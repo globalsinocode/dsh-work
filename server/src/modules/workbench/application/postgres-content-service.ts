@@ -1,11 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { lstat, readFile, readdir } from 'node:fs/promises'
-import { extname, join, resolve } from 'node:path'
+import { extname, resolve } from 'node:path'
 
 import type { Artifact, Workspace, WorkspaceFile } from '../../../domain/types.ts'
 import type { DatabaseClient, DatabaseTransaction } from '../../../infrastructure/postgres/database.ts'
 import type { PostgresAuthorizationService } from '../../authorization/postgres-authorization-service.ts'
-import { authorizationDenied, canReadWorkspaceObject, isAuthorizationDenial, requestInvalid } from '../../../domain/authorization-errors.ts'
+import { authorizationDenied, canReadWorkspaceObject, isAuthorizationDenial, requestInvalid, workspaceAccessDenied } from '../../../domain/authorization-errors.ts'
 import type { RuntimeManifest } from '../../runtime/runtime-types.ts'
 import { isAdminRunPurpose } from '../../runtime/runtime-types.ts'
 import { insertTeamWorkspaceRows } from './team-workspace-rows.ts'
@@ -1298,7 +1298,7 @@ export class PostgresContentService {
       select member_role as role from workspace_members
        where tenant_id = ${tenantId} and workspace_id = ${workspaceId} and user_id = ${actorUserId}
     `
-    if (!member) throw authorizationDenied('当前用户不是该空间的成员')
+    if (!member) throw workspaceAccessDenied()
     return member.role
   }
 
@@ -1458,7 +1458,7 @@ export class PostgresContentService {
        where tenant_id = ${tenantId} and workspace_id = ${workspaceId}
          and user_id = ${actorUserId}
     `
-    if (!member) throw authorizationDenied('当前用户不是该空间的成员')
+    if (!member) throw workspaceAccessDenied()
     // 注意：**只有上传**对只读成员一律拒绝；移除的规则是「负责人/管理员/上传人本人」，
     // 被降级为只读的历史上传人仍可移除自己上传的文件，因此移除路径不在这里拦 viewer。
     if (options.denyViewer && member.role === 'viewer') {
@@ -1595,7 +1595,8 @@ export class PostgresContentService {
         mimeType: format.mimeType,
         bytes,
         sha256: contentSha256,
-        storageKey: join('artifact-files', manifest.task_id, `file-artifact-${identity}${extname(entry.name).toLowerCase()}`),
+        // 存储键按 ObjectStorage 契约固定为 `/` 分隔：Windows 的 path.join 会产出 `\`，被 assertObjectKey 拒绝。
+        storageKey: `artifact-files/${manifest.task_id}/file-artifact-${identity}${extname(entry.name).toLowerCase()}`,
         text: artifactInputText(format.type, bytes, fileId),
       })
     }
@@ -1920,7 +1921,7 @@ export class PostgresContentService {
     }
     const fileId = `file-${randomUUID()}`
     const sha256 = createHash('sha256').update(bytes).digest('hex')
-    const storageKey = join(sessionId ? 'session-files' : 'workspace-files', sessionId ?? workspaceId ?? 'unknown', `${fileId}${extension}`)
+    const storageKey = `${sessionId ? 'session-files' : 'workspace-files'}/${sessionId ?? workspaceId ?? 'unknown'}/${fileId}${extension}`
     await this.storage.putIfAbsent(storageKey, bytes)
     return { fileId, extension, sha256, storageKey }
   }
@@ -1936,7 +1937,7 @@ export class PostgresContentService {
       const extraction = await extractDocumentOffThread(name, bytes)
       const textBytes = Buffer.from(extraction.text, 'utf8')
       const textSha256 = createHash('sha256').update(textBytes).digest('hex')
-      const textStorageKey = join('extractions', fileId, 'm4-basic-v1.txt')
+      const textStorageKey = `extractions/${fileId}/m4-basic-v1.txt`
       await this.storage.putIfAbsent(textStorageKey, textBytes)
       await this.database`
         insert into file_extractions (
@@ -2209,7 +2210,7 @@ function artifactInputText(type: Artifact['type'], bytes: Buffer, fileId: string
     extractorVersion: 'm4-basic-v1',
     content,
     sha256: createHash('sha256').update(content).digest('hex'),
-    storageKey: join('extractions', fileId, 'm4-basic-v1.txt'),
+    storageKey: `extractions/${fileId}/m4-basic-v1.txt`,
     detectedType: type === 'csv' ? 'csv' : 'text',
     rowCount: content.split('\n').length,
   }
@@ -2220,7 +2221,7 @@ function binaryArtifactText(fileId: string, extraction: Extract<ArtifactTextExtr
     extractorVersion: CONTAINER_EXTRACTOR_VERSION,
     content: extraction.text,
     sha256: createHash('sha256').update(extraction.text).digest('hex'),
-    storageKey: join('extractions', fileId, `${CONTAINER_EXTRACTOR_VERSION}.txt`),
+    storageKey: `extractions/${fileId}/${CONTAINER_EXTRACTOR_VERSION}.txt`,
     detectedType: extraction.detectedType,
     rowCount: extraction.rowCount,
     pageCount: extraction.pageCount,

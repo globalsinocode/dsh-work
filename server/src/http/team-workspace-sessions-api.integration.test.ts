@@ -250,7 +250,8 @@ test('归档团队空间的历史会话仍对现任成员可读，非成员仍�
   // 非成员与不存在空间仍拒绝，且保持与既有实现一致的非可枚举文案。
   const outsider = await api('GET', `/api/workbench/v1/workspaces/${workspaceId}/sessions`, { as: outsiderId })
   assert.equal(outsider.status, 403)
-  assert.match(outsider.body.error?.message ?? '', /不是成员/)
+  assert.equal(outsider.body.error?.code, 'workspace_access_denied')
+  assert.match(outsider.body.error?.message ?? '', /工作空间不存在、已归档或当前用户无权访问/)
 
   // 不存在空间必须与非成员同状态码：此前抛「仅支持团队工作空间查询历史会话」被归为
   // 422，而存在空间是 403，同一调用者可据此判断空间 id 是否存在（符合性评审 P1-3）。
@@ -454,6 +455,6 @@ async function api(method: string, path: string, options: { as?: string; body?: 
     init.body = JSON.stringify(options.body)
   }
   const response = await fetch(`${baseUrl}${path}`, init)
-  const body = await response.json().catch(() => null) as { data?: unknown; error?: { message: string } }
+  const body = await response.json().catch(() => null) as { data?: unknown; error?: { code?: string; message: string; suggestion?: string } }
   return { status: response.status, body }
 }

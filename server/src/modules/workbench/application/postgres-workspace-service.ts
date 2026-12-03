@@ -1,5 +1,6 @@
 import type { DatabaseClient, DatabaseTransaction } from '../../../infrastructure/postgres/database.ts'
-import { authorizationDenied } from '../../../domain/authorization-errors.ts'
+import { authorizationDenied, workspaceAccessDenied } from '../../../domain/authorization-errors.ts'
+import { normalizeWorkspaceId } from '../../../domain/workspace-id.ts'
 import { notFound } from '../../../domain/request-errors.ts'
 
 const tenantId = 'tenant-dsh-work'
@@ -131,18 +132,13 @@ export class PostgresWorkspaceService {
            )
          )
     `
-    if (!workspace) throw authorizationDenied('工作空间不存在、已归档或当前用户无权访问')
+    if (!workspace) throw workspaceAccessDenied()
     return workspace
   }
 }
 
 export function personalWorkspaceIdFor(userId: string) {
   return `ws-personal-${userId}`
-}
-
-function normalizeWorkspaceId(workspaceId: string | null | undefined) {
-  const normalized = workspaceId?.trim()
-  return normalized && normalized !== 'standalone' ? normalized : null
 }
 
 /** Shared SQL read predicate for alias `w`. It is a resource boundary, not a
