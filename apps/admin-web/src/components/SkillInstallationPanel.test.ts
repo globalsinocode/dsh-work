@@ -25,13 +25,13 @@ const pending: SkillInstallation = {
 }
 
 function render() {
-  vi.spyOn(adminApi, 'getSkillCategories').mockResolvedValue({ categories: ['其他', '办公与文档'] })
+  vi.spyOn(adminApi, 'getSkillCategories').mockResolvedValue({ categories: ['通用协作', '文档办公'] })
   const wrapper = mount(SkillInstallationPanel, { global: { plugins: [ElementPlus] } })
   wrappers.push(wrapper)
   return wrapper
 }
 
-async function chooseCategory(wrapper: VueWrapper, value = '其他') {
+async function chooseCategory(wrapper: VueWrapper, value = '通用协作') {
   await flushPromises()
   await wrapper.findComponent({ name: 'ElSelect' }).setValue(value)
   await flushPromises()
@@ -74,7 +74,7 @@ describe('ZIP Skill installation', () => {
     await chooseFile(wrapper, 'document-summary.zip', 'zip-bytes')
     await button(wrapper, '解析安装包').trigger('click')
     await flushPromises()
-    expect(prepare).toHaveBeenCalledWith(expect.objectContaining({ name: 'document-summary.zip' }), '其他')
+    expect(prepare).toHaveBeenCalledWith(expect.objectContaining({ name: 'document-summary.zip' }), '通用协作')
     expect(wrapper.text()).toContain('document-summary')
     expect(wrapper.text()).toContain('真实安装计划')
     expect(wrapper.text()).toContain('plan-sha')
@@ -152,7 +152,7 @@ describe('C7 direct link installation', () => {
     await linkMode(wrapper)
     await wrapper.get('input#skill-source-selected').setValue('document-summary')
     await button(wrapper, '解析链接').trigger('click'); await flushPromises()
-    expect(prepare).toHaveBeenCalledWith({ url: pendingLink.source, selected: 'document-summary', category: '其他' })
+    expect(prepare).toHaveBeenCalledWith({ url: pendingLink.source, selected: 'document-summary', category: '通用协作' })
     expect(zip).not.toHaveBeenCalled(); expect(wrapper.emitted('assistant')).toBeUndefined()
     expect(wrapper.text()).toContain('当前不可发布')
     expect(wrapper.text()).toContain('DSH 执行能力不可用')

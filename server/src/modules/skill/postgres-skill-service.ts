@@ -34,6 +34,8 @@ interface SkillRow {
   missingPythonDependencies?: string[]
   name: string
   category: string
+  /** Skill 级当前分类（skills.category）：广场与管理端按它展示，版本分类只作历史。 */
+  skillCategory: string
   description: string
   instructions: string
   owner: string
@@ -234,7 +236,7 @@ export class PostgresSkillService {
   /** 员工在 Skill 广场可选用的 Skill：已发布、为安装根节点，且可见范围为全员或包含员工当前角色之一。 */
   async listWorkbenchSkills(roleIds: string[]): Promise<WorkbenchSkillDefinition[]> {
     const rows = await this.database<WorkbenchSkillRow[]>`
-      select s.id, sv.name, sv.version, sv.category, sv.description,
+      select s.id, sv.name, sv.version, s.category, sv.description,
              owner.display_name as owner, sv.test_prompt as "testPrompt",
              s.updated_at as "updatedAt"
         from skills s
@@ -1079,7 +1081,7 @@ export class PostgresSkillService {
 
   private async readSkillRows(skillId?: string): Promise<SkillRow[]> {
     const rows = await this.database<SkillRow[]>`
-      select s.id, sv.name, sv.category, sv.description, sv.instructions,
+      select s.id, sv.name, sv.category, s.category as "skillCategory", sv.description, sv.instructions,
              owner.display_name as owner, s.status as "persistedStatus",
              s.active_version_id as "activeVersionId", s.draft_version_id as "draftVersionId",
              sv.id as "versionId", sv.version, active.version as "activeVersion",
@@ -1181,7 +1183,7 @@ function toSkillDefinition(row: SkillRow): SkillDefinition {
     name: row.name,
     version: row.version,
     ...(row.activeVersion ? { activeVersion: row.activeVersion } : {}),
-    category: normalizeSkillCategory(row.category),
+    category: normalizeSkillCategory(row.skillCategory),
     owner: row.owner,
     status: row.draftVersionId ? 'draft' : row.persistedStatus,
     description: row.description,

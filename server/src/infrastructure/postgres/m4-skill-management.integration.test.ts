@@ -183,16 +183,16 @@ test('Skill 分类：历史自由文本在读取投影中归“其他”，新�
     toolIds: ['read@1.0.0'], testPrompt: '输出分类验证结论。', actor,
   })
   const listed = (await skills.getSkills()).find(skill => skill.id === skillId)
-  assert.equal(listed?.category, '其他')
-  assert.equal((await skills.getSkillVersions()).find(version => version.skillId === skillId)?.category, '其他')
+  assert.equal(listed?.category, '通用协作')
+  assert.equal((await skills.getSkillVersions()).find(version => version.skillId === skillId)?.category, '通用协作')
 
   await insertSkillDraft(database, artifactStore, {
-    name: '规范分类验证', category: '办公与文档',
+    name: '规范分类验证', category: '文档办公',
     description: '验证新版本写规范分类。',
     instructions: '读取当前输入并按固定格式输出结论，不得补充输入中不存在的数据。',
     toolIds: ['read@1.0.0'], testPrompt: '输出分类验证结论。', actor,
   })
   const newSkill = (await skills.getSkills()).find(skill => skill.name === '规范分类验证')
-  assert.equal(newSkill?.category, '办公与文档')
-  assert.equal((await skills.getSkillVersions()).find(version => version.skillId === newSkill?.id)?.category, '办公与文档')
+  assert.equal(newSkill?.category, '文档办公')
+  assert.equal((await skills.getSkillVersions()).find(version => version.skillId === newSkill?.id)?.category, '文档办公')
 })

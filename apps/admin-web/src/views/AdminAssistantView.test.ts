@@ -47,11 +47,11 @@ describe('real Skill installation conversation', () => {
     expect(wrapper.text()).toContain('安装已有 Skill 前请选择分类')
     expect(button(wrapper, '发送').attributes('disabled')).toBeDefined()
 
-    store.installationCategory = '办公与文档'
+    store.installationCategory = '文档办公'
     await flushPromises()
     await wrapper.get('form').trigger('submit'); await flushPromises()
     expect(send).toHaveBeenCalledTimes(1)
-    expect(send.mock.calls[0]![0].installationCategory).toBe('办公与文档')
+    expect(send.mock.calls[0]![0].installationCategory).toBe('文档办公')
     expect(wrapper.text()).toContain('连接中断')
     expect((wrapper.get('textarea').element as HTMLTextAreaElement).value).toContain('curl')
     await wrapper.get('form').trigger('submit'); await flushPromises()
@@ -82,7 +82,7 @@ describe('real Skill installation conversation', () => {
     vi.spyOn(adminApi, 'sendAssistantMessage').mockImplementation(async input => { sessionId = input.sessionId; return { ...proposed, id: input.sessionId } })
     const confirm = vi.spyOn(adminApi, 'confirmAssistantProposal').mockImplementation(async () => ({ ...confirmed, id: sessionId }))
     const { wrapper, store } = await render()
-    store.installationCategory = '其他'
+    store.installationCategory = '通用协作'
     await flushPromises()
 
     await wrapper.get('textarea').setValue(proposal.request)

@@ -37,15 +37,16 @@ after(async () => {
   await rm(baselineDirectory, { recursive: true, force: true })
 })
 
-test('0144 只把 skills 历史自由文本分类归为其他，规范分类保持不变', async () => {
+test('0144 + 0150：历史自由文本与旧清单分类都归默认分类', async () => {
   await runMigrations(database)
   const rows = await database<{ id: string; category: string }[]>`
     select id, category from skills where tenant_id = ${tenantId} and id like 'skill-%'
   `
   const byId = new Map(rows.map(row => [row.id, row.category]))
-  assert.equal(byId.get('skill-old-installed'), '其他')
-  assert.equal(byId.get('skill-old-submission'), '其他')
-  assert.equal(byId.get('skill-valid'), '办公与文档')
+  assert.equal(byId.get('skill-old-installed'), '通用协作')
+  assert.equal(byId.get('skill-old-submission'), '通用协作')
+  // 插入时用的旧清单分类（0144 之前合法、0150 之后不在新清单）同样由 0150 兜底归默认分类。
+  assert.equal(byId.get('skill-valid'), '通用协作')
   const [migration] = await database<{ version: string }[]>`
     select version from schema_migrations where version = ${baseline}
   `

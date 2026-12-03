@@ -25,7 +25,7 @@ test('P0: personal Workspace is implicit, navigation exposes work entries', asyn
   const categoryTabs = page.getByRole('navigation', { name: 'Skill 分类筛选' })
   await expect(categoryTabs.getByRole('button')).toHaveCount(8)
   await expect(categoryTabs.getByRole('button', { name: /^全部/ })).toContainText('3')
-  await expect(categoryTabs.getByRole('button', { name: /^数据与分析/ })).toContainText('2')
+  await expect(categoryTabs.getByRole('button', { name: /^研发技术/ })).toContainText('2')
   await page.getByLabel('搜索 Skill 名称、说明或分类').fill('不存在的 Skill')
   await expect(page.getByText('该分类暂无 Skill，试试其他分类或清空搜索')).toBeVisible()
   await page.getByLabel('搜索 Skill 名称、说明或分类').fill('')
