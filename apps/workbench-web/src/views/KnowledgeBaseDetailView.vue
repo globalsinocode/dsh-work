@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { ChatDotRound, Notebook, Search, Upload } from '@element-plus/icons-vue'
+import { ChatDotRound, Notebook, Plus, Search, Upload } from '@element-plus/icons-vue'
 
 import { StatusTag } from '@dsh-work/ui-core'
 import { workbenchApi } from '@/api/client'
+import CreateKnowledgeBaseDialog from '@/components/knowledge/CreateKnowledgeBaseDialog.vue'
+import KnowledgeBaseMoveDialog from '@/components/knowledge/KnowledgeBaseMoveDialog.vue'
 import KnowledgeGrantDialog from '@/components/knowledge/KnowledgeGrantDialog.vue'
 import type { KnowledgeBase, KnowledgeDocument, KnowledgeDocumentStatus } from '@/types/knowledge'
 import { notifyActionFailure } from '@/utils/feedback'
@@ -34,9 +36,25 @@ const documentsError = ref('')
 const keyword = ref('')
 const status = ref<'all' | KnowledgeDocumentStatus>('all')
 const grantOpen = ref(false)
+const createChildOpen = ref(false)
+const moveOpen = ref(false)
+const activeTab = ref<'documents' | 'children'>('documents')
+const children = ref<KnowledgeBase[]>([])
+const childrenLoading = ref(false)
+const childrenError = ref('')
+const deletePending = ref(false)
+const deleteRestoredNotice = ref('')
+let deleteWatchTimer: ReturnType<typeof setTimeout> | undefined
+let deleteWatchTries = 0
 const uploading = ref(false)
 const fileInput = ref<HTMLInputElement>()
 const preview = ref<{ title: string; text: string; truncated: boolean } | null>(null)
+
+const visibleAncestors = computed(() => base.value?.ancestors ?? [])
+const hasHiddenParent = computed(() => base.value?.hasHiddenParent === true)
+const visibleChildCount = computed(() => base.value?.visibleChildCount ?? 0)
+/** 新建子库入口只看服务端 canCreateChild（真实深度 + 管理权限），不用可见 depth 推断。 */
+const canCreateChild = computed(() => base.value?.canCreateChild === true)
 
 const statusOptions: Array<{ id: 'all' | KnowledgeDocumentStatus; label: string }> = [
   { id: 'all', label: '全部' },
@@ -95,6 +113,72 @@ watch(knowledgeBaseId, () => { void reload() })
 async function reload() {
   await loadBase()
   if (base.value) await loadDocuments()
+  if (base.value && activeTab.value === 'children') await loadChildren()
+}
+
+async function loadChildren() {
+  if (!base.value) return
+  childrenLoading.value = true
+  childrenError.value = ''
+  try {
+    children.value = await workbenchApi.listKnowledgeBaseChildren(base.value.id)
+  } catch (cause) {
+    children.value = []
+    childrenError.value = cause instanceof Error ? cause.message : '子库读取失败，请稍后重试'
+  } finally {
+    childrenLoading.value = false
+  }
+}
+
+function selectTab(tab: 'documents' | 'children') {
+  activeTab.value = tab
+  if (tab === 'children' && !children.value.length && !childrenLoading.value) void loadChildren()
+}
+
+function openChild(childId: string) {
+  void router.push(`/knowledge/${childId}`)
+}
+
+function onChildCreated(created: KnowledgeBase) {
+  createChildOpen.value = false
+  // 新建后直接进入子库详情，便于上传文档；返回时父库的“子库 N”会重新读取。
+  void router.push(`/knowledge/${created.id}`)
+}
+
+function onMoved(updated: KnowledgeBase) {
+  base.value = updated
+  void loadChildren()
+}
+
+function stopDeleteWatch() {
+  if (deleteWatchTimer) clearTimeout(deleteWatchTimer)
+  deleteWatchTimer = undefined
+  deleteWatchTries = 0
+}
+
+/** 异步删除受理后轮询：404 视为已删除；重新能读到即外部删除失败、库已恢复可用（须给出可见提示）。 */
+async function watchDeletingState(name: string) {
+  deleteWatchTries += 1
+  try {
+    await workbenchApi.getKnowledgeBase(knowledgeBaseId.value)
+    deletePending.value = false
+    deleteRestoredNotice.value = `“${name}”的删除未完成，知识库已恢复为可用。请稍后重试或联系管理员。`
+    ElMessage.warning(`“${name}”删除未完成，已恢复为可用`)
+    stopDeleteWatch()
+  } catch (cause) {
+    const status = (cause as { status?: number }).status
+    if (status === 404) {
+      deletePending.value = false
+      ElMessage.success(`已删除“${name}”`)
+      stopDeleteWatch()
+      void router.push('/knowledge')
+      return
+    }
+    // 网络/服务暂不可用：继续有限次轮询，不把未知状态当成删除成功。
+    if (deleteWatchTries < 5) {
+      deleteWatchTimer = setTimeout(() => { void watchDeletingState(name) }, 4000)
+    }
+  }
 }
 
 function askWithBase() {
@@ -239,6 +323,10 @@ async function editDescription() {
 
 async function removeBase() {
   if (!base.value) return
+  if (visibleChildCount.value > 0) {
+    ElMessage.warning(`“${base.value.name}”下还有 ${visibleChildCount.value} 个子库，请先删除或移出子库`)
+    return
+  }
   const name = base.value.name
   try {
     await ElMessageBox.prompt(
@@ -254,7 +342,15 @@ async function removeBase() {
     return
   }
   try {
-    await workbenchApi.deleteKnowledgeBase(base.value.id)
+    const result = await workbenchApi.deleteKnowledgeBase(base.value.id)
+    if (result.status === 'deleting') {
+      deletePending.value = true
+      deleteRestoredNotice.value = ''
+      ElMessage.info(`“${name}”的删除请求已提交，正在后台处理`)
+      stopDeleteWatch()
+      deleteWatchTimer = setTimeout(() => { void watchDeletingState(name) }, 4000)
+      return
+    }
     ElMessage.success(`已删除“${name}”`)
     void router.push('/knowledge')
   } catch (cause) {
@@ -273,6 +369,7 @@ function onGrantsChanged(updated: KnowledgeBase) {
 }
 
 onMounted(() => { void reload() })
+onBeforeUnmount(stopDeleteWatch)
 </script>
 
 <template>
@@ -282,11 +379,36 @@ onMounted(() => { void reload() })
         <nav class="knowledge-crumbs" aria-label="当前位置">
           <el-icon class="knowledge-crumbs__icon" aria-hidden="true"><Notebook /></el-icon>
           <RouterLink class="knowledge-crumbs__link" to="/knowledge">知识库</RouterLink>
+          <template v-if="!hasHiddenParent">
+            <template v-for="ancestor in visibleAncestors" :key="ancestor.id">
+              <span class="knowledge-crumbs__sep" aria-hidden="true">/</span>
+              <RouterLink class="knowledge-crumbs__link" :to="`/knowledge/${ancestor.id}`">{{ ancestor.name }}</RouterLink>
+            </template>
+          </template>
           <span class="knowledge-crumbs__sep" aria-hidden="true">/</span>
           <strong class="knowledge-crumbs__current" aria-current="page">{{ base?.name ?? '知识库' }}</strong>
+          <StatusTag v-if="hasHiddenParent" status="warning" label="上级库不可见" />
         </nav>
         <el-button v-if="base && uiMode.mode !== 'collab'" :icon="ChatDotRound" @click="askWithBase">用这个知识库提问</el-button>
       </div>
+
+      <el-alert
+        v-if="deletePending"
+        class="knowledge-detail__notice"
+        type="info"
+        :closable="false"
+        show-icon
+        title="删除处理中"
+        description="知识库正在后台删除，完成后会自动从列表移除；如删除失败，知识库会恢复并在这里提示。"
+      />
+      <el-alert
+        v-if="deleteRestoredNotice"
+        class="knowledge-detail__notice"
+        type="warning"
+        show-icon
+        :title="deleteRestoredNotice"
+        @close="deleteRestoredNotice = ''"
+      />
 
       <el-empty v-if="loadError" class="knowledge-detail__error" :description="loadError">
         <el-button @click="reload">重试</el-button>
@@ -294,10 +416,25 @@ onMounted(() => { void reload() })
       </el-empty>
 
       <template v-else-if="base">
-        <header class="knowledge-detail__tabs">
-          <span class="knowledge-detail__tab is-active">文档</span>
+        <header class="knowledge-detail__tabs" role="tablist" aria-label="知识库内容">
+          <button
+            type="button"
+            class="knowledge-detail__tab"
+            :class="{ 'is-active': activeTab === 'documents' }"
+            role="tab"
+            :aria-selected="activeTab === 'documents'"
+            @click="selectTab('documents')"
+          >文档</button>
+          <button
+            type="button"
+            class="knowledge-detail__tab"
+            :class="{ 'is-active': activeTab === 'children' }"
+            role="tab"
+            :aria-selected="activeTab === 'children'"
+            @click="selectTab('children')"
+          >子库<template v-if="visibleChildCount"> {{ visibleChildCount }}</template></button>
         </header>
-        <div class="knowledge-detail__body">
+        <div v-if="activeTab === 'documents'" class="knowledge-detail__body">
           <div class="knowledge-docs-toolbar">
             <el-input v-model="keyword" :prefix-icon="Search" clearable placeholder="按标题或文件名搜索" aria-label="按标题或文件名搜索" />
             <div class="knowledge-filter" role="group" aria-label="解析状态">
@@ -375,6 +512,37 @@ onMounted(() => { void reload() })
             @current-change="loadDocuments"
           />
         </div>
+        <div v-else class="knowledge-detail__body">
+          <div class="knowledge-children-toolbar">
+            <span class="knowledge-children-toolbar__title">可见子库 {{ visibleChildCount }} 个</span>
+            <el-button v-if="canCreateChild" type="primary" :icon="Plus" @click="createChildOpen = true">新建子库</el-button>
+          </div>
+          <p class="knowledge-empty-hint knowledge-children-hint">子库独立授权，不继承父库可见部门。点击子库可进入其详情。</p>
+          <el-empty v-if="childrenError" :description="childrenError">
+            <el-button @click="loadChildren">重试</el-button>
+          </el-empty>
+          <el-table v-else-if="children.length || childrenLoading" v-loading="childrenLoading" :data="children" class="knowledge-children-table">
+            <el-table-column label="子库" min-width="180">
+              <template #default="{ row }">
+                <button type="button" class="knowledge-aside__link" @click="openChild(row.id)">{{ row.name }}</button>
+                <StatusTag v-if="row.hasHiddenParent" status="warning" label="上级库不可见" />
+              </template>
+            </el-table-column>
+            <el-table-column label="文档" width="90">
+              <template #default="{ row }">{{ row.documentCount }}</template>
+            </el-table-column>
+            <el-table-column label="可见部门" min-width="200">
+              <template #default="{ row }">{{ row.scope === 'personal' ? '仅自己可见' : describeKnowledgeGrants(row.grants) }}</template>
+            </el-table-column>
+            <el-table-column label="更新时间" width="130">
+              <template #default="{ row }">{{ formatKnowledgeDate(row.updatedAt) || '—' }}</template>
+            </el-table-column>
+          </el-table>
+          <el-empty v-else description="还没有子库">
+            <p class="knowledge-empty-hint">子库在 WeKnora 中是独立知识库，需要单独授权；父库授权不会下放给子库。</p>
+            <el-button v-if="canCreateChild" type="primary" :icon="Plus" @click="createChildOpen = true">新建子库</el-button>
+          </el-empty>
+        </div>
       </template>
       <div v-else class="knowledge-detail__body"><el-skeleton :rows="6" animated /></div>
     </section>
@@ -391,13 +559,24 @@ onMounted(() => { void reload() })
         <p>{{ base.description || '暂无说明' }}</p>
         <dl>
           <div><dt>归属</dt><dd>{{ base.scope === 'personal' ? '我的个人库' : base.ownerDepartmentName }}</dd></div>
+          <div>
+            <dt>上级知识库</dt>
+            <dd>
+              <RouterLink v-if="base.parentId && base.parentName" :to="`/knowledge/${base.parentId}`">{{ base.parentName }}</RouterLink>
+              <span v-else-if="base.hasHiddenParent">上级库不可见</span>
+              <span v-else>顶级知识库</span>
+            </dd>
+          </div>
+          <div><dt>子库</dt><dd>{{ visibleChildCount }} 个</dd></div>
           <div><dt>文档</dt><dd>{{ base.documentCount }} 篇<template v-if="base.updatedAt"> · {{ formatKnowledgeDate(base.updatedAt) }}更新</template></dd></div>
           <div><dt>我的权限</dt><dd>{{ myRight }}</dd></div>
         </dl>
         <div v-if="base.canManageBase" class="knowledge-aside__actions">
           <el-button size="small" @click="renameBase">修改名称</el-button>
           <el-button size="small" @click="editDescription">修改说明</el-button>
+          <el-button size="small" @click="moveOpen = true">调整上级</el-button>
         </div>
+        <div class="knowledge-aside__note">子库独立授权，不继承父库可见部门。</div>
       </section>
       <section v-if="base.scope === 'personal'" class="knowledge-aside__card">
         <div class="knowledge-aside__section-head"><span>可见范围 <em>仅自己可见</em></span></div>
@@ -416,10 +595,24 @@ onMounted(() => { void reload() })
         </ul>
         <div class="knowledge-aside__note">这些部门的员工可以查看文档，并在对话中添加此知识库检索。</div>
       </section>
-      <el-button v-if="base.canManageBase" class="knowledge-aside__delete" type="danger" plain @click="removeBase">删除知识库</el-button>
+      <div v-if="base.canManageBase" class="knowledge-aside__delete-wrap">
+        <el-button
+          class="knowledge-aside__delete"
+          type="danger"
+          plain
+          :disabled="visibleChildCount > 0 || deletePending"
+          :title="visibleChildCount > 0 ? '请先删除或移出子库' : undefined"
+          @click="removeBase"
+        >删除知识库</el-button>
+        <p v-if="visibleChildCount > 0" class="knowledge-aside__note knowledge-aside__note--warn">
+          删除前请先删除或移出 {{ visibleChildCount }} 个子库。
+        </p>
+      </div>
     </aside>
 
     <KnowledgeGrantDialog v-if="base && base.scope === 'department'" v-model="grantOpen" :base="base" @changed="onGrantsChanged" />
+    <CreateKnowledgeBaseDialog v-model="createChildOpen" :parent="base" @created="onChildCreated" />
+    <KnowledgeBaseMoveDialog v-model="moveOpen" :base="base" @moved="onMoved" />
 
     <el-dialog :model-value="Boolean(preview)" :title="preview ? `预览：${preview.title}` : '预览'" width="720px" append-to-body @close="preview = null">
       <pre class="knowledge-preview">{{ preview?.text }}</pre>
@@ -500,8 +693,18 @@ onMounted(() => { void reload() })
 .knowledge-detail__tab {
   position: relative;
   padding: 8px 12px 12px;
+  border: 0;
+  background: transparent;
   color: #6b6f6c;
+  cursor: pointer;
+  font-family: inherit;
   font-size: var(--dsh-font-size-section);
+}
+
+.knowledge-detail__tab:focus-visible {
+  outline: 2px solid #7bb8a6;
+  outline-offset: -2px;
+  border-radius: 4px;
 }
 
 .knowledge-detail__tab.is-active {
@@ -526,6 +729,34 @@ onMounted(() => { void reload() })
 
 .knowledge-detail__error {
   margin-top: 48px;
+}
+
+.knowledge-detail__notice {
+  margin: 12px 28px 0;
+}
+
+.knowledge-children-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+
+.knowledge-children-toolbar__title {
+  color: var(--dsh-color-text);
+  font-size: var(--dsh-font-size-body);
+  font-weight: 600;
+}
+
+.knowledge-children-hint {
+  margin: 0 0 12px;
+  text-align: left;
+}
+
+.knowledge-children-table__name {
+  color: var(--dsh-color-ink);
+  font-weight: 500;
 }
 
 .knowledge-docs-toolbar {
@@ -712,6 +943,15 @@ onMounted(() => { void reload() })
   text-align: right;
 }
 
+.knowledge-aside__card dd a {
+  color: #1f7a5c;
+  text-decoration: none;
+}
+
+.knowledge-aside__card dd a:hover {
+  text-decoration: underline;
+}
+
 .knowledge-aside__actions {
   display: flex;
   gap: 8px;
@@ -765,6 +1005,21 @@ onMounted(() => { void reload() })
 
 .knowledge-aside__delete {
   align-self: flex-start;
+}
+
+.knowledge-aside__delete-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.knowledge-aside__delete-wrap .knowledge-aside__delete {
+  align-self: flex-start;
+}
+
+.knowledge-aside__note--warn {
+  background: var(--dsh-color-warning-soft);
+  color: #7a2e0e;
 }
 
 .knowledge-preview {

@@ -449,3 +449,180 @@ test('KB-ADM-02 个人库：仅平台管理员可见，不进入需要处理，�
 
   await ok('DELETE', `${adminBase}/bases/kb-personal`)
 })
+
+// D1（工作流 D）：管理端部门库树、调整上级、归属变更冲突、删除占位与受控对账、连接配置修订。
+test('KB-ADM-07 管理端部门库树：建子库继承归属、真实深度 422、移动防环/防跨部门、归属变更冲突', async () => {
+  // 前面的用例改过连接（嵌入模型为空）：先恢复可建库的连接配置。
+  await ok('PUT', `${adminBase}/connection`, { baseUrl: doubleUrl, apiKey: double.apiKey, embeddingModelId: 'embed-2', enabled: true })
+  const createRoot = async (name: string, ownerDepartmentId: string) => {
+    const list = await ok('POST', `${adminBase}/bases`, { name, ownerDepartmentId })
+    return list.items.find((item: any) => item.name === name)
+  }
+  const createChild = async (name: string, parentId: string, extra: Record<string, unknown> = {}) => {
+    const list = await ok('POST', `${adminBase}/bases`, { name, parentId, ...extra })
+    return list.items.find((item: any) => item.name === name)
+  }
+  const itemOf = async (id: string) => (await ok('GET', `${adminBase}/bases`)).items.find((item: any) => item.id === id)
+
+  const supplyRoot = await createRoot('树-供应链根库', 'dept-supply')
+  const otherRoot = await createRoot('树-供应链第二根库', 'dept-supply')
+  const financeRoot = await createRoot('树-财务根库', 'dept-finance')
+  assert.equal(supplyRoot.parentId, null)
+  assert.equal(supplyRoot.depth, 0)
+  assert.equal(supplyRoot.trueDepth, 0)
+
+  // 子库继承父库归属部门；可以有 3 层（根 0、子 1、孙 2）。
+  const child = await createChild('树-计划子库', supplyRoot.id)
+  assert.equal(child.parentId, supplyRoot.id)
+  assert.equal(child.parentName, '树-供应链根库')
+  assert.equal(child.ownerDepartmentName, '供应链部')
+  assert.equal(child.trueDepth, 1)
+  assert.equal(child.depth, 1)
+  assert.equal(child.childCount, 0)
+  assert.equal((await itemOf(supplyRoot.id)).childCount, 1)
+  const grandchild = await createChild('树-计划孙库', child.id)
+  assert.equal(grandchild.trueDepth, 2)
+  // 第 4 层被拒绝；子库归属必须与父库一致。
+  assert.equal((await api(ADMIN, 'POST', `${adminBase}/bases`, { name: '树-第四层', parentId: grandchild.id })).status, 422)
+  assert.equal((await api(ADMIN, 'POST', `${adminBase}/bases`, { name: '树-跨部门子库', parentId: supplyRoot.id, ownerDepartmentId: 'dept-finance' })).status, 422)
+  // 管理端不能给个人库建子库（个人库父库按不可见处理）。
+  await database`
+    insert into external_knowledge_bases (id, tenant_id, connection_id, external_id, name, owner_user_id, embedding_model_id, created_by)
+    values ('kb-http-personal', ${tenantId}, ${connection.connectionId}, 'ext-http-personal', 'HTTP 个人库', ${EMPLOYEE}, 'embed-2', ${EMPLOYEE})
+  `
+  assert.equal((await api(ADMIN, 'POST', `${adminBase}/bases`, { name: '树-个人库子库', parentId: 'kb-http-personal' })).status, 403)
+
+  // 调整上级：设为顶级库再移回；成环、跨部门、跨个人库与深度超限被拒绝。
+  let list = await ok('POST', `${adminBase}/bases/${grandchild.id}/move`, { parentId: null })
+  assert.equal(list.items.find((item: any) => item.id === grandchild.id).parentId, null)
+  list = await ok('POST', `${adminBase}/bases/${grandchild.id}/move`, { parentId: child.id })
+  assert.equal(list.items.find((item: any) => item.id === grandchild.id).parentId, child.id)
+  assert.equal((await api(ADMIN, 'POST', `${adminBase}/bases/${supplyRoot.id}/move`, { parentId: grandchild.id })).status, 409, '不能移到自己的后代下')
+  assert.equal((await api(ADMIN, 'POST', `${adminBase}/bases/${child.id}/move`, { parentId: financeRoot.id })).status, 422, '不能跨部门移动')
+  assert.equal((await api(ADMIN, 'POST', `${adminBase}/bases/${child.id}/move`, { parentId: 'kb-http-personal' })).status, 422, '不能移到个人库下')
+  // 深度：供应链根库整棵子树高 2，移到另一个根库的子库（深 1）下会到第 4 层。
+  const otherChild = await createChild('树-第二根子库', otherRoot.id)
+  assert.equal((await api(ADMIN, 'POST', `${adminBase}/bases/${supplyRoot.id}/move`, { parentId: otherChild.id })).status, 422, '整棵子树最多 3 层')
+  // 管理端不能移动个人库：个人库树只由员工本人维护。
+  await database`
+    insert into external_knowledge_bases (id, tenant_id, connection_id, external_id, name, owner_user_id, embedding_model_id, created_by, parent_id)
+    values ('kb-http-personal-child', ${tenantId}, ${connection.connectionId}, 'ext-http-personal-child', 'HTTP 个人子库', ${EMPLOYEE}, 'embed-2', ${EMPLOYEE}, 'kb-http-personal')
+  `
+  assert.equal((await api(ADMIN, 'POST', `${adminBase}/bases/kb-http-personal-child/move`, { parentId: null })).status, 403)
+
+  // 修改归属（convertToDepartment 是 updateOwner 的布尔参数）：有父库或子库时 409。
+  assert.equal((await api(ADMIN, 'PATCH', `${adminBase}/bases/${child.id}`, { ownerDepartmentId: 'dept-finance' })).status, 409, '有父库时不能改归属')
+  assert.equal((await api(ADMIN, 'PATCH', `${adminBase}/bases/${supplyRoot.id}`, { ownerDepartmentId: 'dept-finance' })).status, 409, '有子库时不能改归属')
+  assert.equal((await api(ADMIN, 'PATCH', `${adminBase}/bases/kb-http-personal-child`, { ownerDepartmentId: 'dept-finance', convertToDepartment: true })).status, 409, '有树关系时不能转换个人库')
+  assert.equal((await api(ADMIN, 'PATCH', `${adminBase}/bases/kb-http-personal`, { ownerDepartmentId: 'dept-finance', convertToDepartment: true })).status, 409, '个人库有子库时不能转换')
+  // 无父子关系的部门库不受影响。
+  const standalone = await createRoot('树-独立库', 'dept-supply')
+  list = await ok('PATCH', `${adminBase}/bases/${standalone.id}`, { ownerDepartmentId: 'dept-finance' })
+  assert.equal(list.items.find((item: any) => item.id === standalone.id).ownerDepartmentName, '财务部')
+
+  // 删除限制：有子库时 409；叶子可删。
+  assert.equal((await api(ADMIN, 'DELETE', `${adminBase}/bases/${supplyRoot.id}`)).status, 409)
+  await ok('DELETE', `${adminBase}/bases/${grandchild.id}`)
+  await ok('DELETE', `${adminBase}/bases/${child.id}`)
+  await ok('DELETE', `${adminBase}/bases/${supplyRoot.id}`)
+  await ok('DELETE', `${adminBase}/bases/${otherChild.id}`)
+  await ok('DELETE', `${adminBase}/bases/${otherRoot.id}`)
+  await ok('DELETE', `${adminBase}/bases/${financeRoot.id}`)
+  await ok('DELETE', `${adminBase}/bases/${standalone.id}`)
+  await database`delete from external_knowledge_bases where tenant_id = ${tenantId} and id in ('kb-http-personal', 'kb-http-personal-child')`
+})
+
+test('KB-ADM-07 删除占位、对账与连接配置修订（受控入口仅平台管理员）', async () => {
+  const revisionOf = async () => (await database<{ revision: number }[]>`
+    select configuration_revision::int as revision from external_knowledge_connections
+     where tenant_id = ${tenantId} and id = ${connection.connectionId}
+  `)[0]!.revision
+  const statusOf = async (id: string) => (await database<{ status: string }[]>`
+    select status from external_knowledge_bases where tenant_id = ${tenantId} and id = ${id}
+  `)[0]?.status
+
+  // 地址/凭据变化在同一连接行事务内单调 +1；未换 Key 的保存不增加。
+  const beforeRevision = await revisionOf()
+  await ok('PUT', `${adminBase}/connection`, { baseUrl: doubleUrl, apiKey: double.apiKey, embeddingModelId: 'embed-2', enabled: true })
+  assert.equal(await revisionOf(), beforeRevision + 1, '轮换 API Key 增加配置修订')
+  await ok('PUT', `${adminBase}/connection`, { baseUrl: `${doubleUrl}/api/v1/`, embeddingModelId: 'embed-2', enabled: true })
+  assert.equal(await revisionOf(), beforeRevision + 1, '规范化后相同地址且未换 Key 不增加修订')
+
+  const list = await ok('POST', `${adminBase}/bases`, { name: 'HTTP 占位库', ownerDepartmentId: 'dept-finance' })
+  const base = list.items.find((item: any) => item.name === 'HTTP 占位库')
+  double.failWith = 503 // 删除与列表同时失败：外部效果未知 → 保持 deleting。
+  try {
+    await ok('DELETE', `${adminBase}/bases/${base.id}`)
+  } finally {
+    double.failWith = null
+  }
+  assert.equal(await statusOf(base.id), 'deleting')
+  assert.ok(!(await ok('GET', `${adminBase}/bases`)).items.some((item: any) => item.id === base.id), '普通列表排除 deleting')
+  assert.equal((await api(ADMIN, 'DELETE', `${adminBase}/bases/${base.id}`)).status, 409, 'deleting 不能再次删除')
+  assert.equal((await api(ADMIN, 'POST', `${adminBase}/bases/${base.id}/restore`)).status, 409, 'deleting 不能恢复')
+
+  // 受控对账视图：仅平台管理员，含固定/当前修订匹配且不泄露端点。
+  const deleting = await ok('GET', `${adminBase}/bases/deleting`)
+  const view = deleting.find((item: any) => item.id === base.id)
+  assert.ok(view)
+  assert.equal(view.connectionRevisionUnchanged, true)
+  assert.equal(view.addressFingerprintMatchesCurrent, true)
+  assert.equal(view.credentialVersionPresent, true)
+  assert.doesNotMatch((await api(ADMIN, 'GET', `${adminBase}/bases/deleting`)).text, new RegExp(doubleUrl))
+  assert.equal((await api(READER, 'GET', `${adminBase}/bases/deleting`)).status, 403)
+  // 前端契约：普通列表排除 deleting；`?status=deleting` 仅平台管理员可见；`?scope=personal` 个人库治理视图。
+  assert.ok(!(await ok('GET', `${adminBase}/bases`)).items.some((item: any) => item.id === base.id))
+  const deletingQuery = await ok('GET', `${adminBase}/bases?status=deleting`)
+  assert.ok(deletingQuery.items.some((item: any) => item.id === base.id && item.status === 'deleting'))
+  assert.equal((await api(READER, 'GET', `${adminBase}/bases?status=deleting`)).status, 403)
+  assert.equal((await api(ADMIN, 'GET', `${adminBase}/bases?status=bogus`)).status, 422)
+  const personalQuery = await ok('GET', `${adminBase}/bases?scope=personal`)
+  assert.ok(personalQuery.items.every((item: any) => item.scope === 'personal'))
+  assert.ok(!personalQuery.items.some((item: any) => item.id === base.id))
+  assert.equal((await api(READER, 'GET', `${adminBase}/bases?scope=personal`)).status, 403)
+
+  // 存在 deleting 占位时管理端换址/轮换凭据 409（对账收敛后才允许）。
+  const pinnedRevision = await revisionOf()
+  assert.equal((await api(ADMIN, 'PUT', `${adminBase}/connection`, { baseUrl: 'http://127.0.0.1:9', apiKey: double.apiKey, enabled: true })).status, 409)
+  assert.equal(await revisionOf(), pinnedRevision, '拒绝后连接修订不变')
+
+  // reconcile 仅平台管理员；连接未变时用固定旧实例重试收敛（前端契约：返回 KnowledgeAdminBaseList）。
+  assert.equal((await api(READER, 'POST', `${adminBase}/bases/${base.id}/reconcile`, { outcome: 'retry' })).status, 403)
+  assert.equal((await api(ADMIN, 'POST', `${adminBase}/bases/${base.id}/reconcile`, { outcome: 'bogus' })).status, 422)
+  const reconciled = await ok('POST', `${adminBase}/bases/${base.id}/reconcile`, { outcome: 'retry' })
+  assert.ok(Array.isArray(reconciled.items), 'reconcile 返回管理端列表契约')
+  assert.equal(reconciled.reconcile.status, 'deleted')
+  assert.equal(await statusOf(base.id), 'deleted')
+  const [reconcileAudit] = await database<{ count: number }[]>`
+    select count(*)::int as count from audit_events where tenant_id = ${tenantId} and action = 'knowledge.base.reconcile' and object_id = ${base.id}
+  `
+  assert.ok((reconcileAudit?.count ?? 0) >= 1, '对账写审计')
+
+  // 存量 unavailable：直接删除 409；只有 verified_deleted + 证据 + 确认才收敛。
+  await database`
+    insert into external_knowledge_bases (id, tenant_id, connection_id, external_id, name, owner_department_id, embedding_model_id, created_by, status)
+    values ('kb-http-unavailable', ${tenantId}, ${connection.connectionId}, 'ext-http-unavailable', 'HTTP 存量不可用库', 'dept-finance', 'embed-2', ${ADMIN}, 'unavailable')
+  `
+  assert.equal((await api(ADMIN, 'DELETE', `${adminBase}/bases/kb-http-unavailable`)).status, 409)
+  assert.equal((await api(ADMIN, 'POST', `${adminBase}/bases/kb-http-unavailable/reconcile`, { outcome: 'retry' })).status, 422)
+  assert.equal((await api(ADMIN, 'POST', `${adminBase}/bases/kb-http-unavailable/reconcile`, { outcome: 'verified_deleted', evidence: '已核实旧实例清理', confirmed: false })).status, 422)
+  const verified = await ok('POST', `${adminBase}/bases/kb-http-unavailable/reconcile`, {
+    outcome: 'verified_deleted', evidence: '只读核对旧实例库表确认已删除（工单 OPS-3）', confirmed: true,
+  })
+  assert.equal(verified.reconcile.status, 'deleted')
+  assert.equal(await statusOf('kb-http-unavailable'), 'deleted')
+
+  // 前端契约：空 POST（不带 outcome）默认为 retry，且返回管理端列表。
+  let emptyBodyList = await ok('POST', `${adminBase}/bases`, { name: 'HTTP 空体对账库', ownerDepartmentId: 'dept-finance' })
+  const emptyBodyBase = emptyBodyList.items.find((item: any) => item.name === 'HTTP 空体对账库')
+  double.failWith = 503
+  try {
+    await ok('DELETE', `${adminBase}/bases/${emptyBodyBase.id}`)
+  } finally {
+    double.failWith = null
+  }
+  emptyBodyList = await api(ADMIN, 'POST', `${adminBase}/bases/${emptyBodyBase.id}/reconcile`)
+  assert.equal(emptyBodyList.status, 200, emptyBodyList.text)
+  assert.equal(emptyBodyList.data.reconcile.status, 'deleted', '空请求体默认 retry')
+  assert.ok(Array.isArray(emptyBodyList.data.items))
+})

@@ -41,16 +41,35 @@ export function registerKnowledgeRoutes(
     const ownerDepartmentId = body.ownerDepartmentId === undefined || body.ownerDepartmentId === null || body.ownerDepartmentId === ''
       ? undefined
       : requireString(body.ownerDepartmentId, 'ownerDepartmentId')
+    const parentId = optionalString(body.parentId, 'parentId')?.trim() || undefined
     return httpResult(201, ok(await knowledge.create(userId, {
       name: requireString(body.name, 'name'),
       description: optionalString(body.description, 'description'),
       ...(ownerDepartmentId ? { ownerDepartmentId } : {}),
+      ...(parentId ? { parentId } : {}),
       includeDescendants: optionalBoolean(body.includeDescendants, 'includeDescendants'),
     })))
   })
 
+  // D1 调整上级：parentId 为 null 表示设为顶级库；不涉及 WeKnora 远端改动。
+  router.post(`${basePath}/knowledge-bases/:knowledgeBaseId/move`, async (request, context) => {
+    const userId = await identityOf(context)
+    const body = await readJsonBody<Record<string, unknown>>(request)
+    if (!('parentId' in body)) throw routeValidationFailed('parentId 必须为字符串或 null')
+    const parentId = body.parentId
+    if (parentId !== null && typeof parentId !== 'string') throw routeValidationFailed('parentId 必须为字符串或 null')
+    if (typeof parentId === 'string' && !parentId.trim()) throw routeValidationFailed('parentId 不能为空字符串')
+    return ok(await knowledge.move(userId, context.params['knowledgeBaseId'] ?? '', { parentId }))
+  })
+
   router.get(`${basePath}/knowledge-bases/:knowledgeBaseId`, async (_request, context) =>
     ok(await knowledge.get(await identityOf(context), context.params['knowledgeBaseId'] ?? '', {
+      withStats: context.url.searchParams.get('stats') !== 'false',
+    })))
+
+  // D1 详情页“子库”页签：只返回当前用户可见的直接子库（子库按自己的授权可见）。
+  router.get(`${basePath}/knowledge-bases/:knowledgeBaseId/children`, async (_request, context) =>
+    ok(await knowledge.listChildren(await identityOf(context), context.params['knowledgeBaseId'] ?? '', {
       withStats: context.url.searchParams.get('stats') !== 'false',
     })))
 
@@ -64,8 +83,9 @@ export function registerKnowledgeRoutes(
   })
 
   router.delete(`${basePath}/knowledge-bases/:knowledgeBaseId`, async (_request, context) => {
-    await knowledge.remove(await identityOf(context), context.params['knowledgeBaseId'] ?? '')
-    return ok({ deleted: true })
+    const status = await knowledge.remove(await identityOf(context), context.params['knowledgeBaseId'] ?? '')
+    // D1：删除占位期间响应仍保留 `{ deleted: true }`，额外返回收敛状态供前端显示“删除处理中/已恢复”。
+    return ok({ deleted: true, ...(status ? { status } : {}) })
   })
 
   router.post(`${basePath}/knowledge-bases/:knowledgeBaseId/grants`, async (request, context) => {

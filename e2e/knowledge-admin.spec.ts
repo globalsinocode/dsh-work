@@ -9,7 +9,7 @@ test.beforeEach(async ({ page }) => {
   await page.request.post('/api/testing/p0/reset')
 })
 
-test('KB-ADM-P0: 企业知识库在独立分组中，列出全部知识库并标出需要处理的', async ({ page }) => {
+test('KB-ADM-P0: 企业知识库在独立分组中，列出部门库并标出需要处理的', async ({ page }) => {
   await page.goto(`${adminUrl}/overview`)
   await page.getByRole('navigation', { name: '管理后台主导航' }).getByRole('button', { name: '企业知识库' }).click()
   await expect(page).toHaveURL(`${adminUrl}/knowledge`)
@@ -18,28 +18,47 @@ test('KB-ADM-P0: 企业知识库在独立分组中，列出全部知识库并标
   await expect(summary).toContainText('已启用')
   await expect(summary).toContainText('需要处理')
 
-  const rows = page.locator('.el-table__body tr')
-  await expect(rows).toHaveCount(6)
+  // 普通列表只展示部门库：6 个部门库（含“计划组工作手册”下的可见子库），个人库与 deleting 占位不在这里。
+  const baseRows = page.locator('#pane-bases .el-table__body tr')
+  await expect(baseRows).toHaveCount(6)
+  await expect(baseRows.filter({ hasText: '我的个人资料库' })).toHaveCount(0)
+  await expect(baseRows.filter({ hasText: '旧版供应商手册' })).toHaveCount(0)
+  // D1 树：子库排在父库之后，“上级”列显示父库名称。
+  await expect(page.getByRole('row', { name: /计划组排产规范/ })).toContainText('计划组工作手册')
   await expect(page.getByRole('row', { name: /旧版质量手册/ })).toContainText('已删除')
   await expect(page.getByRole('row', { name: /旧版质量手册/ })).toContainText('无可见部门')
   await expect(page.getByRole('row', { name: /销售话术库/ })).toContainText('需重建')
   // 功能规则第 11 节：WeKnora 中被配置了摘要模型的知识库标出。
   await expect(page.getByRole('row', { name: /销售话术库/ })).toContainText('已配置摘要模型')
-  // 个人库只对平台管理员显示，不进入“需要处理”。
-  const personalRow = page.getByRole('row', { name: /我的个人资料库/ })
+  // 功能规则第 11 节：最近一次检索的重排序降级时页头提示。
+  await expect(page.getByText(/重排序模型不可用，已降级为不重排/).first()).toBeVisible()
+
+  // 个人库只出现在平台管理员的“个人库（治理）”视图。
+  await page.getByRole('tab', { name: '个人库（治理）' }).click()
+  const personalRow = page.locator('#pane-personal').getByRole('row', { name: /我的个人资料库/ })
   await expect(personalRow).toContainText('个人库')
   await expect(personalRow).toContainText('林岚')
   await expect(personalRow).not.toContainText('无可见部门')
   await expect(personalRow).not.toContainText('归属部门已删除')
-  // 功能规则第 11 节：最近一次检索的重排序降级时页头提示。
-  await expect(page.getByText(/重排序模型不可用，已降级为不重排/).first()).toBeVisible()
+  await expect(personalRow.getByRole('button', { name: '转为部门库' })).toBeVisible()
+
+  // deleting 删除占位只出现在“删除对账”视图，且只能受控对账。
+  await page.getByRole('tab', { name: '删除对账' }).click()
+  const deletingRow = page.locator('#pane-reconcile').getByRole('row', { name: /旧版供应商手册/ })
+  await expect(deletingRow).toContainText('删除处理中')
+  await expect(deletingRow.getByRole('button', { name: '对账收敛' })).toBeVisible()
+  await expect(deletingRow.getByRole('button', { name: '恢复' })).toBeDisabled()
+
+  await page.getByRole('tab', { name: '全部知识库' }).click()
   await page.getByRole('radio', { name: '需要处理' }).click({ force: true })
-  await expect(rows).toHaveCount(2)
+  await expect(baseRows).toHaveCount(2)
 })
 
 test('KB-ADM-P0: 可见部门授给全公司、撤销，修改归属部门，新建与删除', async ({ page }) => {
   await page.goto(`${adminUrl}/knowledge`)
-  await page.getByRole('row', { name: /计划组工作手册/ }).getByRole('button', { name: '可见部门' }).click()
+  // 用行首名称锚定父库：子库行的“上级”列也会出现“计划组工作手册”，不能用子串匹配。
+  const planRow = page.getByRole('row', { name: /^计划组工作手册/ })
+  await planRow.getByRole('button', { name: '可见部门' }).click()
   const grants = page.getByRole('dialog', { name: /可见部门/ })
   await grants.getByLabel('添加部门').click()
   await page.getByRole('option', { name: '全公司（根部门）' }).click()
@@ -48,7 +67,7 @@ test('KB-ADM-P0: 可见部门授给全公司、撤销，修改归属部门，新
   await grants.getByRole('button', { name: '撤销计划组（含下级）' }).click()
   await expect(grants.getByText('计划组（含下级）')).toHaveCount(0)
   await grants.getByRole('button', { name: '完成' }).click()
-  await expect(page.getByRole('row', { name: /计划组工作手册/ })).toContainText('全公司')
+  await expect(planRow).toContainText('全公司')
 
   await page.getByRole('row', { name: /旧版质量手册/ }).getByRole('button', { name: '归属部门' }).click()
   const owner = page.getByRole('dialog', { name: '修改归属部门' })
@@ -140,7 +159,7 @@ test('KB-ADM-P0: 更换 WeKnora 地址后原有知识库标为原连接已更换
   await expect(page.getByText('连接配置已保存')).toBeVisible()
 
   await page.getByRole('tab', { name: '全部知识库' }).click()
-  const row = page.getByRole('row', { name: /计划组工作手册/ })
+  const row = page.getByRole('row', { name: /^计划组工作手册/ })
   await expect(row).toContainText('原连接已更换')
   await row.getByRole('button', { name: '恢复' }).click()
   await expect(row).not.toContainText('原连接已更换')

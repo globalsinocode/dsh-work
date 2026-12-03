@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict'
+import { randomBytes } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server } from 'node:http'
 import { after, before, beforeEach, test } from 'node:test'
 
 import type { ApiAudience, RequestIdentity } from '../modules/identity/types.ts'
 import { PostgresOperationsService } from '../modules/admin/application/postgres-operations-service.ts'
 import { PostgresKnowledgeBaseService } from '../modules/knowledge/postgres-knowledge-base-service.ts'
-import { PostgresKnowledgeConnection } from '../modules/knowledge/knowledge-connection.ts'
+import { knowledgeCredentialRefId, PostgresKnowledgeConnection } from '../modules/knowledge/knowledge-connection.ts'
+import { PostgresEncryptedCredentialStore } from '../modules/tool/postgres-encrypted-credential-store.ts'
 import { createThrowawayDatabase, type ThrowawayDatabase } from '../infrastructure/postgres/test-database.ts'
 import type { DatabaseClient } from '../infrastructure/postgres/database.ts'
 import { WeKnoraDouble } from '../testing/weknora-double.ts'
@@ -88,10 +90,28 @@ before(async () => {
   throwaway = await createThrowawayDatabase({ namePrefix: 'dsh_work_knowledge_api_test', maxConnections: 4 })
   database = throwaway.client
   doubleUrl = await double.start()
-  const connection = new PostgresKnowledgeConnection(database, { bootstrap: { baseUrl: doubleUrl, apiKey: double.apiKey, embeddingModelId: 'embed-1' } })
+  // D1：员工删除与管理端共用删除状态机，进入 deleting 占位前必须能按固定受管凭据版本读取 Key；
+  // 这里等价于管理端保存过 API Key（部署配置 Key 会被明确阻断）。
+  const credentials = new PostgresEncryptedCredentialStore(database, { masterKeyBase64: randomBytes(32).toString('base64') })
+  const connection = new PostgresKnowledgeConnection(database, { credentials, bootstrap: { baseUrl: doubleUrl, apiKey: double.apiKey, embeddingModelId: 'embed-1' } })
   await connection.ensureBootstrap()
+  await database.begin(async transaction => {
+    await transaction`
+      insert into credential_refs (id, tenant_id, backend, external_ref, status, updated_by)
+      values (${knowledgeCredentialRefId}, ${tenantId}, 'dsh-managed', 'weknora:api-key', 'configured', 'U00008')
+    `
+    await credentials.create(transaction, {
+      tenantId, credentialRefId: knowledgeCredentialRefId, bearerToken: double.apiKey, actorId: 'U00008',
+    })
+    await transaction`
+      update external_knowledge_connections
+         set credential_ref = ${knowledgeCredentialRefId}, credential_hint = ${double.apiKey.slice(-4)},
+             configuration_revision = configuration_revision + 1
+       where tenant_id = ${tenantId}
+    `
+  })
   connectionId = connection.connectionId
-  const service = new PostgresKnowledgeBaseService(database, new PostgresOperationsService(database), connection)
+  const service = new PostgresKnowledgeBaseService(database, new PostgresOperationsService(database), connection, credentials)
   const router = new Router({
     authenticateApi: (request: IncomingMessage, audience: ApiAudience) =>
       Promise.resolve(identity(String(request.headers['x-test-user']), audience)),
@@ -287,7 +307,10 @@ test('KB-03 可见部门：只能授给本人所属的非根部门，不能撤�
     values ('grant-removed-dept', ${tenantId}, ${lonely.id}, 'dept-old', true, ${users.bases}, 'employee')
   `
   assert.equal((await api(users.bases, 'DELETE', `${base}/knowledge-bases/${lonely.id}/grants/${lonely.grants[0].id}`)).status, 409)
-  await ok(users.bases, 'DELETE', `${base}/knowledge-bases/${lonely.id}`)
+  const removedLonely = await ok(users.bases, 'DELETE', `${base}/knowledge-bases/${lonely.id}`)
+  // D1：删除响应保留 `{ deleted: true }`，并返回与管理员共用的收敛状态供前端显示。
+  assert.equal(removedLonely.deleted, true)
+  assert.equal(removedLonely.status, 'deleted')
 })
 
 test('KB-05 会话所选知识库：只能为本人个人空间的会话添加当前可见的知识库', async () => {
@@ -386,3 +409,51 @@ test('KB-09 个人库：不带部门创建，仅本人可见并可管理，不�
   await ok(users.bases, 'DELETE', `${base}/knowledge-bases/${created.id}`)
   assert.ok(!(await names(users.bases)).includes('个人笔记库'))
 })
+
+test('KB-10 D1 父子库：创建子库、树形字段、子库列表、移动与深度/成环拒绝', async () => {
+  const rootBase = await ok(users.bases, 'POST', `${base}/knowledge-bases`, { name: '流程制度库', ownerDepartmentId: 'dept-plan' })
+  const child = await ok(users.bases, 'POST', `${base}/knowledge-bases`, { name: '流程制度子库', parentId: rootBase.id })
+  assert.equal(child.parentId, rootBase.id)
+  assert.equal(child.parentName, '流程制度库')
+  assert.deepEqual(child.ancestors, [{ id: rootBase.id, name: '流程制度库' }])
+  assert.equal(child.depth, 1)
+  assert.equal(child.trueDepth, 1)
+  assert.equal(child.canCreateChild, true)
+  assert.equal(child.ownerDepartmentId, 'dept-plan')
+  assert.deepEqual(child.grants.map((grant: any) => grant.departmentName), ['计划组'])
+
+  const rootDetail = await ok(users.viewer, 'GET', `${base}/knowledge-bases/${rootBase.id}`)
+  assert.equal(rootDetail.visibleChildCount, 1)
+  assert.deepEqual((await ok(users.viewer, 'GET', `${base}/knowledge-bases/${rootBase.id}/children`)).map((item: any) => item.id), [child.id])
+  // 员工端列表只展示根库与“上级不可见”的子库，不把子库平铺。
+  const listed = await ok(users.docs, 'GET', `${base}/knowledge-bases`)
+  assert.ok(listed.some((item: any) => item.id === rootBase.id))
+  assert.ok(!listed.some((item: any) => item.id === child.id))
+
+  const grandchild = await ok(users.bases, 'POST', `${base}/knowledge-bases`, { name: '流程制度孙库', parentId: child.id })
+  assert.equal(grandchild.trueDepth, 2)
+  assert.equal(grandchild.canCreateChild, false)
+  const tooDeep = await api(users.bases, 'POST', `${base}/knowledge-bases`, { name: '流程制度第 4 层', parentId: grandchild.id })
+  assert.equal(tooDeep.status, 422)
+  assert.match(tooDeep.error?.message ?? '', /子库最多 3 层/)
+
+  const another = await ok(users.bases, 'POST', `${base}/knowledge-bases`, { name: '流程制度另一个根库', ownerDepartmentId: 'dept-plan' })
+  const moved = await ok(users.bases, 'POST', `${base}/knowledge-bases/${child.id}/move`, { parentId: another.id })
+  assert.equal(moved.parentId, another.id)
+  assert.equal(moved.parentName, '流程制度另一个根库')
+  assert.equal((await api(users.bases, 'POST', `${base}/knowledge-bases/${another.id}/move`, { parentId: child.id })).status, 409)
+  assert.equal((await api(users.bases, 'POST', `${base}/knowledge-bases/${another.id}/move`, { parentId: another.id })).status, 409)
+
+  // 权限与参数校验。
+  assert.equal((await api(users.docs, 'POST', `${base}/knowledge-bases`, { name: '文档管理员子库', parentId: rootBase.id })).status, 403)
+  assert.equal((await api(users.outsider, 'POST', `${base}/knowledge-bases`, { name: '不可见父库子库', parentId: rootBase.id })).status, 404)
+  assert.equal((await api(users.bases, 'POST', `${base}/knowledge-bases`, { name: '坏父库', parentId: 123 })).status, 422)
+  assert.equal((await api(users.bases, 'POST', `${base}/knowledge-bases/${child.id}/move`, {})).status, 422)
+  // 删除占位规则（D1）：有子库时不能删除，需先删/移出子库。
+  assert.equal((await api(users.bases, 'DELETE', `${base}/knowledge-bases/${another.id}`)).status, 409)
+  await ok(users.bases, 'DELETE', `${base}/knowledge-bases/${grandchild.id}`)
+  await ok(users.bases, 'DELETE', `${base}/knowledge-bases/${child.id}`)
+  await ok(users.bases, 'DELETE', `${base}/knowledge-bases/${another.id}`)
+  await ok(users.bases, 'DELETE', `${base}/knowledge-bases/${rootBase.id}`)
+})
+

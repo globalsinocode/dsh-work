@@ -20,9 +20,13 @@ const departments = ref<KnowledgeAdminDepartment[]>([])
 const loading = ref(true)
 const error = ref('')
 const saving = ref(false)
-const activeTab = ref<'bases' | 'connection'>('bases')
+const activeTab = ref<'bases' | 'personal' | 'reconcile' | 'connection'>('bases')
 const query = ref('')
 const filter = ref<'all' | 'attention'>('all')
+const deletingList = ref<KnowledgeAdminBaseList>({ items: [], statsAvailable: true })
+const personalList = ref<KnowledgeAdminBaseList>({ items: [], statsAvailable: true })
+const specialLoading = ref(false)
+const specialError = ref('')
 
 const failureLabels: Record<string, string> = {
   timeout: '超时', network: '连接失败', auth: '认证失败', rate_limited: '限流', server: '服务错误',
@@ -58,12 +62,83 @@ const counts = computed(() => ({
   attention: baseList.value.items.filter(attentionOf).length,
   documents: baseList.value.items.reduce((sum, base) => sum + (base.documentCount ?? 0), 0),
 }))
-const visibleBases = computed(() => {
+/** 普通管理列表只展示部门库；个人库进入平台管理员的独立治理视图。 */
+const departmentBases = computed(() => baseList.value.items.filter(base => base.scope === 'department' && base.status !== 'deleting'))
+const personalBases = computed(() => personalList.value.items.filter(base => base.scope === 'personal' && base.status !== 'deleting'))
+const deletingBases = computed(() => deletingList.value.items.filter(base => base.status === 'deleting'))
+
+/** 按 parentId 展开为树序（父在前），孤儿/环兜底为顶层，避免表格死循环。 */
+function orderTree(items: KnowledgeAdminBase[]): KnowledgeAdminBase[] {
+  const ids = new Set(items.map(item => item.id))
+  const byParent = new Map<string | null, KnowledgeAdminBase[]>()
+  for (const item of items) {
+    const parent = item.parentId && ids.has(item.parentId) ? item.parentId : null
+    const siblings = byParent.get(parent) ?? []
+    siblings.push(item)
+    byParent.set(parent, siblings)
+  }
+  const rows: KnowledgeAdminBase[] = []
+  const visited = new Set<string>()
+  const walk = (parent: string | null) => {
+    for (const item of byParent.get(parent) ?? []) {
+      if (visited.has(item.id)) continue
+      visited.add(item.id)
+      rows.push(item)
+      walk(item.id)
+    }
+  }
+  walk(null)
+  for (const item of items) if (!visited.has(item.id)) rows.push(item)
+  return rows
+}
+
+const departmentRows = computed(() => orderTree(departmentBases.value))
+const personalRows = computed(() => orderTree(personalBases.value))
+
+/** 服务端 canCreateChild 暂只在员工视图提供；管理端按真实深度（部门库最多 3 层）判断入口。 */
+function canCreateChild(base: KnowledgeAdminBase) {
+  return base.scope === 'department' && base.status === 'active' && base.trueDepth < 2
+}
+
+/** 平台管理员个人库治理：只有“无父子关系”的个人库保留既有转换/删除/恢复入口。 */
+function personalTreeReadOnly(base: KnowledgeAdminBase) {
+  return Boolean(base.parentId) || base.childCount > 0
+}
+
+function depthIndent(base: KnowledgeAdminBase) {
+  return { paddingLeft: `${Math.max(base.depth, 0) * 16}px` }
+}
+
+const visibleDepartmentRows = computed(() => {
   const keyword = query.value.trim().toLowerCase()
-  return baseList.value.items
+  return departmentRows.value
     .filter(base => filter.value === 'all' || attentionOf(base))
     .filter(base => !keyword || `${base.name} ${base.ownerName ?? base.ownerDepartmentName ?? ''}`.toLowerCase().includes(keyword))
 })
+
+function statusLabel(base: KnowledgeAdminBase) {
+  if (base.status === 'deleting') return '删除处理中'
+  if (base.status === 'unavailable') return '原连接已更换'
+  return '正常'
+}
+
+async function loadSpecial(tab: 'personal' | 'reconcile') {
+  specialLoading.value = true
+  specialError.value = ''
+  try {
+    if (tab === 'personal') personalList.value = await adminApi.listKnowledgeBases({ scope: 'personal' })
+    else deletingList.value = await adminApi.listKnowledgeBases({ status: 'deleting' })
+  } catch (cause) {
+    specialError.value = cause instanceof Error ? cause.message : '读取失败，请稍后重试'
+  } finally {
+    specialLoading.value = false
+  }
+}
+
+watch(activeTab, tab => {
+  if (tab === 'personal' || tab === 'reconcile') void loadSpecial(tab)
+})
+
 const unavailableBanner = computed(() => {
   const value = connection.value
   if (!value?.enabled || !value.lastFailureAt) return ''
@@ -170,19 +245,87 @@ async function saveOwner() {
   }
 }
 
-// —— 新建 ——
-const createDialog = reactive({ open: false, name: '', description: '', ownerDepartmentId: '' })
-function openCreate() {
-  Object.assign(createDialog, { open: true, name: '', description: '', ownerDepartmentId: '' })
+function ownerOptionsLabel(id: string) {
+  return departments.value.find(item => item.id === id)?.label ?? '—'
+}
+
+// —— 新建（根库 / 部门子库） ——
+const createDialog = reactive({ open: false, name: '', description: '', ownerDepartmentId: '', parentId: '', parentName: '' })
+function openCreate(parent?: KnowledgeAdminBase) {
+  Object.assign(createDialog, {
+    open: true, name: '', description: '',
+    parentId: parent?.id ?? '',
+    parentName: parent?.name ?? '',
+    ownerDepartmentId: parent?.ownerDepartmentId ?? '',
+  })
 }
 async function confirmCreate() {
   if (!createDialog.name.trim() || !createDialog.ownerDepartmentId) return
   const result = await run(() => adminApi.createKnowledgeBase({
-    name: createDialog.name.trim(), description: createDialog.description.trim(), ownerDepartmentId: createDialog.ownerDepartmentId,
-  }), '知识库已创建')
+    name: createDialog.name.trim(),
+    description: createDialog.description.trim(),
+    ownerDepartmentId: createDialog.ownerDepartmentId,
+    ...(createDialog.parentId ? { parentId: createDialog.parentId } : {}),
+  }), createDialog.parentId ? '子库已创建' : '知识库已创建')
   if (result) {
     baseList.value = result
     createDialog.open = false
+  }
+}
+
+// —— 调整上级（仅部门库树） ——
+const moveDialog = reactive({ open: false, baseId: '', parentId: '' })
+const moveBase = computed(() => baseList.value.items.find(base => base.id === moveDialog.baseId))
+function descendantIds(baseId: string) {
+  const ids = new Set<string>()
+  let changed = true
+  while (changed) {
+    changed = false
+    for (const base of baseList.value.items) {
+      if (!base.parentId || ids.has(base.id)) continue
+      if (base.parentId === baseId || ids.has(base.parentId)) {
+        ids.add(base.id)
+        changed = true
+      }
+    }
+  }
+  return ids
+}
+const moveCandidates = computed(() => {
+  const base = moveBase.value
+  if (!base) return []
+  const descendants = descendantIds(base.id)
+  // 目标父库必须可管理且真实深度 < 2；成环/跨 scope/超 3 层由服务端 409/422 拒绝。
+  return departmentRows.value.filter(item => item.id !== base.id && !descendants.has(item.id) && item.status === 'active' && item.trueDepth < 2)
+})
+function openMove(base: KnowledgeAdminBase) {
+  Object.assign(moveDialog, { open: true, baseId: base.id, parentId: base.parentId ?? '' })
+}
+async function saveMove() {
+  const base = moveBase.value
+  if (!base) return
+  const result = await run(() => adminApi.moveKnowledgeBase(base.id, { parentId: moveDialog.parentId || null }), '已调整上级')
+  if (result) {
+    baseList.value = result
+    moveDialog.open = false
+  }
+}
+
+// —— 受控删除对账（平台管理员，只读查看 deleting 占位） ——
+async function reconcileBase(base: KnowledgeAdminBase) {
+  try {
+    await ElMessageBox.confirm(
+      `对“${base.name}”的删除占位执行受控对账？仅平台管理员可操作，系统会按固定的旧实例证据收敛，不会直接改状态、删除或恢复。`,
+      '删除对账',
+      { confirmButtonText: '开始对账', cancelButtonText: '取消', type: 'warning' },
+    )
+  } catch {
+    return
+  }
+  const result = await run(() => adminApi.reconcileKnowledgeBase(base.id), '已提交对账')
+  if (result) {
+    baseList.value = result
+    await loadSpecial('reconcile')
   }
 }
 
@@ -194,6 +337,10 @@ async function restoreBase(base: KnowledgeAdminBase) {
 
 // —— 删除 ——
 async function removeBase(base: KnowledgeAdminBase) {
+  if (base.childCount > 0) {
+    ElMessage.warning(`“${base.name}”下还有 ${base.childCount} 个子库，请先删除或移出子库`)
+    return
+  }
   try {
     await ElMessageBox.prompt(
       `知识库中的${base.documentCount === null ? '' : ` ${base.documentCount} 篇`}文档将一并删除，所有对话不再检索它，已添加它的对话会提示已无权查看。已有回答中的引用记录保留。此操作不能撤销。请输入知识库名称确认。`,
@@ -376,39 +523,38 @@ onMounted(load)
               <el-radio-button value="all">全部</el-radio-button>
               <el-radio-button value="attention">需要处理</el-radio-button>
             </el-radio-group>
-            <el-button v-if="canManage" class="knowledge-admin__create" type="primary" :icon="Plus" :disabled="!connection?.enabled" @click="openCreate">新建知识库</el-button>
+            <el-button v-if="canManage" class="knowledge-admin__create" type="primary" :icon="Plus" :disabled="!connection?.enabled" @click="openCreate()">新建知识库</el-button>
           </div>
-          <el-table v-loading="loading" :data="visibleBases" empty-text="没有知识库">
-            <el-table-column label="知识库" min-width="180">
+          <el-table v-loading="loading" :data="visibleDepartmentRows" empty-text="没有知识库">
+            <el-table-column label="知识库" min-width="200">
               <template #default="{ row }">
-                <strong class="knowledge-admin__name">{{ row.name }}</strong>
-                <span class="knowledge-admin__desc">{{ row.description || '暂无说明' }}</span>
-                <div v-if="row.scope === 'personal' || row.status === 'unavailable' || row.summaryModelConfigured" class="knowledge-admin__tags">
-                  <el-tag v-if="row.scope === 'personal'" type="info" size="small">个人库</el-tag>
-                  <el-tag v-if="row.status === 'unavailable'" type="danger" size="small">原连接已更换</el-tag>
-                  <el-tag v-if="row.summaryModelConfigured" type="danger" size="small" title="文档入库时 WeKnora 会把内容发给该对话模型生成摘要">已配置摘要模型</el-tag>
+                <div :style="depthIndent(row)">
+                  <strong class="knowledge-admin__name">{{ row.name }}</strong>
+                  <span class="knowledge-admin__desc">{{ row.description || '暂无说明' }}</span>
+                  <div v-if="row.status === 'unavailable' || row.summaryModelConfigured" class="knowledge-admin__tags">
+                    <el-tag v-if="row.status === 'unavailable'" type="danger" size="small">原连接已更换</el-tag>
+                    <el-tag v-if="row.summaryModelConfigured" type="danger" size="small" title="文档入库时 WeKnora 会把内容发给该对话模型生成摘要">已配置摘要模型</el-tag>
+                  </div>
                 </div>
               </template>
             </el-table-column>
+            <el-table-column label="上级" min-width="120">
+              <template #default="{ row }">{{ row.parentName ?? '—' }}</template>
+            </el-table-column>
+            <el-table-column label="子库" width="76">
+              <template #default="{ row }">{{ row.childCount }}</template>
+            </el-table-column>
             <el-table-column label="归属" min-width="140">
               <template #default="{ row }">
-                <template v-if="row.scope === 'personal'">
-                  个人库<span class="knowledge-admin__desc"> · {{ row.ownerName ?? '—' }}</span>
-                </template>
-                <template v-else>
-                  {{ row.ownerDepartmentName }}
-                  <el-tag v-if="!row.ownerDepartmentActive" type="danger" size="small">已删除</el-tag>
-                </template>
+                {{ row.ownerDepartmentName }}
+                <el-tag v-if="!row.ownerDepartmentActive" type="danger" size="small">已删除</el-tag>
               </template>
             </el-table-column>
             <el-table-column label="可见部门" min-width="200">
               <template #default="{ row }">
                 <div class="knowledge-admin__tags">
-                  <el-tag v-if="row.scope === 'personal'" type="info" size="small">仅自己可见</el-tag>
-                  <template v-else>
-                    <el-tag v-for="grant in row.grants" :key="grant.id" :type="grant.grantedVia === 'admin' ? 'primary' : 'info'" size="small" effect="plain">{{ grantLabel(grant) }}</el-tag>
-                    <el-tag v-if="!row.grants.length" type="warning" size="small">无可见部门</el-tag>
-                  </template>
+                  <el-tag v-for="grant in row.grants" :key="grant.id" :type="grant.grantedVia === 'admin' ? 'primary' : 'info'" size="small" effect="plain">{{ grantLabel(grant) }}</el-tag>
+                  <el-tag v-if="!row.grants.length" type="warning" size="small">无可见部门</el-tag>
                 </div>
               </template>
             </el-table-column>
@@ -424,22 +570,122 @@ onMounted(load)
             <el-table-column label="更新时间" width="150">
               <template #default="{ row }">{{ formatDateTime(row.updatedAt) }}</template>
             </el-table-column>
-            <el-table-column v-if="canManage" label="操作" width="300">
+            <el-table-column v-if="canManage" label="操作" width="360">
               <template #default="{ row }">
                 <el-button v-if="row.status === 'unavailable'" link type="primary" :disabled="!connection?.enabled || saving" @click="restoreBase(row)">恢复</el-button>
-                <el-button v-if="row.scope === 'department'" link type="primary" @click="openGrants(row)">可见部门</el-button>
-                <el-button v-if="row.scope === 'personal' && authStore.platformAdmin" link type="primary" @click="openOwner(row)">转为部门库</el-button>
-                <el-button v-else-if="row.scope === 'department'" link type="primary" @click="openOwner(row)">归属部门</el-button>
-                <el-button link type="danger" :disabled="!connection?.enabled" @click="removeBase(row)">删除</el-button>
+                <el-button link type="primary" @click="openGrants(row)">可见部门</el-button>
+                <el-button link type="primary" @click="openOwner(row)">归属部门</el-button>
+                <el-button v-if="canCreateChild(row)" link type="primary" @click="openCreate(row)">新建子库</el-button>
+                <el-button link type="primary" :disabled="row.status !== 'active'" @click="openMove(row)">调整上级</el-button>
+                <el-tooltip :disabled="row.childCount === 0" content="请先删除或移出子库" placement="top">
+                  <span>
+                    <el-button link type="danger" :disabled="!connection?.enabled || row.childCount > 0" @click="removeBase(row)">删除</el-button>
+                  </span>
+                </el-tooltip>
               </template>
             </el-table-column>
           </el-table>
           <ul class="knowledge-admin__legend">
+            <li>“上级/子库”：部门库支持最多 3 层父子结构。有子库的知识库不能直接删除，需先删除或移出子库；“调整上级”不能移动到自己的子库下，也不能跨部门/个人库。</li>
             <li>“需重建”：知识库建库时的嵌入模型与当前连接配置不同。WeKnora 按每个知识库自己的嵌入模型检索，它仍可正常使用；但原模型从 WeKnora 删除后将无法检索，计划下线原模型前请通知归属部门新建知识库并重新上传文档。</li>
             <li>“原连接已更换”：更换 WeKnora 地址后，原有知识库不再参与检索；确认新地址中有该知识库时点“恢复”。</li>
             <li>“已配置摘要模型”：有人在 WeKnora 中为该知识库设置了摘要模型，文档入库时内容会发给该对话模型，须确认它在内网运行，或在 WeKnora 中清除。</li>
             <li v-if="!baseList.statsAvailable">知识库服务暂不可用，文档数与更新时间显示为“—”。</li>
           </ul>
+        </el-tab-pane>
+
+        <el-tab-pane v-if="authStore.platformAdmin" label="个人库（治理）" name="personal">
+          <el-alert
+            type="info"
+            :closable="false"
+            show-icon
+            title="平台管理员个人库治理"
+            description="无父子关系的个人库保留既有“转为部门库/删除/恢复”入口；已有父子关系的个人库树节点只读，管理端不移动、不删除、也不新建个人子库。"
+          />
+          <el-alert v-if="specialError" :title="specialError" type="error" show-icon @close="specialError = ''" />
+          <el-table v-loading="specialLoading" :data="personalRows" empty-text="没有个人库">
+            <el-table-column label="知识库" min-width="200">
+              <template #default="{ row }">
+                <div :style="depthIndent(row)">
+                  <strong class="knowledge-admin__name">{{ row.name }}</strong>
+                  <div class="knowledge-admin__tags">
+                    <el-tag type="info" size="small">个人库</el-tag>
+                    <el-tag v-if="personalTreeReadOnly(row)" type="warning" size="small">有父子关系，只读</el-tag>
+                    <el-tag v-if="row.status === 'unavailable'" type="danger" size="small">原连接已更换</el-tag>
+                  </div>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column label="所有者" width="120">
+              <template #default="{ row }">{{ row.ownerName ?? '—' }}</template>
+            </el-table-column>
+            <el-table-column label="上级" min-width="120">
+              <template #default="{ row }">{{ row.parentName ?? '—' }}</template>
+            </el-table-column>
+            <el-table-column label="子库" width="76">
+              <template #default="{ row }">{{ row.childCount }}</template>
+            </el-table-column>
+            <el-table-column label="文档" width="70">
+              <template #default="{ row }">{{ row.documentCount ?? '—' }}</template>
+            </el-table-column>
+            <el-table-column label="状态" width="130">
+              <template #default="{ row }">{{ statusLabel(row) }}</template>
+            </el-table-column>
+            <el-table-column v-if="canManage" label="操作" width="220">
+              <template #default="{ row }">
+                <el-button v-if="row.status === 'unavailable' && !personalTreeReadOnly(row)" link type="primary" :disabled="!connection?.enabled || saving" @click="restoreBase(row)">恢复</el-button>
+                <el-button v-if="!personalTreeReadOnly(row)" link type="primary" @click="openOwner(row)">转为部门库</el-button>
+                <el-button v-if="!personalTreeReadOnly(row)" link type="danger" :disabled="!connection?.enabled || row.status !== 'active'" @click="removeBase(row)">删除</el-button>
+                <span v-if="personalTreeReadOnly(row)" class="knowledge-admin__desc">只读</span>
+              </template>
+            </el-table-column>
+          </el-table>
+        </el-tab-pane>
+
+        <el-tab-pane v-if="authStore.platformAdmin" label="删除对账" name="reconcile">
+          <el-alert
+            type="warning"
+            :closable="false"
+            show-icon
+            title="受控删除对账（仅平台管理员）"
+            description="这里只读展示 deleting 删除占位；不能直接删除或恢复，只能触发受控 reconcile 收敛。普通列表不展示这些占位。"
+          />
+          <div class="filter-bar">
+            <el-button :loading="specialLoading" @click="loadSpecial('reconcile')">刷新</el-button>
+          </div>
+          <el-alert v-if="specialError" :title="specialError" type="error" show-icon @close="specialError = ''" />
+          <el-table v-loading="specialLoading" :data="deletingBases" empty-text="没有待对账的删除占位">
+            <el-table-column label="知识库" min-width="180">
+              <template #default="{ row }">
+                <div :style="depthIndent(row)">
+                  <strong class="knowledge-admin__name">{{ row.name }}</strong>
+                  <div class="knowledge-admin__tags">
+                    <el-tag type="info" size="small">{{ row.scope === 'personal' ? '个人库' : '部门库' }}</el-tag>
+                    <el-tag type="warning" size="small">{{ statusLabel(row) }}</el-tag>
+                  </div>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column label="所有者" width="150">
+              <template #default="{ row }">{{ row.scope === 'personal' ? (row.ownerName ?? '—') : (row.ownerDepartmentName ?? '—') }}</template>
+            </el-table-column>
+            <el-table-column label="上级" min-width="120">
+              <template #default="{ row }">{{ row.parentName ?? '—' }}</template>
+            </el-table-column>
+            <el-table-column label="子库" width="76">
+              <template #default="{ row }">{{ row.childCount }}</template>
+            </el-table-column>
+            <el-table-column label="更新时间" width="150">
+              <template #default="{ row }">{{ formatDateTime(row.updatedAt) }}</template>
+            </el-table-column>
+            <el-table-column v-if="authStore.platformAdmin" label="操作" width="230">
+              <template #default="{ row }">
+                <el-button link type="primary" :disabled="saving" @click="reconcileBase(row)">对账收敛</el-button>
+                <el-button link type="danger" disabled title="删除占位不能直接删除，请走受控对账">删除</el-button>
+                <el-button link disabled title="删除占位不能恢复，请走受控对账">恢复</el-button>
+              </template>
+            </el-table-column>
+          </el-table>
         </el-tab-pane>
 
         <el-tab-pane label="连接配置" name="connection">
@@ -545,7 +791,7 @@ onMounted(load)
       </template>
     </el-dialog>
 
-    <el-dialog v-model="createDialog.open" title="新建知识库" width="520px" append-to-body>
+    <el-dialog v-model="createDialog.open" :title="createDialog.parentId ? '新建子库' : '新建知识库'" width="520px" append-to-body>
       <el-form label-position="top" @submit.prevent="confirmCreate">
         <el-form-item label="名称" required>
           <el-input v-model="createDialog.name" maxlength="60" show-word-limit placeholder="例如：全员安全制度" aria-label="名称" />
@@ -553,17 +799,42 @@ onMounted(load)
         <el-form-item label="说明（选填）">
           <el-input v-model="createDialog.description" maxlength="200" placeholder="这个知识库放哪些文档" aria-label="说明" />
         </el-form-item>
-        <el-form-item label="归属部门" required>
+        <el-form-item v-if="createDialog.parentId" label="上级知识库">
+          <span class="knowledge-admin__inherited">{{ createDialog.parentName }}</span>
+        </el-form-item>
+        <el-form-item v-if="createDialog.parentId" label="归属部门（继承父库，不可修改）">
+          <span class="knowledge-admin__inherited">{{ ownerOptionsLabel(createDialog.ownerDepartmentId) }}</span>
+        </el-form-item>
+        <el-form-item v-else label="归属部门" required>
           <el-select v-model="createDialog.ownerDepartmentId" filterable placeholder="选择部门" aria-label="归属部门" style="width: 100%">
             <el-option v-for="department in ownerOptions" :key="department.id" :value="department.id" :label="department.label" />
           </el-select>
         </el-form-item>
       </el-form>
       <el-alert type="warning" :closable="false" show-icon
-        :title="`默认授给归属部门并包含下级，创建后可在“可见部门”中调整。嵌入模型使用当前配置（${connection?.embeddingModelId ?? '未配置'}）。管理端不上传文档，文档由归属部门的员工在员工端维护。`" />
+        :title="createDialog.parentId
+          ? `子库在 WeKnora 中是独立知识库，归属部门继承父库，但可见部门独立授权、不继承父库。嵌入模型使用当前配置（${connection?.embeddingModelId ?? '未配置'}）。文档由归属部门的员工在员工端维护。`
+          : `默认授给归属部门并包含下级，创建后可在“可见部门”中调整。嵌入模型使用当前配置（${connection?.embeddingModelId ?? '未配置'}）。管理端不上传文档，文档由归属部门的员工在员工端维护。`" />
       <template #footer>
         <el-button @click="createDialog.open = false">取消</el-button>
         <el-button type="primary" :disabled="!createDialog.name.trim() || !createDialog.ownerDepartmentId" :loading="saving" @click="confirmCreate">创建</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="moveDialog.open" title="调整上级" width="480px" append-to-body>
+      <p class="knowledge-admin__hint">调整后当前知识库及其子库会一起移动。管理端只维护部门库树，最多 3 层，不能移动到自己的子库下，也不能跨部门或个人库。</p>
+      <el-select v-model="moveDialog.parentId" filterable placeholder="选择上级知识库" aria-label="上级知识库" style="width: 100%">
+        <el-option value="" label="顶级知识库（不指定上级）" />
+        <el-option
+          v-for="item in moveCandidates"
+          :key="item.id"
+          :value="item.id"
+          :label="`${'\u3000'.repeat(item.depth)}${item.name}`"
+        />
+      </el-select>
+      <template #footer>
+        <el-button @click="moveDialog.open = false">取消</el-button>
+        <el-button type="primary" :loading="saving" @click="saveMove">保存</el-button>
       </template>
     </el-dialog>
   </div>
@@ -575,6 +846,7 @@ onMounted(load)
 .knowledge-admin__create { margin-left: auto; }
 .knowledge-admin__name { display: block; color: var(--color-text-heading); font-weight: 600; }
 .knowledge-admin__desc { color: var(--color-text-secondary); font-size: var(--font-size-caption); }
+.knowledge-admin__inherited { color: var(--color-text); font-size: var(--font-size-body); }
 .knowledge-admin__tags { display: flex; flex-wrap: wrap; gap: 4px; }
 /* 警示提示须在通用提示之后声明，否则同等优先级下颜色被覆盖。 */
 .knowledge-admin__hint { margin: 0; color: var(--color-text-secondary); font-size: var(--font-size-caption); line-height: 1.6; }

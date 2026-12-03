@@ -60,3 +60,18 @@ test('MCP connector enable/disable route is registered and requires connector wr
   assert.equal(decideAdminRouteAccess(['admin:read'], path, 'PATCH').allowed, false)
   assert.equal(decideAdminRouteAccess([], path, 'PATCH').allowed, false)
 })
+
+test('D1 knowledge tree routes are registered and admin writes require knowledge permission', async () => {
+  const routes = await applicationRoutes()
+  const registered = (method: string, path: string) => routes.some(route => route.method === method && route.path === path)
+  assert.ok(registered('POST', '/api/workbench/v1/knowledge-bases'), '员工建根库/子库路由未注册')
+  assert.ok(registered('POST', '/api/workbench/v1/knowledge-bases/:knowledgeBaseId/move'), '员工移动路由未注册')
+  assert.ok(registered('GET', '/api/workbench/v1/knowledge-bases/:knowledgeBaseId/children'), '员工子库列表路由未注册')
+  assert.ok(registered('POST', '/api/admin/v1/knowledge/bases'), '管理端建根库/子库路由未注册')
+  assert.ok(registered('POST', '/api/admin/v1/knowledge/bases/:knowledgeBaseId/move'), '管理端移动路由未注册')
+  assert.ok(registered('POST', '/api/admin/v1/knowledge/bases/:knowledgeBaseId/reconcile'), '管理端删除对账路由未注册')
+  for (const path of ['/api/admin/v1/knowledge/bases', '/api/admin/v1/knowledge/bases/:knowledgeBaseId/move', '/api/admin/v1/knowledge/bases/:knowledgeBaseId/reconcile']) {
+    assert.equal(decideAdminRouteAccess(['admin:write'], path.replace(/:[A-Za-z_]\w*/g, 'x'), 'POST').allowed, true, path)
+    assert.equal(decideAdminRouteAccess(['admin:read'], path.replace(/:[A-Za-z_]\w*/g, 'x'), 'POST').allowed, false, path)
+  }
+})

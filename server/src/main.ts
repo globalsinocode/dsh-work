@@ -647,7 +647,7 @@ async function start() {
   })
   await knowledgeConnection.ensureBootstrap()
   const knowledge = runtimePorts.provide('knowledge', new WeKnoraKnowledgeProvider(database, knowledgeConnection, operations))
-  const knowledgeBases = new PostgresKnowledgeBaseService(database, operations, knowledgeConnection)
+  const knowledgeBases = new PostgresKnowledgeBaseService(database, operations, knowledgeConnection, credentialSecrets)
   const knowledgeAdmin = new PostgresKnowledgeAdminService(database, operations, knowledgeConnection, credentialSecrets)
   const speechLimiter = new SpeechTranscriptionLimiter(database)
   const speechTranscription = new PostgresSpeechTranscriptionSettings(database, credentialSecrets, speechLimiter)

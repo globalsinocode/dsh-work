@@ -173,8 +173,8 @@ flowchart LR
 
 | 表 | 作用 | 关键不变量 |
 | --- | --- | --- |
-| `external_knowledge_connections` | 企业知识库（WeKnora）连接 | 每个企业最多一条；管理端保存的 API Key 经 `credential_refs`/`credential_secrets` 加密存储，本表只存引用与末四位，未保存时由部署配置提供；记录统一嵌入模型、启用状态、最近成功与失败时间，以及最近一次检索的重排序结果与时间（迁移 0127） |
-| `external_knowledge_bases` | 经平台创建的知识库 | 同一连接下外部 ID 唯一；归属为部门（`owner_department_id`）或员工（`owner_user_id`）二选一，个人库仅所有者可见且不进入部门授权计算；记录建库时的嵌入模型；删除为置 `deleted`，不再检索；更换连接地址后原有知识库置 `unavailable`（原连接已更换），不参与检索、员工端不显示，平台管理员确认新地址中存在后可恢复 |
+| `external_knowledge_connections` | 企业知识库（WeKnora）连接 | 每个企业最多一条；管理端保存的 API Key 经 `credential_refs`/`credential_secrets` 加密存储，本表只存引用与末四位，未保存时由部署配置提供；记录统一嵌入模型、启用状态、最近成功与失败时间，以及最近一次检索的重排序结果与时间（迁移 0127）。`configuration_revision`（迁移 0150）是连接地址与凭据配置的单调修订号：管理端换址、轮换/吊销受管凭据或部署配置启动换址时，在同一连接行事务内 `+1`，建库与删除提交用它固定当时配置（固定与守卫规则见[企业知识库父子库方案](knowledge-base-hierarchy-plan.md)） |
+| `external_knowledge_bases` | 经平台创建的知识库 | 同一连接下外部 ID 唯一；归属为部门（`owner_department_id`）或员工（`owner_user_id`）二选一，个人库仅所有者可见且不进入部门授权计算；记录建库时的嵌入模型。`parent_id`（迁移 0150）为同租户自引用父库，禁止指向自己，按 `(tenant_id, parent_id)` 建部分索引 `external_knowledge_bases_parent_idx`；子库与父库同连接、同归属范围，最多 3 层（层数由服务层按真实父链计算，不存 `depth` 列），父库授权不自动下放，子库按自己的部门授权可见。删除为置 `deleted`，不再检索；外部删除进行中置 `deleting` 占位：只允许从 `active` 进入，进入时固化 `deleting_previous_status`（仅 `active`）、`deleting_connection_revision`、`deleting_connection_base_url`、`deleting_connection_fingerprint`（SHA-256 hex）、`deleting_credential_ref` 与 `deleting_credential_version`，释放占位时整组清空（CHECK 强制两态）；普通列表、检索与员工可操作视图排除 `deleting`，占位期间禁止连接换址与凭据轮换/吊销；旧端点只经受控加密读取，诊断只读指纹。更换连接地址后原有知识库置 `unavailable`（原连接已更换），不参与检索、员工端不显示，平台管理员确认新地址中存在后可恢复 |
 | `external_knowledge_base_grants` | 知识库按部门的可见范围授权 | 同一知识库同一部门只有一条有效授权；可选包含下级；区分员工与管理员授予；可见范围读取时实时计算 |
 | `session_knowledge_bases` | 会话所选知识库 | 员工在个人空间对话中添加；每次执行与员工当前可见知识库取交集后检索 |
 | `run_knowledge_citations` | Attempt 注入的企业知识引用快照 | 不依赖外部文档仍存在；同一 Attempt 内按序号唯一；`source` 区分执行前检索与 Agent 检索工具（迁移 0128），两者共用序号，同一分段在同一 Attempt 中只记一次；用于回答末尾的引用与执行详情来源 |
@@ -260,6 +260,13 @@ Run 和 Attempt 的普通状态转换不能从终态回退。只有失败或取�
 - [补写 Skill 安装名称](../../server/migrations/0130_backfill_skill_installation_key.sql)：为经已删除的文本接口写入的 Skill 与种子 Skill 补写 `installation_key`（规则同 0035，审核中的员工提交、已被占用的名称除外，同名只补一行），使安装同名包生成其下一版本（功能规则 5.3）。
 - [MCP 发送员工身份](../../server/migrations/0131_mcp_employee_identity.sql)：Connector 的“发送员工身份”开关、每个 Attempt 下发的调用上下文与调用审计的 `call_context`（外部业务应用接入方案 EA-S1，功能规则第 14 节）。
 - [读取网页开关](../../server/migrations/0132_agent_web_fetch.sql)：`agent_versions.web_fetch_enabled`（默认关闭），见[读取网页方案](web-fetch-plan.md)。
+- [错误记录](../../server/migrations/0133_error_tracking.sql)：新增 `error_groups` 与 `error_occurrences`，按指纹归并并脱敏保存，见[错误记录与使用情况方案](error-tracking-usage-plan.md)；[页面访问](../../server/migrations/0134_product_events.sql)：新增 `product_events`（OBS-S2）；[使用情况索引](../../server/migrations/0135_usage_analytics_indexes.sql)：按发起人查询运行与未使用名单的索引。
+- 上游 `027a5de4` 带来的 7 个迁移：[运行参数](../../server/migrations/0136_platform_settings.sql)：新增 `platform_settings`（RP-S1）；[钉钉参数修订](../../server/migrations/0137_dingtalk_parameters_revision.sql)：钉钉四项参数改用 `parameters_revision`；[会话活动索引](../../server/migrations/0138_runs_by_session_updated_index.sql)；[删除重复事件索引](../../server/migrations/0139_drop_duplicate_run_events_index.sql)；[Attempt Manifest 派生列](../../server/migrations/0140_run_attempts_manifest_columns.sql)；[移动端会话来源](../../server/migrations/0141_mobile_app_sessions.sql)；[保留期清理索引](../../server/migrations/0142_retention_purge_indexes.sql)。除 0139 删除重复索引外均只新增表、列或索引，向后兼容。
+- 下游自有功能的迁移（原 0136～0141，2026-12-02 因与上游撞号重编号为 0143～0148）：[个人知识库归属](../../server/migrations/0143_personal_knowledge_bases.sql)：`external_knowledge_bases.owner_user_id` 与部门归属二选一；[Skill 分类清单](../../server/migrations/0144_skill_category_taxonomy.sql)：历史自由文本归为“其他”；[语音转写](../../server/migrations/0145_speech_transcription.sql)、[提示词增强](../../server/migrations/0146_prompt_enhancements.sql)、[转写上传限额](../../server/migrations/0147_speech_transcription_limits.sql)、[转写策略证据](../../server/migrations/0148_speech_transcription_policy_evidence.sql)：新增语音转写与提示词增强的表、列和索引，见功能规则第 2.5 节。
+- [终端统计](../../server/migrations/0149_usage_terminals.sql)：`product_events.terminal` 与 `runs.client_terminal` 可空终端类别列（上游运营概览改版 UO-S1，原编号 0143，为避开下游 0143～0148 改为 0149；语句幂等、不改写已有行），见[运营概览改版方案](usage-overview-revamp-plan.md)。
+- [知识库父子树与删除占位](../../server/migrations/0150_knowledge_base_hierarchy.sql)：`external_knowledge_connections.configuration_revision`；`external_knowledge_bases.parent_id`（同租户自引用 FK 与部分索引）与 `deleting` 状态、删除快照列；无旧数据回填（迁移前存量库都是根库），见[企业知识库父子库方案](knowledge-base-hierarchy-plan.md)。
+
+迁移编号按文件名前缀登记，不按文件数量推算：`0039` 前缀有两个历史文件（`0039_agent_release_governance.sql`、`0039_skill_test_attempt_evidence.sql`），这是已执行迁移不得改名留下的重复编号，新增迁移使用下一个未占用编号（如 `0149`、`0150`）。
 
 新增变更使用新的顺序迁移，保留已应用迁移；迁移运行器以咨询锁串行执行并校验已执行迁移的 SHA-256，修改已执行迁移会拒绝启动。应用回滚不会自动降低 Schema，至少保持上一版本兼容；破坏性清理需独立安排。操作流程见 [部署手册](../release/mac-mini-deployment-runbook.md)。
 

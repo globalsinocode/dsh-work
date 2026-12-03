@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test'
 
-// KB-P0-01、KB-P0-02（e2e/catalog/knowledge.md）：P0 冒烟服务的内存知识库，测试身份属于计划组（主）与采购组。
+// KB-P0-01、KB-P0-02、KB-10（e2e/catalog/knowledge.md）：P0 冒烟服务的内存知识库，测试身份属于计划组（主）与采购组。
 // 可见范围、WeKnora 转发与审计由 server/src/http/knowledge-api.integration.test.ts 覆盖。
 
 async function useLevel(page: Page, level: 'view' | 'docs' | 'bases') {
@@ -18,11 +18,12 @@ test('KB-P0-01: 知识库列表与详情按项目空间布局展示', async ({ p
   await navigation.getByRole('button', { name: '知识库' }).click()
   await expect(page).toHaveURL(/\/knowledge$/)
   await expect(page.getByRole('heading', { name: '知识库', exact: true })).toBeVisible()
-  await expect(page.getByRole('button', { name: /^打开知识库/ })).toHaveCount(4)
-  await expect(page.getByText('4 个可查看的知识库')).toBeVisible()
+  // 4 个顶级库 + 1 个“上级库不可见”的顶层子库（KB-10 隐藏祖先 fixture）。
+  await expect(page.getByRole('button', { name: /^打开知识库/ })).toHaveCount(5)
+  await expect(page.getByText('5 个可查看的知识库')).toBeVisible()
 
   await page.getByRole('button', { name: '可管理' }).click()
-  await expect(page.getByRole('button', { name: /^打开知识库/ })).toHaveCount(2)
+  await expect(page.getByRole('button', { name: /^打开知识库/ })).toHaveCount(3)
   await page.getByRole('button', { name: '全部' }).click()
   await page.getByLabel('搜索知识库名称或归属部门').fill('供应链')
   await expect(page.getByRole('button', { name: /^打开知识库/ })).toHaveCount(1)
@@ -139,4 +140,82 @@ test('KB-P0-02: 对话中添加与移除知识库', async ({ page }) => {
   await expect(page.getByRole('navigation', { name: '协作模式主导航' }).getByRole('button', { name: '知识库' })).toBeVisible()
   await page.goto('/c/chats/agent/dsh-work-assistant')
   await expect(page.getByRole('button', { name: '添加知识库' })).toBeVisible()
+})
+
+test('KB-10: 树形列表只显示根库与“上级库不可见”子库，父库带子库数', async ({ page }) => {
+  await page.goto('/knowledge')
+  await expect(page.getByRole('heading', { name: '知识库', exact: true })).toBeVisible()
+
+  // 父库卡片显示可见子库数，文档数不聚合子库；直接子库不进入顶层列表。
+  const parentCard = page.getByRole('button', { name: '打开知识库 计划组工作手册' })
+  await expect(parentCard).toContainText('子库 1')
+  await expect(parentCard).toContainText('4')
+  await expect(page.getByRole('button', { name: '打开知识库 计划组排产规范' })).toHaveCount(0)
+
+  // 隐藏祖先的子库作为顶层展示并标注，但列表不泄露隐藏父库名称。
+  const hiddenLeafCard = page.getByRole('button', { name: '打开知识库 销售报价审批规范' })
+  await expect(hiddenLeafCard).toBeVisible()
+  await expect(hiddenLeafCard).toContainText('上级库不可见')
+  await expect(page.getByText('销售部内部政策库')).toHaveCount(0)
+  await expect(page.getByText('销售合同评审办法')).toHaveCount(0)
+})
+
+test('KB-10: 父库详情“子库”页签列出可见子库并可新建子库', async ({ page }) => {
+  await page.goto('/knowledge/kb-plan')
+  const crumbs = page.getByRole('navigation', { name: '当前位置' })
+  await expect(crumbs.getByText('计划组工作手册')).toBeVisible()
+
+  await page.getByRole('tab', { name: /子库\s*1/ }).click()
+  await expect(page.getByRole('button', { name: '计划组排产规范' })).toBeVisible()
+  // 父库可管理且真实深度允许：显示“新建子库”入口。
+  const createChild = page.getByRole('button', { name: '新建子库' })
+  await expect(createChild).toBeVisible()
+  await createChild.click()
+
+  const dialog = page.getByRole('dialog', { name: '新建子库' })
+  await expect(dialog.getByText('计划组（继承父库，不可修改）')).toBeVisible()
+  await expect(dialog.getByText(/子库独立授权，不继承父库可见部门/)).toBeVisible()
+  await dialog.getByLabel('名称').fill('计划组班组排产规范')
+  await dialog.getByRole('button', { name: '创建' }).click()
+  await expect(page).toHaveURL(/\/knowledge\/kb-new-\d+$/)
+  await expect(page.getByRole('navigation', { name: '当前位置' }).getByRole('link', { name: '计划组工作手册' })).toBeVisible()
+
+  // 回到父库，新建的子库出现在“子库 2”页签中。
+  await page.goto('/knowledge/kb-plan')
+  await page.getByRole('tab', { name: /子库\s*2/ }).click()
+  await expect(page.getByRole('button', { name: '计划组班组排产规范' })).toBeVisible()
+})
+
+test('KB-10: 隐藏祖先下按 canCreateChild 隐藏“新建子库”', async ({ page }) => {
+  await page.goto('/knowledge/kb-hidden-leaf')
+  const info = page.getByRole('complementary', { name: '知识库信息' })
+  await expect(info.getByText('上级库不可见')).toBeVisible()
+  // 可见 depth 为 0，但真实深度已是 2：入口只能用服务端 canCreateChild 判断。
+  await page.getByRole('tab', { name: '子库', exact: true }).click()
+  await expect(page.getByText('还没有子库')).toBeVisible()
+  await expect(page.getByRole('button', { name: '新建子库' })).toHaveCount(0)
+})
+
+test('KB-10: 添加知识库选择器树形直选，不承诺父库自动包含子库', async ({ page }) => {
+  await page.goto('/knowledge/kb-plan')
+  await page.getByRole('button', { name: '用这个知识库提问' }).click()
+  await expect(page).toHaveURL(/\/workbench\?.*knowledgeBase=kb-plan/)
+
+  await page.getByRole('button', { name: '添加知识库' }).click()
+  const picker = page.getByRole('dialog', { name: '添加知识库' })
+  await expect(picker.getByText('当前仅检索所选知识库；选择子库需单独添加')).toBeVisible()
+  // D1 直选语义：不出现“父库包含子库/同时检索子库/含 N 个子库”的承诺。
+  await expect(picker.getByText(/将同时检索|含\s*\d+\s*个子库|已随父库包含|将自动包含其子库/)).toHaveCount(0)
+  await expect(picker.getByRole('button', { name: '展开 计划组工作手册 的子库' })).toBeVisible()
+
+  // 展开父库可看到可见子库，并可与父库一起作为独立直选库勾选。
+  await picker.getByRole('button', { name: '展开 计划组工作手册 的子库' }).click()
+  await expect(picker.getByRole('checkbox', { name: '计划组工作手册' })).toBeChecked()
+  await picker.getByText('计划组排产规范', { exact: true }).click()
+  await expect(picker.getByRole('checkbox', { name: '计划组排产规范' })).toBeChecked()
+  await picker.getByRole('button', { name: '确定' }).click()
+
+  const chips = page.getByLabel('本对话检索的知识库')
+  await expect(chips.getByText('计划组工作手册')).toBeVisible()
+  await expect(chips.getByText('计划组排产规范')).toBeVisible()
 })
