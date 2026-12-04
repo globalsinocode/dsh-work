@@ -254,7 +254,6 @@ export class AcpJsonRpcClient {
     let timer: NodeJS.Timeout | undefined
     const timedOut = new Promise<boolean>(resolve => {
       timer = setTimeout(() => { resolve(false) }, Math.max(0, timeoutMs))
-      timer.unref()
     })
     try {
       return await Promise.race([this.exitPromise.then(() => true), timedOut])

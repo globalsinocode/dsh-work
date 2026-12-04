@@ -11,6 +11,7 @@ import { PostgresTaskRepository, platformToolOperationKey, taskOperationParamete
 import { compileRuntimeManifest } from '../../modules/runtime/manifest-compiler.ts'
 import type { JsonObject } from '../../modules/run/run-types.ts'
 import type { RuntimeManifest } from '../../modules/runtime/runtime-types.ts'
+import { isWorkspaceAccessDenial } from '../../domain/authorization-errors.ts'
 
 const tenantId = 'tenant-dsh-work'
 let database: DatabaseClient
@@ -738,8 +739,7 @@ test('PF-05 requires current access to the source workspace at submission, revie
       content: '这段内容来自已经撤销访问权限的团队空间，不能借助记忆候选绕过当前的空间授权。',
       visibility: 'private', retentionDays: 30,
     }),
-    (error: unknown) => typeof error === 'object' && error !== null && 'code' in error
-      && error.code === 'permission_denied',
+    isWorkspaceAccessDenial,
   )
 
   await database`
