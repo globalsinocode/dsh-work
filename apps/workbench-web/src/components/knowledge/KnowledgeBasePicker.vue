@@ -218,7 +218,7 @@ function confirm() {
   background: transparent;
   color: var(--dsh-color-muted);
   cursor: pointer;
-  font-size: 12px;
+  font-size: var(--dsh-font-size-badge);
 }
 
 .knowledge-picker__expand:hover {
