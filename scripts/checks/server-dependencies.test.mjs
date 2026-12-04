@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 
 import { analyzeServerDependencies, isTestSupport, unitOf } from './server-dependencies.mjs'
@@ -30,6 +31,13 @@ test('layers may not point backwards and production code may not use test identi
   assert.match(violations.join('\n'), /domain 层只能依赖 domain 自身/)
   assert.match(violations.join('\n'), /业务模块不得依赖 HTTP 层/)
   assert.match(violations.join('\n'), /main\.ts → server\/src\/testing\/test-identity\.ts：生产代码不得引用/)
+})
+
+test('the knowledge provider and its narrow event port do not depend on the run module', async () => {
+  const provider = await readFile(new URL('../../server/src/modules/knowledge/weknora-knowledge-provider.ts', import.meta.url), 'utf8')
+  const eventPort = await readFile(new URL('../../server/src/modules/knowledge/knowledge-run-event-port.ts', import.meta.url), 'utf8')
+  assert.match(provider, /KnowledgeRunEventPort/)
+  assert.doesNotMatch(`${provider}\n${eventPort}`, /from ['"]\.\.\/run\//)
 })
 
 test('a new module cycle fails, a baselined one passes, and a stale baseline entry fails', () => {

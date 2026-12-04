@@ -7,7 +7,7 @@ import type { RuntimeKnowledgeDocument } from '../runtime/runtime-types.ts'
 import { knowledgeViewLevel, visibleBaseIdsSql } from './knowledge-access.ts'
 import type { KnowledgeCitation, KnowledgeProvider, KnowledgeResolution, KnowledgeToolResult } from './knowledge-provider.ts'
 import { maxSessionKnowledgeBases } from './knowledge-base-service.ts'
-import type { RunRepository } from '../run/run-repository.ts'
+import type { KnowledgeRunEventPort } from './knowledge-run-event-port.ts'
 import { expandKnowledgeScope, type ExpandedKnowledgeBase } from './knowledge-scope.ts'
 import type { PostgresKnowledgeConnection } from './knowledge-connection.ts'
 import { WeKnoraRequestError, WeKnoraUnavailableError, type WeKnoraClient, type WeKnoraFailureReason } from './weknora-client.ts'
@@ -64,16 +64,16 @@ export class WeKnoraKnowledgeProvider implements KnowledgeProvider {
   private readonly connection: PostgresKnowledgeConnection
   private readonly audit: AuditTrail | undefined
   /** 工具侧截断事件经同一 Run 事件仓储写入（计算序号、触发 SSE），不另建写入链。 */
-  private readonly runs: RunRepository | undefined
+  private readonly runEvents: KnowledgeRunEventPort | undefined
   /** 本进程最近一次写入连接行的检索成功（见 recordSuccess）。 */
   private lastRecordedSuccess: { at: number; rerankOutcome: string | null } | null = null
 
-  constructor(database: DatabaseClient, connection: PostgresKnowledgeConnection, audit?: AuditTrail, runs?: RunRepository) {
+  constructor(database: DatabaseClient, connection: PostgresKnowledgeConnection, audit?: AuditTrail, runEvents?: KnowledgeRunEventPort) {
     this.database = database
     this.connection = connection
     this.connectionId = connection.connectionId
     this.audit = audit
-    this.runs = runs
+    this.runEvents = runEvents
   }
 
   /**
@@ -386,7 +386,7 @@ export class WeKnoraKnowledgeProvider implements KnowledgeProvider {
    */
   /** 工具侧截断事件确认：每 Attempt 只写一次；落库失败让工具明确失败，不静默返回截断结果。 */
   private async confirmToolScopeTruncation(input: { runId: string; attemptId: string; traceId: string }): Promise<void> {
-    if (!this.runs) throw toolUnavailable('知识库检索范围截断状态无法确认，本次检索不返回结果')
+    if (!this.runEvents) throw toolUnavailable('知识库检索范围截断状态无法确认，本次检索不返回结果')
     const [existing] = await this.database<{ exists: boolean }[]>`
       select exists (
         select 1 from run_events
@@ -396,7 +396,7 @@ export class WeKnoraKnowledgeProvider implements KnowledgeProvider {
     `
     if (existing?.exists) return
     try {
-      await this.runs.appendSystemEvent({
+      await this.runEvents.appendSystemEvent({
         tenantId,
         runId: input.runId,
         attemptId: input.attemptId,
