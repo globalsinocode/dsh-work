@@ -402,6 +402,10 @@
       "enum": ["agent_not_permitted"],
       "description": "跳过原因：agent_not_permitted 表示会话添加了知识库，但当前 Agent 不具备知识库查看级别；只与 knowledge_status = skipped 同时出现，只用于回答页脚，不进入提示词。"
     },
+    "knowledge_truncated": {
+      "type": "boolean",
+      "description": "D2 截断方案 A：执行前检索展开的知识库（含父库/可见子库）超过单次 20 个上限，本次只检索前 20 个。与 knowledge_status/knowledge_skipped_bases 同级的 Manifest 顶层标记；只用于回答页脚，不进入提示词。"
+    },
     "project_context": {
       "type": "object",
       "description": "项目空间 S1/S2：项目任务线程的执行固定当时的项目简报与项目档案版本，至少携带其一；参考资料，不是操作授权。",

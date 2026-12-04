@@ -1106,7 +1106,7 @@ test('执行轨：归档团队空间拒绝执行前复核', async () => {
       prompt: '归档后继续执行',
       idempotencyKey: `${runIdPrefix(ws)}-archived-continue`,
     }),
-    /不存在、已归档|已归档或当前用户不是成员/,
+    /工作空间不存在、已归档或当前用户无权访问|不是成员/,
   )
   const runsAfter = await database<{ count: number }[]>`
     select count(*)::integer as count from runs

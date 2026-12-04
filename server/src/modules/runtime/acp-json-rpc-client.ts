@@ -36,7 +36,27 @@ export interface AcpProcessConfiguration {
   cwd: string
   env?: Record<string, string>
   shutdownGraceMs?: number
+  /**
+   * Bound for the exit wait *after* SIGKILL (default 3000 ms). SIGKILL cannot be caught, but a
+   * wedged event loop or an already-exited-but-unreaped child must not keep `close()` — and every
+   * request path that awaits it — waiting forever; pending requests are rejected either way.
+   */
+  shutdownKillWaitMs?: number
 }
+
+/** Spawn seam for tests that need a child which does not cooperate with SIGTERM/SIGKILL. */
+export type AcpSpawnProcess = (
+  command: string,
+  args: readonly string[],
+  options: { cwd: string; env: NodeJS.ProcessEnv; stdio: ['pipe', 'pipe', 'pipe'] },
+) => ChildProcessWithoutNullStreams
+
+export interface AcpLaunchOptions {
+  /** Test-only: replace `node:child_process.spawn`. Production must omit it. */
+  spawnProcess?: AcpSpawnProcess
+}
+
+const defaultSpawnProcess: AcpSpawnProcess = (command, args, options) => spawn(command, args, options) as ChildProcessWithoutNullStreams
 
 export interface AcpSessionUpdate {
   sessionId: string
@@ -127,14 +147,16 @@ export class AcpJsonRpcClient {
   private closing = false
   private exited = false
   private readonly exitPromise: Promise<{ code: number | null; signal: NodeJS.Signals | null }>
+  private closePromise: Promise<void> | undefined
 
   private constructor(
     configuration: AcpProcessConfiguration,
     handlers: AcpClientHandlers,
+    options: AcpLaunchOptions,
   ) {
     this.configuration = configuration
     this.handlers = handlers
-    this.process = spawn(configuration.command, configuration.args, {
+    this.process = (options.spawnProcess ?? defaultSpawnProcess)(configuration.command, configuration.args, {
       cwd: configuration.cwd,
       env: buildAcpChildEnvironment(configuration.env),
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -159,8 +181,8 @@ export class AcpJsonRpcClient {
     })
   }
 
-  static launch(configuration: AcpProcessConfiguration, handlers: AcpClientHandlers): AcpJsonRpcClient {
-    return new AcpJsonRpcClient(configuration, handlers)
+  static launch(configuration: AcpProcessConfiguration, handlers: AcpClientHandlers, options: AcpLaunchOptions = {}): AcpJsonRpcClient {
+    return new AcpJsonRpcClient(configuration, handlers, options)
   }
 
   /** Operating-system process id for resource observation of this ACP worker. */
@@ -199,23 +221,45 @@ export class AcpJsonRpcClient {
     return this.notify('session/cancel', { sessionId })
   }
 
-  async close(): Promise<void> {
-    if (this.closing) {
-      await this.exitPromise
-      return
-    }
-    this.closing = true
-    this.process.stdin.end()
-    if (!this.exited) this.process.kill('SIGTERM')
+  /**
+   * Close the Worker and reject every pending request. Every wait is bounded: SIGTERM grace,
+   * then a bounded post-SIGKILL exit wait, so request paths can never hang on a wedged child.
+   * Concurrent callers share one shutdown attempt.
+   */
+  close(): Promise<void> {
+    this.closePromise ??= this.shutdown()
+    return this.closePromise
+  }
 
-    const graceMs = this.configuration.shutdownGraceMs ?? 3000
-    const graceful = await Promise.race([
-      this.exitPromise.then(() => true),
-      new Promise<boolean>(resolve => setTimeout(() => { resolve(false) }, graceMs)),
-    ])
-    if (!graceful && !this.exited) this.process.kill('SIGKILL')
-    await this.exitPromise
+  private async shutdown(): Promise<void> {
+    if (!this.closing) {
+      this.closing = true
+      this.process.stdin.end()
+      if (!this.exited) this.process.kill('SIGTERM')
+    }
+
+    const graceful = await this.waitForExit(this.configuration.shutdownGraceMs ?? 3000)
+    if (!graceful && !this.exited) {
+      this.process.kill('SIGKILL')
+      // The final wait is bounded on purpose: an unresponsive child must end up in the tracked
+      // background finalization of its caller, not in an unbounded await here.
+      await this.waitForExit(this.configuration.shutdownKillWaitMs ?? 3000)
+    }
+    // Pending requests are failed even if the OS never reports the exit, so callers cannot hang.
     this.failPending(new AcpProtocolError('ACP connection closed'))
+  }
+
+  private async waitForExit(timeoutMs: number): Promise<boolean> {
+    if (this.exited) return true
+    let timer: NodeJS.Timeout | undefined
+    const timedOut = new Promise<boolean>(resolve => {
+      timer = setTimeout(() => { resolve(false) }, Math.max(0, timeoutMs))
+    })
+    try {
+      return await Promise.race([this.exitPromise.then(() => true), timedOut])
+    } finally {
+      if (timer !== undefined) clearTimeout(timer)
+    }
   }
 
   private request(method: string, params?: unknown): Promise<unknown> {

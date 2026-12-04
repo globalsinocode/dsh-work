@@ -1,7 +1,9 @@
 import { ApiError, createApiClient, errorReporter, redirectToLogin, type ApiErrorPayload } from '@dsh-work/ui-core'
 import type {
+  KnowledgeAdminBaseInput,
   KnowledgeAdminBaseList,
   KnowledgeAdminDepartment,
+  KnowledgeAdminMoveInput,
   KnowledgeAdminOverview,
   KnowledgeConnectionInput,
 } from '../types/knowledge'
@@ -146,10 +148,22 @@ export const adminApi = {
   /** 校验嵌入模型：在 WeKnora 临时建库、解析一份小文本后删除，可能需要几十秒。 */
   verifyKnowledgeEmbeddingModel: (input: { embeddingModelId: string; baseUrl?: string; apiKey?: string }) =>
     request<{ ok: boolean; reason: string | null; detail: string | null; cleanupFailed: boolean }>('/knowledge/connection/verify-embedding-model', { method: 'POST', body: JSON.stringify(input) }),
-  listKnowledgeBases: () => request<KnowledgeAdminBaseList>('/knowledge/bases'),
+  listKnowledgeBases: (options: { status?: 'deleting'; scope?: 'personal' } = {}) => {
+    const params = new URLSearchParams()
+    if (options.status) params.set('status', options.status)
+    if (options.scope) params.set('scope', options.scope)
+    const query = params.toString()
+    return request<KnowledgeAdminBaseList>(`/knowledge/bases${query ? `?${query}` : ''}`)
+  },
   listKnowledgeDepartments: () => request<KnowledgeAdminDepartment[]>('/knowledge/departments'),
-  createKnowledgeBase: (input: { name: string; description?: string; ownerDepartmentId: string }) =>
+  createKnowledgeBase: (input: KnowledgeAdminBaseInput) =>
     request<KnowledgeAdminBaseList>('/knowledge/bases', { method: 'POST', body: JSON.stringify(input) }),
+  /** 调整上级：`parentId: null` 设为顶级；管理端只接受部门库树。 */
+  moveKnowledgeBase: (knowledgeBaseId: string, input: KnowledgeAdminMoveInput) =>
+    request<KnowledgeAdminBaseList>(`/knowledge/bases/${encodeURIComponent(knowledgeBaseId)}/move`, { method: 'POST', body: JSON.stringify(input) }),
+  /** 受控对账：仅平台管理员；用于 `deleting` 占位收敛（不能直接改状态/恢复/删除）。 */
+  reconcileKnowledgeBase: (knowledgeBaseId: string) =>
+    request<KnowledgeAdminBaseList>(`/knowledge/bases/${encodeURIComponent(knowledgeBaseId)}/reconcile`, { method: 'POST' }),
   updateKnowledgeBaseOwner: (knowledgeBaseId: string, ownerDepartmentId: string, convertToDepartment = false) =>
     request<KnowledgeAdminBaseList>(`/knowledge/bases/${encodeURIComponent(knowledgeBaseId)}`, {
       method: 'PATCH',

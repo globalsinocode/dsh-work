@@ -6,7 +6,7 @@ import type { DatabaseClient, DatabaseTransaction } from '../../../infrastructur
 import type postgres from 'postgres'
 import type { JsonObject, RunState } from '../../../domain/run-state.ts'
 import { PostgresWorkspaceService, readableWorkspacePredicate } from './postgres-workspace-service.ts'
-import { authorizationDenied, requestInvalid } from '../../../domain/authorization-errors.ts'
+import { authorizationDenied, requestInvalid, workspaceAccessDenied } from '../../../domain/authorization-errors.ts'
 import { workspaceStateConflict } from './workspace-state-conflict-error.ts'
 import { artifactTextPreviewColumns, withTextPreview, type ArtifactTextPreviewState } from './artifact-text-preview.ts'
 import { stateConflict } from '../../../domain/request-errors.ts'
@@ -285,14 +285,15 @@ export class PostgresConversationRepository {
              for update
           `
           if (!locked || locked.status !== 'active') {
-            throw authorizationDenied('工作空间不存在、已归档或当前用户不是成员')
+            throw workspaceAccessDenied()
           }
           const [member] = await transaction<{ role: string }[]>`
             select member_role as role from workspace_members
              where tenant_id = ${tenantId} and workspace_id = ${workspaceId}
                and user_id = ${input.userId}
           `
-          if (!member || member.role === 'viewer') {
+          if (!member) throw workspaceAccessDenied()
+          if (member.role === 'viewer') {
             throw authorizationDenied('当前用户角色没有权限创建共享会话')
           }
           return insertSession(transaction)
@@ -2025,6 +2026,7 @@ function eventTitle(eventType: string) {
     'approval.required': '等待权限确认',
     'approval.resolved': '权限确认完成',
     'run.waiting': '等待动作审批',
+    'knowledge.scope.truncated': '知识库检索范围已截断',
     'run.cancel_requested': '正在取消',
     'run.cancelled': '执行已取消',
     'run.failed': '执行失败',
@@ -2035,6 +2037,8 @@ function eventTitle(eventType: string) {
 
 function eventStepStatus(eventType: string, status: RunState, isLast: boolean): RunStep['status'] {
   if (eventType === 'approval.required') return 'awaiting_approval'
+  // D2：截断提示是已发生的事实，不是进行中的步骤，也不影响 Run 终态。
+  if (eventType === 'knowledge.scope.truncated') return 'succeeded'
   if (eventType === 'run.failed' || eventType === 'run.cancelled') return 'failed'
   if (eventType === 'run.completed') return 'succeeded'
   if (isLast && ['queued', 'running', 'waiting', 'cancel_requested'].includes(status)) return status === 'waiting' ? 'awaiting_approval' : 'running'

@@ -1069,7 +1069,8 @@ test('管理员与成员不能加入或管理 Agent，非成员不可访问；�
 
   const outsiderList = await api('GET', `/api/workbench/v1/workspaces/${workspaceId}/agent-members`, { as: outsiderId })
   assert.equal(outsiderList.status, 403)
-  assert.match(errorMessage(outsiderList), /不是成员/)
+  assert.equal(outsiderList.body.error?.code, 'workspace_access_denied')
+  assert.match(errorMessage(outsiderList), /工作空间不存在、已归档或当前用户无权访问/)
 
   assert.equal((await agentMemberRows(workspaceId)).length, 0)
 

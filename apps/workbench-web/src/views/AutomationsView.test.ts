@@ -112,6 +112,54 @@ describe('AutomationsView 卡片“下次运行 / 最近一次”与主动任务
     )
   })
 
+  it('classifies a detailed dispatch_interrupted reason by its primary code', async () => {
+    const wrapper = await mountView([
+      automation({
+        lastExecution: {
+          id: 'exe-3',
+          kind: 'scheduled',
+          plannedSlotUtc: '2026-10-29T13:00:00.000Z',
+          missedFromUtc: null,
+          missedToUtc: null,
+          admissionStatus: 'interrupted',
+          reasonCode: 'dispatch_interrupted:dependency_unavailable',
+          runStatus: null,
+          resultOutcome: null,
+          createdAt: '2026-10-29T13:00:00.000Z',
+        },
+      }),
+      automation({
+        id: 'auto-2',
+        name: '不受控 detail 任务',
+        lastExecution: {
+          id: 'exe-4',
+          kind: 'scheduled',
+          plannedSlotUtc: '2026-10-29T13:00:00.000Z',
+          missedFromUtc: null,
+          missedToUtc: null,
+          admissionStatus: 'interrupted',
+          reasonCode: 'dispatch_interrupted:token=secret',
+          runStatus: null,
+          resultOutcome: null,
+          createdAt: '2026-10-29T13:00:00.000Z',
+        },
+      }),
+    ])
+
+    const detailed = wrapper.get('section[aria-label="定时任务：纽约晨报"]')
+    expect(detailed.text()).toContain('已中断')
+    expect(detailed.text()).toContain('受理后派发中断')
+    expect(detailed.text()).toContain('诊断码：dependency_unavailable')
+    // 不再把原始 reason_code 直接展示给员工。
+    expect(detailed.text()).not.toContain('dispatch_interrupted')
+
+    const unsafe = wrapper.get('section[aria-label="定时任务：不受控 detail 任务"]')
+    expect(unsafe.text()).toContain('受理后派发中断')
+    // 不符合受控格式的 detail 丢弃，不展示原始异常文本。
+    expect(unsafe.text()).not.toContain('token=secret')
+    expect(unsafe.text()).not.toContain('dispatch_interrupted')
+  })
+
   it('filters cards by status', async () => {
     const wrapper = await mountView([
       automation(),

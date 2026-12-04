@@ -4,16 +4,22 @@ import type { ApiAudience, LocalAudienceConfiguration } from './types.ts'
 import { LOCAL_PERMISSIONS } from './types.ts'
 import { hasAdminAudienceAccess, hasModuleAdministrationAccess } from '../../domain/admin-permissions.ts'
 
+/** 421 诊断只允许上报白名单内的非敏感观察值，禁止透传 Cookie/Authorization/完整转发链/查询串。 */
+type OriginDiagnosticValue = string | number | boolean
+type OriginFailureReason = 'not_allowed' | 'invalid_host' | 'invalid_forwarded'
+
 /** 独立账号与钉钉免登共用的请求校验、Cookie 与访问控制工具。 */
 export class IdentityAccessError extends Error {
   readonly status: number
   readonly code: string
+  readonly diagnostics?: Record<string, OriginDiagnosticValue>
 
-  constructor(status: number, code: string, message: string) {
+  constructor(status: number, code: string, message: string, diagnostics?: Record<string, OriginDiagnosticValue>) {
     super(message)
     this.name = 'IdentityAccessError'
     this.status = status
     this.code = code
+    if (diagnostics) this.diagnostics = diagnostics
   }
 }
 
@@ -68,42 +74,148 @@ export function resolveRequestOrigin(
   request: IncomingMessage,
   settings: Pick<LocalAudienceConfiguration, 'allowedOrigins'>,
 ) {
-  const origin = requestOrigin(request)
+  const inspection = inspectRequestOrigin(request)
+  const origin = requestOrigin(request, settings, inspection)
   if (!settings.allowedOrigins.includes(origin)) {
-    throw new IdentityAccessError(421, 'unknown_request_origin', '请求入口不在允许列表中')
+    throw new IdentityAccessError(421, 'unknown_request_origin', '请求入口不在允许列表中',
+      originDiagnostics(request, settings, 'not_allowed', inspection, origin))
   }
   return origin
 }
 
-function requestOrigin(request: IncomingMessage) {
-  const forwardedProtocol = singleForwardedHeader(request.headers['x-forwarded-proto'])
-  const forwardedHost = singleForwardedHeader(request.headers['x-forwarded-host'])
-  const protocol = forwardedProtocol
-    ?? ((request.socket as IncomingMessage['socket'] & { encrypted?: boolean }).encrypted ? 'https' : 'http')
-  const host = forwardedHost ?? singleForwardedHeader(request.headers.host)
-  if (!host || !['http', 'https'].includes(protocol)) {
-    throw new IdentityAccessError(421, 'invalid_request_origin', '请求入口地址无效')
+interface ForwardedHeaderValue {
+  present: boolean
+  multiple: boolean
+  invalid: boolean
+  value?: string
+}
+
+interface RequestOriginInspection {
+  protocol: string
+  host?: string
+  forwardedHostPresent: boolean
+  forwardedHostMultiple: boolean
+  forwardedProtoPresent: boolean
+}
+
+/** 非抛异常地采集 421 诊断：只登记可安全展示的观察值，不读取 Cookie/Authorization/查询串。 */
+function inspectRequestOrigin(request: IncomingMessage): RequestOriginInspection {
+  const forwardedProtocol = readForwardedHeader(request.headers['x-forwarded-proto'])
+  const forwardedHost = readForwardedHeader(request.headers['x-forwarded-host'])
+  const hostHeader = readForwardedHeader(request.headers.host)
+  return {
+    protocol: diagnosticProtocol(forwardedProtocol, request),
+    // 只报告合法 host 形态；多值/畸形转发链不进入日志。
+    host: forwardedHost.invalid ? undefined : legalHostForm(forwardedHost.value) ?? legalHostForm(hostHeader.value),
+    forwardedHostPresent: forwardedHost.present,
+    forwardedHostMultiple: forwardedHost.multiple,
+    forwardedProtoPresent: forwardedProtocol.present,
+  }
+}
+
+function diagnosticProtocol(forwardedProtocol: ForwardedHeaderValue, request: IncomingMessage) {
+  const token = forwardedProtocol.value?.toLowerCase()
+  return token && /^[a-z][a-z0-9+.-]{0,31}$/i.test(token) ? token : socketProtocol(request)
+}
+
+function socketProtocol(request: IncomingMessage) {
+  return (request.socket as IncomingMessage['socket'] & { encrypted?: boolean }).encrypted ? 'https' : 'http'
+}
+
+function originDiagnostics(
+  request: IncomingMessage,
+  settings: Pick<LocalAudienceConfiguration, 'allowedOrigins'>,
+  reason: OriginFailureReason,
+  inspection: RequestOriginInspection,
+  origin?: string,
+): Record<string, OriginDiagnosticValue> {
+  const diagnostics: Record<string, OriginDiagnosticValue> = {
+    reason,
+    protocol: inspection.protocol,
+    // 无法确定时保留空串，调用方据此区分“未解析出入口”与白名单不匹配。
+    requestOrigin: origin ?? '',
+    forwardedHostPresent: inspection.forwardedHostPresent,
+    forwardedHostMultiple: inspection.forwardedHostMultiple,
+    forwardedProtoPresent: inspection.forwardedProtoPresent,
+    originHeaderPresent: Boolean(request.headers.origin),
+    allowedOriginCount: settings.allowedOrigins.length,
+  }
+  if (inspection.host !== undefined) diagnostics.host = inspection.host
+  return diagnostics
+}
+
+function requestOrigin(
+  request: IncomingMessage,
+  settings: Pick<LocalAudienceConfiguration, 'allowedOrigins'>,
+  inspection: RequestOriginInspection,
+) {
+  const forwardedProtocol = readForwardedHeader(request.headers['x-forwarded-proto'])
+  const forwardedHost = readForwardedHeader(request.headers['x-forwarded-host'])
+  const hostHeader = readForwardedHeader(request.headers.host)
+  if (forwardedProtocol.invalid) {
+    throw new IdentityAccessError(421, 'invalid_request_origin', '请求入口地址无效',
+      originDiagnostics(request, settings, 'invalid_forwarded', inspection))
+  }
+  const protocol = forwardedProtocol.value ?? socketProtocol(request)
+  if (!['http', 'https'].includes(protocol)) {
+    throw new IdentityAccessError(421, 'invalid_request_origin', '请求入口地址无效',
+      originDiagnostics(request, settings, 'invalid_forwarded', inspection))
+  }
+  if (forwardedHost.invalid) {
+    throw new IdentityAccessError(421, 'invalid_request_origin', '请求入口地址无效',
+      originDiagnostics(request, settings, 'invalid_forwarded', inspection))
+  }
+  let host: string | undefined
+  let hostFromForwarded = false
+  if (forwardedHost.value !== undefined) {
+    host = forwardedHost.value
+    hostFromForwarded = true
+  } else {
+    if (hostHeader.invalid) {
+      throw new IdentityAccessError(421, 'invalid_request_origin', '请求入口地址无效',
+        originDiagnostics(request, settings, 'invalid_host', inspection))
+    }
+    host = hostHeader.value
+  }
+  const invalidReason: OriginFailureReason = hostFromForwarded ? 'invalid_forwarded' : 'invalid_host'
+  if (!host) {
+    throw new IdentityAccessError(421, 'invalid_request_origin', '请求入口地址无效',
+      originDiagnostics(request, settings, invalidReason, inspection))
   }
   let origin: string
   try {
     origin = new URL(`${protocol}://${host}`).origin
   } catch {
-    throw new IdentityAccessError(421, 'invalid_request_origin', '请求入口地址无效')
+    throw new IdentityAccessError(421, 'invalid_request_origin', '请求入口地址无效',
+      originDiagnostics(request, settings, invalidReason, inspection))
   }
   return origin
 }
 
-function singleForwardedHeader(value: string | string[] | undefined) {
+/** 合法 host 形态（主机名/IPv4/带端口或方括号 IPv6）：只用于诊断字段，不接受路径、用户信息或控制字符。 */
+const legalHostPattern = /^(?:\[[0-9a-f:.]+\]|[a-z0-9](?:[a-z0-9._~-]*[a-z0-9])?)(?::(\d{1,5}))?$/i
+
+function legalHostForm(host: string | undefined) {
+  if (!host) return undefined
+  const match = legalHostPattern.exec(host)
+  if (!match) return undefined
+  if (match[1] !== undefined) {
+    const port = Number(match[1])
+    if (port < 1 || port > 65535) return undefined
+  }
+  return host
+}
+
+function readForwardedHeader(value: string | string[] | undefined): ForwardedHeaderValue {
+  if (value === undefined) return { present: false, multiple: false, invalid: false }
   if (Array.isArray(value)) {
-    if (value.length !== 1) throw new IdentityAccessError(421, 'invalid_request_origin', '请求入口地址无效')
-    return singleForwardedHeader(value[0])
+    if (value.length !== 1) return { present: true, multiple: true, invalid: true }
+    return { ...readForwardedHeader(value[0]), present: true }
   }
-  const normalized = value?.trim()
-  if (!normalized) return undefined
-  if (normalized.includes(',') || /[\r\n]/.test(normalized)) {
-    throw new IdentityAccessError(421, 'invalid_request_origin', '请求入口地址无效')
-  }
-  return normalized
+  const normalized = value.trim()
+  if (!normalized) return { present: true, multiple: false, invalid: false }
+  if (normalized.includes(',') || /[\r\n]/.test(normalized)) return { present: true, multiple: true, invalid: true }
+  return { present: true, multiple: false, invalid: false, value: normalized }
 }
 
 function normalizeHeaderOrigin(value: string) {

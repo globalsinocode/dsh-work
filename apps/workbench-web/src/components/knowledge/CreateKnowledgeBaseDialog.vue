@@ -7,9 +7,12 @@ import type { KnowledgeBase, KnowledgeDepartmentOption } from '@/types/knowledge
 import { notifyActionFailure } from '@/utils/feedback'
 
 /**
- * 新建知识库（WK10）：归属部门只能在本人所属的部门中选择，默认主部门；可见范围默认授给归属部门并
- * 包含下级。确认前显示“将对哪些部门可见”，并提示权限不同的文档要放在不同的知识库里（第 3 节）。
+ * 新建知识库 / 新建子库（WK10，知识库层级方案 D1）：
+ * - 根库：归属部门只能在本人所属的部门中选择，默认主部门；可见范围默认授给归属部门并包含下级。
+ * - 子库（传入 `parent`）：标题为“新建子库”，隐藏归属选择并说明归属继承；提交带 `parentId`。
+ * 个人库父库下只允许本人创建（服务端校验），界面不提供部门归属。
  */
+const props = defineProps<{ parent?: KnowledgeBase | null }>()
 const open = defineModel<boolean>({ required: true })
 const emit = defineEmits<{ created: [base: KnowledgeBase] }>()
 
@@ -21,11 +24,16 @@ const ownerDepartmentId = ref('')
 const includeDescendants = ref(true)
 const saving = ref(false)
 
+const isChild = computed(() => Boolean(props.parent))
+const title = computed(() => isChild.value ? '新建子库' : '新建知识库')
 const owner = computed(() => departments.value.find(item => item.id === ownerDepartmentId.value))
-const personal = computed(() => !owner.value)
+const personal = computed(() => props.parent ? props.parent.scope === 'personal' : !owner.value)
+const inheritedDepartmentName = computed(() => props.parent?.ownerDepartmentName ?? '父库归属部门')
 const visibleText = computed(() => personal.value
   ? '仅自己可见'
-  : `${owner.value!.name}${includeDescendants.value ? '及其下级部门' : ''}`)
+  : isChild.value
+    ? `${inheritedDepartmentName.value}（继承父库）`
+    : `${owner.value!.name}${includeDescendants.value ? '及其下级部门' : ''}`)
 const canSubmit = computed(() => Boolean(name.value.trim() && !saving.value))
 
 watch(open, async value => {
@@ -33,6 +41,8 @@ watch(open, async value => {
   name.value = ''
   description.value = ''
   includeDescendants.value = true
+  // 子库归属继承父库，不需要读取部门选项。
+  if (props.parent) return
   loadingDepartments.value = true
   try {
     departments.value = await workbenchApi.listKnowledgeDepartments()
@@ -44,22 +54,24 @@ watch(open, async value => {
   } finally {
     loadingDepartments.value = false
   }
-})
+}, { immediate: true })
 
 async function submit() {
   if (!canSubmit.value) return
   saving.value = true
   try {
+    const parentId = props.parent?.id
     const created = await workbenchApi.createKnowledgeBase({
       name: name.value.trim(),
       description: description.value.trim(),
-      ...(personal.value ? {} : { ownerDepartmentId: ownerDepartmentId.value, includeDescendants: includeDescendants.value }),
+      ...(parentId ? { parentId } : {}),
+      ...(personal.value || parentId ? {} : { ownerDepartmentId: ownerDepartmentId.value, includeDescendants: includeDescendants.value }),
     })
-    ElMessage.success(personal.value ? '个人库已创建' : '知识库已创建')
+    ElMessage.success(isChild.value ? '子库已创建' : personal.value ? '个人库已创建' : '知识库已创建')
     open.value = false
     emit('created', created)
   } catch (cause) {
-    notifyActionFailure('新建知识库', name.value.trim(), cause, '检查名称与归属后重试。')
+    notifyActionFailure(isChild.value ? '新建子库' : '新建知识库', name.value.trim(), cause, '检查名称与归属后重试。')
   } finally {
     saving.value = false
   }
@@ -67,7 +79,7 @@ async function submit() {
 </script>
 
 <template>
-  <el-dialog v-model="open" title="新建知识库" width="520px" append-to-body>
+  <el-dialog v-model="open" :title="title" width="520px" append-to-body>
     <el-form label-position="top" @submit.prevent="submit">
       <el-form-item label="名称" required>
         <el-input v-model="name" maxlength="60" show-word-limit placeholder="例如：计划组工作手册" />
@@ -75,7 +87,7 @@ async function submit() {
       <el-form-item label="说明（选填）">
         <el-input v-model="description" maxlength="200" placeholder="这个知识库放哪些文档" />
       </el-form-item>
-      <el-form-item label="归属" required>
+      <el-form-item v-if="!isChild" label="归属" required>
         <el-select v-model="ownerDepartmentId" :loading="loadingDepartments" placeholder="选择归属" style="width: 100%">
           <el-option value="" label="仅自己可见（个人库）" />
           <el-option
@@ -86,12 +98,26 @@ async function submit() {
           />
         </el-select>
       </el-form-item>
-      <el-checkbox v-if="!personal" v-model="includeDescendants">包含所有下级部门</el-checkbox>
+      <el-form-item v-else label="归属">
+        <span class="create-knowledge__inherited">{{ personal ? '个人库（仅你本人可见）' : `${inheritedDepartmentName}（继承父库，不可修改）` }}</span>
+      </el-form-item>
+      <el-checkbox v-if="!isChild && !personal" v-model="includeDescendants">包含所有下级部门</el-checkbox>
     </el-form>
     <div class="create-knowledge__notice" role="note">
-      <template v-if="personal">仅自己可见：个人库不会授给任何部门，其他员工无法查看。</template>
-      <template v-else>将对以下部门可见：<strong>{{ visibleText }}</strong><br>
-      知识库只能整体授权：权限不同的文档请放在不同的知识库里。</template>
+      <template v-if="personal">
+        <template v-if="isChild">子库仅你本人可见（个人库），不会授给任何部门，也不继承父库可见范围。</template>
+        <template v-else>仅自己可见：个人库不会授给任何部门，其他员工无法查看。</template>
+      </template>
+      <template v-else>
+        <template v-if="isChild">
+          将对以下部门可见：<strong>{{ visibleText }}</strong>。<br>
+          子库独立授权，不继承父库可见部门；创建后可在“可见部门”中调整。
+        </template>
+        <template v-else>
+          将对以下部门可见：<strong>{{ visibleText }}</strong><br>
+          知识库只能整体授权：权限不同的文档请放在不同的知识库里。
+        </template>
+      </template>
     </div>
     <template #footer>
       <el-button @click="open = false">取消</el-button>
@@ -109,5 +135,10 @@ async function submit() {
   color: #7a2e0e;
   font-size: var(--dsh-font-size-caption);
   line-height: 1.6;
+}
+
+.create-knowledge__inherited {
+  color: var(--dsh-color-text);
+  font-size: var(--dsh-font-size-body);
 }
 </style>

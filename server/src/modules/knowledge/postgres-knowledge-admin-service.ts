@@ -1,11 +1,28 @@
 import { randomUUID } from 'node:crypto'
 
-import type { DatabaseClient } from '../../infrastructure/postgres/database.ts'
+import type { DatabaseClient, DatabaseTransaction } from '../../infrastructure/postgres/database.ts'
 import type { AuditTrail } from '../../domain/audit-trail.ts'
-import { dependencyUnavailable, accessDenied, invalidRequest, notFound, RequestError, stateConflict } from '../../domain/request-errors.ts'
+import { dependencyUnavailable, accessDenied, invalidRequest, notFound, stateConflict } from '../../domain/request-errors.ts'
 import { isPlatformAdminActor, requireAdminModuleActor } from '../authorization/admin-actor.ts'
 import type { PostgresEncryptedCredentialStore } from '../tool/postgres-encrypted-credential-store.ts'
-import { knowledgeCredentialRefId, normalizeApiKey, normalizeBaseUrl, sameBaseUrl, type PostgresKnowledgeConnection } from './knowledge-connection.ts'
+import {
+  knowledgeCredentialRefId,
+  lockKnowledgeTree,
+  normalizeApiKey,
+  normalizeBaseUrl,
+  readKnowledgeConnectionSnapshot,
+  sameBaseUrl,
+  type PostgresKnowledgeConnection,
+} from './knowledge-connection.ts'
+import {
+  assertNoDeletingKnowledgeBases,
+  deleteKnowledgeBaseWithPlaceholder,
+  listDeletingKnowledgeBases,
+  reconcileKnowledgeBase,
+  type DeletingKnowledgeBaseView,
+  type KnowledgeBaseReconcileInput,
+  type KnowledgeBaseReconcileResult,
+} from './knowledge-deleting.ts'
 import { WeKnoraRequestError, WeKnoraUnavailableError, type WeKnoraClient } from './weknora-client.ts'
 
 const tenantId = 'tenant-dsh-work'
@@ -64,10 +81,22 @@ export interface KnowledgeAdminBase {
    * 照常可用；旧模型被删除后才失效（功能规则第 11 节）。
    */
   needsRebuild: boolean
-  /** active：有效；unavailable：原连接已更换，不参与检索、员工端不显示，可恢复（功能规则第 11 节）。 */
-  status: 'active' | 'unavailable'
+  /** active：有效；unavailable：原连接已更换，不参与检索、员工端不显示，可恢复（功能规则第 11 节）；deleting：删除占位（普通列表不返回，仅对账视图只读展示）。 */
+  status: 'active' | 'unavailable' | 'deleting'
   /** WeKnora 中为该知识库配置了摘要模型（功能规则第 11 节）；WeKnora 不可用时为 null。 */
   summaryModelConfigured: boolean | null
+  /**
+   * 平台级父子树展示字段（D1）。`depth` 是可见链长度（仅展示），`trueDepth` 是按真实 parent_id 链计算的深度；
+   * 入口判断只能用 `trueDepth`。`parentId` 仅上级可见时返回，`parentName` 同理；`childCount` 为非 deleted 的直接子库数。
+   * 字段在内存实现（P0 冒烟）中可缺省，PostgreSQL 实现总是返回。
+   */
+  parentId?: string | null
+  parentName?: string | null
+  depth?: number
+  trueDepth?: number
+  childCount?: number
+  /** 服务端按真实深度（< 2）与部门库/有效状态计算；管理端个人库治理视图只读，恒为 false。 */
+  canCreateChild?: boolean
 }
 
 export interface KnowledgeAdminBaseList {
@@ -108,7 +137,23 @@ interface ConnectionRow {
   lastFailureReason: string | null
   lastRerankOutcome: string | null
   lastRerankAt: Date | null
+  configurationRevision: number
 }
+
+/** 知识库原始行（含树与删除占位状态），管理端写路径在树锁事务内复核用。 */
+interface AdminBaseRow {
+  id: string
+  externalId: string
+  name: string
+  status: string
+  scope: 'department' | 'personal'
+  connectionId: string
+  ownerDepartmentId: string | null
+  ownerUserId: string | null
+  parentId: string | null
+}
+
+export type { DeletingKnowledgeBaseView, KnowledgeBaseReconcileInput, KnowledgeBaseReconcileResult }
 
 /**
  * 管理端“企业知识库”（功能规则第 11 节，WK-S3）：连接配置、全部知识库与跨部门授权、
@@ -121,18 +166,21 @@ export class PostgresKnowledgeAdminService {
   private readonly connection: PostgresKnowledgeConnection
   private readonly credentials: PostgresEncryptedCredentialStore | undefined
   private readonly embeddingCheck: { pollMs: number; timeoutMs: number }
+  /** 仅测试注入：删除/对账使用固定旧实例访问网络时的 fetch（模拟远端调用期间连接换址或超时）。 */
+  private readonly deletingFetch: typeof fetch | undefined
 
   constructor(
     database: DatabaseClient,
     audit: AuditTrail,
     connection: PostgresKnowledgeConnection,
     credentials?: PostgresEncryptedCredentialStore,
-    options: { embeddingCheck?: { pollMs?: number; timeoutMs?: number } } = {},
+    options: { embeddingCheck?: { pollMs?: number; timeoutMs?: number }; deleting?: { fetch?: typeof fetch } } = {},
   ) {
     this.database = database
     this.audit = audit
     this.connection = connection
     this.credentials = credentials
+    this.deletingFetch = options.deleting?.fetch
     this.embeddingCheck = { pollMs: options.embeddingCheck?.pollMs ?? 2_000, timeoutMs: options.embeddingCheck?.timeoutMs ?? 120_000 }
   }
 
@@ -185,13 +233,16 @@ export class PostgresKnowledgeAdminService {
     const expiresAt = input.credentialExpiresAt ? new Date(input.credentialExpiresAt) : null
     if (expiresAt && Number.isNaN(expiresAt.getTime())) throw invalidRequest('API Key 到期时间无效')
     const apiKey = normalizeApiKey(input.apiKey)
-    const existing = await this.row()
-    if (!existing && !apiKey) throw invalidRequest('首次配置须填写 API Key')
-    // 已保存的 Key 只发往已保存的地址：更换地址必须同时填写 Key，避免把 Key 带到新主机。
-    if (existing && !apiKey && !sameBaseUrl(baseUrl, existing.baseUrl)) throw invalidRequest('更换 WeKnora 地址时须重新填写 API Key')
     if (apiKey && !this.credentials) throw stateConflict('服务未配置 DSH_CREDENTIAL_MASTER_KEY，不能保存 API Key')
     let movedBases = 0
     await this.database.begin(async transaction => {
+      // 与删除占位/建库/移动共用锁顺序：先树锁，再连接行锁；守卫与修订 +1 在同一事务边界内判断。
+      await lockKnowledgeTree(transaction)
+      await assertNoDeletingKnowledgeBases(transaction)
+      const existing = await this.lockedRow(transaction)
+      if (!existing && !apiKey) throw invalidRequest('首次配置须填写 API Key')
+      // 已保存的 Key 只发往已保存的地址：更换地址必须同时填写 Key，避免把 Key 带到新主机。
+      if (existing && !apiKey && !sameBaseUrl(baseUrl, existing.baseUrl)) throw invalidRequest('更换 WeKnora 地址时须重新填写 API Key')
       if (apiKey) {
         await transaction`
           insert into credential_refs (id, tenant_id, backend, external_ref, status, last_verified_at, updated_by)
@@ -221,6 +272,7 @@ export class PostgresKnowledgeAdminService {
         `
         movedBases = moved.count
       }
+      // 地址/凭据变更在同一连接行事务内单调 +1 配置修订：建库/删除占位的固定快照据此判断连接是否已变。
       await transaction`
         insert into external_knowledge_connections (
           id, tenant_id, base_url, credential_ref, credential_hint, credential_expires_at, embedding_model_id, status, updated_by
@@ -232,6 +284,8 @@ export class PostgresKnowledgeAdminService {
            set base_url = excluded.base_url, credential_ref = excluded.credential_ref, credential_hint = excluded.credential_hint,
                credential_expires_at = excluded.credential_expires_at, embedding_model_id = excluded.embedding_model_id,
                status = excluded.status, updated_by = excluded.updated_by, updated_at = now(),
+               configuration_revision = external_knowledge_connections.configuration_revision
+                 + case when ${connectionChanged} then 1 else 0 end,
                last_failure_at = case when ${connectionChanged} then null else external_knowledge_connections.last_failure_at end,
                last_failure_reason = case when ${connectionChanged} then null else external_knowledge_connections.last_failure_reason end
       `
@@ -341,20 +395,56 @@ export class PostgresKnowledgeAdminService {
     }
   }
 
-  async listBases(actorId: string): Promise<KnowledgeAdminBaseList> {
+  /**
+   * 管理端全部知识库（D1）。默认列表排除个人库（平台管理员可见）与删除占位；受控视图通过
+   * `scope=personal`（平台管理员个人库治理，只读）与 `status=deleting`（删除占位对账）单独读取，
+   * 两者都只允许平台管理员。树字段 `depth/trueDepth/childCount/canCreateChild` 由服务端计算。
+   */
+  async listBases(actorId: string, options: { status?: 'deleting'; scope?: 'personal' } = {}): Promise<KnowledgeAdminBaseList> {
     // 个人库只对平台管理员可见；模块只读管理员看不到个人库的名称与所有者。
+    // 删除占位（deleting）不进入普通列表：只允许平台管理员通过受控对账视图只读查看。
     const platformAdmin = await isPlatformAdminActor(this.database, actorId)
-    const rows = await this.database<(Omit<KnowledgeAdminBase, 'grants' | 'documentCount' | 'updatedAt' | 'needsRebuild' | 'summaryModelConfigured'> & { externalId: string })[]>`
+    if ((options.status === 'deleting' || options.scope === 'personal') && !platformAdmin) {
+      throw accessDenied(options.status === 'deleting' ? '只有平台管理员可以查看删除占位对账视图' : '只有平台管理员可以查看个人库治理视图')
+    }
+    const deletingOnly = options.status === 'deleting'
+    const scope = options.scope ?? null
+    const rows = await this.database<(Omit<KnowledgeAdminBase, 'grants' | 'documentCount' | 'updatedAt' | 'needsRebuild' | 'summaryModelConfigured'> & {
+      externalId: string
+      parentId: string | null
+      parentName: string | null
+      trueDepth: number
+      childCount: number
+    })[]>`
+      with recursive ancestors as (
+        select kb.id as leaf_id, kb.parent_id as ancestor_id, 1 as depth
+          from external_knowledge_bases kb
+         where kb.tenant_id = ${tenantId} and kb.connection_id = ${this.connection.connectionId}
+           and kb.parent_id is not null and kb.status in ('active', 'unavailable', 'deleting')
+        union all
+        select a.leaf_id, parent.parent_id, a.depth + 1
+          from ancestors a
+          join external_knowledge_bases parent on parent.tenant_id = ${tenantId} and parent.id = a.ancestor_id
+         where parent.parent_id is not null
+      )
       select kb.id, kb.external_id as "externalId", kb.name, kb.description,
              case when kb.owner_user_id is not null then 'personal' else 'department' end as "scope",
              kb.owner_department_id as "ownerDepartmentId", d.name as "ownerDepartmentName",
              d.status = 'active' as "ownerDepartmentActive",
              kb.owner_user_id as "ownerUserId", u.display_name as "ownerName",
-             kb.embedding_model_id as "embeddingModelId", kb.status
+             kb.embedding_model_id as "embeddingModelId", kb.status,
+             kb.parent_id as "parentId", parent.name as "parentName",
+             coalesce((select max(a.depth) from ancestors a where a.leaf_id = kb.id), 0)::int as "trueDepth",
+             (select count(*)::int from external_knowledge_bases child
+               where child.tenant_id = kb.tenant_id and child.parent_id = kb.id and child.status <> 'deleted') as "childCount"
         from external_knowledge_bases kb
         left join org_departments d on d.tenant_id = kb.tenant_id and d.id = kb.owner_department_id
         left join users u on u.tenant_id = kb.tenant_id and u.id = kb.owner_user_id
-       where kb.tenant_id = ${tenantId} and kb.connection_id = ${this.connection.connectionId} and kb.status <> 'deleted'
+        left join external_knowledge_bases parent on parent.tenant_id = kb.tenant_id and parent.id = kb.parent_id
+       where kb.tenant_id = ${tenantId} and kb.connection_id = ${this.connection.connectionId}
+         and ((${deletingOnly} and kb.status = 'deleting')
+              or (not ${deletingOnly} and kb.status in ('active', 'unavailable')))
+         and (${scope}::text is null or (${scope}::text = 'personal' and kb.owner_user_id is not null))
          and (${platformAdmin} or kb.owner_user_id is null)
        order by kb.created_at, kb.id
     `
@@ -384,8 +474,13 @@ export class PostgresKnowledgeAdminService {
       statsAvailable,
       items: rows.map(({ externalId, ...row }) => {
         const stat = stats.get(externalId)
+        // 管理端可见链与真实 parent_id 链一致（管理端看到全部部门库）；入口判断只能用 trueDepth。
+        // 管理端只维护部门库树：个人库/删除占位一律不可新建子库。
+        const canCreateChild = row.status === 'active' && row.scope === 'department' && row.trueDepth < 2
         return {
           ...row,
+          depth: row.trueDepth,
+          canCreateChild,
           grants: grants.filter(grant => grant.knowledgeBaseId === row.id).map(({ knowledgeBaseId: _id, ...grant }) => grant),
           documentCount: statsAvailable ? stat?.knowledgeCount ?? 0 : null,
           updatedAt: statsAvailable ? stat?.updatedAt ?? null : null,
@@ -409,26 +504,70 @@ export class PostgresKnowledgeAdminService {
     }))
   }
 
-  async createBase(actorId: string, input: { name: string; description?: string; ownerDepartmentId: string }): Promise<KnowledgeAdminBaseList> {
+  /**
+   * 管理端新建知识库（D1）：不带 parentId 建部门根库；带 parentId 只允许在部门库下建部门子库。
+   * 子库继承上级归属部门；上级必须有效、同连接、真实深度 < 2（最多 3 层）。远端建库后在树锁与连接行锁内
+   * 复核固定连接快照与上级状态，失败只用创建时原客户端补偿。
+   */
+  async createBase(actorId: string, input: {
+    name: string
+    description?: string
+    ownerDepartmentId?: string
+    parentId?: string | null
+  }): Promise<KnowledgeAdminBaseList> {
     await requireAdminModuleActor(this.database, actorId, 'knowledge', 'write')
     const name = input.name.trim()
     if (!name || name.length > 60) throw invalidRequest('名称长度为 1～60 个字')
     const description = (input.description ?? '').trim()
     if (description.length > 200) throw invalidRequest('说明不能超过 200 个字')
-    const owner = await this.requireDepartment(input.ownerDepartmentId, { allowRoot: false })
+    const parentId = input.parentId ?? null
+    let parent: AdminBaseRow | undefined
+    let owner: KnowledgeAdminDepartment
+    if (parentId) {
+      parent = await this.rawBase(this.database, parentId)
+      if (!parent || parent.status === 'deleted' || parent.connectionId !== this.connection.connectionId) throw notFound('上级知识库不存在')
+      // 管理端只维护部门库树：个人库父库按不可见处理（403），不下钻个人库。
+      if (parent.scope === 'personal') throw accessDenied('管理端只能在部门库下新建子库')
+      if (parent.status !== 'active') throw stateConflict('上级知识库当前不是有效状态，不能新建子库')
+      if (await this.trueDepthOf(this.database, parent.id) >= 2) throw invalidRequest('子库最多 3 层')
+      if (!parent.ownerDepartmentId) throw invalidRequest('上级知识库没有有效归属部门')
+      owner = await this.requireDepartment(parent.ownerDepartmentId, { allowRoot: false })
+      if (input.ownerDepartmentId && input.ownerDepartmentId !== owner.id) {
+        throw invalidRequest('子库的归属部门必须与上级知识库一致')
+      }
+    } else {
+      if (!input.ownerDepartmentId) throw invalidRequest('新建顶级知识库须指定归属部门')
+      owner = await this.requireDepartment(input.ownerDepartmentId, { allowRoot: false })
+    }
     const embeddingModelId = await this.connection.embeddingModelId()
     if (!embeddingModelId) throw dependencyUnavailable('尚未配置统一嵌入模型，请先在连接配置中填写')
+    const pinned = await readKnowledgeConnectionSnapshot(this.database)
+    if (!pinned) throw dependencyUnavailable('企业知识库连接尚未配置')
     const client = await this.requireClient()
     const created = await this.call(() => client.createKnowledgeBase({ name, description, embeddingModelId }))
     const id = `knowledge-base-${randomUUID()}`
     try {
       await this.database.begin(async transaction => {
+        await lockKnowledgeTree(transaction)
+        const connection = await readKnowledgeConnectionSnapshot(transaction, { forUpdate: true })
+        // 远端建库期间换址/轮换凭据：禁止把旧实例的库插成新连接下的 active，只用创建时原客户端补偿删除。
+        if (!connection || connection.configurationRevision !== pinned.configurationRevision || !sameBaseUrl(connection.baseUrl, pinned.baseUrl)) {
+          throw stateConflict('连接配置在新建期间已变更，本次新建未提交')
+        }
+        if (parent) {
+          const lockedParent = await this.rawBase(transaction, parent.id, { forUpdate: true })
+          if (!lockedParent || lockedParent.status !== 'active') throw stateConflict('上级知识库状态已变化，本次新建未提交')
+          if (lockedParent.parentId !== parent.parentId || lockedParent.ownerDepartmentId !== parent.ownerDepartmentId) {
+            throw stateConflict('上级知识库归属已变化，本次新建未提交')
+          }
+          if (await this.trueDepthOf(transaction, lockedParent.id) >= 2) throw invalidRequest('子库最多 3 层')
+        }
         await transaction`
           insert into external_knowledge_bases (
-            id, tenant_id, connection_id, external_id, name, description, owner_department_id, embedding_model_id, created_by, updated_by
+            id, tenant_id, connection_id, external_id, name, description, owner_department_id, parent_id, embedding_model_id, created_by, updated_by
           ) values (
             ${id}, ${tenantId}, ${this.connection.connectionId}, ${created.id}, ${name}, ${description}, ${owner.id},
-            ${embeddingModelId}, ${actorId}, ${actorId}
+            ${parentId}, ${embeddingModelId}, ${actorId}, ${actorId}
           )
         `
         await transaction`
@@ -440,10 +579,72 @@ export class PostgresKnowledgeAdminService {
       await client.deleteKnowledgeBase(created.id).catch(() => undefined)
       throw error
     }
-    await this.record(actorId, 'knowledge.base.create', id, `管理员新建知识库“${name}”，归属与可见部门：${owner.label}（含下级）`)
+    await this.record(actorId, 'knowledge.base.create', id, parent
+      ? `管理员在“${parent.name}”下新建子库“${name}”，归属与可见部门：${owner.label}（含下级）`
+      : `管理员新建知识库“${name}”，归属与可见部门：${owner.label}（含下级）`)
     return this.listBases(actorId)
   }
 
+  /**
+   * 管理端调整上级（D1）：只维护部门库树，`parentId: null` 设为顶级库。与创建/删除/改归属共用树锁与
+   * 连接行锁，按 id 顺序锁涉及行并在锁内重验：不能成环、不能跨 scope/部门、整棵子树最多 3 层。
+   */
+  async moveBase(actorId: string, knowledgeBaseId: string, parentId: string | null): Promise<KnowledgeAdminBaseList> {
+    await requireAdminModuleActor(this.database, actorId, 'knowledge', 'write')
+    let targetName: string | null = null
+    await this.database.begin(async transaction => {
+      await lockKnowledgeTree(transaction)
+      await readKnowledgeConnectionSnapshot(transaction, { forUpdate: true })
+      const ids = parentId ? [...new Set([knowledgeBaseId, parentId])].sort() : [knowledgeBaseId]
+      const rows = await transaction<AdminBaseRow[]>`
+        select id, external_id as "externalId", name, status,
+               case when owner_user_id is not null then 'personal' else 'department' end as scope,
+               connection_id as "connectionId", owner_department_id as "ownerDepartmentId",
+               owner_user_id as "ownerUserId", parent_id as "parentId"
+          from external_knowledge_bases
+         where tenant_id = ${tenantId} and id = any(${ids}::text[])
+         order by id
+         for update
+      `
+      const current = rows.find(row => row.id === knowledgeBaseId)
+      if (!current || current.status === 'deleted' || current.connectionId !== this.connection.connectionId) throw notFound('知识库不存在')
+      if (current.scope === 'personal') throw accessDenied('个人库的上级只能由员工本人在员工端调整')
+      if (current.status !== 'active') throw stateConflict('当前知识库不是有效状态，不能调整上级')
+      if (!parentId) {
+        await transaction`
+          update external_knowledge_bases set parent_id = null, updated_by = ${actorId}, updated_at = now()
+           where tenant_id = ${tenantId} and id = ${current.id}
+        `
+        return
+      }
+      const target = rows.find(row => row.id === parentId)
+      if (!target || target.status === 'deleted' || target.connectionId !== this.connection.connectionId) throw notFound('目标上级知识库不存在')
+      if (target.scope === 'personal') throw invalidRequest('管理端只能把部门库移到部门库下')
+      if (target.status !== 'active') throw stateConflict('目标上级知识库不是有效状态，不能移入')
+      if (target.id === current.id) throw stateConflict('不能把知识库移动到自己下面')
+      if ((target.ownerDepartmentId ?? '') !== (current.ownerDepartmentId ?? '')) {
+        throw invalidRequest('只能移动到同部门的部门库下')
+      }
+      const ancestors = await this.ancestorIds(transaction, target.id)
+      if (ancestors.has(current.id)) throw stateConflict('不能把知识库移动到自己的子库下')
+      const targetDepth = await this.trueDepthOf(transaction, target.id)
+      const subtreeHeight = await this.subtreeHeight(transaction, current.id)
+      if (targetDepth + 1 + subtreeHeight > 2) throw invalidRequest('子库最多 3 层')
+      await transaction`
+        update external_knowledge_bases set parent_id = ${target.id}, updated_by = ${actorId}, updated_at = now()
+         where tenant_id = ${tenantId} and id = ${current.id}
+      `
+      targetName = target.name
+    })
+    await this.record(actorId, 'knowledge.base.move', knowledgeBaseId,
+      targetName ? `把知识库移动到“${targetName}”下（管理员）` : '把知识库设为顶级库（管理员）')
+    return this.listBases(actorId)
+  }
+
+  /**
+   * 修改归属（D1）：`convertToDepartment` 是本操作的布尔参数，不是独立接口。有父库或子库时一律 409，
+   * 要求先解除父子关系，避免跨部门/个人与部门混合的树；`deleting` 占位不进入管理写路径。
+   */
   async updateOwner(
     actorId: string,
     knowledgeBaseId: string,
@@ -457,14 +658,11 @@ export class PostgresKnowledgeAdminService {
       if (base.scope !== 'personal') throw stateConflict('知识库已经是部门库，不能重复转换')
       if (!await isPlatformAdminActor(this.database, actorId)) throw accessDenied('只有平台管理员可以把个人库转为部门库')
       await this.database.begin(async transaction => {
+        await lockKnowledgeTree(transaction)
         // 锁住知识库行，避免并发转换或与授权写入口交错。
-        const [locked] = await transaction<{ scope: 'department' | 'personal' }[]>`
-          select case when owner_user_id is not null then 'personal' else 'department' end as scope
-            from external_knowledge_bases
-           where tenant_id = ${tenantId} and id = ${base.id}
-           for update
-        `
+        const locked = await this.rawBase(transaction, base.id, { forUpdate: true })
         if (locked?.scope !== 'personal') throw stateConflict('知识库已经是部门库，不能重复转换')
+        await this.assertNoTreeRelation(transaction, base.id)
         await transaction`
           update external_knowledge_base_grants
              set status = 'invalid', invalidated_at = now()
@@ -486,10 +684,15 @@ export class PostgresKnowledgeAdminService {
       return this.listBases(actorId)
     }
     if (base.scope === 'personal') throw invalidRequest('个人库转为部门库需要先确认转换为部门库')
-    await this.database`
-      update external_knowledge_bases set owner_department_id = ${owner.id}, updated_by = ${actorId}, updated_at = now()
-       where tenant_id = ${tenantId} and id = ${base.id}
-    `
+    await this.database.begin(async transaction => {
+      await lockKnowledgeTree(transaction)
+      await this.rawBase(transaction, base.id, { forUpdate: true })
+      await this.assertNoTreeRelation(transaction, base.id)
+      await transaction`
+        update external_knowledge_bases set owner_department_id = ${owner.id}, updated_by = ${actorId}, updated_at = now()
+         where tenant_id = ${tenantId} and id = ${base.id}
+      `
+    })
     await this.record(actorId, 'knowledge.base.owner', base.id, `把知识库“${base.name}”的归属部门改为${owner.label}`)
     return this.listBases(actorId)
   }
@@ -535,33 +738,71 @@ export class PostgresKnowledgeAdminService {
     return this.listBases(actorId)
   }
 
+  /**
+   * 管理员删除知识库（D1）：只删叶子、只从 active 进入 deleting 占位。先固定连接修订/加密旧端点/地址摘要/
+   * 受管凭据引用与版本并写审计，再由固定旧客户端调用 WeKnora；结果按 §6.3 收敛（deleted / active / unavailable /
+   * 保持 deleting 等待对账）。个人库树节点只读：平台管理员只能删除无父子关系的个人库。
+   */
   async deleteBase(actorId: string, knowledgeBaseId: string): Promise<KnowledgeAdminBaseList> {
     await requireAdminModuleActor(this.database, actorId, 'knowledge', 'write')
-    const base = await this.requireBase(knowledgeBaseId)
+    const base = await this.rawBase(this.database, knowledgeBaseId)
+    if (!base || base.status === 'deleted' || base.connectionId !== this.connection.connectionId) throw notFound('知识库不存在')
     if (base.scope === 'personal' && !await isPlatformAdminActor(this.database, actorId)) {
       throw accessDenied('只有平台管理员可以删除个人库')
     }
-    const client = await this.requireClient()
-    try {
-      await this.call(() => client.deleteKnowledgeBase(base.externalId))
-    } catch (error) {
-      // WeKnora 中已不存在时，平台侧照常标为已删除。
-      if (!(error instanceof RequestError && error.status === 404)) throw error
+    if (base.status === 'deleting') throw stateConflict('该知识库正在删除处理中，请等待受控对账完成')
+    if (base.status === 'unavailable') {
+      throw stateConflict('原连接已更换的存量知识库不能直接删除；请平台管理员在对账入口提交旧实例证据后收敛')
     }
-    await this.database`
-      update external_knowledge_bases set status = 'deleted', updated_by = ${actorId}, updated_at = now()
-       where tenant_id = ${tenantId} and id = ${base.id}
-    `
-    await this.record(actorId, 'knowledge.base.delete', base.id, `管理员删除知识库“${base.name}”`)
+    await this.deleteKnowledgeBase(actorId, base)
     return this.listBases(actorId)
+  }
+
+  /** 员工端与管理端共用的删除收敛入口：占位/远端删除/结果判定全部交给 knowledge-deleting（含审计）。 */
+  async deleteKnowledgeBase(actorId: string, base: Pick<AdminBaseRow, 'id' | 'externalId' | 'name' | 'scope' | 'parentId'>): Promise<void> {
+    await deleteKnowledgeBaseWithPlaceholder({
+      database: this.database,
+      audit: this.audit,
+      credentials: this.credentials,
+      actorId,
+      connectionId: this.connection.connectionId,
+      base: { id: base.id, externalId: base.externalId, name: base.name },
+      // 管理端个人库树节点只读：个人库有父库时不从管理端删除（员工本人可删自己的子库）。
+      blockIfHasParent: base.scope === 'personal',
+      ...(this.deletingFetch ? { fetch: this.deletingFetch } : {}),
+    })
+  }
+
+  /**
+   * 受控对账（仅平台管理员）：删除占位在连接修订未变时用固定旧实例重试/恢复；连接已变时只能由管理员独立
+   * 核实旧实例已删除后收敛；存量 `unavailable` 同样只按人工证据路径收敛。不提供通用改状态接口。
+   */
+  async listDeletingBases(actorId: string): Promise<DeletingKnowledgeBaseView[]> {
+    if (!await isPlatformAdminActor(this.database, actorId)) throw accessDenied('只有平台管理员可以查看删除占位对账视图')
+    return listDeletingKnowledgeBases(this.database, this.connection.connectionId)
+  }
+
+  async reconcileBase(actorId: string, knowledgeBaseId: string, input: KnowledgeBaseReconcileInput): Promise<KnowledgeBaseReconcileResult> {
+    if (!await isPlatformAdminActor(this.database, actorId)) throw accessDenied('只有平台管理员可以执行删除对账')
+    return reconcileKnowledgeBase({
+      database: this.database,
+      audit: this.audit,
+      credentials: this.credentials,
+      actorId,
+      baseId: knowledgeBaseId,
+      input,
+      ...(this.deletingFetch ? { fetch: this.deletingFetch } : {}),
+    })
   }
 
   /**
    * 恢复“原连接已更换”的知识库（功能规则第 11 节）：先确认当前连接的 WeKnora 中存在该知识库，存在才恢复为有效。
-   * 用于把地址改回原实例，或新地址只是同一实例的另一个访问地址。
+   * 用于把地址改回原实例，或新地址只是同一实例的另一个访问地址。`deleting` 占位不能恢复。
    */
   async restoreBase(actorId: string, knowledgeBaseId: string): Promise<KnowledgeAdminBaseList> {
     await requireAdminModuleActor(this.database, actorId, 'knowledge', 'write')
+    const raw = await this.rawBase(this.database, knowledgeBaseId)
+    if (raw?.status === 'deleting') throw stateConflict('该知识库正在删除处理中，不能恢复；请等待受控对账完成')
     const base = await this.requireBase(knowledgeBaseId)
     if (base.scope === 'personal' && !await isPlatformAdminActor(this.database, actorId)) {
       throw accessDenied('只有平台管理员可以恢复个人库')
@@ -583,21 +824,130 @@ export class PostgresKnowledgeAdminService {
       select base_url as "baseUrl", credential_ref as "credentialRef", credential_hint as "credentialHint",
              credential_expires_at as "credentialExpiresAt", embedding_model_id as "embeddingModelId", status,
              last_success_at as "lastSuccessAt", last_failure_at as "lastFailureAt", last_failure_reason as "lastFailureReason",
-             last_rerank_outcome as "lastRerankOutcome", last_rerank_at as "lastRerankAt"
+             last_rerank_outcome as "lastRerankOutcome", last_rerank_at as "lastRerankAt",
+             configuration_revision::int as "configurationRevision"
         from external_knowledge_connections where tenant_id = ${tenantId} and id = ${this.connection.connectionId}
     `
     return row
   }
 
+  /** 树锁事务内锁连接行（固定顺序：树锁 → 连接行 → 库行）。 */
+  private async lockedRow(transaction: DatabaseTransaction): Promise<ConnectionRow | undefined> {
+    const [row] = await transaction<ConnectionRow[]>`
+      select base_url as "baseUrl", credential_ref as "credentialRef", credential_hint as "credentialHint",
+             credential_expires_at as "credentialExpiresAt", embedding_model_id as "embeddingModelId", status,
+             last_success_at as "lastSuccessAt", last_failure_at as "lastFailureAt", last_failure_reason as "lastFailureReason",
+             last_rerank_outcome as "lastRerankOutcome", last_rerank_at as "lastRerankAt",
+             configuration_revision::int as "configurationRevision"
+        from external_knowledge_connections where tenant_id = ${tenantId} and id = ${this.connection.connectionId}
+        for update
+    `
+    return row
+  }
+
+  /**
+   * 管理操作可见的知识库：排除 `deleted` 与 `deleting`（删除占位只能经受控对账视图只读查看）。
+   * 原 `status <> 'deleted'` 会把 deleting 当成可操作对象，已按计划 §6.2 审计并收窄。
+   */
   private async requireBase(knowledgeBaseId: string) {
     const [base] = await this.database<{ id: string; externalId: string; name: string; status: string; scope: 'department' | 'personal' }[]>`
       select id, external_id as "externalId", name, status,
              case when owner_user_id is not null then 'personal' else 'department' end as scope
         from external_knowledge_bases
-       where tenant_id = ${tenantId} and id = ${knowledgeBaseId} and connection_id = ${this.connection.connectionId} and status <> 'deleted'
+       where tenant_id = ${tenantId} and id = ${knowledgeBaseId} and connection_id = ${this.connection.connectionId}
+         and status in ('active', 'unavailable')
     `
     if (!base) throw notFound('知识库不存在')
     return base
+  }
+
+  /** 原始行（含 `deleting`）：仅删除/恢复/对账等需要显式区分占位状态的路径使用。 */
+  private async rawBase(sql: DatabaseClient | DatabaseTransaction, knowledgeBaseId: string, options: { forUpdate?: boolean } = {}): Promise<AdminBaseRow | undefined> {
+    if (options.forUpdate) {
+      const [locked] = await sql<AdminBaseRow[]>`
+        select id, external_id as "externalId", name, status,
+               case when owner_user_id is not null then 'personal' else 'department' end as scope,
+               connection_id as "connectionId", owner_department_id as "ownerDepartmentId",
+               owner_user_id as "ownerUserId", parent_id as "parentId"
+          from external_knowledge_bases
+         where tenant_id = ${tenantId} and id = ${knowledgeBaseId}
+         for update
+      `
+      return locked
+    }
+    const [base] = await sql<AdminBaseRow[]>`
+      select id, external_id as "externalId", name, status,
+             case when owner_user_id is not null then 'personal' else 'department' end as scope,
+             connection_id as "connectionId", owner_department_id as "ownerDepartmentId",
+             owner_user_id as "ownerUserId", parent_id as "parentId"
+        from external_knowledge_bases
+       where tenant_id = ${tenantId} and id = ${knowledgeBaseId}
+    `
+    return base
+  }
+
+  /** 有父库或任何非 deleted 子库时禁止修改归属/转换（跨部门或部门与个人混合的树）。 */
+  private async assertNoTreeRelation(sql: DatabaseClient | DatabaseTransaction, knowledgeBaseId: string) {
+    const [relation] = await sql<{ hasParent: boolean; childCount: number }[]>`
+      select parent_id is not null as "hasParent",
+             (select count(*)::int from external_knowledge_bases child
+               where child.tenant_id = ${tenantId} and child.parent_id = kb.id and child.status <> 'deleted') as "childCount"
+        from external_knowledge_bases kb
+       where kb.tenant_id = ${tenantId} and kb.id = ${knowledgeBaseId}
+    `
+    if (relation?.hasParent || relation?.childCount) {
+      throw stateConflict('请先解除父子关系（移出子库或设为顶级）后再修改归属或转为部门库')
+    }
+  }
+
+  /** 真实深度：按 parent_id 链计算的祖先数（根 0、子 1、孙 2），不受可见性影响。 */
+  private async trueDepthOf(sql: DatabaseClient | DatabaseTransaction, knowledgeBaseId: string): Promise<number> {
+    const [row] = await sql<{ depth: number }[]>`
+      with recursive chain as (
+        select id, parent_id, 1 as depth
+          from external_knowledge_bases
+         where tenant_id = ${tenantId} and id = ${knowledgeBaseId} and parent_id is not null
+        union all
+        select parent.id, parent.parent_id, chain.depth + 1
+          from chain
+          join external_knowledge_bases parent on parent.tenant_id = ${tenantId} and parent.id = chain.parent_id
+         where parent.parent_id is not null
+      )
+      select coalesce(max(depth), 0)::int as depth from chain
+    `
+    return row?.depth ?? 0
+  }
+
+  /** 子树高度：当前库到最远未删除后代的层数（叶子 0）。 */
+  private async subtreeHeight(sql: DatabaseClient | DatabaseTransaction, knowledgeBaseId: string): Promise<number> {
+    const [row] = await sql<{ height: number }[]>`
+      with recursive descendants as (
+        select id, 0 as depth from external_knowledge_bases
+         where tenant_id = ${tenantId} and id = ${knowledgeBaseId}
+        union all
+        select child.id, descendants.depth + 1
+          from descendants
+          join external_knowledge_bases child on child.tenant_id = ${tenantId} and child.parent_id = descendants.id
+         where child.status <> 'deleted'
+      )
+      select coalesce(max(depth), 0)::int as height from descendants
+    `
+    return row?.height ?? 0
+  }
+
+  private async ancestorIds(sql: DatabaseClient | DatabaseTransaction, knowledgeBaseId: string): Promise<Set<string>> {
+    const rows = await sql<{ id: string }[]>`
+      with recursive chain as (
+        select id, parent_id from external_knowledge_bases
+         where tenant_id = ${tenantId} and id = ${knowledgeBaseId} and parent_id is not null
+        union all
+        select parent.id, parent.parent_id
+          from chain
+          join external_knowledge_bases parent on parent.tenant_id = ${tenantId} and parent.id = chain.parent_id
+      )
+      select id from chain
+    `
+    return new Set(rows.map(row => row.id))
   }
 
   private async requireDepartment(departmentId: string, options: { allowRoot: boolean }) {

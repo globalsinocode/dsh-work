@@ -118,8 +118,10 @@ test('PF-MCP-01: Connector registration is effective at once and later capabilit
   expect(evidence).toEqual({ resolvedConnectionCount: 0 })
 
   await chooseMoreAction('启用')
-  await page.getByRole('dialog', { name: `启用“${connectorName}”？` })
-    .getByRole('button', { name: '确认启用', exact: true }).click()
+  const enableDialog = page.getByRole('dialog', { name: `启用“${connectorName}”？` })
+  await expect(enableDialog).toContainText('启用前会先探测连接器')
+  await expect(enableDialog).toContainText('探测失败会保持停用')
+  await enableDialog.getByRole('button', { name: '确认启用', exact: true }).click()
   await expect(row).toContainText('已生效')
   evidence = await data(await page.request.get(
     `/api/admin/v1/test/mcp/evidence?connector_id=${encodeURIComponent(connectorId!)}`,

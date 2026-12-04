@@ -42,6 +42,8 @@ export function apply(ctx) {
   // 不连接外部系统。MCP 工具尚无可信的只读/写入分类，因此只读调用同样不执行（fail closed）。
   const trialExternalEffects = process.env.DSH_WORK_TRIAL_EXTERNAL_EFFECTS === 'trial_only'
   const authorizationSocket = process.env.DSH_PLATFORM_TOOL_SOCKET
+  // Adapter 为正式 Attempt 注入授权探测预算；缺省（目录探测/旧调用方）保持历史 6 秒。
+  const authorizationProbeTimeoutMs = parseAuthorizationProbeTimeoutMs(process.env.DSH_AUTHORIZATION_PROBE_TIMEOUT_MS)
 
   const maximumCalls = process.env.DSH_MAX_TOOL_CALLS === undefined ? 1000 : Number(process.env.DSH_MAX_TOOL_CALLS)
   let calls = 0
@@ -63,7 +65,7 @@ export function apply(ctx) {
     if (!Number.isInteger(maximumCalls) || maximumCalls < 0 || ++calls > maximumCalls) return { kind: 'deny', reason: '当前 Attempt 工具调用次数已达上限，请停止调用并报告原因' }
     const currentAuthorizationDenial = async () => {
       if (!requireCurrentAuthorization) return undefined
-      const result = await authorizeCurrentExecution(authorizationSocket, execution.signal, execution.name)
+      const result = await authorizeCurrentExecution(authorizationSocket, execution.signal, execution.name, authorizationProbeTimeoutMs)
       if (result === 'disabled') return disabledToolReason(execution.name)
       if (result === 'busy') return '执行容器仍在清理上一条命令，本次工具调用未执行，请稍后重试'
       return result === 'authorized' ? undefined : '当前执行授权不可用或已撤销'
@@ -791,10 +793,28 @@ export function checkWebFetchUrl(socketPath, signal, url) {
   })
 }
 
-function authorizeCurrentExecution(socketPath, signal, toolName) {
+/**
+ * 工具侧授权探测预算。Adapter 为正式 Attempt 注入 authorization timeout + 5000ms（默认 15000），
+ * 必须严格大于旧实现固定的 6000，否则授权可能在 Adapter 硬超时之前先被客户端判死；
+ * 未注入时保持旧默认以兼容目录探测与旧调用方；非法值让插件加载失败（fail closed，不静默降级）。
+ */
+function parseAuthorizationProbeTimeoutMs(value) {
+  const LEGACY_PROBE_TIMEOUT_MS = 6000
+  if (value === undefined || value === '') return LEGACY_PROBE_TIMEOUT_MS
+  if (!/^\d+$/.test(value)) {
+    throw new Error(`DSH_AUTHORIZATION_PROBE_TIMEOUT_MS 必须是无外围空白的整数毫秒：${value}`)
+  }
+  const parsed = Number(value)
+  if (!Number.isSafeInteger(parsed) || parsed <= LEGACY_PROBE_TIMEOUT_MS) {
+    throw new Error(`DSH_AUTHORIZATION_PROBE_TIMEOUT_MS 必须大于 ${LEGACY_PROBE_TIMEOUT_MS}：${value}`)
+  }
+  return parsed
+}
+
+function authorizeCurrentExecution(socketPath, signal, toolName, timeoutMs = 6000) {
   if (!socketPath) return Promise.resolve('denied')
   return new Promise(resolve => {
-    const timeout = globalThis.AbortSignal.timeout(6000)
+    const timeout = globalThis.AbortSignal.timeout(timeoutMs)
     const req = request({ socketPath, path: '/authorize-execution', method: 'POST',
       headers: typeof toolName === 'string' && /^[A-Za-z0-9_.-]{1,200}$/.test(toolName) ? { 'x-dsh-tool-name': toolName } : {},
       signal: signal ? globalThis.AbortSignal.any([signal, timeout]) : timeout }, response => {

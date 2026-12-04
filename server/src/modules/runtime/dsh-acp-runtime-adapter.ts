@@ -11,6 +11,15 @@ import {
   type AcpSessionUpdate,
 } from './acp-json-rpc-client.ts'
 import { createPlatformToolBridge, type PlatformToolOperationLifecycle } from './platform-tool-bridge.ts'
+import {
+  AUTHORIZATION_CHECK_SLOW_MS,
+  AUTHORIZATION_CHECK_TIMEOUT_MS,
+  authorizationCheckLogEntry,
+  authorizationToolProbeTimeoutMs,
+  writeAuthorizationCheckLog,
+  type AuthorizationCheckLogEntry,
+  type AuthorizationCheckPhase,
+} from './authorization-check.ts'
 import { createRemoteSubprocessGateway, type ContainerCommandAudit } from './remote-subprocess-gateway.ts'
 import { assertRealWorkspaceDirectory } from '../../infrastructure/storage/workspace-directory.ts'
 import type { ContainerCommand, ContainerCommandResult } from './execution-backend.ts'
@@ -72,6 +81,30 @@ export {
 
 const execFileAsync = promisify(execFile)
 export const DEFAULT_SETUP_TIMEOUT_MS = 120_000
+/** 管理端 MCP 发现端到端 deadline 默认值；正式 Attempt 的 ACP 启动仍由 setupTimeoutMs 管。 */
+export const DEFAULT_MCP_INSPECTION_TIMEOUT_MS = 30_000
+export const MCP_INSPECTION_TIMEOUT_MIN_MS = 10_000
+export const MCP_INSPECTION_TIMEOUT_MAX_MS = 120_000
+
+/**
+ * 管理端 MCP 发现端到端截止预算（毫秒）。默认 30 秒；非法值让服务在迁移和监听之前拒绝启动。
+ * 只用于 `inspectMcpConnection`，不降低正式 Attempt 的 ACP 启动/session 预算。
+ */
+export function resolveMcpInspectionTimeoutMs(value: string | undefined): number {
+  if (value === undefined || value === '') return DEFAULT_MCP_INSPECTION_TIMEOUT_MS
+  if (!/^\d+$/.test(value)) {
+    throw new Error(`DSH_WORK_MCP_INSPECTION_TIMEOUT_MS 必须是无外围空白的整数毫秒：${value}`)
+  }
+  const parsed = Number(value)
+  if (!Number.isSafeInteger(parsed) || parsed < MCP_INSPECTION_TIMEOUT_MIN_MS || parsed > MCP_INSPECTION_TIMEOUT_MAX_MS) {
+    throw new Error(`DSH_WORK_MCP_INSPECTION_TIMEOUT_MS 必须在 10000–120000 之间：${value}`)
+  }
+  return parsed
+}
+/** 管理发现每个阶段超时后的固定分类前缀；同样用于预检阶段清理失败（固定 503）。 */
+const MCP_INSPECTION_PREPARE_TIMEOUT_MESSAGE = 'MCP 发现准备超时'
+const MCP_INSPECTION_TIMEOUT_MESSAGE = 'MCP 发现超时'
+const MCP_INSPECTION_CLEANUP_TIMEOUT_MESSAGE = 'MCP 发现失败：发现预算已耗尽，Worker 与临时目录的清理已转入受控后台清理'
 /** Within the policy's 6 s authorization probe; cleanup normally takes 0.1–0.4 s (plan 3.7). */
 const EXECUTION_CONTAINER_IDLE_WAIT_MS = 3_000
 /** End-of-Attempt or checkpoint reads have no probe deadline; a killed command plus a sweep fit well within this. */
@@ -102,6 +135,11 @@ interface ExecutionRecord {
   timeout?: NodeJS.Timeout
   timeoutPhase?: 'setup' | 'execution'
   authorizationTimer?: NodeJS.Timeout
+  /** 本次 deadline 的配置值，用于 run.timeout 结构化日志（不是剩余时间）。 */
+  timeoutLimitMs?: number
+  /** 一次性取消信号：cancel/timeout/close 首次写入 cancelCause 后 resolve，授权复核的 race 等它。 */
+  authorizationCancelled: Promise<void>
+  resolveAuthorizationCancelled: () => void
   /** 读取网页方案 6.2：本 Attempt 已放行的 web_fetch 次数。 */
   webFetchAllowed?: number
   /** 运行参数 `web_fetch.max_per_attempt`，Attempt 受理时固定，系统提示与复核共用。 */
@@ -161,6 +199,19 @@ export interface DshAcpRuntimeAdapterConfiguration {
    * Loop deadline (and a hung spawn still fails fast).
    */
   setupTimeoutMs?: number
+  /**
+   * 管理端 MCP 发现端到端 deadline（从 `inspectMcpConnection` 入口起算，覆盖进程/patch 准备、
+   * 目录等待、认证诊断与响应前清理）。默认 30 秒；正式 Attempt 仍由 setupTimeoutMs 管。
+   */
+  mcpInspectionTimeoutMs?: number
+  /** 平台授权复核硬超时。生产默认 10 秒；测试可直接注入短值。 */
+  authorizationCheckTimeoutMs?: number
+  /** 慢日志阈值；达到后记录但继续等待。默认 5 秒。 */
+  authorizationCheckSlowMs?: number
+  /** DSH 工具侧探测预算；默认 authorizationCheckTimeoutMs + 5 秒。 */
+  authorizationToolProbeTimeoutMs?: number
+  /** 测试注入；默认写 stderr JSON。 */
+  authorizationLog?: (entry: AuthorizationCheckLogEntry) => void
   /** Supplied by the production composition root; isolated adapter tests may omit it. */
   authorizeExecution?: (manifest: RuntimeManifest) => Promise<void>
   /** 运行参数（运行参数配置方案 RP-S1）：读取网页上限、失败工作区保留天数。未配置时按默认值。 */
@@ -293,6 +344,11 @@ export class DshAcpRuntimeAdapter implements AgentRuntimePort {
    * `done` 在终态时即兑现，收尾仍在进行；关闭时须等这些收尾结束，否则调用方随即清理目录会让审计核对读不到会话日志。
    */
   private readonly runTasks = new Set<Promise<void>>()
+  /**
+   * 管理端 MCP 发现超过端到端 deadline 后仍在收尾的清理（结束 Worker + 删临时目录）。
+   * 响应先返回固定 503，清理转到这里跟踪并记录结果；`close()` 会等它们结束，避免 Worker/目录残留。
+   */
+  private readonly mcpInspectionCleanups = new Set<Promise<void>>()
   private acceptingRuns: boolean
   private closed = false
 
@@ -389,6 +445,8 @@ export class DshAcpRuntimeAdapter implements AgentRuntimePort {
 
     let resolveDone: (snapshot: RuntimeExecutionSnapshot) => void = () => undefined
     const done = new Promise<RuntimeExecutionSnapshot>(resolve => { resolveDone = resolve })
+    let resolveAuthorizationCancelled: () => void = () => undefined
+    const authorizationCancelled = new Promise<void>(resolve => { resolveAuthorizationCancelled = resolve })
     const acceptedAt = this.now()
     const snapshot: RuntimeExecutionSnapshot = {
       runId: manifest.run_id,
@@ -409,6 +467,8 @@ export class DshAcpRuntimeAdapter implements AgentRuntimePort {
       listeners: new Set(),
       done,
       resolveDone,
+      authorizationCancelled,
+      resolveAuthorizationCancelled,
       assistantText: '',
       outputTruncated: false,
       terminal: false,
@@ -451,6 +511,7 @@ export class DshAcpRuntimeAdapter implements AgentRuntimePort {
     // is unchanged — only the recorded cause flows differently.
     record.bridge?.abort()
     record.cancelCause = cancelCause
+    record.resolveAuthorizationCancelled()
     this.setStatus(record, 'cancel_requested')
     this.emit(record, 'run.cancel_requested', '正在取消任务', { requested_by: requestedBy, cause: cancelCause })
     if (record.client !== undefined && record.acpSessionId !== undefined) {
@@ -507,78 +568,168 @@ export class DshAcpRuntimeAdapter implements AgentRuntimePort {
   async listTools(): Promise<RuntimeToolDescriptor[]> {
     const setupTimeoutMs = this.configuration.setupTimeoutMs ?? DEFAULT_SETUP_TIMEOUT_MS
     await mkdir(this.configuration.runtimeRoot, { recursive: true })
+    // mkdtemp 已经创建了目录，之后任何一步（mkdir/launch/initialize）抛错都必须删掉它。
     const directory = await mkdtemp(join(this.configuration.runtimeRoot, 'tool-catalog-inspection-'))
-    const workspace = join(directory, 'workspace')
-    const catalogPath = join(directory, 'runtime-tools.json')
-    await mkdir(workspace, { recursive: true })
     const diagnostics: string[] = []
-    const client = AcpJsonRpcClient.launch({
-      ...this.configuration.process,
-      env: catalogProbeEnvironment(this.configuration.process.env, catalogPath, 'management', workspace),
-    }, {
-      onSessionUpdate: () => undefined,
-      onPermissionRequest: async () => ({ outcome: { outcome: 'cancelled' } }),
-      onDiagnostic: message => { diagnostics.push(message) },
-    })
+    let client: AcpJsonRpcClient | undefined
     try {
+      const workspace = join(directory, 'workspace')
+      const catalogPath = join(directory, 'runtime-tools.json')
+      await mkdir(workspace, { recursive: true })
+      client = AcpJsonRpcClient.launch({
+        ...this.configuration.process,
+        env: catalogProbeEnvironment(this.configuration.process.env, catalogPath, 'management', workspace),
+      }, {
+        onSessionUpdate: () => undefined,
+        onPermissionRequest: async () => ({ outcome: { outcome: 'cancelled' } }),
+        onDiagnostic: message => { diagnostics.push(message) },
+      })
       const deadline = performance.now() + setupTimeoutMs
       return await withTimeout((async () => {
-        await client.initialize()
-        const sessionId = await client.newSession(workspace)
+        await client!.initialize()
+        const sessionId = await client!.newSession(workspace)
         return waitForRuntimeToolCatalog(catalogPath, '', sessionId, deadline, 'DSH Runtime 未生成工具目录')
       })(), setupTimeoutMs, 'DSH Runtime 工具目录发现超时')
     } catch (error) {
       const detail = diagnostics.join('\n').slice(-2000)
       throw dependencyUnavailable(`DSH Runtime 工具目录发现失败：${error instanceof Error ? error.message : String(error)}${detail ? `；${detail}` : ''}`)
     } finally {
-      await client.close().catch(() => undefined)
+      await client?.close().catch(() => undefined)
       await rm(directory, { recursive: true, force: true })
     }
   }
 
+  /**
+   * 管理端 MCP 发现。预算从方法入口起算并贯穿准备、目录等待、认证诊断与响应前清理：
+   * 每一阶段只拿剩余时间，超时后不再额外执行 10 秒认证 ping。清理若超出预算，响应返回固定 503，
+   * 清理转入受跟踪的后台任务并记录结果（`close()` 会等它结束）。
+   */
   async inspectMcpConnection(connection: McpRuntimeConnection): Promise<McpInspectionResult> {
     const started = performance.now()
-    const setupTimeoutMs = this.configuration.setupTimeoutMs ?? DEFAULT_SETUP_TIMEOUT_MS
-    await mkdir(this.configuration.runtimeRoot, { recursive: true })
-    const directory = await mkdtemp(join(this.configuration.runtimeRoot, 'mcp-inspection-'))
-    const workspace = join(directory, 'workspace')
-    const catalogPath = join(directory, 'runtime-tools.json')
-    await mkdir(workspace, { recursive: true })
-    const prepared = await prepareMcpProcess({
-      ...this.configuration.process,
-      env: catalogProbeEnvironment(this.configuration.process.env, catalogPath, 'mcp', workspace),
-    }, [connection], join(directory, 'mcp.cordis.patch.yml'))
+    const deadline = started + (this.configuration.mcpInspectionTimeoutMs ?? DEFAULT_MCP_INSPECTION_TIMEOUT_MS)
     const diagnostics: string[] = []
-    const client = AcpJsonRpcClient.launch(prepared, {
-      onSessionUpdate: () => undefined,
-      onPermissionRequest: async () => ({ outcome: { outcome: 'cancelled' } }),
-      onDiagnostic: message => { diagnostics.push(message) },
-    })
+    let directory: string | undefined
+    let client: AcpJsonRpcClient | undefined
+    // 同一份清理 Promise 只启动一次：预算内等待它，超预算则转为受控后台清理，不重复 close/rm。
+    let cleanup: Promise<void> | undefined
+    const startCleanup = (): Promise<void> => {
+      cleanup ??= (async () => {
+        await client?.close().catch(() => undefined)
+        if (directory !== undefined) await rm(directory, { recursive: true, force: true }).catch(() => undefined)
+      })()
+      return cleanup
+    }
+    let outcome: McpInspectionResult | RequestError
     try {
+      await withinDeadline(mkdir(this.configuration.runtimeRoot, { recursive: true }), deadline, MCP_INSPECTION_PREPARE_TIMEOUT_MESSAGE)
+      directory = await withinDeadline(
+        mkdtemp(join(this.configuration.runtimeRoot, 'mcp-inspection-')),
+        deadline,
+        MCP_INSPECTION_PREPARE_TIMEOUT_MESSAGE,
+      )
+      const workspace = join(directory, 'workspace')
+      const catalogPath = join(directory, 'runtime-tools.json')
+      await withinDeadline(mkdir(workspace, { recursive: true }), deadline, MCP_INSPECTION_PREPARE_TIMEOUT_MESSAGE)
+      const prepared = await withinDeadline(prepareMcpProcess({
+        ...this.configuration.process,
+        env: catalogProbeEnvironment(this.configuration.process.env, catalogPath, 'mcp', workspace),
+      }, [connection], join(directory, 'mcp.cordis.patch.yml')), deadline, MCP_INSPECTION_PREPARE_TIMEOUT_MESSAGE)
+      client = AcpJsonRpcClient.launch(prepared, {
+        onSessionUpdate: () => undefined,
+        onPermissionRequest: async () => ({ outcome: { outcome: 'cancelled' } }),
+        onDiagnostic: message => { diagnostics.push(message) },
+      })
       const prefix = `mcp__${connection.snapshot.server_name}__`
-      const deadline = performance.now() + setupTimeoutMs
-      const catalog = await withTimeout((async () => {
-        await client.initialize()
-        const sessionId = await client.newSession(workspace)
+      const catalog = await withinDeadline((async () => {
+        const active = client!
+        await active.initialize()
+        const sessionId = await active.newSession(workspace)
         return waitForRuntimeToolCatalog(catalogPath, prefix, sessionId, deadline, 'DSH Runtime 未生成 MCP 工具目录')
-      })(), setupTimeoutMs, 'MCP 发现超时')
+      })(), deadline, MCP_INSPECTION_TIMEOUT_MESSAGE)
       const capabilities = catalog
         .filter(tool => tool.id.startsWith(prefix))
         .map(tool => ({ name: tool.id.slice(prefix.length), description: tool.description, inputSchema: tool.inputSchema }))
       if (!capabilities.length) throw new Error('MCP Server 未发现任何 Tool；Resources 与 Prompts 当前不受支持')
-      return { latencyMs: Math.max(0, Math.round(performance.now() - started)), capabilities }
+      outcome = { latencyMs: Math.max(0, Math.round(performance.now() - started)), capabilities }
     } catch (error) {
       const detail = diagnostics.join('\n').slice(-2000)
-      const authenticationFailure = await diagnoseMcpAuthenticationFailure(
+      const authenticationFailure = await this.diagnoseMcpAuthenticationWithinBudget(
         connection,
         `${error instanceof Error ? error.message : String(error)}\n${detail}`,
+        deadline,
       )
-      if (authenticationFailure) throw authenticationFailure
-      throw dependencyUnavailable(`MCP 发现失败：${error instanceof Error ? error.message : String(error)}${detail ? `；${detail}` : ''}`)
-    } finally {
-      await client.close().catch(() => undefined)
-      await rm(directory, { recursive: true, force: true })
+      outcome = authenticationFailure
+        ?? dependencyUnavailable(`MCP 发现失败：${error instanceof Error ? error.message : String(error)}${detail ? `；${detail}` : ''}`)
     }
+    // 响应前同步收尾同样只拿剩余预算；收不完就返回固定 503，并交给受跟踪后台清理记录结果。
+    const cleaned = await this.settleMcpInspectionCleanup(startCleanup(), deadline)
+    if (!cleaned) throw dependencyUnavailable(MCP_INSPECTION_CLEANUP_TIMEOUT_MESSAGE)
+    if (outcome instanceof Error) throw outcome
+    return outcome
+  }
+
+  /**
+   * 认证诊断只能使用剩余预算：剩余为 0 时直接跳过（旧实现会在 30 秒 deadline 后继续 10 秒 ping）。
+   * 诊断失败或超时都只丢弃分类结果，保留原始发现错误。
+   */
+  private async diagnoseMcpAuthenticationWithinBudget(
+    connection: McpRuntimeConnection,
+    failureText: string,
+    deadline: number,
+  ): Promise<McpAuthenticationFailure | undefined> {
+    const remainingMs = remainingBudgetMs(deadline)
+    if (remainingMs <= 0) return undefined
+    try {
+      return await withTimeout(
+        diagnoseMcpAuthenticationFailure(connection, failureText, undefined, remainingMs),
+        remainingMs,
+        'MCP 认证诊断超时',
+      )
+    } catch {
+      return undefined
+    }
+  }
+
+  /** 预算内等待清理；超预算则记入受跟踪后台清理并返回 false，由响应返回固定 503。 */
+  private async settleMcpInspectionCleanup(cleanup: Promise<void>, deadline: number): Promise<boolean> {
+    const remainingMs = remainingBudgetMs(deadline)
+    if (remainingMs <= 0) {
+      this.trackMcpInspectionCleanup(cleanup)
+      return false
+    }
+    let timer: NodeJS.Timeout | undefined
+    const timedOut = new Promise<boolean>(resolve => {
+      timer = setTimeout(() => { resolve(false) }, remainingMs)
+      timer.unref()
+    })
+    try {
+      const completed = await Promise.race([cleanup.then(() => true, () => false), timedOut])
+      if (!completed) this.trackMcpInspectionCleanup(cleanup)
+      return completed
+    } finally {
+      if (timer !== undefined) clearTimeout(timer)
+    }
+  }
+
+  private trackMcpInspectionCleanup(cleanup: Promise<void>): void {
+    const tracked = cleanup.then(
+      () => this.recordMcpInspectionCleanup('completed'),
+      error => this.recordMcpInspectionCleanup('failed', error),
+    )
+    this.mcpInspectionCleanups.add(tracked)
+    void tracked.finally(() => this.mcpInspectionCleanups.delete(tracked))
+  }
+
+  /** 后台清理结果只写结构化服务端日志；不向 HTTP 暴露路径或远端原文。 */
+  private recordMcpInspectionCleanup(outcome: 'completed' | 'failed', error?: unknown): void {
+    const line = JSON.stringify({
+      event: 'mcp.inspection.cleanup',
+      outcome,
+      at: new Date().toISOString(),
+      ...(error instanceof Error ? { error_name: error.name } : {}),
+    })
+    if (outcome === 'failed') console.warn(line)
+    else console.info(line)
   }
 
   async configureScheduling(status: 'accepting' | 'draining' | 'disabled'): Promise<void> {
@@ -594,6 +745,7 @@ export class DshAcpRuntimeAdapter implements AgentRuntimePort {
     for (const record of active) {
       record.bridge?.abort()
       record.cancelCause = 'shutdown'
+      record.resolveAuthorizationCancelled()
       this.setStatus(record, 'cancel_requested')
       this.emit(record, 'run.cancel_requested', 'Runtime 正在关闭任务', { requested_by: 'runtime-shutdown' })
       if (record.client !== undefined && record.acpSessionId !== undefined) {
@@ -602,7 +754,7 @@ export class DshAcpRuntimeAdapter implements AgentRuntimePort {
       }
     }
     await Promise.all(active.map(record => record.done))
-    await Promise.allSettled([...this.runTasks])
+    await Promise.allSettled([...this.runTasks, ...this.mcpInspectionCleanups])
   }
 
   /** 执行隔离 2b-4：原始文件在授权复核后读取，校验后只读写入 input/original/。 */
@@ -627,7 +779,7 @@ export class DshAcpRuntimeAdapter implements AgentRuntimePort {
   private async run(record: ExecutionRecord, workspaceDirectory: string): Promise<void> {
     const runStartMono = performance.now()
     try {
-      await this.verifyExecutionAuthorization(record)
+      await this.verifyExecutionAuthorization(record, true, 'setup')
       if (record.terminal) return
       await this.mountOriginalFiles(record, workspaceDirectory)
       this.setStatus(record, 'starting')
@@ -744,9 +896,9 @@ export class DshAcpRuntimeAdapter implements AgentRuntimePort {
       const authorizeTool = remoteExecution
         ? async () => {
           await this.awaitExecutionContainerIdle(record, remoteExecution)
-          await this.verifyExecutionAuthorization(record)
+          await this.verifyExecutionAuthorization(record, true, 'tool')
         }
-        : this.configuration.authorizeExecution ? () => this.verifyExecutionAuthorization(record) : undefined
+        : this.configuration.authorizeExecution ? () => this.verifyExecutionAuthorization(record, true, 'tool') : undefined
       if (Object.keys(platformTools).length || this.configuration.authorizeExecution || remoteExecution) {
         record.bridge = await createPlatformToolBridge(platformTools as Record<string, PlatformToolRegistration>, record.manifest.limits.max_tool_calls,
           authorizeTool,
@@ -791,6 +943,13 @@ export class DshAcpRuntimeAdapter implements AgentRuntimePort {
             ...processConfiguration.env,
             ...(record.bridge ? { DSH_PLATFORM_TOOL_SOCKET: record.bridge.socket } : {}),
             DSH_REQUIRE_CURRENT_AUTHORIZATION: String(Boolean(this.configuration.authorizeExecution || this.configuration.remoteExecution)),
+            // 工具侧单次探测预算：3 秒容器静止等待 + 授权硬超时 + 2 秒 IPC 余量，不得先于 Adapter 判死。
+            DSH_AUTHORIZATION_PROBE_TIMEOUT_MS: String(
+              this.configuration.authorizationToolProbeTimeoutMs
+                ?? authorizationToolProbeTimeoutMs(
+                  this.configuration.authorizationCheckTimeoutMs ?? AUTHORIZATION_CHECK_TIMEOUT_MS,
+                ),
+            ),
             DSH_PERMISSION_MODE: 'workspace-write',
             DSH_SNAPSHOT: 'record',
             DSH_SNAPSHOT_SESSIONS_ROOT: join(record.snapshot.attemptDirectory, 'sessions'),
@@ -818,7 +977,6 @@ export class DshAcpRuntimeAdapter implements AgentRuntimePort {
       )
       record.client = client
       const spawnMono = performance.now()
-      this.scheduleAuthorizationCheck(record)
       await client.initialize()
       if (record.terminal) return
       const initializedMono = performance.now()
@@ -829,7 +987,7 @@ export class DshAcpRuntimeAdapter implements AgentRuntimePort {
         this.finishFromCancellationCause(record)
         return
       }
-      await this.verifyExecutionAuthorization(record)
+      await this.verifyExecutionAuthorization(record, true, 'pre_start')
       if (record.terminal) return
       this.armDeadline(record, 'execution', record.manifest.limits.timeout_seconds * 1000)
       this.setStatus(record, 'running')
@@ -842,12 +1000,14 @@ export class DshAcpRuntimeAdapter implements AgentRuntimePort {
         worker_init_ms: Math.round(initializedMono - spawnMono),
         session_ready_ms: Math.round(sessionReadyMono - initializedMono),
       })
+      // 周期复核在 run.started 之后启动：Worker 初始化窗口由 pre_start 检查兜底。
+      this.scheduleAuthorizationCheck(record)
 
       record.promptStartMono = performance.now()
       const response = await client.prompt(record.acpSessionId, renderUserPrompt(record.manifest, remoteExecution ? { executionWorkspace: workspaceDirectory } : {}))
       const promptDoneMono = performance.now()
       if (record.terminal) return
-      await this.verifyExecutionAuthorization(record)
+      await this.verifyExecutionAuthorization(record, true, 'post_prompt')
       if (record.terminal) return
       const stopReason = response['stopReason']
       if (record.cancelCause !== undefined) {
@@ -892,7 +1052,7 @@ export class DshAcpRuntimeAdapter implements AgentRuntimePort {
         record.manifest.mcp_connections?.map(connection => connection.server_name) ?? [],
       )
       await this.recordMcpInvocations(record, evidence)
-      await this.verifyExecutionAuthorization(record)
+      await this.verifyExecutionAuthorization(record, true, 'post_collect')
       if (record.terminal) return
       const toolCalls = this.reportToolCalls(record, evidence)
       if (record.assistantText.length > 0) {
@@ -1122,7 +1282,7 @@ export class DshAcpRuntimeAdapter implements AgentRuntimePort {
    * 再按来源、数据防护、次数与地址判断；数据防护检测不可用时拒绝（失败即关闭）。只计放行的次数。
    */
   private async checkWebFetch(record: ExecutionRecord, url: unknown): Promise<{ allowed: true } | { allowed: false; reason: string }> {
-    await this.verifyExecutionAuthorization(record)
+    await this.verifyExecutionAuthorization(record, true, 'tool')
     const detect = this.configuration.detectDataProtectionCategories
     if (!detect) return { allowed: false, reason: '数据防护检查未接入，平台不打开网页' }
     const decision = await checkWebFetch({
@@ -1144,32 +1304,116 @@ export class DshAcpRuntimeAdapter implements AgentRuntimePort {
     return { allowed: true }
   }
 
-  private async verifyExecutionAuthorization(record: ExecutionRecord, closeClientOnFailure = true): Promise<void> {
+  private writeAuthorizationLog(
+    record: ExecutionRecord,
+    phase: AuthorizationCheckPhase,
+    outcome: AuthorizationCheckLogEntry['outcome'],
+    durationMs: number,
+    slowMs: number,
+    timeoutMs: number,
+    error?: unknown,
+  ): void {
+    const entry = authorizationCheckLogEntry({
+      level: outcome === 'recovered' ? 'info' : 'warn',
+      runId: record.manifest.run_id,
+      attemptId: record.manifest.attempt_id,
+      phase,
+      outcome,
+      durationMs,
+      slowMs,
+      timeoutMs,
+      error,
+    })
+    const write = this.configuration.authorizationLog ?? writeAuthorizationCheckLog
+    try {
+      write(entry)
+    } catch {
+      // 观测不能覆盖真实的授权失败或影响 Run 终态。
+    }
+  }
+
+  /**
+   * 取消/超时/关闭优先于授权硬超时：等一次性 cancel 信号，避免为每次周期复核累积 AbortSignal listener。
+   * 底层授权 Promise 可以晚到完成，但 Run 终态不再被它阻塞。
+   */
+  private async waitForAuthorizationCancellation(record: ExecutionRecord): Promise<never> {
+    if (record.cancelCause !== undefined) throw Object.assign(new Error('Attempt 已取消'), { authorizationCancelled: true })
+    await record.authorizationCancelled
+    throw Object.assign(new Error('Attempt 已取消'), { authorizationCancelled: true })
+  }
+
+  private async verifyExecutionAuthorization(
+    record: ExecutionRecord,
+    closeClientOnFailure = true,
+    phase: AuthorizationCheckPhase = 'unknown',
+  ): Promise<void> {
     if (record.terminal) throw new Error('Attempt 已结束')
     const authorize = this.configuration.authorizeExecution
     if (!authorize) return
+    const timeoutMs = this.configuration.authorizationCheckTimeoutMs ?? AUTHORIZATION_CHECK_TIMEOUT_MS
+    const slowMs = Math.min(this.configuration.authorizationCheckSlowMs ?? AUTHORIZATION_CHECK_SLOW_MS, timeoutMs)
+    const started = performance.now()
+    let settled = false
     let timer: NodeJS.Timeout | undefined
+    // Promise.resolve().then 同时规范化同步 throw 与异步 reject，二者进入同一分类路径。
+    const authorizePromise = Promise.resolve().then(() => authorize(record.manifest))
+    // 晚到结果只作观测，绝不能改变终态；取消/超时/关闭后的晚到拒绝不进入 error/timeout 计数。
+    authorizePromise.then(
+      () => {
+        if (settled) this.writeAuthorizationLog(record, phase, 'late_success', performance.now() - started, slowMs, timeoutMs)
+      },
+      error => {
+        if (!settled || record.cancelCause !== undefined) return
+        this.writeAuthorizationLog(record, phase, 'late_error', performance.now() - started, slowMs, timeoutMs, error)
+      },
+    )
+    const slowTimer = setTimeout(() => {
+      if (!settled) this.writeAuthorizationLog(record, phase, 'slow', performance.now() - started, slowMs, timeoutMs)
+    }, slowMs)
+    slowTimer.unref()
     try {
       await Promise.race([
-        authorize(record.manifest),
+        authorizePromise,
         new Promise<never>((_resolve, reject) => {
           timer = setTimeout(() => reject(Object.assign(new Error('授权检查超时'), {
             code: 'AUTHORIZATION_CHECK_UNAVAILABLE',
-          })), 5000)
+            authorizationTimedOut: true,
+          })), timeoutMs)
         }),
+        this.waitForAuthorizationCancellation(record),
       ])
+      settled = true
+      const duration = performance.now() - started
+      if (duration >= slowMs) this.writeAuthorizationLog(record, phase, 'recovered', duration, slowMs, timeoutMs)
     } catch (error) {
+      settled = true
+      const duration = performance.now() - started
+      // 用户取消、Run 超时和服务关闭优先，不记录成授权失败。
+      if (record.cancelCause !== undefined) {
+        if (!record.terminal) this.finishFromCancellationCause(record)
+        throw error
+      }
+      const denied = typeof error === 'object' && error !== null && 'code' in error && error.code === 'permission_denied'
+      const timedOut = typeof error === 'object' && error !== null && 'authorizationTimedOut' in error
+      const outcome = denied ? 'denied' : timedOut ? 'timeout' : 'error'
+      this.writeAuthorizationLog(record, phase, outcome, duration, slowMs, timeoutMs, error)
       if (!record.terminal) {
         record.bridge?.abort()
-        const code = typeof error === 'object' && error !== null && 'code' in error && error.code === 'permission_denied'
-          ? 'AUTHORIZATION_REVOKED' : 'AUTHORIZATION_CHECK_UNAVAILABLE'
-        if (record.cancelCause !== undefined) this.finishFromCancellationCause(record)
-        else this.finishFailed(record, code, code === 'AUTHORIZATION_REVOKED' ? '当前执行授权已撤销' : '当前授权检查不可用')
+        const code = denied ? 'AUTHORIZATION_REVOKED' : 'AUTHORIZATION_CHECK_UNAVAILABLE'
+        this.finishFailed(record, code, denied ? '当前执行授权已撤销' : '当前授权检查不可用', {
+          authorization_phase: phase,
+          authorization_check_ms: Math.round(duration),
+          authorization_slow_ms: slowMs,
+          authorization_timeout_ms: timeoutMs,
+          authorization_outcome: outcome,
+        })
         if (closeClientOnFailure) void record.client?.close().catch(() => undefined)
       }
       throw error
     } finally {
+      settled = true
       if (timer) clearTimeout(timer)
+      if (slowTimer) clearTimeout(slowTimer)
     }
     if (record.cancelCause !== undefined && !record.terminal) this.finishFromCancellationCause(record)
     if (record.terminal) throw new Error('Attempt 已结束')
@@ -1254,7 +1498,7 @@ export class DshAcpRuntimeAdapter implements AgentRuntimePort {
   private scheduleAuthorizationCheck(record: ExecutionRecord): void {
     if (!this.configuration.authorizeExecution || record.terminal) return
     record.authorizationTimer = setTimeout(() => {
-      void this.verifyExecutionAuthorization(record).catch(() => undefined).finally(() => {
+      void this.verifyExecutionAuthorization(record, true, 'scheduled').catch(() => undefined).finally(() => {
         if (!record.terminal) this.scheduleAuthorizationCheck(record)
       })
     }, 2000)
@@ -1297,7 +1541,7 @@ export class DshAcpRuntimeAdapter implements AgentRuntimePort {
     try {
       // Let ACP receive a cancelled response before its client is closed.
       // The execution loop closes the client after the prompt settles.
-      await this.verifyExecutionAuthorization(record, false)
+      await this.verifyExecutionAuthorization(record, false, 'permission')
     } catch {
       return { outcome: { outcome: 'cancelled' } }
     }
@@ -1392,6 +1636,7 @@ export class DshAcpRuntimeAdapter implements AgentRuntimePort {
   private armDeadline(record: ExecutionRecord, phase: 'setup' | 'execution', timeoutMs: number): void {
     if (record.timeout !== undefined) clearTimeout(record.timeout)
     record.timeoutPhase = phase
+    record.timeoutLimitMs = timeoutMs
     record.timeout = setTimeout(() => {
       void this.timeout(record)
     }, timeoutMs)
@@ -1401,6 +1646,18 @@ export class DshAcpRuntimeAdapter implements AgentRuntimePort {
     if (record.terminal || record.cancelCause !== undefined) return
     record.bridge?.abort()
     record.cancelCause = 'timeout'
+    record.resolveAuthorizationCancelled()
+    const timeoutPhase = record.timeoutPhase ?? 'execution'
+    // 周报/排障直接可读：阶段、配置上限与实际耗时（不含错误正文或用户内容）。
+    console.warn(JSON.stringify({
+      event: 'run.timeout',
+      at: new Date().toISOString(),
+      run_id: record.manifest.run_id,
+      attempt_id: record.manifest.attempt_id,
+      timeout_phase: timeoutPhase,
+      timeout_ms: record.timeoutLimitMs ?? null,
+      elapsed_ms: Math.round(performance.now() - record.acceptedMono),
+    }))
     this.setStatus(record, 'cancel_requested')
     this.emit(
       record,
@@ -1473,7 +1730,7 @@ export class DshAcpRuntimeAdapter implements AgentRuntimePort {
     })
   }
 
-  private finishFailed(record: ExecutionRecord, code: string, message: string): void {
+  private finishFailed(record: ExecutionRecord, code: string, message: string, extra: Record<string, unknown> = {}): void {
     if (record.terminal) return
     record.snapshot.errorCode = code
     record.snapshot.errorMessage = message
@@ -1483,6 +1740,7 @@ export class DshAcpRuntimeAdapter implements AgentRuntimePort {
       reason: message,
       elapsed_ms: Math.round(performance.now() - record.acceptedMono),
       timeout_seconds: record.manifest.limits.timeout_seconds,
+      ...extra,
       ...(record.cancelCause === 'timeout' ? { timeout_phase: record.timeoutPhase ?? 'execution' } : {}),
       ...(record.firstOutputMs === undefined ? {} : { first_output_ms: Math.round(record.firstOutputMs) }),
       ...(record.outputTruncated ? { output_truncated: true } : {}),
@@ -2117,6 +2375,24 @@ async function withTimeout<T>(operation: Promise<T>, timeoutMs: number, message:
   }
 }
 
+/** 端到端 deadline 的剩余预算（毫秒，向下取整且不为负）。 */
+function remainingBudgetMs(deadline: number): number {
+  return Math.max(0, Math.floor(deadline - performance.now()))
+}
+
+/**
+ * 每个管理发现阶段只拿端到端 deadline 的剩余时间。预算已耗尽时不再启动新阶段：
+ * 仍然挂上 rejection handler，避免遗留操作变成未处理拒绝。
+ */
+async function withinDeadline<T>(operation: Promise<T>, deadline: number, message: string): Promise<T> {
+  const remainingMs = remainingBudgetMs(deadline)
+  if (remainingMs <= 0) {
+    void operation.catch(() => undefined)
+    throw dependencyTimeout(message)
+  }
+  return withTimeout(operation, remainingMs, message)
+}
+
 type McpAuthenticationFailure = RequestError & {
   status: 422
   code: 'MCP_AUTHENTICATION_REQUIRED' | 'MCP_AUTHENTICATION_FAILED'
@@ -2128,17 +2404,19 @@ type FetchLike = (input: string | URL | Request, init?: RequestInit) => Promise<
  * DSH/ACP can collapse an MCP transport 401/403 into JSON-RPC "Internal error".
  * Recover only the authentication classification with a side-effect-free ping;
  * capability discovery and all successful MCP traffic remain DSH-owned.
+ * `timeoutMs` lets the management discovery pass only its remaining deadline budget.
  */
 export async function diagnoseMcpAuthenticationFailure(
   connection: McpRuntimeConnection,
   failureText: string,
-  fetchImpl: FetchLike = fetch,
+  fetchImpl?: FetchLike,
+  timeoutMs = 10_000,
 ): Promise<McpAuthenticationFailure | undefined> {
   const explicitStatus = /(?:\b401\b|\b403\b|unauthori[sz]ed|forbidden|authentication (?:required|failed)|认证失败|未认证|令牌无效)/i
   if (explicitStatus.test(failureText)) return mcpAuthenticationFailure(connection.snapshot.auth_type)
   if (!/internal error/i.test(failureText)) return undefined
   try {
-    const response = await fetchImpl(connection.snapshot.endpoint, {
+    const response = await (fetchImpl ?? fetch)(connection.snapshot.endpoint, {
       method: 'POST',
       headers: {
         ...connection.headers,
@@ -2146,7 +2424,7 @@ export async function diagnoseMcpAuthenticationFailure(
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({ jsonrpc: '2.0', id: 'dsh-work-auth-probe', method: 'ping' }),
-      signal: AbortSignal.timeout(10_000),
+      signal: AbortSignal.timeout(Math.max(1, Math.floor(timeoutMs))),
     })
     const authenticationFailed = response.status === 401 || response.status === 403
     await response.body?.cancel().catch(() => undefined)

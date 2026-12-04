@@ -68,7 +68,7 @@ test('KB-09 个人库生命周期：创建、隔离、转换与目标部门可�
   const foreignSession = await colleaguePage.request.get(`/api/workbench/v1/sessions/${sessionId}/knowledge-bases`)
   expect(foreignSession.status()).toBe(404)
 
-  // 管理端 UI：个人库出现于平台管理员列表；转换前必须阅读影响说明并明确确认目标部门。
+  // 管理端 UI：个人库在平台管理员的独立治理视图；转换前必须阅读影响说明并明确确认目标部门。
   const adminList = await page.request.get('/api/admin/v1/knowledge/bases')
   expect(adminList.ok()).toBe(true)
   const adminBases = (await adminList.json()).data.items as Array<Record<string, unknown>>
@@ -80,6 +80,8 @@ test('KB-09 个人库生命周期：创建、隔离、转换与目标部门可�
   const admin = await browser.newContext({ baseURL: adminBaseURL })
   const adminPage = await admin.newPage()
   await adminPage.goto('/knowledge')
+  // D1：普通部门库列表不展示个人库，个人库只在平台管理员的“个人库（治理）”只读视图提供既有转换入口。
+  await adminPage.getByRole('tab', { name: '个人库（治理）' }).click()
   const personalRow = adminPage.getByRole('row').filter({ hasText: '个人资料库' })
   await expect(personalRow).toContainText('个人库')
   await personalRow.getByRole('button', { name: '转为部门库' }).click()
@@ -90,7 +92,9 @@ test('KB-09 个人库生命周期：创建、隔离、转换与目标部门可�
   await adminPage.getByRole('option', { name: '财务部' }).click()
   await conversionDialog.getByRole('button', { name: '确认转换' }).click()
   await expect(conversionDialog).toBeHidden()
-  await expect(personalRow).toContainText('财务部')
+  // 转换后进入部门库树。
+  await adminPage.getByRole('tab', { name: '全部知识库' }).click()
+  await expect(adminPage.getByRole('row').filter({ hasText: '个人资料库' })).toContainText('财务部')
 
   const afterList = await adminPage.request.get('/api/admin/v1/knowledge/bases')
   const after = ((await afterList.json()).data.items as Array<Record<string, unknown>>).find(base => base.id === knowledgeBaseId)

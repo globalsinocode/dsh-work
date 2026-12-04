@@ -1,11 +1,13 @@
 /**
- * KB-09 P1 浏览器夹具：个人库创建、他人不可见、平台管理员转为部门库后目标部门可见。
+ * KB-09 / KB-ADM-07 P1 浏览器夹具：个人库创建、他人不可见、平台管理员转为部门库后目标部门可见；
+ * D1 另提供管理端部门父子库树、个人库治理与删除占位/对账的固定夹具（前缀 `D1 `）。
  *
  * 一次性 PostgreSQL 上运行真实知识库服务、管理端服务与 WeKnora 测试替身；
- * 员工端与管理员端使用测试身份（U00001 / U00002 / U00008），不连接生产 DSH。
+ * 员工端与管理员端使用测试身份（U00001 / U00002 / U00008 / U00009），不连接生产 DSH。
+ * 控制面（/api/testing/knowledge-*）只在本测试脚本注册，不影响生产代码。
  */
 import { randomBytes } from 'node:crypto'
-import { envelope, requireRequestIdentity } from '../../server/src/http/router.ts'
+import { envelope, readJsonBody, requireRequestIdentity } from '../../server/src/http/router.ts'
 import { registerKnowledgeAdminRoutes } from '../../server/src/http/admin/knowledge-admin-routes.ts'
 import { registerKnowledgeRoutes } from '../../server/src/http/workbench/knowledge-routes.ts'
 import { personalWorkbenchFixture } from '../../server/src/infrastructure/postgres/personal-workbench-test-fixture.ts'
@@ -66,6 +68,59 @@ const operations = new PostgresOperationsService(sql)
 const knowledge = new PostgresKnowledgeBaseService(sql, operations, connection)
 const admin = new PostgresKnowledgeAdminService(sql, operations, connection, credentials)
 
+/**
+ * D1（KB-ADM-07）夹具数据：管理端只能在受管凭据的连接上进入删除占位，所以先按管理端保存一次连接
+ * （与真实管理员保存连接配置同一入口），再补充部门库树、个人库与存量原连接已更换库。
+ * 夹具断言只依赖这些固定名称；员工端 KB-09 不受影响。
+ */
+await admin.updateConnection('U00008', {
+  baseUrl: doubleUrl,
+  apiKey: double.apiKey,
+  embeddingModelId: 'embed-p1',
+  enabled: true,
+})
+const connectionId = connection.connectionId
+await sql`
+  insert into roles (id, tenant_id, code, name, permissions) values
+    ('role-kb-admin', ${tenantId}, 'kb_admin', '知识库管理员', '["admin:knowledge:write"]')
+  on conflict (id) do nothing
+`
+await sql`
+  insert into users (id, tenant_id, external_subject, display_name, status)
+  values ('U00009', ${tenantId}, 'test:U00009', '知识库模块管理员', 'active')
+  on conflict (id) do nothing
+`
+await sql`insert into user_roles (tenant_id, user_id, role_id) values (${tenantId}, 'U00009', 'role-kb-admin') on conflict do nothing`
+await sql`
+  insert into external_knowledge_bases (
+    id, tenant_id, connection_id, external_id, name, owner_department_id, parent_id, embedding_model_id, status, created_by
+  ) values
+    ('d1-plan-parent', ${tenantId}, ${connectionId}, 'ext-d1-plan-parent', 'D1 计划组父库', 'dept-plan', null, 'embed-p1', 'active', 'U00008'),
+    ('d1-plan-child', ${tenantId}, ${connectionId}, 'ext-d1-plan-child', 'D1 计划组现有子库', 'dept-plan', 'd1-plan-parent', 'embed-p1', 'active', 'U00008'),
+    ('d1-plan-other-parent', ${tenantId}, ${connectionId}, 'ext-d1-plan-other-parent', 'D1 计划组第二父库', 'dept-plan', null, 'embed-p1', 'active', 'U00008'),
+    ('d1-plan-other-child', ${tenantId}, ${connectionId}, 'ext-d1-plan-other-child', 'D1 计划组第二子库', 'dept-plan', 'd1-plan-other-parent', 'embed-p1', 'active', 'U00008'),
+    ('d1-finance-parent', ${tenantId}, ${connectionId}, 'ext-d1-finance-parent', 'D1 财务父库', 'dept-finance', null, 'embed-p1', 'active', 'U00008'),
+    ('d1-delete-leaf', ${tenantId}, ${connectionId}, 'ext-d1-delete-leaf', 'D1 待删除叶子库', 'dept-plan', null, 'embed-p1', 'active', 'U00008'),
+    ('d1-unavailable', ${tenantId}, ${connectionId}, 'ext-d1-unavailable', 'D1 原连接已更换库', 'dept-plan', null, 'embed-p1', 'unavailable', 'U00008')
+  on conflict (id) do nothing
+`
+await sql`
+  insert into external_knowledge_bases (
+    id, tenant_id, connection_id, external_id, name, owner_user_id, parent_id, embedding_model_id, status, created_by
+  ) values
+    ('d1-personal-standalone', ${tenantId}, ${connectionId}, 'ext-d1-personal-standalone', 'D1 独立个人库', ${EMPLOYEE}, null, 'embed-p1', 'active', ${EMPLOYEE}),
+    ('d1-personal-parent', ${tenantId}, ${connectionId}, 'ext-d1-personal-parent', 'D1 个人父库', ${EMPLOYEE}, null, 'embed-p1', 'active', ${EMPLOYEE}),
+    ('d1-personal-child', ${tenantId}, ${connectionId}, 'ext-d1-personal-child', 'D1 个人子库', ${EMPLOYEE}, 'd1-personal-parent', 'embed-p1', 'active', ${EMPLOYEE})
+  on conflict (id) do nothing
+`
+await sql`
+  insert into external_knowledge_base_grants (id, tenant_id, knowledge_base_id, department_id, granted_via, granted_by)
+  select 'grant-d1-' || id, tenant_id, id, owner_department_id, 'admin', 'U00008'
+    from external_knowledge_bases
+   where tenant_id = ${tenantId} and id like 'd1-%' and owner_department_id is not null
+  on conflict (id) do nothing
+`
+
 fixture.router.get('/api/admin/v1/session', (_request, context) => {
   const identity = requireRequestIdentity(context, 'admin')
   return envelope('admin', {
@@ -78,3 +133,37 @@ fixture.router.get('/api/admin/v1/session', (_request, context) => {
 fixture.router.get('/api/admin/v1/health', () => envelope('admin', { status: 'ok', testOnly: true }))
 registerKnowledgeRoutes(fixture.router, knowledge, fixture.auth)
 registerKnowledgeAdminRoutes(fixture.router, admin)
+
+// —— D1 浏览器夹具控制面（仅测试脚本注册）：让用例在真实删除路径上制造外部效果未知的 deleting 占位。 ——
+fixture.router.post('/api/testing/knowledge-double', async request => {
+  const body = await readJsonBody<Record<string, unknown>>(request)
+  double.failWith = typeof body.failWith === 'number' ? body.failWith : null
+  return envelope('admin', { failWith: double.failWith })
+})
+
+/** 只读审计断言：按 objectId 过滤知识库审计，证明删除/对账确实留痕。 */
+fixture.router.get('/api/testing/knowledge-audit', async (_request, context) => {
+  const objectId = context.url.searchParams.get('objectId')
+  const rows = await sql<{ action: string; result: string; objectId: string }[]>`
+    select action, result, object_id as "objectId" from audit_events
+     where tenant_id = ${tenantId} and action like 'knowledge.base.%'
+     order by occurred_at, id
+  `
+  return envelope('admin', objectId ? rows.filter(row => row.objectId === objectId) : rows)
+})
+
+/** 用例 finally 清理：删掉 D1 夹具与用例创建的行，并复位 WeKnora 替身。 */
+fixture.router.post('/api/testing/knowledge-reset', async () => {
+  double.failWith = null
+  const bases = await sql<{ id: string }[]>`
+    select id from external_knowledge_bases where tenant_id = ${tenantId} and name like 'D1 %'
+  `
+  const ids = bases.map(row => row.id)
+  if (ids.length) {
+    await sql`delete from session_knowledge_bases where tenant_id = ${tenantId} and knowledge_base_id in ${sql(ids)}`
+    await sql`delete from external_knowledge_base_grants where tenant_id = ${tenantId} and knowledge_base_id in ${sql(ids)}`
+    await sql`update external_knowledge_bases set parent_id = null where tenant_id = ${tenantId} and id in ${sql(ids)}`
+    await sql`delete from external_knowledge_bases where tenant_id = ${tenantId} and id in ${sql(ids)}`
+  }
+  return envelope('admin', { removed: ids.length })
+})

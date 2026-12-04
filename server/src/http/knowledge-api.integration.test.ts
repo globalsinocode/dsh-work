@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict'
+import { randomBytes } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server } from 'node:http'
 import { after, before, beforeEach, test } from 'node:test'
 
 import type { ApiAudience, RequestIdentity } from '../modules/identity/types.ts'
 import { PostgresOperationsService } from '../modules/admin/application/postgres-operations-service.ts'
 import { PostgresKnowledgeBaseService } from '../modules/knowledge/postgres-knowledge-base-service.ts'
-import { PostgresKnowledgeConnection } from '../modules/knowledge/knowledge-connection.ts'
+import { knowledgeCredentialRefId, PostgresKnowledgeConnection } from '../modules/knowledge/knowledge-connection.ts'
+import { PostgresEncryptedCredentialStore } from '../modules/tool/postgres-encrypted-credential-store.ts'
 import { createThrowawayDatabase, type ThrowawayDatabase } from '../infrastructure/postgres/test-database.ts'
 import type { DatabaseClient } from '../infrastructure/postgres/database.ts'
 import { WeKnoraDouble } from '../testing/weknora-double.ts'
@@ -84,14 +86,72 @@ async function adminBase(id: string, name: string, owner: string, grantTo: strin
   `
 }
 
+/** D2 会话选择测试的树节点：可指定父库、状态与是否授予计划组可见。 */
+async function d2Base(id: string, name: string, options: {
+  parentId?: string
+  status?: string
+  createdAt?: string
+  grant?: boolean
+} = {}) {
+  await database`
+    insert into external_knowledge_bases (
+      id, tenant_id, connection_id, external_id, name, owner_department_id, parent_id, status, created_by, created_at
+    ) values (
+      ${id}, ${tenantId}, ${connectionId}, ${`ext-${id}`}, ${name}, 'dept-plan',
+      ${options.parentId ?? null}, ${options.status ?? 'active'}, 'U00008',
+      ${options.createdAt ?? new Date().toISOString()}
+    )
+  `
+  if (options.grant !== false) {
+    await database`
+      insert into external_knowledge_base_grants (id, tenant_id, knowledge_base_id, department_id, include_descendants, granted_by, granted_via)
+      values (${`grant-${id}`}, ${tenantId}, ${id}, 'dept-plan', true, 'U00008', 'admin')
+    `
+  }
+}
+
+async function personalSession(id: string, createdBy: string) {
+  const [agentVersion] = await database<{ id: string }[]>`select id from agent_versions where tenant_id = ${tenantId} limit 1`
+  await database`
+    insert into sessions (id, tenant_id, workspace_id, created_by, agent_version_id, title, status)
+    values (${id}, ${tenantId}, ${`ws-personal-${createdBy}`}, ${createdBy}, ${agentVersion!.id}, 'D2 选择', 'active')
+  `
+}
+
+async function storedSelection(sessionId: string) {
+  return (await database<{ id: string }[]>`
+    select knowledge_base_id as id from session_knowledge_bases
+     where tenant_id = ${tenantId} and session_id = ${sessionId}
+     order by added_at, knowledge_base_id
+  `).map(row => row.id)
+}
+
 before(async () => {
   throwaway = await createThrowawayDatabase({ namePrefix: 'dsh_work_knowledge_api_test', maxConnections: 4 })
   database = throwaway.client
   doubleUrl = await double.start()
-  const connection = new PostgresKnowledgeConnection(database, { bootstrap: { baseUrl: doubleUrl, apiKey: double.apiKey, embeddingModelId: 'embed-1' } })
+  // D1：员工删除与管理端共用删除状态机，进入 deleting 占位前必须能按固定受管凭据版本读取 Key；
+  // 这里等价于管理端保存过 API Key（部署配置 Key 会被明确阻断）。
+  const credentials = new PostgresEncryptedCredentialStore(database, { masterKeyBase64: randomBytes(32).toString('base64') })
+  const connection = new PostgresKnowledgeConnection(database, { credentials, bootstrap: { baseUrl: doubleUrl, apiKey: double.apiKey, embeddingModelId: 'embed-1' } })
   await connection.ensureBootstrap()
+  await database.begin(async transaction => {
+    await transaction`
+      insert into credential_refs (id, tenant_id, backend, external_ref, status, updated_by)
+      values (${knowledgeCredentialRefId}, ${tenantId}, 'dsh-managed', 'weknora:api-key', 'configured', 'U00008')
+    `
+    await credentials.create(transaction, {
+      tenantId, credentialRefId: knowledgeCredentialRefId, bearerToken: double.apiKey, actorId: 'U00008',
+    })
+    await transaction`
+      update external_knowledge_connections
+         set credential_ref = ${knowledgeCredentialRefId}, credential_hint = ${double.apiKey.slice(-4)},
+             configuration_revision = configuration_revision + 1
+       where tenant_id = ${tenantId}
+    `
+  })
   connectionId = connection.connectionId
-  const service = new PostgresKnowledgeBaseService(database, new PostgresOperationsService(database), connection)
+  const service = new PostgresKnowledgeBaseService(database, new PostgresOperationsService(database), connection, credentials)
   const router = new Router({
     authenticateApi: (request: IncomingMessage, audience: ApiAudience) =>
       Promise.resolve(identity(String(request.headers['x-test-user']), audience)),
@@ -287,7 +347,10 @@ test('KB-03 可见部门：只能授给本人所属的非根部门，不能撤�
     values ('grant-removed-dept', ${tenantId}, ${lonely.id}, 'dept-old', true, ${users.bases}, 'employee')
   `
   assert.equal((await api(users.bases, 'DELETE', `${base}/knowledge-bases/${lonely.id}/grants/${lonely.grants[0].id}`)).status, 409)
-  await ok(users.bases, 'DELETE', `${base}/knowledge-bases/${lonely.id}`)
+  const removedLonely = await ok(users.bases, 'DELETE', `${base}/knowledge-bases/${lonely.id}`)
+  // D1：删除响应保留 `{ deleted: true }`，并返回与管理员共用的收敛状态供前端显示。
+  assert.equal(removedLonely.deleted, true)
+  assert.equal(removedLonely.status, 'deleted')
 })
 
 test('KB-05 会话所选知识库：只能为本人个人空间的会话添加当前可见的知识库', async () => {
@@ -386,3 +449,113 @@ test('KB-09 个人库：不带部门创建，仅本人可见并可管理，不�
   await ok(users.bases, 'DELETE', `${base}/knowledge-bases/${created.id}`)
   assert.ok(!(await names(users.bases)).includes('个人笔记库'))
 })
+
+test('KB-10 D1 父子库：创建子库、树形字段、子库列表、移动与深度/成环拒绝', async () => {
+  const rootBase = await ok(users.bases, 'POST', `${base}/knowledge-bases`, { name: '流程制度库', ownerDepartmentId: 'dept-plan' })
+  const child = await ok(users.bases, 'POST', `${base}/knowledge-bases`, { name: '流程制度子库', parentId: rootBase.id })
+  assert.equal(child.parentId, rootBase.id)
+  assert.equal(child.parentName, '流程制度库')
+  assert.deepEqual(child.ancestors, [{ id: rootBase.id, name: '流程制度库' }])
+  assert.equal(child.depth, 1)
+  assert.equal(child.trueDepth, 1)
+  assert.equal(child.canCreateChild, true)
+  assert.equal(child.ownerDepartmentId, 'dept-plan')
+  assert.deepEqual(child.grants.map((grant: any) => grant.departmentName), ['计划组'])
+
+  const rootDetail = await ok(users.viewer, 'GET', `${base}/knowledge-bases/${rootBase.id}`)
+  assert.equal(rootDetail.visibleChildCount, 1)
+  assert.deepEqual((await ok(users.viewer, 'GET', `${base}/knowledge-bases/${rootBase.id}/children`)).map((item: any) => item.id), [child.id])
+  // 员工端列表只展示根库与“上级不可见”的子库，不把子库平铺。
+  const listed = await ok(users.docs, 'GET', `${base}/knowledge-bases`)
+  assert.ok(listed.some((item: any) => item.id === rootBase.id))
+  assert.ok(!listed.some((item: any) => item.id === child.id))
+
+  const grandchild = await ok(users.bases, 'POST', `${base}/knowledge-bases`, { name: '流程制度孙库', parentId: child.id })
+  assert.equal(grandchild.trueDepth, 2)
+  assert.equal(grandchild.canCreateChild, false)
+  const tooDeep = await api(users.bases, 'POST', `${base}/knowledge-bases`, { name: '流程制度第 4 层', parentId: grandchild.id })
+  assert.equal(tooDeep.status, 422)
+  assert.match(tooDeep.error?.message ?? '', /子库最多 3 层/)
+
+  const another = await ok(users.bases, 'POST', `${base}/knowledge-bases`, { name: '流程制度另一个根库', ownerDepartmentId: 'dept-plan' })
+  const moved = await ok(users.bases, 'POST', `${base}/knowledge-bases/${child.id}/move`, { parentId: another.id })
+  assert.equal(moved.parentId, another.id)
+  assert.equal(moved.parentName, '流程制度另一个根库')
+  assert.equal((await api(users.bases, 'POST', `${base}/knowledge-bases/${another.id}/move`, { parentId: child.id })).status, 409)
+  assert.equal((await api(users.bases, 'POST', `${base}/knowledge-bases/${another.id}/move`, { parentId: another.id })).status, 409)
+
+  // 权限与参数校验。
+  assert.equal((await api(users.docs, 'POST', `${base}/knowledge-bases`, { name: '文档管理员子库', parentId: rootBase.id })).status, 403)
+  assert.equal((await api(users.outsider, 'POST', `${base}/knowledge-bases`, { name: '不可见父库子库', parentId: rootBase.id })).status, 404)
+  assert.equal((await api(users.bases, 'POST', `${base}/knowledge-bases`, { name: '坏父库', parentId: 123 })).status, 422)
+  assert.equal((await api(users.bases, 'POST', `${base}/knowledge-bases/${child.id}/move`, {})).status, 422)
+  // 删除占位规则（D1）：有子库时不能删除，需先删/移出子库。
+  assert.equal((await api(users.bases, 'DELETE', `${base}/knowledge-bases/${another.id}`)).status, 409)
+  await ok(users.bases, 'DELETE', `${base}/knowledge-bases/${grandchild.id}`)
+  await ok(users.bases, 'DELETE', `${base}/knowledge-bases/${child.id}`)
+  await ok(users.bases, 'DELETE', `${base}/knowledge-bases/${another.id}`)
+  await ok(users.bases, 'DELETE', `${base}/knowledge-bases/${rootBase.id}`)
+})
+
+test('KB-11 D2 会话选择：includedCount、展开 20 上限 422、归一化持久化与失权提示', async () => {
+  await personalSession('session-kb-d2', users.viewer)
+  const path = `${base}/sessions/session-kb-d2/knowledge-bases`
+
+  // D2 归一化：同时选可见父库与可见子库，只持久化父库；includedCount = 自身 + 可见 active 后代。
+  await d2Base('kb-d2-norm', 'D2 归一化父库')
+  await d2Base('kb-d2-norm-child', 'D2 归一化子库', { parentId: 'kb-d2-norm' })
+  const normalized = await ok(users.viewer, 'PUT', path, { knowledgeBaseIds: ['kb-d2-norm', 'kb-d2-norm-child'] })
+  assert.deepEqual(normalized.map((item: any) => item.id), ['kb-d2-norm'])
+  assert.equal(normalized[0].includedCount, 2)
+  assert.equal(normalized[0].truncated, undefined)
+  assert.equal(normalized[0].hiddenParentSkipped, undefined)
+  assert.deepEqual(await storedSelection('session-kb-d2'), ['kb-d2-norm'], '持久化归一化后的选择')
+
+  // includedCount 排除隐藏、已删除与不可用的子库。
+  await d2Base('kb-d2-count', 'D2 计数父库')
+  await d2Base('kb-d2-count-visible', 'D2 可见子库', { parentId: 'kb-d2-count' })
+  await d2Base('kb-d2-count-hidden', 'D2 隐藏子库', { parentId: 'kb-d2-count', grant: false })
+  await d2Base('kb-d2-count-deleted', 'D2 删除子库', { parentId: 'kb-d2-count', status: 'deleted' })
+  await d2Base('kb-d2-count-unavailable', 'D2 不可用子库', { parentId: 'kb-d2-count', status: 'unavailable' })
+  const counted = await ok(users.viewer, 'PUT', path, { knowledgeBaseIds: ['kb-d2-count'] })
+  assert.equal(counted[0].includedCount, 2)
+
+  // 添加时按展开后的可见总数校验 20 上限：父库 + 21 个可见子库 = 22，返回 422 且不写入选择。
+  await d2Base('kb-d2-over', 'D2 超限父库')
+  for (let index = 0; index < 21; index += 1) {
+    await d2Base(`kb-d2-over-${String(index).padStart(2, '0')}`, `D2 超限子库${index}`, { parentId: 'kb-d2-over' })
+  }
+  const over = await api(users.viewer, 'PUT', path, { knowledgeBaseIds: ['kb-d2-over'] })
+  assert.equal(over.status, 422)
+  assert.match(over.error?.message ?? '', /选择的知识库及其可见子库共 22 个，超过单次对话 20 个上限，请改选子库/)
+  assert.deepEqual(await storedSelection('session-kb-d2'), ['kb-d2-count'], '超限请求不写入')
+
+  // 选择后新增子库导致展开超过 20：读取按实时展开标记 truncated，includedCount 仍是截断前计数。
+  await d2Base('kb-d2-grow', 'D2 增长父库')
+  await d2Base('kb-d2-grow-0', 'D2 增长子库0', { parentId: 'kb-d2-grow' })
+  assert.equal((await ok(users.viewer, 'PUT', path, { knowledgeBaseIds: ['kb-d2-grow'] }))[0].includedCount, 2)
+  for (let index = 1; index <= 20; index += 1) {
+    await d2Base(`kb-d2-grow-${index}`, `D2 增长子库${index}`, { parentId: 'kb-d2-grow', createdAt: '2026-02-01T00:00:00Z' })
+  }
+  const truncated = await ok(users.viewer, 'GET', path)
+  assert.equal(truncated[0].truncated, true)
+  assert.equal(truncated[0].includedCount, 22)
+
+  // 选中父库后父库失权：available=false + hiddenParentSkipped，执行时整棵跳过；
+  // 存储的选择保持父库 ID，不静默改写成仍可见的子库（用户需重新选择）。
+  await database`
+    update external_knowledge_base_grants set status = 'invalid'
+     where tenant_id = ${tenantId} and knowledge_base_id = 'kb-d2-grow'
+  `
+  const hidden = await ok(users.viewer, 'GET', path)
+  assert.equal(hidden[0].available, false)
+  assert.equal(hidden[0].hiddenParentSkipped, true)
+  assert.equal(hidden[0].includedCount, 1)
+  assert.deepEqual(await storedSelection('session-kb-d2'), ['kb-d2-grow'])
+  assert.doesNotMatch(JSON.stringify(hidden), /D2 增长子库/, '失权提示不泄露隐藏子库名称')
+  await database`
+    update external_knowledge_base_grants set status = 'active'
+     where tenant_id = ${tenantId} and knowledge_base_id = 'kb-d2-grow'
+  `
+})
+

@@ -27,6 +27,11 @@ export interface KnowledgeResolution {
   skippedReason?: 'agent_not_permitted'
   /** 不可用原因分类（第 7 节），只在 unavailable 时出现；不含 API Key 与请求正文。 */
   failureReason?: string
+  /**
+   * D2（计划 6.4）：执行前按会话选择展开（父库 + 当前可见子库）后，可见库总数超过单次对话 20 个上限、
+   * 检索范围被稳定截断。只对之后的 Attempt 生效（Manifest 顶层 `knowledge_truncated` 由调用方接线）。
+   */
+  truncated?: boolean
 }
 
 /** Agent 知识检索工具的返回（功能规则第 11 节）。 */
@@ -37,6 +42,8 @@ export interface KnowledgeToolResult {
   /** 因更换连接地址标为“原连接已更换”而跳过的知识库名称（与无权查看分开，避免误导员工）。 */
   movedBases: string[]
   remainingCalls: number
+  /** D2（计划 6.4）：本次调用按会话选择展开后可见库总数超过 20，检索范围被稳定截断。 */
+  truncated?: boolean
 }
 
 /**

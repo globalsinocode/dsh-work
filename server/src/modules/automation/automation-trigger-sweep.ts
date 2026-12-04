@@ -1,9 +1,14 @@
 import type { ReservedSql } from 'postgres'
 
 import { slotsBetween } from '../../domain/execution-schedule.ts'
+import { diagnosticMessage } from '../../security/safe-observability.ts'
 import type { DatabaseClient } from '../../infrastructure/postgres/database.ts'
 import type { PostgresAutomationRepository } from './postgres-automation-repository.ts'
-import type { AutomationService } from './automation-service.ts'
+import {
+  automationFailureContext,
+  safeAutomationErrorCode,
+  type AutomationService,
+} from './automation-service.ts'
 import type { AutomationModuleConfig, AutomationRecord } from './automation-types.ts'
 import type { AgentRoutineService } from './agent-routine-service.ts'
 
@@ -13,6 +18,29 @@ export interface ProjectTaskScheduleSource {
 }
 
 const OWNER_LOCK_NAME = 'dsh-work-automation-trigger-sweep'
+
+type SweepFailurePhase = 'startup' | 'periodic_tick'
+
+/** 单行结构化日志：at + 受控 error_code + 脱敏 message；绝不直接打印异常对象。 */
+function logStructuredEvent(event: string, fields: Record<string, unknown>): void {
+  try {
+    console.error(JSON.stringify({ event, at: new Date().toISOString(), ...fields }))
+  } catch {
+    // 可观测性不能替换真实失败：序列化失败时不回退打印原始异常。
+  }
+}
+
+function safeErrorFields(error: unknown): { error_code: string; message: string } {
+  return {
+    error_code: safeAutomationErrorCode(error),
+    message: diagnosticMessage(error instanceof Error ? error.message : String(error)),
+  }
+}
+
+/** tick 周期/启动首次扫描失败：可能发生在 listDue 之前，只带扫描时序，不伪造 id。 */
+function logSweepFailure(phase: SweepFailurePhase, error: unknown): void {
+  logStructuredEvent('automation.sweep_failed', { phase, ...safeErrorFields(error) })
+}
 
 /**
  * AG-03 触发扫描（轻量版语义）：
@@ -71,18 +99,30 @@ export class AutomationTriggerSweep {
       if (recoveredRoutines > 0) console.warn(`agent routine startup recovery: ${recoveredRoutines} interrupted preparation(s) marked`)
       await this.tick()
     } catch (error) {
+      // 启动首次扫描失败不能只靠调用方记录：关闭锁连接前先留同字段的结构化日志。
+      logSweepFailure('startup', error)
       // 启动失败必须连同会话锁一起释放：否则锁挂在游离/归还的池化连接上，
       // 其它实例永远无法取得调度所有权。
       await this.close()
       throw error
     }
     this.timer = setInterval(() => {
-      void this.tick().catch((error: unknown) => {
-        console.error('automation trigger sweep tick failed', error)
-      })
+      void this.runScheduledTick()
     }, this.config.sweepIntervalMs)
     this.timer.unref()
     return true
+  }
+
+  /**
+   * 周期扫描入口：失败只做结构化留痕，不打断定时器，下一轮继续。
+   * 启动首次扫描不走这里——它由 start() 记录后释放锁并向上抛。
+   */
+  async runScheduledTick(): Promise<void> {
+    try {
+      await this.tick()
+    } catch (error) {
+      logSweepFailure('periodic_tick', error)
+    }
   }
 
   /**
@@ -119,16 +159,31 @@ export class AutomationTriggerSweep {
       const now = new Date()
       for (const task of await this.automations.listDue(now)) {
         await this.processTask(task, now).catch((error: unknown) => {
-          console.error(`automation task ${task.id} sweep failed`, error)
+          this.logDispatchFailure(task.id, error)
         })
       }
       await this.agentRoutines?.processDue(now)
       await this.projectTasks?.processDueSchedules(now).catch((error: unknown) => {
-        console.error('project task schedule sweep failed', error)
+        logStructuredEvent('project_task.schedule_sweep_failed', safeErrorFields(error))
       })
     } finally {
       this.processing = false
     }
+  }
+
+  /**
+   * 单自动化任务失败：automation_id 一定是真实任务。
+   * execution_id 只在服务层通过 recordAutomationFailureContext 明确交回时写入；
+   * 拿不到就标记 stage=unknown，不推断执行记录是否已创建。
+   */
+  private logDispatchFailure(automationId: string, error: unknown): void {
+    const context = automationFailureContext(error)
+    logStructuredEvent('automation.dispatch_failed', {
+      automation_id: automationId,
+      ...(context?.executionId ? { execution_id: context.executionId } : {}),
+      stage: context?.stage ?? 'unknown',
+      ...safeErrorFields(error),
+    })
   }
 
   private async processTask(task: AutomationRecord, now: Date): Promise<void> {

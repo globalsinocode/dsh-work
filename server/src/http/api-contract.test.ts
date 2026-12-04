@@ -2,7 +2,13 @@ import assert from 'node:assert/strict'
 import { createServer, type Server } from 'node:http'
 import { after, before, test } from 'node:test'
 
+import { registerToolRoutes } from './admin/tool-routes.ts'
+import { Router } from './router.ts'
+import { RequestError } from '../domain/request-errors.ts'
+import type { ConnectorDefinition } from '../domain/types.ts'
+import type { PostgresMcpConnectorService } from '../modules/tool/postgres-mcp-connector-service.ts'
 import { createSmokeRouter } from '../testing/p0-smoke/smoke-router.ts'
+import { testApiAuthenticator } from '../testing/test-identity.ts'
 
 let server: Server
 let baseUrl = ''
@@ -196,6 +202,111 @@ test('prototype admin lists only MCP connectors and shows built-in tools read-on
   assert.deepEqual(builtin.body.data.disabledTools, [])
   const removed = await fetch(`${baseUrl}/api/admin/v1/tools`)
   assert.equal(removed.status, 404)
+})
+
+interface McpStatusInput {
+  connectorId: string
+  status: 'enabled' | 'disabled'
+  actor: string
+}
+
+interface StatusServer {
+  calls: McpStatusInput[]
+  url: string
+  close: () => Promise<void>
+}
+
+/** 挂载真实的管理端 MCP 路由，只把服务层替换为契约桩：验证 HTTP 状态与错误信封不被路由改写。 */
+async function startMcpStatusServer(handler: (input: McpStatusInput) => Promise<ConnectorDefinition>): Promise<StatusServer> {
+  const calls: McpStatusInput[] = []
+  const router = new Router({ authenticateApi: testApiAuthenticator })
+  registerToolRoutes(router, {
+    setMcpConnectorStatus: async (input: McpStatusInput) => {
+      calls.push(input)
+      return handler(input)
+    },
+  } as unknown as PostgresMcpConnectorService, async () => ({}) as never)
+  const local = createServer((request, response) => void router.handle(request, response))
+  await new Promise<void>((resolve, reject) => {
+    local.once('error', reject)
+    local.listen(0, '127.0.0.1', () => resolve())
+  })
+  const address = local.address()
+  if (!address || typeof address === 'string') throw new Error('MCP 状态契约测试服务没有获得端口')
+  return {
+    calls,
+    url: `http://127.0.0.1:${address.port}`,
+    close: () => new Promise<void>((resolve, reject) => local.close(error => error ? reject(error) : resolve())),
+  }
+}
+
+// 启用/停用接口只锁定本次改造新增的 409/422/503 与连接器名契约；
+// 401（未登录）、403（无 connector 写权限）、404（非 MCP 或已不存在的 Connector）与 500（未预期故障）
+// 沿用既有通用错误口径，差异记录在 PR/提交说明中，不在此重复断言。
+test('MCP connector status contract keeps 409/422/503, typed codes and connector name without healthy data', async () => {
+  const connectorName = 'WK知识库-开发知识库'
+  const cases: Array<{ status: 409 | 422 | 503; code: string; message: string }> = [
+    { status: 422, code: 'invalid_request', message: `MCP Connector「${connectorName}」的认证方式「user_oauth」已不受支持，请删除或改为 Bearer Token 后重新登记` },
+    { status: 422, code: 'invalid_request', message: 'status 仅支持 enabled 或 disabled' },
+    { status: 409, code: 'state_conflict', message: '连接器配置或状态已变化，请重新检查' },
+    { status: 409, code: 'state_conflict', message: '能力清单已变化，请先重新检查并确认' },
+    { status: 409, code: 'state_conflict', message: `MCP Connector「${connectorName}」的 Bearer 凭据不可用，请重新录入 Token 后再启用` },
+    { status: 503, code: 'MCP_CONNECTOR_ENABLE_PROBE_FAILED', message: `MCP Connector「${connectorName}」启用探测失败（authentication_failed），连接器保持停用` },
+  ]
+  const queue = [...cases]
+  const routeServer = await startMcpStatusServer(async () => {
+    const next = queue.shift()
+    if (!next) throw new Error('契约桩收到了多余的启用请求')
+    throw new RequestError(next.status, next.code, next.message)
+  })
+  try {
+    for (const [index, expected] of cases.entries()) {
+      const response = await fetch(`${routeServer.url}/api/admin/v1/connectors/mcp/status`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ connectorId: 'connector-mcp-contract', status: 'enabled' }),
+      })
+      const body = await response.json() as { data?: unknown; error: ErrorEnvelope['error'] }
+      assert.equal(response.status, expected.status, expected.message)
+      assert.equal(body.error.code, expected.code, expected.message)
+      assert.equal(body.error.message, expected.message)
+      assert.equal(body.error.object, '连接器 mcp')
+      assert.deepEqual(Object.keys(body.error).sort(), ['code', 'message', 'object', 'suggestion', 'traceId'])
+      assert.equal('data' in body, false, '启用失败不能返回连接器 data（不得显示为 healthy）')
+      if (expected.message.includes('「')) assert.match(body.error.message, /MCP Connector「WK知识库-开发知识库」/)
+      const call = routeServer.calls[index]!
+      assert.equal(call.connectorId, 'connector-mcp-contract')
+      assert.equal(call.status, 'enabled')
+      assert.equal(call.actor, 'U00008')
+      assert.match(body.error.traceId, /^trace-http-/)
+    }
+  } finally {
+    await routeServer.close()
+  }
+})
+
+test('MCP connector status success contract returns the probed connector (healthy only after probe)', async () => {
+  const connector = {
+    id: 'connector-mcp-contract', name: '契约验证 MCP', system: 'MCP', status: 'healthy',
+    toolCount: 2, protocol: 'mcp', endpoint: 'https://mcp.example.test/rpc', authType: 'none',
+    credentialRef: '无独立凭据', scopeDescription: '契约测试', latency: '5 ms', lastCheckedAt: '刚刚',
+  } as ConnectorDefinition
+  const routeServer = await startMcpStatusServer(async () => connector)
+  try {
+    const response = await fetch(`${routeServer.url}/api/admin/v1/connectors/mcp/status`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ connectorId: connector.id, status: 'enabled' }),
+    })
+    const body = await response.json() as { data: ConnectorDefinition; meta: { api: string; adapter: string } }
+    assert.equal(response.status, 200)
+    assert.equal(body.data.status, 'healthy')
+    assert.equal(body.meta.api, 'admin')
+    assert.equal(body.meta.adapter, 'postgres')
+    assert.equal(routeServer.calls.length, 1)
+  } finally {
+    await routeServer.close()
+  }
 })
 
 test('prototype admin shows built-in Skills read-only and only accepts fixed coverage scenarios', async () => {

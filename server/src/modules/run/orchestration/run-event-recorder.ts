@@ -70,6 +70,26 @@ export class RunEventRecorder {
   }
 
   /**
+   * D2 截断方案 A：与 record() 共用同一个 Run 的串行事件写入队列，但等待本次落库结果，
+   * 只有成功持久化才返回 true。截断事件必须先确认落库；返回值不改变后续事件的排队顺序，
+   * 失败也不会让队列进入 rejected 状态（其他事件仍照常写入）。
+   */
+  recordConfirmed(run: RunRecord, event: RuntimeEvent, purpose?: string): Promise<boolean> {
+    const previous = this.eventWrites.get(run.id) ?? Promise.resolve()
+    const confirmed = previous.then(async () => {
+      try {
+        await this.persistEvent(run, event, purpose)
+        return true
+      } catch (error) {
+        console.error('persist confirmed runtime event failed', error)
+        return false
+      }
+    })
+    this.eventWrites.set(run.id, confirmed.then(() => undefined))
+    return confirmed
+  }
+
+  /**
    * A consequential event for an Attempt that is no longer current, or that the platform
    * already ended (revoked authorization, system cancel, timeout, restart convergence).
    */

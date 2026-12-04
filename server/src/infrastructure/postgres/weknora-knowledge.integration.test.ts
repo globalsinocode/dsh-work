@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { after, before, beforeEach, test } from 'node:test'
 
+import { knowledgeFooterNotes } from '../../domain/citation-footer.ts'
 import { PostgresAgentService } from '../../modules/agent/postgres-agent-service.ts'
 import { PostgresOperationsService } from '../../modules/admin/application/postgres-operations-service.ts'
 import { PostgresAuthorizationService } from '../../modules/authorization/postgres-authorization-service.ts'
@@ -54,7 +55,7 @@ before(async () => {
   conversations = new PostgresConversationRepository(database)
   const connection = new PostgresKnowledgeConnection(database, { bootstrap: { baseUrl, apiKey: double.apiKey, embeddingModelId: 'embed-1', timeoutMs: 500 } })
   await connection.ensureBootstrap()
-  provider = new WeKnoraKnowledgeProvider(database, connection, operations)
+  provider = new WeKnoraKnowledgeProvider(database, connection, operations, new PostgresRunRepository(database))
   knowledgeAdmin = new PostgresKnowledgeAdminService(database, operations, connection)
   runtime = new CapturingRuntime()
   orchestration = new RunOrchestrationService(
@@ -676,6 +677,202 @@ test('连续检索成功一分钟内只写一次连接的最近成功时间；�
   assert.ok((await lastSuccess())! > first!)
 })
 
+// D2（计划 6.4）：会话选择展开、稳定 20 截断、工具范围与检索返回后的复核边界。
+async function expandedKnowledgeBase(
+  id: string,
+  externalId: string,
+  name: string,
+  parentId: string | null,
+  department: string,
+  createdAt: string,
+) {
+  await database`
+    insert into external_knowledge_bases (
+      id, tenant_id, connection_id, external_id, name, owner_department_id, parent_id, embedding_model_id, created_by, created_at
+    ) values (
+      ${id}, ${tenantId}, ${provider.connectionId}, ${externalId}, ${name}, ${department}, ${parentId}, 'embed-1', ${ADMIN}, ${createdAt}
+    )
+  `
+  await database`
+    insert into external_knowledge_base_grants (
+      id, tenant_id, knowledge_base_id, department_id, include_descendants, granted_by, granted_via
+    ) values (${`grant-${id}`}, ${tenantId}, ${id}, ${department}, true, ${ADMIN}, 'admin')
+  `
+}
+
+function fakeWeKnoraConnection(client: unknown) {
+  return {
+    connectionId: provider.connectionId,
+    client: async () => client,
+  } as unknown as PostgresKnowledgeConnection
+}
+
+const d2Chunk = (knowledgeId: string, knowledgeBaseId: string, title: string, content: string, score: number) => ({
+  id: `chunk-${knowledgeId}`, content, knowledge_id: knowledgeId, knowledge_base_id: knowledgeBaseId,
+  knowledge_title: title, knowledge_filename: `${title}.pdf`, score,
+})
+
+test('D2 执行前检索：父库展开当前可见子库，稳定顺序截断到 20 并标记 truncated（6.4）', async () => {
+  await expandedKnowledgeBase('kb-d2-root', 'kb-ext-d2-root', 'D2 制度总库', null, 'dept-supply', '2026-03-01T00:00:00Z')
+  for (let index = 0; index < 22; index += 1) {
+    const suffix = String(index).padStart(2, '0')
+    await expandedKnowledgeBase(
+      `kb-d2-child-${suffix}`, `kb-ext-d2-child-${suffix}`, `D2 子库${suffix}`, 'kb-d2-root', 'dept-supply',
+      new Date(Date.UTC(2026, 2, 1, 0, 0, index + 1)).toISOString(),
+    )
+  }
+  // 隐藏子库（授给员工不属于的部门）不展开。
+  await expandedKnowledgeBase('kb-d2-hidden', 'kb-ext-d2-hidden', 'D2 隐藏子库', 'kb-d2-root', 'dept-finance', '2026-03-01T00:01:00Z')
+
+  const resolution = await provider.resolveContext({
+    sessionId: await session(['kb-d2-root']), userId: EMPLOYEE, agentVersionId, query: 'D2 制度',
+  })
+  assert.equal(resolution.status, 'ok')
+  assert.equal(resolution.truncated, true, '展开后可见库总数超过 20 时标记截断')
+  assert.deepEqual(resolution.skippedBases, [])
+  const ids = (searches().at(-1)?.body as { knowledge_base_ids: string[] }).knowledge_base_ids
+  assert.equal(ids.length, 20, '实际检索范围严格限制在 20 个')
+  assert.deepEqual(ids[0], 'kb-ext-d2-root', '父库自身也参与检索且排在最前')
+  assert.deepEqual(ids.slice(1, 3), ['kb-ext-d2-child-00', 'kb-ext-d2-child-01'], '同层按 created_at 稳定排序')
+  assert.ok(ids.includes('kb-ext-d2-child-18'))
+  assert.ok(!ids.includes('kb-ext-d2-child-19'), '超过 20 个的后代不进入本次检索')
+  assert.ok(!ids.includes('kb-ext-d2-hidden'), '不可见子库不展开')
+})
+
+test('D2 知识检索工具：同一展开与 20 上限；父库名含可见子树，越界名称拒绝（6.4）', async () => {
+  double.documents.push(
+    { id: 'doc-d2-tool', knowledgeBaseId: 'kb-ext-d2-child-00', title: 'D2 工具命中', fileName: 'D2 工具命中.pdf', updatedAt: '2026-04-01T00:00:00Z' },
+  )
+  double.chunks.push({ id: 'c-d2-tool', knowledgeId: 'doc-d2-tool', content: 'D2 制度工具检索命中内容。', score: 0.9 })
+  const result = await ask(await session(['kb-d2-root']), 'D2 制度怎么执行？')
+  const output = await provider.searchForTool(toolInput(result, 'D2 制度'))
+  assert.equal(output.truncated, true, '工具路径与执行前检索按同一实时上限截断')
+  assert.equal((searches().at(-1)?.body as { knowledge_base_ids: string[] }).knowledge_base_ids.length, 20)
+  assert.deepEqual(output.documents.map(document => document.title), ['D2 工具命中'])
+
+  // 按子库名收窄：只检索该子库及其可见后代。
+  await provider.searchForTool(toolInput(result, 'D2 制度', 2, ['D2 子库00']))
+  assert.deepEqual(
+    (searches().at(-1)?.body as { knowledge_base_ids: string[] }).knowledge_base_ids,
+    ['kb-ext-d2-child-00'],
+  )
+  // 隐藏子库（不在当前可见展开范围）与不存在的名称仍被拒绝，不能用名称扩大或泄露范围。
+  await assert.rejects(provider.searchForTool(toolInput(result, 'D2 制度', 3, ['D2 隐藏子库'])), toolError('TOOL_PRECONDITION_FAILED'))
+  await assert.rejects(provider.searchForTool(toolInput(result, 'D2 制度', 3, ['不存在的库'])), toolError('TOOL_PRECONDITION_FAILED'))
+})
+
+test('D2 执行前检索返回后复核：撤权命中不交付；全部失权按 skipped 收敛（复核边界）', async () => {
+  await expandedKnowledgeBase('kb-d2-r2', 'kb-ext-d2-r2', 'D2 复核父库', null, 'dept-supply', '2026-04-01T00:00:00Z')
+  await expandedKnowledgeBase('kb-d2-r2-a', 'kb-ext-d2-r2-a', 'D2 复核子库A', 'kb-d2-r2', 'dept-supply', '2026-04-01T00:00:01Z')
+  await expandedKnowledgeBase('kb-d2-r2-b', 'kb-ext-d2-r2-b', 'D2 复核子库B', 'kb-d2-r2', 'dept-supply', '2026-04-01T00:00:02Z')
+  const sessionId = await session(['kb-d2-r2'])
+  const fakeHits = () => ({
+    results: [
+      d2Chunk('doc-d2-a', 'kb-ext-d2-r2-a', 'D2 A 文档', '子库A的制度内容。', 0.9),
+      d2Chunk('doc-d2-b', 'kb-ext-d2-r2-b', 'D2 B 文档', '子库B的制度内容。', 0.92),
+    ],
+    rerankOutcome: 'disabled',
+  })
+  const metadata = (ids: string[]) => [
+    { id: 'doc-d2-a', knowledge_base_id: 'kb-ext-d2-r2-a', title: 'D2 A 文档', file_name: 'D2 A 文档.pdf', updated_at: '2026-04-01T00:00:00Z' },
+    { id: 'doc-d2-b', knowledge_base_id: 'kb-ext-d2-r2-b', title: 'D2 B 文档', file_name: 'D2 B 文档.pdf', updated_at: '2026-04-01T00:00:00Z' },
+  ].filter(document => ids.includes(document.id))
+
+  // 搜索返回前撤掉子库 B 的授权：复核只保留仍可见的 A 命中。
+  const revokeB = fakeWeKnoraConnection({
+    searchTimeoutMs: 1000,
+    async search() {
+      await database`
+        update external_knowledge_base_grants set status = 'invalid'
+         where tenant_id = ${tenantId} and knowledge_base_id = 'kb-d2-r2-b'
+      `
+      return fakeHits()
+    },
+    async knowledgeBatch(ids: string[]) { return metadata(ids) },
+  })
+  try {
+    const resolution = await new WeKnoraKnowledgeProvider(database, revokeB).resolveContext({
+      sessionId, userId: EMPLOYEE, agentVersionId, query: 'D2 复核',
+    })
+    assert.equal(resolution.status, 'ok')
+    assert.deepEqual(resolution.citations.map(citation => citation.knowledgeBaseId), ['kb-d2-r2-a'])
+    assert.deepEqual(resolution.documents.map(document => document.documentId), ['weknora:doc-d2-a'])
+    assert.ok(resolution.skippedBases.includes('D2 复核子库B'), '失权命中按跳过提示')
+  } finally {
+    await database`
+      update external_knowledge_base_grants set status = 'active'
+       where tenant_id = ${tenantId} and knowledge_base_id = 'kb-d2-r2-b'
+    `
+  }
+
+  // 搜索返回前撤掉父库授权：整棵范围失权，不交付任何旧片段。
+  const revokeAll = fakeWeKnoraConnection({
+    searchTimeoutMs: 1000,
+    async search() {
+      await database`
+        update external_knowledge_base_grants set status = 'invalid'
+         where tenant_id = ${tenantId} and knowledge_base_id = 'kb-d2-r2'
+      `
+      return fakeHits()
+    },
+    async knowledgeBatch(ids: string[]) { return metadata(ids) },
+  })
+  try {
+    const resolution = await new WeKnoraKnowledgeProvider(database, revokeAll).resolveContext({
+      sessionId, userId: EMPLOYEE, agentVersionId, query: 'D2 复核',
+    })
+    assert.equal(resolution.status, 'skipped')
+    assert.deepEqual(resolution.documents, [])
+    assert.deepEqual(resolution.citations, [])
+  } finally {
+    await database`
+      update external_knowledge_base_grants set status = 'active'
+       where tenant_id = ${tenantId} and knowledge_base_id = 'kb-d2-r2'
+    `
+  }
+})
+
+test('D2 工具检索返回后复核：撤权命中不写引用也不返回（复核边界）', async () => {
+  const result = await ask(await session(['kb-d2-r2']), 'D2 制度怎么执行？')
+  const fakeHits = () => ({
+    results: [
+      d2Chunk('doc-d2-a', 'kb-ext-d2-r2-a', 'D2 A 文档', '子库A的制度内容。', 0.9),
+      d2Chunk('doc-d2-b', 'kb-ext-d2-r2-b', 'D2 B 文档', '子库B的制度内容。', 0.92),
+    ],
+    rerankOutcome: 'disabled',
+  })
+  const metadata = (ids: string[]) => [
+    { id: 'doc-d2-a', knowledge_base_id: 'kb-ext-d2-r2-a', title: 'D2 A 文档', file_name: 'D2 A 文档.pdf', updated_at: '2026-04-01T00:00:00Z' },
+    { id: 'doc-d2-b', knowledge_base_id: 'kb-ext-d2-r2-b', title: 'D2 B 文档', file_name: 'D2 B 文档.pdf', updated_at: '2026-04-01T00:00:00Z' },
+  ].filter(document => ids.includes(document.id))
+  const connection = fakeWeKnoraConnection({
+    searchTimeoutMs: 1000,
+    async search() {
+      await database`
+        update external_knowledge_base_grants set status = 'invalid'
+         where tenant_id = ${tenantId} and knowledge_base_id = 'kb-d2-r2-b'
+      `
+      return fakeHits()
+    },
+    async knowledgeBatch(ids: string[]) { return metadata(ids) },
+  })
+  try {
+    const recheckProvider = new WeKnoraKnowledgeProvider(database, connection)
+    const output = await recheckProvider.searchForTool(toolInput(result, 'D2 制度'))
+    assert.deepEqual(output.documents.map(document => document.title), ['D2 A 文档'])
+    const rows = await database<{ baseId: string }[]>`
+      select knowledge_base_id as "baseId" from run_knowledge_citations
+       where tenant_id = ${tenantId} and attempt_id = ${result.attemptId} and source = 'tool'
+    `
+    assert.deepEqual(rows.map(row => row.baseId), ['kb-d2-r2-a'], '失权命中不写引用')
+  } finally {
+    await database`
+      update external_knowledge_base_grants set status = 'active'
+       where tenant_id = ${tenantId} and knowledge_base_id = 'kb-d2-r2-b'
+    `
+  }
+})
+
 async function waitForTask(runId: string) {
   const deadline = Date.now() + 5000
   while (Date.now() < deadline) {
@@ -753,3 +950,48 @@ class CapturingRuntime implements AgentRuntimePort {
     execution.listeners.forEach(listener => listener(event))
   }
 }
+
+test('D2 截断方案 A：页脚提示截断且只出现一次，并与资料/跳过提示共存；SSE 事件投影显示可读标题', async () => {
+  const result = await ask(await session(['kb-supply', 'kb-finance']), '安全库存怎么算？')
+  const note = knowledgeFooterNotes.scopeTruncated
+  const baseline = await provider.addCitationFooter(result.attemptId, '回答')
+  assert.match(baseline, /本次检索到的资料/)
+  assert.equal(baseline.split(note).length - 1, 0, '未截断时不显示截断提示')
+
+  // 页脚判据之一：Manifest 顶层 knowledge_truncated（执行前检索已截断）。
+  await database`
+    update run_attempts set manifest = jsonb_set(manifest, '{knowledge_truncated}', 'true'::jsonb)
+     where tenant_id = ${tenantId} and id = ${result.attemptId}
+  `
+  const fromManifest = await provider.addCitationFooter(result.attemptId, '回答')
+  assert.equal(fromManifest.split(note).length - 1, 1, '截断提示只出现一次')
+  assert.match(fromManifest, /知识库“财务制度库”你已无权查看/, '跳过提示仍保留')
+  assert.match(fromManifest, /本次检索到的资料/, '资料页脚仍保留')
+
+  // 页脚判据之二：本 Run 已确认落库的 knowledge.scope.truncated 事件；与 Manifest 标记同时成立时仍只提示一次。
+  await database`
+    insert into run_events (
+      id, tenant_id, run_id, attempt_id, sequence, event_type, display_message, safe_metadata, trace_id, occurred_at
+    ) values (
+      ${`event-${randomUUID()}`}, ${tenantId}, ${result.runId}, ${result.attemptId}, 50,
+      'knowledge.scope.truncated', '知识库检索范围超过单次对话上限，本次仅检索前 20 个可见知识库',
+      '{"limit":20}'::jsonb, ${`trace-${result.runId}`}, now()
+    )
+  `
+  const both = await provider.addCitationFooter(result.attemptId, '回答')
+  assert.equal(both.split(note).length - 1, 1, '事件与 Manifest 同时成立不重复提示')
+  await database`
+    update run_attempts set manifest = manifest - 'knowledge_truncated'
+     where tenant_id = ${tenantId} and id = ${result.attemptId}
+  `
+  const fromEvent = await provider.addCitationFooter(result.attemptId, '回答')
+  assert.equal(fromEvent.split(note).length - 1, 1, '事件确认落库即可触发页脚')
+
+  // 投影：执行步骤不抛错、不被丢弃，并显示可读标题。
+  const task = await conversations.getTask(result.runId, EMPLOYEE)
+  const step = task?.steps.find(item => item.event === 'knowledge.scope.truncated')
+  assert.ok(step, '新事件应出现在执行步骤中')
+  assert.equal(step.title, '知识库检索范围已截断')
+  assert.equal(step.status, 'succeeded')
+  assert.match(step.detail ?? '', /知识库检索范围超过单次对话上限/)
+})

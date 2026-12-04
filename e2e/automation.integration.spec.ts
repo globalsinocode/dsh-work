@@ -97,7 +97,7 @@ test('AG-AUTO-20: duplicate trigger has one Run and interrupted preparation is v
   await data(await page.request.post(`/api/workbench/v1/test/automations/${task.id}/interrupted`))
   const drawer = await openExecutions(page, name)
   await expect(drawer.getByText('已中断', { exact: true })).toBeVisible()
-  await expect(drawer.getByText('受理后派发中断', { exact: true })).toBeVisible()
+  await expect(drawer.getByText('受理后派发中断（诊断码：unknown）', { exact: true })).toBeVisible()
   await expect(drawer.getByText('成功', { exact: true })).toBeVisible()
 })
 

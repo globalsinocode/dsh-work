@@ -29,6 +29,8 @@ const filterOptions = [
 const visibleBases = computed(() => {
   const keyword = query.value.trim().toLowerCase()
   return bases.value
+    // 服务端只返回根库与“上级不可见”的子库；这里再兜底一次，避免把有可见父库的子库平铺到列表。
+    .filter(base => base.hasHiddenParent || !base.parentId)
     .filter(base => filter.value === 'all' || base.canManageDocuments)
     .filter(base => !keyword || `${base.name} ${base.ownerName ?? base.ownerDepartmentName ?? ''}`.toLowerCase().includes(keyword))
 })
@@ -112,8 +114,10 @@ onMounted(() => {
           <span class="knowledge-card__icon"><el-icon><Notebook /></el-icon></span>
           <span class="knowledge-card__tags">
             <StatusTag status="pending" label="知识库" />
+            <StatusTag v-if="base.hasHiddenParent" status="warning" label="上级库不可见" />
             <StatusTag v-if="base.scope === 'personal'" status="neutral" label="个人库" />
             <StatusTag v-if="base.canManageDocuments" status="success" label="可管理" />
+            <StatusTag v-if="base.visibleChildCount > 0" status="neutral" :label="`子库 ${base.visibleChildCount}`" />
           </span>
         </div>
         <h2>{{ base.name }}</h2>
@@ -124,7 +128,7 @@ onMounted(() => {
           <div v-if="base.scope === 'personal'"><strong>—</strong><span>仅自己可见</span></div>
           <div v-else><strong>{{ base.grants.length }}</strong><span>可见部门</span></div>
         </div>
-        <p class="knowledge-card__summary">{{ base.documentCount }} 个文档<template v-if="base.processingCount"> · {{ base.processingCount }} 个解析中</template> · {{ base.grants.length }} 个可见部门</p>
+        <p class="knowledge-card__summary">{{ base.documentCount }} 个文档<template v-if="base.processingCount"> · {{ base.processingCount }} 个解析中</template><template v-if="base.visibleChildCount > 0"> · 子库 {{ base.visibleChildCount }}</template> · {{ base.grants.length }} 个可见部门</p>
         <div class="knowledge-card__footer">
           <span>{{ ownerLabel(base) }}<template v-if="base.updatedAt"> · {{ formatKnowledgeDate(base.updatedAt) }}更新</template></span>
           <el-icon><ArrowRight /></el-icon>

@@ -720,6 +720,70 @@ function testApiAuthenticator(request: import('node:http').IncomingMessage): Pro
   })
 }
 
+test('POST /sessions 四种空间拒绝返回同一 workspace_access_denied body，viewer 保持角色拒绝', async () => {
+  const suffix = randomUUID().slice(0, 8)
+  const activeId = `ws-acl-active-${suffix}`
+  const archivedId = `ws-acl-archived-${suffix}`
+  const ownerId = `acl-owner-${suffix}`
+  const outsiderId = `acl-outsider-${suffix}`
+  const viewerId = `acl-viewer-${suffix}`
+  const otherUserId = `acl-other-${suffix}`
+  // users 触发器会为每个 active 用户创建个人空间，这里复用该空间作为“他人个人空间”。
+  const personalId = `ws-personal-${otherUserId}`
+  await createDirectoryUser(ownerId, 'ACL 负责人')
+  await createDirectoryUser(outsiderId, 'ACL 外部人')
+  await createDirectoryUser(viewerId, 'ACL 只读')
+  await createDirectoryUser(otherUserId, 'ACL 他人')
+  await createTeamWorkspace(activeId, [
+    { userId: ownerId, role: 'owner' },
+    { userId: viewerId, role: 'viewer' },
+  ])
+  await createTeamWorkspace(archivedId, [{ userId: ownerId, role: 'owner' }])
+  await database`update workspaces set status = 'archived' where tenant_id = ${tenantId} and id = ${archivedId}`
+
+  const denied = async (workspaceId: string, as = ownerId) => {
+    const result = await api('POST', '/api/workbench/v1/sessions', { as, body: { title: '拒绝', workspaceId } })
+    assert.equal(result.status, 403, `workspaceId=${workspaceId}`)
+    return result.body.error as unknown as { code: string; message: string; suggestion?: string }
+  }
+  const bodies = [
+    await denied(activeId, outsiderId), // 非成员
+    await denied(`ws-acl-missing-${suffix}`), // 不存在
+    await denied(personalId), // 他人个人空间
+  ]
+  // 已归档团队空间：owner 是成员，但空间状态非 active。
+  const archived = await api('POST', '/api/workbench/v1/sessions', { as: ownerId, body: { title: '归档拒绝', workspaceId: archivedId } })
+  assert.equal(archived.status, 403)
+  bodies.push(archived.body.error as unknown as { code: string; message: string; suggestion?: string })
+
+  for (const body of bodies) {
+    assert.equal(body.code, 'workspace_access_denied')
+    assert.equal(body.message, '工作空间不存在、已归档或当前用户无权访问')
+    assert.ok(body.suggestion?.includes('项目空间负责人'))
+  }
+  for (const body of bodies.slice(1)) {
+    assert.equal(body.message, bodies[0]!.message, '四种拒绝的 message 完全一致')
+    assert.equal(body.suggestion, bodies[0]!.suggestion, 'suggestion 完全一致')
+  }
+
+  // 非成员请求必须优先被空间门禁拒绝，不能先泄漏 Skill/Agent 的 403/404/422。
+  const outsider = await api('POST', '/api/workbench/v1/sessions', { as: outsiderId, body: { title: '非成员', workspaceId: activeId } })
+  assert.equal(outsider.status, 403)
+  assert.equal(outsider.body.error?.code, 'workspace_access_denied')
+
+  // viewer 是成员但角色不足：保持 permission_denied 与角色文案。
+  const viewer = await api('POST', '/api/workbench/v1/sessions', { as: viewerId, body: { title: '只读', workspaceId: activeId } })
+  assert.equal(viewer.status, 403)
+  assert.equal(viewer.body.error?.code, 'permission_denied')
+  assert.match(errorMessage(viewer), /角色无权执行此操作/)
+
+  // 正常成员与个人空间（省略/空串/standalone/空白）行为不变。
+  assert.equal((await api('POST', '/api/workbench/v1/sessions', { as: ownerId, body: { title: '正常', workspaceId: activeId } })).status, 201)
+  for (const workspaceId of [undefined, '', 'standalone', '   ']) {
+    assert.equal((await api('POST', '/api/workbench/v1/sessions', { as: ownerId, body: { title: '个人', ...(workspaceId === undefined ? {} : { workspaceId }) } })).status, 201)
+  }
+})
+
 async function createDirectoryUser(id: string, displayName: string) {
   await database`
     insert into users (

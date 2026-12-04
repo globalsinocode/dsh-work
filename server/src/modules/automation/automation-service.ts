@@ -39,6 +39,45 @@ function sha256(value: string): string {
   return createHash('sha256').update(value).digest('hex')
 }
 
+/** 受控短错误码：只接受无空白/无拼接的标识符形态，绝不把异常 message 写进 reason_code。 */
+const SAFE_AUTOMATION_ERROR_CODE = /^[A-Za-z][A-Za-z0-9_]{0,47}$/
+
+/** 派发失败时执行记录已被确认的阶段；扫描层只消费服务层明确交回的上下文。 */
+export type AutomationFailureStage = 'after_execution_record' | 'before_execution_record' | 'unknown'
+
+export interface AutomationFailureContext {
+  stage: AutomationFailureStage
+  /** 仅当执行记录已持久化且可确认时存在，杜绝伪造 execution_id。 */
+  executionId?: string
+}
+
+const automationFailureContexts = new WeakMap<object, AutomationFailureContext>()
+
+/**
+ * 服务层把「已创建执行记录」与可证阶段交给扫描层做结构化留痕。
+ * 挂 WeakMap 而不是改写异常：调用方的错误映射（HTTP status/code）保持不变。
+ */
+export function recordAutomationFailureContext(error: unknown, context: AutomationFailureContext): void {
+  if (typeof error === 'object' && error !== null) automationFailureContexts.set(error, context)
+}
+
+export function automationFailureContext(error: unknown): AutomationFailureContext | undefined {
+  return typeof error === 'object' && error !== null ? automationFailureContexts.get(error) : undefined
+}
+
+/** 从异常取安全短错误码：format 校验不通过（含原始文案、SQLSTATE 等）固定返回 `unknown`。 */
+export function safeAutomationErrorCode(error: unknown): string {
+  const code = typeof error === 'object' && error !== null && 'code' in error
+    ? (error as { code?: unknown }).code
+    : undefined
+  return typeof code === 'string' && SAFE_AUTOMATION_ERROR_CODE.test(code) ? code : 'unknown'
+}
+
+/** 保留 `dispatch_interrupted` 主码语义；detail 只用于已创建执行记录的受控诊断。 */
+export function dispatchInterruptedReasonCode(error?: unknown): string {
+  return `${AutomationReasonCodes.dispatchInterrupted}:${error === undefined ? 'unknown' : safeAutomationErrorCode(error)}`
+}
+
 function conflict(message: string, code = 'conflict'): Error {
   return new RequestError(409, code, message)
 }
@@ -478,7 +517,7 @@ export class AutomationService {
       await this.automations.markAdmission(
         execution.id,
         'interrupted',
-        AutomationReasonCodes.dispatchInterrupted,
+        dispatchInterruptedReasonCode(),
       )
       recovered += 1
     }
@@ -662,6 +701,11 @@ export class AutomationService {
         timezone,
       })
     } catch (error) {
+      // 执行记录已持久化：把真实 execution_id 与可证阶段交给扫描层日志，不做任何猜测。
+      recordAutomationFailureContext(error, {
+        stage: 'after_execution_record',
+        executionId: execution.id,
+      })
       // dispatch 失败收敛：Run 仍是「无 Attempt 的 queued」时落 failed
       // （幂等——failUndispatchedRun 已收敛时此处返回 false）。随后以
       // 新鲜状态判定：Attempt 存在说明 Run 已在正常执行链上，不改写执行
@@ -670,7 +714,7 @@ export class AutomationService {
       const current = await this.runs.getRun(tenantId, run!.id)
       if (!current?.currentAttemptId) {
         await this.automations.markAdmission(
-          execution.id, 'interrupted', AutomationReasonCodes.dispatchInterrupted,
+          execution.id, 'interrupted', dispatchInterruptedReasonCode(error),
         )
       }
       throw error

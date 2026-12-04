@@ -4,7 +4,8 @@ import type { RunOrchestrationService } from '../../modules/run/run-orchestratio
 import type { RunRepository } from '../../modules/run/run-repository.ts'
 import type { PostgresAgentService } from '../../modules/agent/postgres-agent-service.ts'
 import type { PostgresAuthorizationService, TeamMemberRole } from '../../modules/authorization/postgres-authorization-service.ts'
-import { authorizationDenied, canReadWorkspaceObject } from '../../domain/authorization-errors.ts'
+import { canReadWorkspaceObject, workspaceAccessDenied } from '../../domain/authorization-errors.ts'
+import { normalizeWorkspaceId } from '../../domain/workspace-id.ts'
 import {
   projectAllRoles as allRoles,
   projectWriterRoles as writerRoles,
@@ -67,7 +68,7 @@ export function registerConversationRoutes(
     // 状态码区分空间是否存在（符合性评审 P1-3：此前抛「仅支持…」被归为 422）。
     const workspaceType = await authorization.readableWorkspaceTypeOf(workspaceId)
     if (workspaceType !== 'team') {
-      throw authorizationDenied('工作空间不存在、已归档或当前用户不是成员')
+      throw workspaceAccessDenied()
     }
     await authorization.requireTeamRole(
       workspaceId,
@@ -138,12 +139,16 @@ export function registerConversationRoutes(
     const selectedSkillVersion = skillId && skills
       ? await skills.resolveWorkbenchSkillVersion(skillId, access?.roleIds ?? identity.roleIds)
       : undefined
-    const workspaceType = await authorization.resolveWorkspaceType(workspaceId, userId)
+    // 空间访问前置校验：四种空间拒绝（不存在/已归档/他人个人空间/非成员）必须返回
+    // 同一类型化 403，且优先于 Skill/Agent 的 403/404/422，避免向非成员泄漏对象信息。
+    const requestedWorkspaceId = normalizeWorkspaceId(workspaceId)
+    const workspaceType = await authorization.resolveWorkspaceType(requestedWorkspaceId, userId)
+    if (requestedWorkspaceId && workspaceType === null) throw workspaceAccessDenied()
     // TW-10：团队空间会话是全队共享讨论，创建时不再强制绑定 Agent 成员——
     // 普通消息不产生 Run，@Agent 时才按成员固定版本执行。只读成员不得创建
     // 讨论串；显式携带成员关联时仍校验其可用性并记录固定版本（会话级默认值）。
     if (workspaceType === 'team') {
-      await authorization.requireTeamRole(workspaceId!, userId, writerRoles)
+      await authorization.requireTeamRole(requestedWorkspaceId!, userId, writerRoles)
       // 单独传 agentId 不传成员关联是有歧义的输入：拒绝而不是静默创建
       // 未绑定会话，避免调用方误以为 Agent 已绑定（发现延迟到首次 startRun）。
       if (agentId !== undefined && !workspaceAgentMemberId) {
@@ -169,7 +174,7 @@ export function registerConversationRoutes(
     const session = await orchestration.createSession({
       userId,
       title: body.title,
-      workspaceId,
+      workspaceId: requestedWorkspaceId ?? undefined,
       agentVersionId,
       selectedSkillVersionId: selectedSkillVersion?.id,
       selectedSkillReference: selectedSkillVersion?.reference,
@@ -426,7 +431,7 @@ export function registerConversationRoutes(
     await authorization.authorizeWorkbench({ userId, ...sessionAuthorizationContext(identity) })
     const workspaceType = await authorization.readableWorkspaceTypeOf(workspaceId)
     if (workspaceType !== 'team') {
-      throw authorizationDenied('工作空间不存在、已归档或当前用户不是成员')
+      throw workspaceAccessDenied()
     }
     await authorization.requireTeamRole(
       workspaceId,

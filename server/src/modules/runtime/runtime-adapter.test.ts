@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict'
 import { defaultPlatformSettings } from '../../domain/platform-settings.ts'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { createHash } from 'node:crypto'
+import { EventEmitter } from 'node:events'
 import { cp, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { PassThrough } from 'node:stream'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, it, test } from 'node:test'
 import { DataProtectionService, MemoryDataProtectionStore } from '../data-protection/data-protection-service.ts'
@@ -23,6 +26,7 @@ import {
   readSessionEvidence,
   isUnconfirmedMcpFailure,
   countedKnowledgeSearch,
+  resolveMcpInspectionTimeoutMs,
 } from './dsh-acp-runtime-adapter.ts'
 import { createManagedDshAcpProcessConfiguration } from './dsh-acp-process-configuration.ts'
 import { prepareMcpProcess } from './dsh-attempt-patch.ts'
@@ -133,7 +137,8 @@ describe('PF-03 DSH MCP process patch', () => {
     const parent = await mkdtemp(join(tmpdir(), 'dsh-work-mcp-first-discovery-'))
     const runtimeRoot = join(parent, 'runtime-root-not-created')
     const adapter = new DshAcpRuntimeAdapter({
-      runtimeId: 'runtime-mcp-first-discovery', runtimeRoot, dshRepository: process.cwd(), setupTimeoutMs: 2_000,
+      runtimeId: 'runtime-mcp-first-discovery', runtimeRoot, dshRepository: process.cwd(),
+      setupTimeoutMs: 2_000, mcpInspectionTimeoutMs: 2_000,
       process: {
         command: process.execPath,
         args: ['--experimental-strip-types', mockWorker, '--profile', 'test'],
@@ -151,10 +156,12 @@ describe('PF-03 DSH MCP process patch', () => {
     assert.equal((await stat(runtimeRoot)).isDirectory(), true)
   })
 
-  it('waits for a delayed MCP catalog and its complete tool generation', async () => {
+  it('waits for a delayed MCP catalog on the management budget instead of the Attempt setup timeout', async () => {
     const runtimeRoot = await mkdtemp(join(tmpdir(), 'dsh-work-mcp-delayed-catalog-'))
     const adapter = new DshAcpRuntimeAdapter({
-      runtimeId: 'runtime-mcp-delayed-catalog', runtimeRoot, dshRepository: process.cwd(), setupTimeoutMs: 5_000,
+      runtimeId: 'runtime-mcp-delayed-catalog', runtimeRoot, dshRepository: process.cwd(),
+      // Attempt setup stays far below the catalog delay; management discovery has its own budget.
+      setupTimeoutMs: 400, mcpInspectionTimeoutMs: 5_000,
       process: {
         command: process.execPath,
         args: ['--experimental-strip-types', mockWorker, '--profile', 'test'],
@@ -175,6 +182,218 @@ describe('PF-03 DSH MCP process patch', () => {
     assert.ok(result.latencyMs >= 1000)
   })
 })
+
+describe('management MCP discovery deadline and cleanup', () => {
+  it('parses DSH_WORK_MCP_INSPECTION_TIMEOUT_MS with the documented default and range', () => {
+    assert.equal(resolveMcpInspectionTimeoutMs(undefined), 30_000)
+    assert.equal(resolveMcpInspectionTimeoutMs(''), 30_000)
+    assert.equal(resolveMcpInspectionTimeoutMs('10000'), 10_000)
+    assert.equal(resolveMcpInspectionTimeoutMs('30000'), 30_000)
+    assert.equal(resolveMcpInspectionTimeoutMs('120000'), 120_000)
+    for (const value of [' 30000', '30000 ', '9999', '120001', '30000.0', '-1', 'abc', '1e5']) {
+      assert.throws(() => resolveMcpInspectionTimeoutMs(value), /DSH_WORK_MCP_INSPECTION_TIMEOUT_MS/, `must reject ${JSON.stringify(value)}`)
+    }
+  })
+
+  it('stops at the management budget without spending an extra 10s authentication ping', async () => {
+    const parent = await mkdtemp(join(tmpdir(), 'dsh-work-mcp-diagnosis-'))
+    let adapter: DshAcpRuntimeAdapter | undefined
+    let probeRequests = 0
+    const server = createServer(() => { probeRequests += 1 })
+    try {
+      const script = join(parent, 'diagnostic-worker.mjs')
+      await writeFile(script, diagnosticWorkerSource, 'utf8')
+      await new Promise<void>((resolve, reject) => {
+        server.once('error', reject)
+        server.listen(0, '127.0.0.1', () => resolve())
+      })
+      const address = server.address()
+      const port = typeof address === 'object' && address !== null ? address.port : 0
+      adapter = new DshAcpRuntimeAdapter({
+        runtimeId: 'runtime-mcp-diagnosis', runtimeRoot: join(parent, 'runtime'), dshRepository: process.cwd(),
+        setupTimeoutMs: 120_000, mcpInspectionTimeoutMs: 800,
+        process: { command: process.execPath, args: [script, '--profile', 'test'], cwd: parent },
+      })
+      adapters.push(adapter)
+      const started = performance.now()
+      await assert.rejects(
+        adapter.inspectMcpConnection(connectionFor(`http://127.0.0.1:${port}/mcp`, 'diagnosed')),
+        /MCP 发现/,
+      )
+      const elapsed = performance.now() - started
+      // The old path ran a 10s diagnostic ping after the discovery timeout.
+      assert.ok(elapsed < 6_000, `inspection must end with its own budget, not the extra ping: ${Math.round(elapsed)}ms`)
+      assert.equal(probeRequests, 0, 'the exhausted deadline must skip the authentication ping entirely')
+    } finally {
+      server.closeAllConnections()
+      await new Promise<void>(resolve => { server.close(() => resolve()) })
+      await adapter?.close()
+      await rm(parent, { recursive: true, force: true })
+    }
+  })
+
+  it('returns a fixed 503 and completes Worker/temp cleanup in tracked background work', async () => {
+    const parent = await mkdtemp(join(tmpdir(), 'dsh-work-mcp-stubborn-'))
+    const runtimeRoot = join(parent, 'runtime')
+    let adapter: DshAcpRuntimeAdapter | undefined
+    try {
+      const script = join(parent, 'stubborn-worker.mjs')
+      await writeFile(script, stubbornWorkerSource, 'utf8')
+      adapter = new DshAcpRuntimeAdapter({
+        runtimeId: 'runtime-mcp-stubborn', runtimeRoot, dshRepository: process.cwd(),
+        setupTimeoutMs: 120_000, mcpInspectionTimeoutMs: 600,
+        process: {
+          command: process.execPath, args: [script, '--profile', 'test'], cwd: parent,
+          // close() cannot finish inside the discovery budget: SIGTERM is ignored, so it waits this grace.
+          shutdownGraceMs: 1_500,
+        },
+      })
+      adapters.push(adapter)
+      const started = performance.now()
+      await assert.rejects(adapter.inspectMcpConnection(connectionFor('https://mcp.example.test/rpc', 'stubborn')), (error: unknown) => {
+        const failure = error as { status?: number; message?: string }
+        assert.equal(failure.status, 503)
+        assert.match(failure.message ?? '', /MCP 发现失败/)
+        return true
+      })
+      const elapsed = performance.now() - started
+      assert.ok(elapsed < 4_000, `the 503 must not wait for cleanup: ${Math.round(elapsed)}ms`)
+      // Adapter.close() awaits the tracked background cleanup, after which no Worker/temp dir remains.
+      await adapter.close()
+      assert.deepEqual(await readdir(runtimeRoot), [], 'tracked cleanup must remove the inspection directory')
+    } finally {
+      await adapter?.close()
+      await rm(parent, { recursive: true, force: true })
+    }
+  })
+
+  it('removes the inspection temp dir when MCP patch preparation fails before the client starts', async () => {
+    const runtimeRoot = await mkdtemp(join(tmpdir(), 'dsh-work-mcp-prepare-'))
+    try {
+      const adapter = new DshAcpRuntimeAdapter({
+        runtimeId: 'runtime-mcp-prepare', runtimeRoot, dshRepository: process.cwd(), mcpInspectionTimeoutMs: 5_000,
+        // No --profile: prepareMcpProcess refuses the controlled MCP patch before any Worker starts.
+        process: { command: process.execPath, args: [], cwd: process.cwd() },
+      })
+      adapters.push(adapter)
+      await assert.rejects(adapter.inspectMcpConnection(connectionFor('https://mcp.example.test/rpc', 'prepare')), /MCP 发现失败/)
+      assert.deepEqual(await readdir(runtimeRoot), [])
+    } finally {
+      await rm(runtimeRoot, { recursive: true, force: true })
+    }
+  })
+
+  it('removes the inspection temp dir when the ACP client cannot launch', async () => {
+    const runtimeRoot = await mkdtemp(join(tmpdir(), 'dsh-work-mcp-launch-'))
+    try {
+      const adapter = new DshAcpRuntimeAdapter({
+        runtimeId: 'runtime-mcp-launch', runtimeRoot, dshRepository: process.cwd(), mcpInspectionTimeoutMs: 5_000,
+        // Empty command makes spawn() throw synchronously inside the discovery try block.
+        process: { command: '', args: ['--profile', 'test'], cwd: process.cwd() },
+      })
+      adapters.push(adapter)
+      await assert.rejects(adapter.inspectMcpConnection(connectionFor('https://mcp.example.test/rpc', 'launch')), /MCP 发现失败/)
+      assert.deepEqual(await readdir(runtimeRoot), [])
+    } finally {
+      await rm(runtimeRoot, { recursive: true, force: true })
+    }
+  })
+
+  it('removes the tool-catalog temp dir when the worker cannot launch', async () => {
+    const runtimeRoot = await mkdtemp(join(tmpdir(), 'dsh-work-tool-catalog-launch-'))
+    try {
+      const adapter = new DshAcpRuntimeAdapter({
+        runtimeId: 'runtime-tool-catalog-launch', runtimeRoot, dshRepository: process.cwd(), setupTimeoutMs: 2_000,
+        process: { command: '', args: ['--profile', 'test'], cwd: process.cwd() },
+      })
+      adapters.push(adapter)
+      await assert.rejects(adapter.listTools(), /工具目录发现失败/)
+      assert.deepEqual(await readdir(runtimeRoot), [])
+    } finally {
+      await rm(runtimeRoot, { recursive: true, force: true })
+    }
+  })
+
+  it('bounds the post-SIGKILL exit wait so close() cannot hang request paths', async () => {
+    const fake = uncooperativeChildProcess()
+    const client = AcpJsonRpcClient.launch({
+      command: 'uncooperative-worker', args: [], cwd: process.cwd(), shutdownGraceMs: 40, shutdownKillWaitMs: 60,
+    }, {
+      onSessionUpdate: () => undefined,
+      onPermissionRequest: async () => ({ outcome: { outcome: 'cancelled' } }),
+    }, { spawnProcess: () => fake.child })
+    const pending = client.initialize().then(() => undefined, (error: Error) => error)
+    const started = performance.now()
+    await client.close()
+    const elapsed = performance.now() - started
+    assert.ok(elapsed < 2_000, `close() must be bounded even when the child never exits: ${Math.round(elapsed)}ms`)
+    assert.deepEqual(fake.kills, ['SIGTERM', 'SIGKILL'])
+    assert.match((await pending)?.message ?? '', /ACP connection closed/)
+    fake.exit()
+  })
+})
+
+/** A real Worker that reports "Internal error" and never publishes a tool catalog. */
+const diagnosticWorkerSource = `
+import { createInterface } from 'node:readline'
+process.stderr.write('Internal error: simulated MCP transport failure\\n')
+const lines = createInterface({ input: process.stdin, crlfDelay: Infinity })
+lines.on('line', line => {
+  let message
+  try { message = JSON.parse(line) } catch { return }
+  if (message.method === 'initialize' && message.id !== undefined) {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { protocolVersion: 1, agentCapabilities: {}, authMethods: [] } }) + '\\n')
+  } else if (message.method === 'session/new' && message.id !== undefined) {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { sessionId: 'inspection-session' } }) + '\\n')
+  }
+})
+`
+
+/** Same Worker, but it ignores SIGTERM so cleanup outlives the discovery budget. */
+const stubbornWorkerSource = `
+import { createInterface } from 'node:readline'
+process.on('SIGTERM', () => {})
+process.stderr.write('Internal error: simulated MCP transport failure\\n')
+const lines = createInterface({ input: process.stdin, crlfDelay: Infinity })
+lines.on('line', line => {
+  let message
+  try { message = JSON.parse(line) } catch { return }
+  if (message.method === 'initialize' && message.id !== undefined) {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { protocolVersion: 1, agentCapabilities: {}, authMethods: [] } }) + '\\n')
+  } else if (message.method === 'session/new' && message.id !== undefined) {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { sessionId: 'stubborn-session' } }) + '\\n')
+  }
+})
+`
+
+function connectionFor(endpoint: string, serverName: string) {
+  return {
+    snapshot: {
+      connector_id: `connector-${serverName}`, server_name: serverName, transport: 'streamable-http' as const,
+      endpoint, auth_type: 'none' as const, capability_digest: 'a'.repeat(64),
+    },
+    headers: {},
+  }
+}
+
+/** A child process that never emits exit, to prove close() bounds its post-SIGKILL wait. */
+function uncooperativeChildProcess() {
+  const child = new EventEmitter() as unknown as ChildProcessWithoutNullStreams & EventEmitter
+  const kills: NodeJS.Signals[] = []
+  Object.assign(child, {
+    stdin: new PassThrough(),
+    stdout: new PassThrough(),
+    stderr: new PassThrough(),
+    pid: 424242,
+    kill: (signal: NodeJS.Signals) => { kills.push(signal); return true },
+  })
+  return {
+    child,
+    kills,
+    exit: () => { (child as unknown as EventEmitter).emit('exit', null, 'SIGKILL') },
+  }
+}
+
 
 describe('Runtime Manifest compiler', () => {
   it('produces a stable digest independent of object key insertion order', () => {
@@ -1971,6 +2190,75 @@ describe('DSH ACP Runtime Adapter', () => {
     assert.ok(!events.some(event => event.event_type === 'run.cancelled'))
   })
 
+  it('uses the configured authorization hard timeout, logs slow/timeout outcomes and fails the Attempt', async () => {
+    const logs: Array<{ out: string; phase: string; timeout: number; slow: number }> = []
+    const adapter = await createAdapter(100, undefined, undefined, {
+      authorizeExecution: () => new Promise<void>(() => undefined),
+      authorizationCheckTimeoutMs: 80,
+      authorizationCheckSlowMs: 20,
+      authorizationLog: entry => { logs.push({ out: entry.outcome, phase: entry.phase, timeout: entry.timeout_ms, slow: entry.slow_ms }) },
+    })
+    const input = manifest('run-auth-timeout', 'attempt-1')
+    const events: RuntimeEvent[] = []
+    const handle = await adapter.execute(input)
+    adapter.subscribe(input.run_id, event => { events.push(event) })
+    const result = await handle.done
+    assert.equal(result.status, 'failed')
+    assert.equal(result.errorCode, 'AUTHORIZATION_CHECK_UNAVAILABLE')
+    const failed = events.find(event => event.event_type === 'run.failed')
+    assert.equal(failed?.safe_metadata['authorization_phase'], 'setup')
+    assert.ok(typeof failed?.safe_metadata['authorization_check_ms'] === 'number'
+      && Number(failed?.safe_metadata['authorization_check_ms']) >= 80)
+    assert.equal(failed?.safe_metadata['authorization_timeout_ms'], 80)
+    assert.equal(failed?.safe_metadata['authorization_slow_ms'], 20)
+    assert.equal(failed?.safe_metadata['authorization_outcome'], 'timeout')
+    assert.ok(logs.some(entry => entry.out === 'slow' && entry.phase === 'setup' && entry.timeout === 80 && entry.slow === 20))
+    assert.ok(logs.some(entry => entry.out === 'timeout' && entry.phase === 'setup'))
+  })
+
+  it('records a slow authorization that recovers before the hard timeout and continues the run', async () => {
+    const logs: Array<{ out: string; phase: string }> = []
+    const adapter = await createAdapter(100, undefined, undefined, {
+      authorizeExecution: async () => { await new Promise(resolve => setTimeout(resolve, 40)) },
+      authorizationCheckTimeoutMs: 500,
+      authorizationCheckSlowMs: 10,
+      authorizationLog: entry => { logs.push({ out: entry.outcome, phase: entry.phase }) },
+    })
+    const result = await (await adapter.execute(manifest('run-auth-slow', 'attempt-1'))).done
+    assert.equal(result.status, 'completed', result.errorMessage ?? undefined)
+    assert.ok(logs.some(entry => entry.out === 'slow' && entry.phase === 'setup'))
+    assert.ok(logs.some(entry => entry.out === 'recovered' && entry.phase === 'setup'))
+  })
+
+  it('injects the authorization probe budget into the actual Worker environment', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-auth-probe-env-'))
+    const log = join(root, 'probe.log')
+    const create = async (configuration: Record<string, unknown>) => {
+      const runtimeRoot = await mkdtemp(join(tmpdir(), 'dsh-auth-probe-env-runtime-'))
+      const adapter = new DshAcpRuntimeAdapter({
+        runtimeId: 'runtime-auth-probe-env',
+        runtimeRoot,
+        dshRepository: process.cwd(),
+        process: {
+          command: process.execPath,
+          args: ['--experimental-strip-types', mockWorker],
+          cwd: process.cwd(),
+          env: { MOCK_AUTHORIZATION_PROBE_LOG: log },
+        },
+        shutdownGraceMs: 500,
+        ...configuration,
+      })
+      adapters.push(adapter)
+      return adapter
+    }
+    const defaultAdapter = await create({})
+    assert.equal((await (await defaultAdapter.execute(manifest('run-probe-default', 'attempt-1'))).done).status, 'completed')
+    assert.equal((await readFile(log, 'utf8')).trim(), '15000')
+    const customAdapter = await create({ authorizationToolProbeTimeoutMs: 21_000 })
+    assert.equal((await (await customAdapter.execute(manifest('run-probe-custom', 'attempt-1'))).done).status, 'completed')
+    assert.equal((await readFile(log, 'utf8')).trim(), '15000\n21000')
+  })
+
   it('turns a deadline into RUN_TIMEOUT and keeps attempts isolated', async () => {
     const adapter = await createAdapter(100)
     const first = manifest('run-timeout', 'attempt-1', '[hang] exceed deadline')
@@ -1994,6 +2282,32 @@ describe('DSH ACP Runtime Adapter', () => {
     assert.equal(typeof failed?.safe_metadata['elapsed_ms'], 'number')
     assert.ok(events.some(event => event.event_type === 'run.started'))
     assert.ok(!events.some(event => event.event_type === 'assistant.completed'))
+  })
+
+  it('writes a structured run.timeout line with phase, configured limit and elapsed time', async () => {
+    const warnings: string[] = []
+    const originalWarn = console.warn
+    console.warn = (...args: unknown[]) => { warnings.push(args.map(String).join(' ')) }
+    try {
+      const adapter = await createAdapter(100)
+      const input = manifest('run-timeout-log', 'attempt-1', '[hang] exceed deadline')
+      input.limits.timeout_seconds = 1
+      input.budget.reservation.duration_ms = 1000
+      const result = await (await adapter.execute(input)).done
+      assert.equal(result.status, 'failed')
+      assert.equal(result.errorCode, 'RUN_TIMEOUT')
+    } finally {
+      console.warn = originalWarn
+    }
+    const line = warnings.find(message => message.includes('"event":"run.timeout"'))
+    assert.ok(line, 'run.timeout JSON line is written')
+    const parsed = JSON.parse(line!) as Record<string, unknown>
+    assert.equal(parsed['run_id'], 'run-timeout-log')
+    assert.equal(parsed['attempt_id'], 'attempt-1')
+    assert.equal(parsed['timeout_phase'], 'execution')
+    assert.equal(parsed['timeout_ms'], 1000)
+    assert.equal(typeof parsed['elapsed_ms'], 'number')
+    assert.match(String(parsed['at']), /^\d{4}-\d{2}-\d{2}T/)
   })
 
   it('bounds Worker startup separately and reports the setup phase on timeout', async () => {

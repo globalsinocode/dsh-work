@@ -6,6 +6,9 @@ import { toolPreconditionFailed, toolUnavailable } from '../runtime/platform-too
 import type { RuntimeKnowledgeDocument } from '../runtime/runtime-types.ts'
 import { knowledgeViewLevel, visibleBaseIdsSql } from './knowledge-access.ts'
 import type { KnowledgeCitation, KnowledgeProvider, KnowledgeResolution, KnowledgeToolResult } from './knowledge-provider.ts'
+import { maxSessionKnowledgeBases } from './knowledge-base-service.ts'
+import type { KnowledgeRunEventPort } from './knowledge-run-event-port.ts'
+import { expandKnowledgeScope, type ExpandedKnowledgeBase } from './knowledge-scope.ts'
 import type { PostgresKnowledgeConnection } from './knowledge-connection.ts'
 import { WeKnoraRequestError, WeKnoraUnavailableError, type WeKnoraClient, type WeKnoraFailureReason } from './weknora-client.ts'
 import { knowledgeFooterHeading, knowledgeFooterNotes } from '../../domain/citation-footer.ts'
@@ -26,6 +29,9 @@ const maxExcerptLength = 4000
 const maxSkippedBases = 20
 const documentIdPattern = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
 
+/** 检索范围只要求平台库 ID、WeKnora 外部 ID 与名称。 */
+type SearchBase = Pick<ExpandedKnowledgeBase, 'id' | 'externalId' | 'name'>
+
 interface SelectedBaseRow {
   id: string
   externalId: string
@@ -34,6 +40,15 @@ interface SelectedBaseRow {
   /** 知识库因更换连接地址标为“原连接已更换”（功能规则第 11 节）。 */
   moved: boolean
 }
+
+/** 结果交付前复核的实时范围：全部不可用时按 skipped/unavailable 语义收敛，不交付旧片段。 */
+type ScopeRecheck =
+  | { state: 'ok'; baseIds: Set<string>; truncated: boolean }
+  | { state: 'unavailable'; failureReason: 'not_configured' }
+  | { state: 'skipped'; skippedBases: string[]; movedBases?: string[]; skippedReason?: 'agent_not_permitted' }
+
+const baseNames = (bases: SelectedBaseRow[]) =>
+  bases.map(base => base.name.trim()).filter(Boolean).slice(0, maxSkippedBases)
 
 /**
  * 企业知识库接入 WeKnora（功能规则第 11 节）。可见范围按部门授权实时计算，
@@ -48,14 +63,17 @@ export class WeKnoraKnowledgeProvider implements KnowledgeProvider {
   private readonly database: DatabaseClient
   private readonly connection: PostgresKnowledgeConnection
   private readonly audit: AuditTrail | undefined
+  /** 工具侧截断事件经同一 Run 事件仓储写入（计算序号、触发 SSE），不另建写入链。 */
+  private readonly runEvents: KnowledgeRunEventPort | undefined
   /** 本进程最近一次写入连接行的检索成功（见 recordSuccess）。 */
   private lastRecordedSuccess: { at: number; rerankOutcome: string | null } | null = null
 
-  constructor(database: DatabaseClient, connection: PostgresKnowledgeConnection, audit?: AuditTrail) {
+  constructor(database: DatabaseClient, connection: PostgresKnowledgeConnection, audit?: AuditTrail, runEvents?: KnowledgeRunEventPort) {
     this.database = database
     this.connection = connection
     this.connectionId = connection.connectionId
     this.audit = audit
+    this.runEvents = runEvents
   }
 
   /**
@@ -104,6 +122,32 @@ export class WeKnoraKnowledgeProvider implements KnowledgeProvider {
     }
   }
 
+  /**
+   * D2 结果交付前复核边界（计划 6.4）：重新读取当前员工/Agent 的 `knowledge:view`、连接状态、会话当前
+   * 选择，并按同一展开规则 + 同一 20 上限重算检索范围。返回实时允许的知识库 ID 集合，供调用方剔除
+   * 失权/移出范围的命中。
+   *
+   * 注意：这是“检索返回结果 → 平台写入引用/交给模型”之间的复核边界，**不是已证明的撤权交付栅栏**。
+   * 它缩小了旧片段被交付的窗口，但不保证撤权提交与 DSH 实际 handoff 的线性化顺序；不能对外宣称
+   * “撤权后不再交付”。
+   */
+  private async currentSearchScope(input: { sessionId: string; userId: string; agentVersionId: string }): Promise<ScopeRecheck> {
+    const { levels, selected } = await this.evaluate(input)
+    if (!levels.connection) return { state: 'unavailable', failureReason: 'not_configured' }
+    if (!levels.employee) return { state: 'skipped', skippedBases: baseNames(selected) }
+    if (!levels.agent) return { state: 'skipped', skippedBases: [], skippedReason: 'agent_not_permitted' }
+    const expanded = await expandKnowledgeScope(this.database, {
+      userId: input.userId,
+      selectedBaseIds: selected.map(base => base.id),
+      connectionId: this.connectionId,
+    })
+    const skippedBases = baseNames(selected.filter(base => !base.visible && !base.moved))
+    const movedBases = baseNames(selected.filter(base => !base.visible && base.moved))
+    const skips = { skippedBases, ...(movedBases.length ? { movedBases } : {}) }
+    if (!expanded.bases.length) return { state: 'skipped', ...skips }
+    return { state: 'ok', baseIds: new Set(expanded.bases.map(base => base.id)), truncated: expanded.truncated }
+  }
+
   async resolveContext(input: {
     sessionId: string
     userId: string
@@ -115,7 +159,7 @@ export class WeKnoraKnowledgeProvider implements KnowledgeProvider {
     const { levels, selected } = await this.evaluate(input)
 
     // Manifest 最多记 20 个名称；会话所选知识库没有数量上限，超出的不再逐一提示。
-    const names = (bases: SelectedBaseRow[]) => bases.map(base => base.name.trim()).filter(Boolean).slice(0, maxSkippedBases)
+    const names = baseNames
 
     // 会话没有添加知识库：不具备检索条件时与之前相同，不进入 Manifest；否则按 WK18 提示添加知识库。
     if (!selected.length) {
@@ -131,12 +175,21 @@ export class WeKnoraKnowledgeProvider implements KnowledgeProvider {
     // Agent 的判断取其执行身份的全部岗位角色，不用与员工角色取交集后的权限（5.1、WK14）。
     if (!levels.agent) return { status: 'skipped', ...empty, skippedReason: 'agent_not_permitted' }
 
-    const scope = selected.filter(base => base.visible)
     // 原连接已更换的知识库单独提示，不说成“你已无权查看”，避免员工误以为被收回了权限。
     const skippedBases = names(selected.filter(base => !base.visible && !base.moved))
     const movedBases = names(selected.filter(base => !base.visible && base.moved))
     const skips = { skippedBases, ...(movedBases.length ? { movedBases } : {}) }
-    if (!scope.length) return { status: 'skipped', documents: [], citations: [], ...skips }
+    // D2（计划 6.4）：检索范围 = 显式所选根库 + 各自当前可见的 active 后代，按根选择次序稳定排序后
+    // 截断到 20 个；父库自身也参与检索。所选根不可见时整棵子树跳过（不静默改选子库）。
+    const expanded = await expandKnowledgeScope(this.database, {
+      userId: input.userId,
+      selectedBaseIds: selected.map(base => base.id),
+      connectionId: this.connectionId,
+    })
+    const scope = expanded.bases
+    const truncated = expanded.truncated
+    const withTruncated = (value: boolean) => (truncated || value ? { truncated: true } : {})
+    if (!scope.length) return { status: 'skipped', documents: [], citations: [], ...skips, ...(truncated ? { truncated: true } : {}) }
 
     // 补充检索（带上一条提问）共用一次检索超时的整体时限：首次检索照旧，补充检索只用剩余时间，
     // 发消息前最坏的同步等待不再叠加成两轮完整超时。
@@ -148,7 +201,7 @@ export class WeKnoraKnowledgeProvider implements KnowledgeProvider {
       if (!(error instanceof WeKnoraUnavailableError || error instanceof WeKnoraRequestError)) throw error
       const failureReason = error instanceof WeKnoraUnavailableError ? error.reason : 'protocol'
       await this.recordFailure(failureReason)
-      return { status: 'unavailable', documents: [], citations: [], ...skips, failureReason }
+      return { status: 'unavailable', documents: [], citations: [], ...skips, failureReason, ...(truncated ? { truncated: true } : {}) }
     }
     // 功能规则第 11 节：本次提问没有结果时，再用“上一条提问 + 本次提问”检索一次，追问也能命中；两次结果不合并。
     // 第二次失败时保留第一次“没有找到”的结果，不算不可用。
@@ -164,7 +217,37 @@ export class WeKnoraKnowledgeProvider implements KnowledgeProvider {
       }
     }
     await this.recordSuccess(retrieved.rerankOutcome)
-    return { status: 'ok', documents: retrieved.documents, citations: retrieved.citations, ...skips }
+    // D2 复核边界：WeKnora 搜索与文档元数据返回后、返回片段/引用前，按当前授权、连接状态、会话选择
+    // 和同一展开/20 上限重新复核；失权或移出范围的命中一律丢弃，全失权时按 skipped/unavailable 收敛。
+    const recheck = await this.currentSearchScope(input)
+    if (recheck.state === 'unavailable') {
+      return { status: 'unavailable', documents: [], citations: [], ...skips, failureReason: recheck.failureReason, ...(truncated ? { truncated: true } : {}) }
+    }
+    if (recheck.state === 'skipped') {
+      return { status: 'skipped', documents: [], citations: [], skippedBases: recheck.skippedBases, ...(recheck.movedBases?.length ? { movedBases: recheck.movedBases } : {}), ...(recheck.skippedReason ? { skippedReason: recheck.skippedReason } : {}), ...(truncated ? { truncated: true } : {}) }
+    }
+    const keptIndexes: number[] = []
+    const droppedNames: string[] = []
+    retrieved.citations.forEach((citation, index) => {
+      if (recheck.baseIds.has(citation.knowledgeBaseId)) keptIndexes.push(index)
+      else droppedNames.push(citation.knowledgeBaseName)
+    })
+    // 命中的片段全部失权：不交付旧片段，按 skipped 语义收敛（避免页脚误报“没有找到相关内容”）。
+    if (retrieved.citations.length && !keptIndexes.length) {
+      const merged = [...new Set([...skips.skippedBases, ...droppedNames])].slice(0, maxSkippedBases)
+      return { status: 'skipped', documents: [], citations: [], skippedBases: merged, ...(truncated || recheck.truncated ? { truncated: true } : {}) }
+    }
+    const documents = keptIndexes.map(index => retrieved.documents[index]!)
+    const citations = keptIndexes.map(index => retrieved.citations[index]!)
+    const mergedSkipped = [...new Set([...skips.skippedBases, ...droppedNames])].slice(0, maxSkippedBases)
+    return {
+      status: 'ok',
+      documents,
+      citations,
+      skippedBases: mergedSkipped,
+      ...(movedBases.length ? { movedBases } : {}),
+      ...withTruncated(recheck.truncated),
+    }
   }
 
   /**
@@ -196,20 +279,53 @@ export class WeKnoraKnowledgeProvider implements KnowledgeProvider {
     const client = levels.connection ? await this.connection.client() : null
     if (!client) throw toolUnavailable('企业知识库尚未配置或已停用，本次检索未执行')
     if (!selected.length) throw toolPreconditionFailed('这次对话没有添加知识库')
-    let candidates = selected
+    // D2（计划 6.4）：每次调用都按当前选择实时展开（显式所选根库 + 当前可见 active 后代），
+    // 并按与执行前检索相同的稳定顺序截断到 20 个；工具不能沿用旧快照绕过当前上限。
+    const expanded = await expandKnowledgeScope(this.database, {
+      userId: input.userId,
+      selectedBaseIds: selected.map(base => base.id),
+      connectionId: this.connectionId,
+    })
+    const skippedRoots = selected.filter(base => !base.visible && !base.moved)
+    const movedRoots = selected.filter(base => !base.visible && base.moved)
+    let candidates = expanded.bases
+    let skippedBases = baseNames(skippedRoots)
+    let movedBases = baseNames(movedRoots)
     if (input.knowledgeBaseNames?.length) {
       const wanted = new Set(input.knowledgeBaseNames.map(name => name.trim()))
-      const known = new Set(selected.map(base => base.name.trim()))
-      const unknown = [...wanted].filter(name => !known.has(name))
-      if (unknown.length) {
-        throw toolPreconditionFailed(`这些知识库不在本次对话添加的范围内：${unknown.join('、')}。可用的知识库：${[...known].join('、')}`)
+      const byName = new Map<string, ExpandedKnowledgeBase[]>()
+      for (const base of expanded.bases) {
+        const name = base.name.trim()
+        byName.set(name, [...(byName.get(name) ?? []), base])
       }
-      candidates = selected.filter(base => wanted.has(base.name.trim()))
+      const unknown = [...wanted].filter(name => !byName.has(name))
+      if (unknown.length) {
+        throw toolPreconditionFailed(`这些知识库不在本次对话添加的范围内：${unknown.join('、')}。可用的知识库：${[...byName.keys()].join('、')}`)
+      }
+      // 同名库明确拒绝歧义，不能因名称相同扩大检索范围；提示只列当前可见范围内的名称。
+      const ambiguous = [...wanted].filter(name => (byName.get(name)?.length ?? 0) > 1)
+      if (ambiguous.length) {
+        throw toolPreconditionFailed(`这些知识库名称在本次对话范围内有多个同名库，请改用唯一名称：${ambiguous.join('、')}`)
+      }
+      // 父库名展开其可见子树，子库名检索该子库及其可见后代（计划 6.4）；仍受当前 20 上限约束，
+      // 因此不得用旧快照扩大范围。
+      const children = new Map<string, ExpandedKnowledgeBase[]>()
+      for (const base of expanded.bases) {
+        if (!base.parentId) continue
+        children.set(base.parentId, [...(children.get(base.parentId) ?? []), base])
+      }
+      const allowedIds = new Set<string>()
+      const includeSubtree = (base: ExpandedKnowledgeBase) => {
+        if (allowedIds.has(base.id)) return
+        allowedIds.add(base.id)
+        for (const child of children.get(base.id) ?? []) includeSubtree(child)
+      }
+      for (const name of wanted) for (const base of byName.get(name) ?? []) includeSubtree(base)
+      candidates = expanded.bases.filter(base => allowedIds.has(base.id))
+      skippedBases = baseNames(skippedRoots.filter(base => wanted.has(base.name.trim())))
+      movedBases = baseNames(movedRoots.filter(base => wanted.has(base.name.trim())))
     }
-    const scope = candidates.filter(base => base.visible)
-    const names = (bases: SelectedBaseRow[]) => bases.map(base => base.name.trim()).filter(Boolean).slice(0, maxSkippedBases)
-    const skippedBases = names(candidates.filter(base => !base.visible && !base.moved))
-    const movedBases = names(candidates.filter(base => !base.visible && base.moved))
+    const scope = candidates
     if (!scope.length) throw toolPreconditionFailed('所选知识库当前都不可用（已删除、已无权查看或连接已更换）')
     input.signal?.throwIfAborted()
     const auditTarget = `Attempt ${input.attemptId}`
@@ -228,13 +344,29 @@ export class WeKnoraKnowledgeProvider implements KnowledgeProvider {
     await this.recordSuccess(retrieved.rerankOutcome)
     // 工具超时或 Attempt 取消后不再写入引用：模型没有拿到的资料不能出现在页脚（评审 PR 118）。
     input.signal?.throwIfAborted()
-    const ordinals = await this.appendToolCitations(input, retrieved.citations)
+    // D2 结果交付前复核边界（计划 6.4）：retrieve 之后、写引用/返回工具结果之前，按当前员工与 Agent
+    // 授权、连接状态、会话选择及同一展开/20 上限重新复核；失权或移出范围的命中一律不写引用、不返回模型。
+    // 这是复核边界，不是已证明的撤权交付栅栏，不宣称“撤权后不再交付”。
+    const recheck = await this.currentSearchScope(input)
+    if (recheck.state === 'unavailable') throw toolUnavailable('企业知识库尚未配置或已停用，本次检索未完成')
+    if (recheck.state === 'skipped') {
+      throw toolPreconditionFailed(recheck.skippedReason
+        ? '当前不能检索企业知识库：员工或 AI 同事已没有知识库查看权限'
+        : '所选知识库当前都不可用（已删除、已无权查看或连接已更换）')
+    }
+    const citations = retrieved.citations.filter(citation => recheck.baseIds.has(citation.knowledgeBaseId))
+    const truncated = expanded.truncated || recheck.truncated
+    input.signal?.throwIfAborted()
+    // D2：工具侧首次发生截断时，先把事件写入同一 Run 事件链，确认落库后才写引用/返回结果；
+    // 失败即关闭：不把已截断结果当作正常成功交给模型。
+    if (truncated) await this.confirmToolScopeTruncation(input)
+    const ordinals = await this.appendToolCitations(input, citations)
     await this.audit?.appendAudit(input.userId, 'knowledge.search.tool', input.runId, 'success', input.traceId,
       `${auditTarget}：知识检索工具（第 ${input.callNumber} 次），检索词 ${query.length} 字，知识库 ${scope.map(base => base.id).join('、')}，`
-        + `命中 ${retrieved.citations.map(citation => `${citation.externalDocumentId}:${citation.relevanceScore.toFixed(3)}`).join('、') || '无'}`,
+        + `命中 ${citations.map(citation => `${citation.externalDocumentId}:${citation.relevanceScore.toFixed(3)}`).join('、') || '无'}`,
       'run')
     return {
-      documents: retrieved.citations.map((citation, index) => ({
+      documents: citations.map((citation, index) => ({
         ordinal: ordinals[index]!,
         title: citation.title,
         knowledgeBaseName: citation.knowledgeBaseName,
@@ -244,6 +376,7 @@ export class WeKnoraKnowledgeProvider implements KnowledgeProvider {
       skippedBases,
       movedBases,
       remainingCalls: maxKnowledgeToolCalls - input.callNumber,
+      ...(truncated ? { truncated: true } : {}),
     }
   }
 
@@ -251,6 +384,33 @@ export class WeKnoraKnowledgeProvider implements KnowledgeProvider {
    * 引用续编（KS5）：接在本 Attempt 已有引用之后编号；同一文档、同一校验值的分段已在本 Attempt 中出现时
    * 不新增行，沿用原序号。锁住 Attempt 行，序号分配与写入在同一事务中完成。
    */
+  /** 工具侧截断事件确认：每 Attempt 只写一次；落库失败让工具明确失败，不静默返回截断结果。 */
+  private async confirmToolScopeTruncation(input: { runId: string; attemptId: string; traceId: string }): Promise<void> {
+    if (!this.runEvents) throw toolUnavailable('知识库检索范围截断状态无法确认，本次检索不返回结果')
+    const [existing] = await this.database<{ exists: boolean }[]>`
+      select exists (
+        select 1 from run_events
+         where tenant_id = ${tenantId} and attempt_id = ${input.attemptId}
+           and event_type = 'knowledge.scope.truncated'
+      ) as exists
+    `
+    if (existing?.exists) return
+    try {
+      await this.runEvents.appendSystemEvent({
+        tenantId,
+        runId: input.runId,
+        attemptId: input.attemptId,
+        eventType: 'knowledge.scope.truncated',
+        displayMessage: '知识库检索范围已截断',
+        safeMetadata: { limit: maxSessionKnowledgeBases },
+        traceId: input.traceId,
+        occurredAt: new Date().toISOString(),
+      })
+    } catch {
+      throw toolUnavailable('知识库检索范围截断状态无法确认，本次检索不返回结果')
+    }
+  }
+
   private async appendToolCitations(input: { runId: string; attemptId: string }, citations: KnowledgeCitation[]): Promise<number[]> {
     if (!citations.length) return []
     return this.database.begin(async transaction => {
@@ -289,10 +449,23 @@ export class WeKnoraKnowledgeProvider implements KnowledgeProvider {
   }
 
   async addCitationFooter(attemptId: string, answer: string): Promise<string> {
-    const [attempt] = await this.database<{ status: string | null; skipped: string[] | null; moved: string[] | null; reason: string | null }[]>`
+    // D2 截断方案 A：页脚判据优先本 Run 已确认落库的 knowledge.scope.truncated 事件，其次 Manifest
+    // 顶层 knowledge_truncated。两者都不满足不显示截断提示；两条同时成立也只提示一次。
+    const [attempt] = await this.database<{
+      status: string | null; skipped: string[] | null; moved: string[] | null; reason: string | null
+      truncated: boolean | null; truncationEvent: boolean
+    }[]>`
       select manifest->>'knowledge_status' as status, manifest->'knowledge_skipped_bases' as skipped,
              manifest->'knowledge_moved_bases' as moved,
-             manifest->>'knowledge_skipped_reason' as reason
+             manifest->>'knowledge_skipped_reason' as reason,
+             case when jsonb_typeof(manifest->'knowledge_truncated') = 'boolean'
+                  then (manifest->>'knowledge_truncated')::boolean else null end as truncated,
+             exists (
+               select 1 from run_events e
+                where e.tenant_id = ${tenantId} and e.attempt_id = ${attemptId}
+                  and e.event_type = 'knowledge.scope.truncated'
+                  and e.safe_metadata->>'late' is distinct from 'true'
+             ) as "truncationEvent"
         from run_attempts where tenant_id = ${tenantId} and id = ${attemptId}
     `
     const citations = await this.database<{ ordinal: number; documentId: string; title: string; updatedAt: Date }[]>`
@@ -316,6 +489,9 @@ export class WeKnoraKnowledgeProvider implements KnowledgeProvider {
     } else if (attempt?.status === 'ok') {
       sections.push(knowledgeFooterNotes.noMatch)
     }
+    if (attempt?.truncated === true || attempt?.truncationEvent === true) {
+      sections.push(knowledgeFooterNotes.scopeTruncated)
+    }
     if (attempt?.reason === 'agent_not_permitted') {
       sections.push(knowledgeFooterNotes.agentNotPermitted)
     }
@@ -326,7 +502,7 @@ export class WeKnoraKnowledgeProvider implements KnowledgeProvider {
     return answer.trim() ? `${answer.trim()}\n\n${sections.join('\n\n')}` : sections.join('\n\n')
   }
 
-  private async retrieve(client: WeKnoraClient, query: string, scope: SelectedBaseRow[], deadline?: number): Promise<{
+  private async retrieve(client: WeKnoraClient, query: string, scope: SearchBase[], deadline?: number): Promise<{
     documents: RuntimeKnowledgeDocument[]
     citations: KnowledgeCitation[]
     rerankOutcome: string | null

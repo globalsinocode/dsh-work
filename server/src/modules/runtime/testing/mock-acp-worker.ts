@@ -30,6 +30,8 @@ const initDelayMs = initDelayArg ? Number(initDelayArg.slice('--delay-init='.len
 
 // Lets tests read the system prompt the Adapter handed to this Worker.
 if (process.env.MOCK_SYSTEM_PROMPT_LOG) appendFileSync(process.env.MOCK_SYSTEM_PROMPT_LOG, `${process.env.DSH_AGENT_SYSTEM_PROMPT ?? ''}\n`)
+// Lets tests capture the authorization probe budget actually delivered to the Worker env.
+if (process.env.MOCK_AUTHORIZATION_PROBE_LOG) appendFileSync(process.env.MOCK_AUTHORIZATION_PROBE_LOG, `${process.env.DSH_AUTHORIZATION_PROBE_TIMEOUT_MS ?? ''}\n`)
 const lines = createInterface({ input: process.stdin, crlfDelay: Infinity })
 
 lines.on('line', (line) => {

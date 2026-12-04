@@ -45,14 +45,35 @@ export interface KnowledgeAdminBase {
   /** 嵌入模型与当前配置不同；仍按原模型检索，原模型从 WeKnora 删除后才失效（功能规则第 11 节）。 */
   needsRebuild: boolean
   /** unavailable：原连接已更换，不参与检索、员工端不显示，可恢复（功能规则第 11 节）。 */
-  status: 'active' | 'unavailable'
+  status: 'active' | 'unavailable' | 'deleting'
   /** WeKnora 中为该知识库配置了摘要模型（功能规则第 11 节）；WeKnora 不可用时为 null。 */
   summaryModelConfigured: boolean | null
+  /** 平台级父子库（知识库层级方案 D1）。管理端只维护部门库树。 */
+  parentId: string | null
+  parentName: string | null
+  /** 可见链长度，仅展示；真实深度用 `trueDepth`。 */
+  depth: number
+  trueDepth: number
+  /** 直接子库数（含 unavailable，不含 deleted）。有子库时不能删除。 */
+  childCount: number
 }
 
 export interface KnowledgeAdminBaseList {
   items: KnowledgeAdminBase[]
   statsAvailable: boolean
+}
+
+export interface KnowledgeAdminBaseInput {
+  name: string
+  description?: string
+  ownerDepartmentId: string
+  /** 可选父库：只能建在部门父库下；管理端不能给个人库建子库。 */
+  parentId?: string
+}
+
+export interface KnowledgeAdminMoveInput {
+  /** null = 设为顶级（部门）知识库。 */
+  parentId: string | null
 }
 
 export interface KnowledgeAdminDepartment {

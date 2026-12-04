@@ -19,6 +19,8 @@ export type RuntimeEventType =
   | 'tool.completed'
   | 'approval.required'
   | 'approval.resolved'
+  /** D2 截断方案 A：知识库展开超过单次上限时由平台补记，必须先确认落库再生成回答页脚。 */
+  | 'knowledge.scope.truncated'
   | 'run.waiting'
   | 'run.cancel_requested'
   | 'run.cancelled'
@@ -154,6 +156,12 @@ export interface RuntimeManifest {
   knowledge_skipped_reason?: 'agent_not_permitted'
   /** 所选但因更换连接地址标为“原连接已更换”而跳过的知识库名称（功能规则第 11 节）；只用于回答页脚，不进入提示词。 */
   knowledge_moved_bases?: string[]
+  /**
+   * D2 截断方案 A：执行前检索的知识库（含父库/可见子库）超过单次 20 个上限，本次只检索前 20 个。
+   * 与 `knowledge_status`/`knowledge_skipped_bases` 同级，是 Manifest 的顶层标记（`knowledge_context`
+   * 只是知识片段数组，不承载该标记）；只用于回答页脚，不进入提示词。
+   */
+  knowledge_truncated?: boolean
   /** PF-05 reviewed, ACL-filtered memory versions fixed for this Attempt. */
   memory_context?: RuntimeControlledMemory[]
   /**

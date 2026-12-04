@@ -591,12 +591,15 @@ async function toggleMcpConnector(connector: ConnectorDefinition) {
   const disabling = connector.status !== 'disabled'
   try {
     await ElMessageBox.confirm(
-      disabling ? '停用后，所有 Agent 的新运行和在途调用都会被拒绝。' : '仅能力摘要仍与当前发现记录一致时才能重新启用。',
+      disabling
+        ? '停用后，所有 Agent 的新运行和在途调用都会被拒绝。'
+        : '启用前会先探测连接器，只有探测通过才恢复启用；探测失败会保持停用并记录失败原因。若连接配置、凭据或能力清单已变化，需要先重新检查。',
       `${disabling ? '停用' : '启用'}“${connector.name}”？`,
       { confirmButtonText: `确认${disabling ? '停用' : '启用'}`, cancelButtonText: '取消', type: 'warning' },
     )
     actionLoading.value = `mcp-status:${connector.id}`
     await contentStore.setMcpConnectorStatus(connector.id, disabling ? 'disabled' : 'enabled')
+    if (!disabling) ElMessage.success(`“${connector.name}”探测通过，已恢复启用`)
   } catch (cause) {
     if (cause instanceof Error) ElMessage.error(cause.message)
   } finally {
@@ -647,19 +650,69 @@ function handleMcpMoreCommand(command: string, connector: ConnectorDefinition) {
   else if (command === 'delete') void deleteMcpConnector(connector)
 }
 
+/** “全部检查”最多同时探测的连接器数量：避免一次点击把所有 MCP 探测同时压到 DSH Runtime。 */
+const HEALTH_CHECK_CONCURRENCY = 3
+
+/**
+ * 按输入顺序逐项执行检查，最多 `limit` 个同时在途；每项用 `Promise.allSettled` 独立收敛，
+ * 单项失败只影响该项，不会让整批结果一起 reject。
+ */
+async function settleWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  task: (item: T) => Promise<R>,
+): Promise<Array<PromiseSettledResult<R>>> {
+  const settled: Array<PromiseSettledResult<R>> = new Array(items.length)
+  let cursor = 0
+  const worker = async () => {
+    while (cursor < items.length) {
+      const index = cursor
+      cursor += 1
+      const [outcome] = await Promise.allSettled([task(items[index]!)])
+      settled[index] = outcome!
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(Math.max(limit, 1), items.length) }, () => worker()))
+  return settled
+}
+
+function checkFailureReason(cause: unknown) {
+  const message = cause instanceof Error ? cause.message.trim() : ''
+  return message || '检查未完成'
+}
+
 async function refreshHealth() {
   healthRefreshing.value = true
   try {
-    const results = await Promise.all(contentStore.connectors.map((connector) => contentStore.checkConnector(connector.id)))
-    const unavailable = results.filter(connectorNeedsRecovery)
-    const disabledCount = results.filter(connector => connector.status === 'disabled').length
-    if (unavailable.length) ElNotification.error({
+    const connectors = [...contentStore.connectors]
+    const settled = await settleWithConcurrency(
+      connectors,
+      HEALTH_CHECK_CONCURRENCY,
+      (connector) => contentStore.checkConnector(connector.id),
+    )
+    const failures = settled.flatMap((outcome, index) => outcome.status === 'rejected'
+      ? [{ connector: connectors[index]!, reason: checkFailureReason(outcome.reason) }]
+      : [])
+    const checked = settled.flatMap((outcome) => outcome.status === 'fulfilled' ? [outcome.value] : [])
+    const unavailable = checked.filter(connectorNeedsRecovery)
+    const disabledCount = checked.filter(connector => connector.status === 'disabled').length
+    if (failures.length) {
+      // 部分成功：逐项列出失败对象与原因，同时说明其余连接器的检查结果已生效。
+      const updated = checked.length ? `其余 ${checked.length} 个连接器已按本次结果更新` : '没有连接器完成检查'
+      const unavailableText = unavailable.length ? `，其中 ${unavailable.map((connector) => connector.name).join('、')} 检查结果为异常` : ''
+      ElNotification.error({
+        title: `${failures.length} 个连接器检查失败`,
+        message: `对象：${failures.map(({ connector, reason }) => `${connector.name}（${reason}）`).join('、')}${unavailableText}。${updated}。下一步：逐项检查端点、凭据引用和依赖状态后重试。`,
+        duration: 8000,
+      })
+    } else if (unavailable.length) ElNotification.error({
       title: `${unavailable.length} 个连接器异常`,
       message: `对象：${unavailable.map((connector) => connector.name).join('、')}。下一步：逐项检查端点、凭据引用和依赖状态。`,
       duration: 8000,
     })
-    else ElMessage.success(`检查完成：${results.length - disabledCount} 个连接器健康${disabledCount ? `，${disabledCount} 个保持人工停用` : ''}`)
+    else ElMessage.success(`检查完成：${checked.length - disabledCount} 个连接器健康${disabledCount ? `，${disabledCount} 个保持人工停用` : ''}`)
   } catch (cause) {
+    // 单项失败已在上面逐项展示；这里只兜底队列本身或渲染之外的意外错误。
     ElMessage.error(cause instanceof Error ? cause.message : '批量健康检查失败')
   } finally {
     healthRefreshing.value = false

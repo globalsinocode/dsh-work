@@ -1,6 +1,7 @@
-import ElementPlus, { ElNotification } from 'element-plus'
+import ElementPlus, { ElMessage, ElMessageBox, ElNotification } from 'element-plus'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
+import { defineComponent, h, inject, provide } from 'vue'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -8,6 +9,25 @@ import CapabilityManagementView from './CapabilityManagementView.vue'
 import { useAuthStore } from '../stores/auth'
 import { useContentStore } from '../stores/content'
 import { adminApi } from '../api/client'
+
+/** 把 el-dropdown 的 command 事件桥接给桩按钮，让测试能点击“更多”里的启用/停用。 */
+const dropdownCommandKey = Symbol('dropdown-command')
+
+const ElDropdownStub = defineComponent({
+  emits: ['command'],
+  setup(_props, { slots, emit }) {
+    provide(dropdownCommandKey, (command: string) => emit('command', command))
+    return () => h('div', { class: 'el-dropdown-stub' }, [slots.default?.(), slots.dropdown?.()])
+  },
+})
+
+const ElDropdownItemStub = defineComponent({
+  props: { command: { type: String, default: '' } },
+  setup(props, { slots }) {
+    const run = inject<(command: string) => void>(dropdownCommandKey, () => undefined)
+    return () => h('button', { type: 'button', onClick: () => run(props.command) }, slots.default?.())
+  },
+})
 
 const wrappers: VueWrapper[] = []
 afterEach(() => {
@@ -42,9 +62,9 @@ async function render(canManage = true, initial = '/skills') {
           template: '<div class="el-select-stub"><slot /></div>',
         },
         ElOption: true,
-        ElDropdown: { template: '<div class="el-dropdown-stub"><slot /><slot name="dropdown" /></div>' },
+        ElDropdown: ElDropdownStub,
         ElDropdownMenu: { template: '<div class="el-dropdown-menu-stub"><slot /></div>' },
-        ElDropdownItem: { template: '<button type="button"><slot /></button>' },
+        ElDropdownItem: ElDropdownItemStub,
       },
     },
   })
@@ -451,5 +471,90 @@ describe('Skill installation sibling tab', () => {
     expect(publish).toHaveBeenCalledWith(skill.id, 'published')
     expect(wrapper.get('.skill-test-dialog').text()).toContain('Skill 已发布')
     expect(wrapper.get('[data-testid="skill-action-feedback"]').text()).toContain('Skill 已发布')
+  })
+
+  it('limits “全部检查” to three concurrent connector checks and reports per-item failures', async () => {
+    const { wrapper, content } = await render(true, '/connectors')
+    const connectors = Array.from({ length: 7 }, (_, index) => ({
+      ...offlinePendingMcp(),
+      id: `connector-mcp-batch-${index}`,
+      name: `批量检查 MCP ${index}`,
+      status: 'disabled' as const,
+    }))
+    content.connectors.splice(0, content.connectors.length, ...connectors)
+    await flushPromises()
+
+    let inFlight = 0
+    let maxInFlight = 0
+    const pending: Array<() => void> = []
+    const check = vi.spyOn(content, 'checkConnector').mockImplementation((connectorId: string) => {
+      const connector = connectors.find(item => item.id === connectorId)!
+      inFlight += 1
+      maxInFlight = Math.max(maxInFlight, inFlight)
+      return new Promise((resolve, reject) => {
+        pending.push(() => {
+          inFlight -= 1
+          if (connector.id === 'connector-mcp-batch-4') reject(new Error('MCP 探测失败：timeout'))
+          else resolve({ ...connector, status: 'healthy' })
+        })
+      })
+    })
+    const error = vi.spyOn(ElNotification, 'error').mockImplementation(() => ({ close: () => undefined }))
+    const success = vi.spyOn(ElMessage, 'success').mockImplementation(() => undefined as never)
+
+    await wrapper.get('[data-action="refresh-connectors"]').trigger('click')
+    await flushPromises()
+    expect(inFlight, '最多同时 3 个连接器在途检查').toBe(3)
+
+    // 每释放一轮，队列补位；任何时刻在途都不超过 3。
+    for (let wave = 0; wave < 3; wave += 1) {
+      const batch = pending.splice(0)
+      expect(batch.length).toBeGreaterThan(0)
+      batch.forEach(release => release())
+      await flushPromises()
+      expect(inFlight).toBeLessThanOrEqual(3)
+    }
+    expect(maxInFlight).toBe(3)
+    expect(check).toHaveBeenCalledTimes(7)
+    expect(pending).toHaveLength(0)
+
+    // 逐项失败与部分成功：失败项保留自己的原因，其余 6 项照常更新并计数。
+    expect(error).toHaveBeenCalledWith(expect.objectContaining({
+      title: '1 个连接器检查失败',
+      message: expect.stringContaining('批量检查 MCP 4（MCP 探测失败：timeout）'),
+    }))
+    expect(error).toHaveBeenCalledWith(expect.objectContaining({
+      message: expect.stringContaining('其余 6 个连接器已按本次结果更新'),
+    }))
+    expect(success).not.toHaveBeenCalled()
+  })
+
+  it('confirms that enabling probes first and keeps the connector disabled when the probe fails', async () => {
+    const { wrapper, content } = await render(true, '/connectors')
+    const connector = { ...offlinePendingMcp(), status: 'disabled' as const }
+    content.connectors.splice(0, content.connectors.length, connector)
+    await flushPromises()
+
+    const confirm = vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as never)
+    const failure = 'MCP Connector「离线待审核 MCP」启用探测失败（timeout），连接器保持停用'
+    const enable = vi.spyOn(content, 'setMcpConnectorStatus').mockRejectedValue(new Error(failure))
+    const error = vi.spyOn(ElMessage, 'error').mockImplementation(() => undefined as never)
+
+    const enableButton = wrapper.findAll('button').find(button => button.text().trim() === '启用')
+    expect(enableButton).toBeDefined()
+    await enableButton!.trigger('click')
+    await flushPromises()
+
+    expect(confirm).toHaveBeenCalledWith(
+      expect.stringContaining('启用前会先探测连接器'),
+      `启用“${connector.name}”？`,
+      expect.anything(),
+    )
+    expect(confirm.mock.calls[0]![0]).not.toContain('仅能力摘要')
+    expect(enable).toHaveBeenCalledWith(connector.id, 'enabled')
+    expect(error).toHaveBeenCalledWith(failure)
+    // 失败不得乐观显示“已生效”，连接器保持停用。
+    expect(wrapper.get('.el-table__row').text()).toContain('已停用')
+    expect(wrapper.get('.el-table__row').text()).not.toContain('已生效')
   })
 })

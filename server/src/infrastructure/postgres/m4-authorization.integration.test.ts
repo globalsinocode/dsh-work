@@ -105,7 +105,7 @@ test('authorization is fail-closed and compiles the effective identity into Runt
   assert.equal(personalGrantCount?.count, 0)
   await assert.rejects(
     authorization.authorizeWorkbench({ userId: 'U00008', workspaceId: personalWorkspaceId }),
-    /不是成员/,
+    /工作空间不存在、已归档或当前用户无权访问/,
   )
 
   const defaultSession = await orchestration.createSession({
@@ -121,7 +121,7 @@ test('authorization is fail-closed and compiles the effective identity into Runt
       workspaceId: 'ws-supply',
       agentVersionId: 'agent-version-dsh-work-assistant-1',
     }),
-    /不是成员/,
+    /工作空间不存在、已归档或当前用户无权访问/,
   )
 
   const workspaceId = `ws-auth-${randomUUID().slice(0, 8)}`

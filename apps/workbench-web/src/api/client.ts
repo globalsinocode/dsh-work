@@ -63,6 +63,9 @@ import type {
 } from '../types/domain'
 import type {
   KnowledgeBase,
+  KnowledgeBaseCreateInput,
+  KnowledgeBaseMoveInput,
+  KnowledgeDeleteResult,
   KnowledgeDepartmentOption,
   KnowledgeDocument,
   KnowledgeDocumentPage,
@@ -616,11 +619,17 @@ export const workbenchApi = {
     request<KnowledgeBase[]>(options.stats === false ? '/knowledge-bases?stats=false' : '/knowledge-bases'),
   getKnowledgeBase: (knowledgeBaseId: string, options: { stats?: boolean } = {}) =>
     request<KnowledgeBase>(`/knowledge-bases/${encodeURIComponent(knowledgeBaseId)}${options.stats === false ? '?stats=false' : ''}`),
-  createKnowledgeBase: (input: { name: string; description?: string; ownerDepartmentId?: string; includeDescendants?: boolean }) =>
+  /** 当前用户可见的直接子库（D1 详情页“子库”页签与选择器树形浏览使用）。 */
+  listKnowledgeBaseChildren: (knowledgeBaseId: string) =>
+    request<KnowledgeBase[]>(`/knowledge-bases/${encodeURIComponent(knowledgeBaseId)}/children`),
+  createKnowledgeBase: (input: KnowledgeBaseCreateInput) =>
     request<KnowledgeBase>('/knowledge-bases', { method: 'POST', body: JSON.stringify(input) }),
+  /** 调整上级：`parentId: null` 设为顶级库。 */
+  moveKnowledgeBase: (knowledgeBaseId: string, input: KnowledgeBaseMoveInput) =>
+    request<KnowledgeBase>(`/knowledge-bases/${encodeURIComponent(knowledgeBaseId)}/move`, { method: 'POST', body: JSON.stringify(input) }),
   updateKnowledgeBase: (knowledgeBaseId: string, input: { name?: string; description?: string }) =>
     request<KnowledgeBase>(`/knowledge-bases/${encodeURIComponent(knowledgeBaseId)}`, { method: 'PATCH', body: JSON.stringify(input) }),
-  deleteKnowledgeBase: (knowledgeBaseId: string) => request<{ deleted: true }>(`/knowledge-bases/${encodeURIComponent(knowledgeBaseId)}`, { method: 'DELETE' }),
+  deleteKnowledgeBase: (knowledgeBaseId: string) => request<KnowledgeDeleteResult>(`/knowledge-bases/${encodeURIComponent(knowledgeBaseId)}`, { method: 'DELETE' }),
   addKnowledgeGrant: (knowledgeBaseId: string, input: { departmentId: string; includeDescendants?: boolean }) =>
     request<KnowledgeBase>(`${`/knowledge-bases/${encodeURIComponent(knowledgeBaseId)}`}/grants`, { method: 'POST', body: JSON.stringify(input) }),
   revokeKnowledgeGrant: (knowledgeBaseId: string, grantId: string) =>

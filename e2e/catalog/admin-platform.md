@@ -185,7 +185,7 @@
 
 **前置数据：** 隔离一次性 PostgreSQL、受控管理员、可改变 Tool 清单的合成 MCP 发现 Runtime、一个已发布 Agent；不得连接开发业务库或生产服务
 
-**spec：** `e2e/admin-mcp-connector.integration.spec.ts`、`e2e/agent-capabilities.integration.spec.ts`、`server/src/infrastructure/postgres/mcp-connector-governance.integration.test.ts`、`server/src/infrastructure/postgres/mcp-auto-activation-upgrade.integration.test.ts`
+**spec：** `e2e/admin-mcp-connector.integration.spec.ts`、`e2e/agent-capabilities.integration.spec.ts`、`server/src/infrastructure/postgres/mcp-connector-governance.integration.test.ts`、`server/src/infrastructure/postgres/mcp-auto-activation-upgrade.integration.test.ts`、`server/src/http/api-contract.test.ts`、`apps/admin-web/src/views/CapabilityManagementView.test.ts`
 
 1. 在“MCP 连接器”页面填写名称与 Streamable HTTP 地址，登记“上游权限说明”（说明凭据和上游服务的访问边界，不执行数据过滤）；受保护端点选择“无认证”时，“测试连接”显示该服务要求 Bearer Token，不将上游 401/403 折叠为通用 `Internal error`。填写 Bearer Token 后，“添加 MCP”保持禁用，直到执行不落库的“测试连接”并成功发现 Tool；修改名称、地址、认证方式或 Token 会使测试结果失效。添加接口再次通过 DSH 复核，复核失败不写入 Connector 或凭据；成功后平台生成 Connector 标识与 MCP 命名空间，Token 加密入库且不回显，登记时发现的 Tool 清单立即生效。
 2. 列表保持与 Skill 管理一致的工具栏、表格和分页结构，不增加统计卡片；列按“名称、Endpoint、认证方式、工具数量、状态、更新时间、添加时间、添加人员、操作”排列。“工具数量”显示生效 Tool 数，有待确认项时附“N 待确认”标记，并可打开 Tool 名称、描述和输入 Schema 清单；操作列直接提供查看、检查，其余凭据轮换、停用或启用、删除收进“更多”；页面不出现 Agent 权限入口。
@@ -196,8 +196,9 @@
 7. 从列表删除 Connector 并二次确认；列表立即移除该项，选定该连接器的 Agent 后续运行被拒绝，独占 Bearer 凭据销毁；Connector 行、能力快照、健康检查和调用审计继续保留用于追溯。
 8. 从旧版“等待审核/需要重新审核”状态升级时，分别构造“当前 Bearer 凭据晚于最近检查”和“当前凭据已有后续检查”两种记录；前者保持 `degraded`，后者才允许恢复。对已经被旧迁移错误恢复的记录，纠正迁移应重新要求检查且不得伪造健康检查证据。
 9. 租户登记超过 20 个健康 MCP Connector 不受限制；单个 Agent Version 选择超过 20 个时拒绝。
+10. 对已停用的 Connector 执行“启用”：平台先探测连接器。只有探测通过，且探测期间配置、凭据、审批状态与能力清单都没有变化时，才恢复“已生效”并写入健康记录；探测失败时保持“已停用”，留下离线健康检查与失败审计，失败提示包含连接器名和固定的失败类别，不包含远端原始响应、地址查询参数或凭据。探测期间发生停用、删除、端点或认证方式变更、凭据轮换、重新检查或批准清单变化时返回冲突并要求先重新检查，迟到的启用不能覆盖已提交的停用。历史不受支持的认证方式（如 `user_oauth`）不能启用，提示需删除或改为 Bearer Token 后重新登记；启用接口只接受“启用/停用”，其他状态值被拒绝。
 
-**验收：** MCP 复用现有 Connector 管理。管理员无需填写内部标识、命名空间或所属系统；Bearer Token 只在新增或轮换时输入，查询与详情不回显。连通测试不持久化 Connector 或 Token，测试成功后才能添加，添加时仍由服务端重新测试，不能只依赖页面状态。登记时的清单即生效；之后新增或输入 Schema 变化的 Tool 须管理员确认，远端删除的 Tool 立即下线；运行时策略逐 Tool 核对生效清单与当前加载的输入 Schema。Agent Version 按整个 Connector 选择，不提供逐 Tool 权限管理。健康检查和凭据轮换不能覆盖人工停用；只有被选定、健康且生效清单非空的 Connector 才会进入 Agent Attempt。停用和删除会移除运行可用性，删除同时销毁独占密钥但保留治理证据。P1 浏览器证明真实 PostgreSQL 管理状态和页面边界；加密密文、运行时解密、DSH 调用与逐调用审计由 Runtime/服务集成测试覆盖，真实外部服务证据留 PF-MCP-P2。
+**验收：** MCP 复用现有 Connector 管理。管理员无需填写内部标识、命名空间或所属系统；Bearer Token 只在新增或轮换时输入，查询与详情不回显。连通测试不持久化 Connector 或 Token，测试成功后才能添加，添加时仍由服务端重新测试，不能只依赖页面状态。登记时的清单即生效；之后新增或输入 Schema 变化的 Tool 须管理员确认，远端删除的 Tool 立即下线；运行时策略逐 Tool 核对生效清单与当前加载的输入 Schema。Agent Version 按整个 Connector 选择，不提供逐 Tool 权限管理。健康检查和凭据轮换不能覆盖人工停用；只有被选定、健康且生效清单非空的 Connector 才会进入 Agent Attempt。启用必须先探测，探测失败或探测期间配置/审批变化时保持停用且不产生“已生效”健康状态；不受支持的认证方式不能启用。停用和删除会移除运行可用性，删除同时销毁独占密钥但保留治理证据。P1 浏览器证明真实 PostgreSQL 管理状态和页面边界；加密密文、运行时解密、DSH 调用与逐调用审计由 Runtime/服务集成测试覆盖，真实外部服务证据留 PF-MCP-P2。
 
 ### PF-MCP-02 MCP 调用结果未知时的显示与对账
 
@@ -218,7 +219,7 @@
 ### PF-MCP-03 MCP 连接器“发送员工身份”（外部应用调用上下文，EA-S1）
 
 **优先级：** P0（个人信息与按人授权） · **角色：** 连接器管理员、只读管理员、员工 · **运行层级：** 单元、隔离 PostgreSQL 集成（服务层，合成 Runtime）、P1 受控真实 DSH（一次性 PostgreSQL、平台真实入口、模型网关假上游与假外部应用，opt-in）与 P0 浏览器冒烟（管理端开关）；真实外部应用按 PF-MCP-P2 另留证<br>
-**前置数据：** 一个 Bearer 认证、凭据独占的 MCP Connector；一个无认证的 MCP Connector；个人空间、项目空间各一个，登录账号分别为手机号与邮箱、其中一人已绑定钉钉的员工<br>
+**前置数据：** 一个 Bearer 认证、凭据独占的 MCP Connector；一个无认证的 MCP Connector；一个历史 `user_oauth` 认证的已登记 Connector；个人空间、项目空间各一个，登录账号分别为手机号与邮箱、其中一人已绑定钉钉的员工<br>
 **spec：** `server/src/domain/mcp-call-context.test.ts`、`server/src/infrastructure/postgres/mcp-connector-governance.integration.test.ts`、`server/src/modules/tool/mcp-employee-identity-dsh.e2e.integration.test.ts`（P1）、`apps/admin-web/src/views/CapabilityManagementView.test.ts`、`e2e/mvp-smoke.spec.ts`
 
 1. 管理员在“MCP 连接器”打开 Bearer 认证 Connector 的详情，看到“发送员工身份”开关（默认关闭）及说明：开启后，结果只给一个人看的调用（员工本人的对话和个人定时任务，以及 Agent 主动任务）附带该员工的平台用户 ID、手机号、邮箱和钉钉账号；项目空间中结果多人可见的调用只告知“结果多人可见”。开启后列表中该 Connector 标出“发送员工身份”。
@@ -226,8 +227,9 @@
 3. 开启后，员工本人在个人空间的对话与定时任务运行时，该 Connector 的 MCP 请求带 `X-DSH-Work-Visibility: personal` 与该员工的 `X-DSH-Work-Viewer-*`（手机号去掉 `+86`；登录账号为邮箱时带邮箱；已绑定钉钉时带钉钉 userid）；项目空间中的运行（含结果归属空间为项目空间的定时任务）带 `shared`、不带员工标识；Agent 主动任务（含放在项目空间的）带 `personal`，员工标识为接收人。请求头都带 Run、Attempt 与 Agent 标识。
 4. 未开启的 Connector、发布验证与管理端运行不带调用上下文；开启后凭据被发现与其他 Connector 共用时，本次运行不发送员工身份。
 5. 调用审计记录每次调用是否带调用上下文及 `personal`/`shared`，管理端“最近调用”与对账可见。
+6. 历史 `user_oauth` 等不受支持的认证方式既不能启用，也不能进入 Agent 运行：管理端启用返回 422 并指出连接器名与认证方式；运行期在解析连接器时以同一口径拒绝，不落入通用不可用，也不误报员工凭据无效。操作人员按提示删除或改为 Bearer Token 后重新登记。
 
-**验收：** 员工身份只发给管理员明确开启、Bearer 认证且凭据独占的 Connector；`personal`/`shared` 按结果实际给谁看判定；员工标识只出现在 `personal` 调用中；请求头只经环境变量注入、不写入 DSH patch 正文。服务层集成与冒烟不能证明真实外部应用的识别与过滤，按 PF-MCP-P2 留证。
+**验收：** 员工身份只发给管理员明确开启、Bearer 认证且凭据独占的 Connector；`personal`/`shared` 按结果实际给谁看判定；员工标识只出现在 `personal` 调用中；请求头只经环境变量注入、不写入 DSH patch 正文。不受支持的认证方式（如 `user_oauth`）不能启用或执行，错误指出连接器名与认证方式。服务层集成与冒烟不能证明真实外部应用的识别与过滤，按 PF-MCP-P2 留证。
 
 ### PF-MCP-P2 真实 MCP 与 DSH 发布前验收
 

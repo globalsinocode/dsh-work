@@ -17,6 +17,15 @@ import type { ModelRouteSnapshot } from '../../model/model-types.ts'
 import type { KnowledgeResolution } from '../../knowledge/knowledge-provider.ts'
 import { tenantId, runtimeId, type OrchestrationDependencies } from './orchestration-dependencies.ts'
 
+/**
+ * D2 截断方案 A：执行前检索已截断、但 `knowledge.scope.truncated` 事件未能确认落库时的固定失败码。
+ * 截断状态未确认时不得把截断后的结果当作正常成功交给模型。
+ */
+export const KNOWLEDGE_SCOPE_TRUNCATION_PERSIST_FAILED = 'KNOWLEDGE_SCOPE_TRUNCATION_PERSIST_FAILED'
+
+/** 截断事件的展示文案：不含知识库名称。 */
+const knowledgeScopeTruncatedMessage = '知识库检索范围超过单次对话上限，本次仅检索前 20 个可见知识库'
+
 /** Turns an accepted request into a persisted, queued Attempt with an immutable Manifest. */
 export class AttemptDispatcher {
   private readonly deps: OrchestrationDependencies
@@ -277,6 +286,9 @@ export class AttemptDispatcher {
       ...(knowledge?.skippedBases.length ? { knowledge_skipped_bases: knowledge.skippedBases } : {}),
       ...(knowledge?.movedBases?.length ? { knowledge_moved_bases: knowledge.movedBases } : {}),
       ...(knowledge?.skippedReason ? { knowledge_skipped_reason: knowledge.skippedReason } : {}),
+      // D2 截断方案 A：执行前检索展开超过 20 个知识库时，把截断状态固定在 Manifest 顶层（不放进 knowledge_context），
+      // 只影响回答页脚；本 Attempt 之前的 Manifest 不受影响。
+      ...(knowledge?.truncated === true ? { knowledge_truncated: true } : {}),
       ...(memoryContext.length ? { memory_context: memoryContext.map(memory => ({
         memoryVersionId: memory.memoryVersionId,
         title: memory.title,
@@ -363,7 +375,64 @@ export class AttemptDispatcher {
       ...(options.requireUndispatched ? { requireUndispatched: true } : {}),
       ...sources,
     })
+    // D2 截断方案 A：截断事件必须在把 Attempt 交给 Runtime 之前确认落库；未确认就不继续执行。
+    if (manifest.knowledge_truncated === true) await this.appendKnowledgeScopeTruncated(run, manifest)
     this.scheduler.enqueue(run, manifest)
+  }
+
+  /**
+   * D2 截断方案 A：为已持久化的 Attempt 补记 `knowledge.scope.truncated`。
+   * 序号交给现有 `appendEvent` writer：它会在与 Runtime 事件冲突时按当前 Attempt 最大序号重分配，
+   * 这里不自增、不另建事件写入。落库失败时按固定错误失败本 Attempt/Run（fail-closed），
+   * 不静默按“未截断”继续。
+   */
+  private async appendKnowledgeScopeTruncated(run: RunRecord, manifest: RuntimeManifest): Promise<void> {
+    try {
+      await this.deps.runs.appendEvent({
+        id: `event-system-knowledge-scope-truncated-${manifest.attempt_id}`,
+        tenantId,
+        runId: run.id,
+        attemptId: manifest.attempt_id,
+        sequence: 1,
+        eventType: 'knowledge.scope.truncated',
+        displayMessage: knowledgeScopeTruncatedMessage,
+        // 不记录知识库名称；count 只在知识检索侧能确认时才有，缺省不猜测。
+        safeMetadata: { limit: 20 },
+        traceId: manifest.trace_id ?? `trace-${run.id}`,
+        occurredAt: new Date().toISOString(),
+      })
+    } catch (error) {
+      console.error('knowledge.scope.truncated was not persisted; failing the attempt', { runId: run.id, error })
+      await this.failAttemptForUnconfirmedTruncation(run, manifest.attempt_id)
+      throw Object.assign(new Error('知识库检索范围截断状态未能确认落库，本次执行已失败'), {
+        code: KNOWLEDGE_SCOPE_TRUNCATION_PERSIST_FAILED,
+      })
+    }
+  }
+
+  /** 截断事件未落库时收敛 Attempt 与 Run；残留清理失败只记录，不掩盖固定失败。 */
+  private async failAttemptForUnconfirmedTruncation(run: RunRecord, attemptId: string) {
+    try {
+      const attempt = await this.deps.runs.getAttempt(tenantId, attemptId)
+      if (attempt && !['failed', 'cancelled', 'succeeded'].includes(attempt.status)) {
+        await this.deps.runs.transitionAttempt(tenantId, attemptId, 'failed', KNOWLEDGE_SCOPE_TRUNCATION_PERSIST_FAILED)
+      }
+      const current = await this.deps.runs.getRun(tenantId, run.id)
+      if (current && !['failed', 'cancelled', 'succeeded'].includes(current.status)) {
+        await this.deps.runs.transitionRun(tenantId, run.id, 'failed')
+      }
+      await this.deps.runs.appendSystemEvent({
+        tenantId,
+        runId: run.id,
+        attemptId,
+        eventType: 'run.failed',
+        displayMessage: '知识库检索范围截断状态未能确认落库，本次执行已失败',
+        safeMetadata: { error_code: KNOWLEDGE_SCOPE_TRUNCATION_PERSIST_FAILED },
+        traceId: `trace-${run.id}`,
+      })
+    } catch (cleanupError) {
+      console.error('failed to converge the attempt after unconfirmed knowledge truncation', cleanupError)
+    }
   }
 
   /** Fixes the route snapshot, then runs every check that does not need the Attempt row. */
