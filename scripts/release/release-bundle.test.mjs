@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 
 import { missingBundleFiles, serverConfigFiles, uncoveredConfigFiles } from './release-bundle.mjs'
+import './release-integrity.test.mjs'
 
 function fixture(files) {
   const root = mkdtempSync(join(tmpdir(), 'dsh-work-release-bundle-'))

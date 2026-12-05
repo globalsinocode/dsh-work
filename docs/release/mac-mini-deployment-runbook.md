@@ -95,7 +95,7 @@ DWP_OFFHOST='/Volumes/dsh-work-backups'
 
 此步骤在开发/运维端和 GitHub 完成，不在生产服务器构建：
 
-1. 确认部署改动已合并到 dsh-work 的 `main`，目标 Commit 的 CI 四个 Job（Static checks and build、Unit tests、PostgreSQL integration tests、Browser tests，后两个的每个分片）全部成功；发布工作流会再次核对。
+1. 确认部署改动已合并到 dsh-work 的 `main`，目标 Commit 的 CI **8 个精确检查**全部成功：`Static checks and build`、`Unit tests`、`PostgreSQL integration tests (1/2)`、`(2/2)`、`Browser tests (p0 1/2)`、`(p0 2/2)`、`(p1 workbench)`、`(p1 admin)`；发布工作流会逐项核对，缺任一分片即拒绝。
 2. 在仓库 `Settings → General → Releases` 启用 **Enable release immutability**。
    旧 Release 不会因此自动变为不可变 Release；不能用旧可变包充当新发布包。
 3. 确认 `server/package.json` 中的 `releaseVersion` 与准备发布的日期版本一致。
@@ -259,10 +259,16 @@ DWP_BUNDLE="${DWP_BOOTSTRAP}/dsh-work-${DWP_TAG}"
 ' "${DWP_BUNDLE}/release.json" "${DWP_VERSION}" "${DWP_SOURCE_SHA}"
 test -x "${DWP_BUNDLE}/scripts/deploy/release.sh"
 test -x "${DWP_BUNDLE}/scripts/deploy/install-release-watcher.sh"
+test -x "${DWP_BUNDLE}/scripts/deploy/audit-release.mjs"
+DWP_MANIFEST_SHA256="$(tar -xOf "${DWP_BOOTSTRAP}/${DWP_ARCHIVE}" \
+  "dsh-work-${DWP_TAG}/release.json" | shasum -a 256 | awk '{print $1}')"
+"${DWP_NODE}" "${DWP_BUNDLE}/scripts/deploy/audit-release.mjs" \
+  --root "${DWP_BUNDLE}" --manifest-sha256 "${DWP_MANIFEST_SHA256}"
 ```
 
-任何验证失败都停止。不能只验证随包下载的 SHA-256，也不能手工更改 `release.json`、
-忽略来源证明或从某个未经验证的源码目录启动应用。
+`release.json` 不能自校验；这里的期望摘要来自已通过资产 SHA-256 与 attestation 验证的归档，属于目录外可信根。schema v2 同时登记普通文件的字节数/sha256 和构件实际生成的每条 symlink 路径/相对目标；审计把 `modified`、`missing`、`extra`、`type_changed` 分开报告，并拒绝绝对、逃逸 Release 根或悬空的链接。旧 schema v1 只允许在显式提供逐路径 symlink allowlist 时兼容审计，不能把某台主机现场的链接数量硬编码到所有 Release。
+
+任何验证失败都停止。不能只验证随包下载的 SHA-256，也不能手工更改 `release.json`、忽略来源证明或从某个未经验证的源码目录启动应用。
 
 ## 7. 首次创建运行配置与证书目录
 
@@ -349,9 +355,7 @@ bash "${DWP_BUNDLE}/scripts/deploy/preflight.sh" "${DWP_ROOT}" "${DWP_BUNDLE}"
 bash "${DWP_BUNDLE}/scripts/deploy/release.sh" "${DWP_VERSION}" "${DWP_ROOT}"
 ```
 
-首次需要执行这一次 `release.sh`；它会再次验证来源，把发布包放入 `releases/<Tag>`，
-初始化独立 PostgreSQL、执行迁移、建立 `current`、安装 Node LaunchAgent、启动 Nginx 并
-检查 HTTPS，成功后写入 `active-release`。不要用裸 `docker compose up`、`pnpm dev` 或
+首次需要执行这一次 `release.sh`；它会再次验证来源，在替换任何缓存目录前用归档中的外部 `release.json` 摘要完整审计 staging，把发布包放入 `releases/<Tag>`，初始化独立 PostgreSQL、执行迁移、建立 `current`、安装 Node LaunchAgent、启动 Nginx并检查 HTTPS，再审计一次已激活目录，成功后写入 `active-release`。不要用裸 `docker compose up`、`pnpm dev` 或
 手工软链接代替，也不要给尚未创建 `current` 的空目录直接安装 watcher。
 
 失败时停止，保留目录、数据卷和日志；不能直接重新运行第 7 节覆盖配置。若已经成功启动，
@@ -764,8 +768,7 @@ bash "${DWP_ROOT}/current/scripts/deploy/rollback.sh" "${DWP_ROLLBACK_VERSION}" 
 
 监听器调用的 `release.sh` 会：
 
-1. 验证不可变 Release、Release 资产、Sigstore 构建来源和 SHA-256，并从已验证归档重新
-   建立非活动 Release 目录；
+1. 验证不可变 Release、Release 资产、Sigstore 构建来源和 SHA-256；从已验证归档提取 `release.json` 的目录外可信摘要，完整审计 staging 的文件 hash/bytes/type 与精确 symlink 目标后，才建立非活动 Release 目录；
 2. 校验 macOS/ARM64、Docker Desktop、Node、证书、身份配置、发布包的 DSH
    Lock，并与宿主机已安装的 DSH 做一次真实 ACP 启动握手；
 3. 已有版本时先停止旧后端，并使用旧版本 Compose 生成数据库与持久文件备份；首次部署
@@ -774,8 +777,7 @@ bash "${DWP_ROOT}/current/scripts/deploy/rollback.sh" "${DWP_ROLLBACK_VERSION}" 
    `.verified.json` 回执；只有异机验证成功后才应用候选 PostgreSQL Compose；
 5. 执行向前数据库迁移；
 6. 原子切换 `current`，安装/重启 `launchd`，重建 Nginx 容器；
-7. 从内网 HTTPS 地址执行健康检查。迁移未改动数据库（全部 `skipped`）时，失败会恢复旧应用
-   版本与旧 PostgreSQL Compose 配置；本次实际执行了迁移（输出含 `applied`）时，旧版本可能读取
+7. 从内网 HTTPS 地址执行健康检查，并在登记 `active-release` 前用同一外部摘要复核已激活目录零 drift。迁移未改动数据库（全部 `skipped`）时，失败会恢复旧应用版本与旧 PostgreSQL Compose 配置；本次实际执行了迁移（输出含 `applied`）时，旧版本可能读取
    已删除的表或列，脚本不再自动拉起旧版本，而是保持服务停止并提示处理方式（fail-closed）。
 
 两个前端的 Nginx 对入口页 `index.html`（含所有页面路由的回退）返回 `Cache-Control: no-cache`，

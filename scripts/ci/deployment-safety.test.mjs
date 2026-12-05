@@ -17,8 +17,9 @@ const nginxTemplatePath = join(projectRoot, 'deploy/nginx/default.conf.template'
 const endpointRendererPath = join(projectRoot, 'scripts/deploy/render-endpoint-compose.mjs')
 const endpointConfiguratorPath = join(projectRoot, 'scripts/deploy/configure-macmini-endpoints.mjs')
 const endpointWrapperPath = join(projectRoot, 'scripts/deploy/render-endpoint-compose.sh')
+const releaseWorkflowPath = join(projectRoot, '.github/workflows/release.yml')
 
-const [release, releaseWait, restore, backup, build, preflight, compose, nginxTemplate, endpointWrapper] = await Promise.all([
+const [release, releaseWait, restore, backup, build, preflight, compose, nginxTemplate, endpointWrapper, releaseWorkflow] = await Promise.all([
   readFile(releasePath, 'utf8'),
   readFile(releaseWaitPath, 'utf8'),
   readFile(restorePath, 'utf8'),
@@ -28,6 +29,7 @@ const [release, releaseWait, restore, backup, build, preflight, compose, nginxTe
   readFile(composePath, 'utf8'),
   readFile(nginxTemplatePath, 'utf8'),
   readFile(endpointWrapperPath, 'utf8'),
+  readFile(releaseWorkflowPath, 'utf8'),
 ])
 
 const upgradeStart = release.indexOf('if [[ -n "${old_release}" && -d "${old_release}" ]]; then\n  if launchctl')
@@ -53,6 +55,24 @@ assert.doesNotMatch(build, /cp -R "\$\{project_root\}\/deploy\/\."/)
 assert.match(build, /refusing to build beside sensitive deployment material/)
 assert.match(build, /deploy\/runtime\.env\.example/)
 assert.match(build, /acp-managed-credentials\.legacy\.cordis\.yml/)
+assert.match(build, /audit-release\.mjs/)
+assert.match(build, /release-integrity\.mjs/)
+assertOrder(release, 'gh attestation verify "${archive}"', 'audit-release.mjs')
+assertOrder(release, 'audit-release.mjs', 'if [[ -d "${release_dir}" ]]')
+assert.match(release, /activated release integrity check passed/)
+for (const check of [
+  'Static checks and build',
+  'Unit tests',
+  'PostgreSQL integration tests (1/2)',
+  'PostgreSQL integration tests (2/2)',
+  'Browser tests (p0 1/2)',
+  'Browser tests (p0 2/2)',
+  'Browser tests (p1 workbench)',
+  'Browser tests (p1 admin)',
+]) {
+  assert.ok(releaseWorkflow.includes(`"${check}"`), `release workflow does not require exact CI check: ${check}`)
+}
+assert.doesNotMatch(releaseWorkflow, /startsWith\(\$name \+ " \("\)/, 'release workflow must not accept an incomplete check prefix')
 
 assert.match(preflight, /git -C "\$\{runtime_home\}" rev-parse --is-inside-work-tree/)
 assert.doesNotMatch(preflight, /-d "\$\{runtime_home\}\/\.git"/)
