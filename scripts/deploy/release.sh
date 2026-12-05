@@ -144,6 +144,17 @@ payload_commit=$("${DSH_WORK_NODE_BIN}" \
 [[ "${payload_commit}" == "${release_commit}" ]] \
   || { echo "release payload commit does not match immutable GitHub Release target" >&2; exit 1; }
 
+# release.json cannot hash itself. Its expected digest is derived from the already checksum- and
+# attestation-verified archive, outside the extracted directory, then used to audit every payload
+# file and exact symlink target before the candidate may replace a cached release.
+manifest_sha256=$(tar -xOf "${archive}" "${bundle_name}/release.json" | shasum -a 256 | awk '{print $1}')
+[[ "${manifest_sha256}" =~ ^[a-f0-9]{64}$ ]] \
+  || { echo "failed to derive trusted release.json sha256 from verified archive" >&2; exit 1; }
+"${DSH_WORK_NODE_BIN}" "${extracted_release}/scripts/deploy/audit-release.mjs" \
+  --root "${extracted_release}" \
+  --manifest-sha256 "${manifest_sha256}"
+echo "candidate release integrity check passed: release.json sha256 ${manifest_sha256}"
+
 old_release=''
 if [[ -L "${deploy_root}/current" ]]; then
   [[ -d "${deploy_root}/current" ]] \
@@ -289,6 +300,15 @@ if ! "${node_bin}" "${script_directory}/release-wait.mjs" \
   exit 1
 fi
 echo "release readiness check passed: dsh and execution container capabilities are available"
+
+if ! "${node_bin}" "${release_dir}/scripts/deploy/audit-release.mjs" \
+  --root "${release_dir}" \
+  --manifest-sha256 "${manifest_sha256}"; then
+  echo "activated release integrity check failed" >&2
+  fail_after_migration
+  exit 1
+fi
+echo "activated release integrity check passed"
 
 printf '%s\n' "${tag}" > "${deploy_root}/active-release.new"
 mv "${deploy_root}/active-release.new" "${deploy_root}/active-release"
