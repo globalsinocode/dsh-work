@@ -366,13 +366,13 @@ test('完整升级链：旧账本重命名并应用上游 0136～0142（199）�
     ])
     assert.equal(await nullChecksumCount(client), 0)
 
-    // D1：应用本计划 0150，账本 201，全部已执行迁移都有校验和。
+    // D1 + Skill 分类源码化：应用 0150、0151，账本 202，全部迁移都有校验和。
     const fullResults = await runMigrations(client)
     assert.deepEqual(
       fullResults.filter(result => result.applied).map(result => result.version),
-      ['0150_knowledge_base_hierarchy.sql'],
+      ['0150_knowledge_base_hierarchy.sql', '0151_skill_category_business_taxonomy.sql'],
     )
-    assert.equal(await migrationCount(client), 201)
+    assert.equal(await migrationCount(client), 202)
     assert.equal(await nullChecksumCount(client), 0)
     const [parentColumn] = await client<{ columnName: string }[]>`
       select column_name as "columnName" from information_schema.columns
