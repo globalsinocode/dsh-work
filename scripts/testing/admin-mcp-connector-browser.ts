@@ -13,6 +13,7 @@ import { createThrowawayDatabase } from '../../server/src/infrastructure/postgre
 import { testApiAuthenticator } from '../../server/src/testing/test-identity.ts'
 import { PostgresAgentService } from '../../server/src/modules/agent/postgres-agent-service.ts'
 import { PostgresAgentAccessService } from '../../server/src/modules/agent/agent-access-service.ts'
+import { SKILL_CATEGORIES } from '../../server/src/modules/skill/skill-categories.ts'
 import { PostgresAgentValidationService } from '../../server/src/modules/agent/agent-validation-service.ts'
 import { PostgresAgentRunHistory } from '../../server/src/modules/agent/agent-run-history.ts'
 import { builtinTools } from '../../server/src/modules/runtime/builtin-tools.ts'
@@ -115,6 +116,7 @@ router.get(`${base}/identity/roles`, async () => envelope('admin', await databas
     from roles where tenant_id = 'tenant-dsh-work' order by name
 `, 'postgres'))
 router.get(`${base}/skills`, () => envelope('admin', [], 'postgres'))
+router.get(`${base}/skill-categories`, () => envelope('admin', { categories: SKILL_CATEGORIES }, 'postgres'))
 router.get(`${base}/skill-versions`, () => envelope('admin', [], 'postgres'))
 router.get(`${base}/skill-release-records`, () => envelope('admin', [], 'postgres'))
 router.get(`${base}/skills/builtin`, () => envelope('admin', { skills: [], scenarios: [], disabledBuiltinSkills: [] }, 'postgres'))
