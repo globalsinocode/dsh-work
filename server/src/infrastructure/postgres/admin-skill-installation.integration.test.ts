@@ -55,8 +55,8 @@ function discardGraphBytes(root: string) {
 }
 function categorizedGraphBytes() {
   return zipSync({
-    'repo/root/SKILL.md': strToU8('---\nname: categorized-root\ndescription: Delegate to the categorized dependency.\ncategory: 写作与内容\n---\nCall the Skill tool with "categorized-dependency" and follow its instructions exactly.\n'),
-    'repo/dependency/SKILL.md': strToU8('---\nname: categorized-dependency\ndescription: Analyze the supplied data.\ncategory: 数据与分析\n---\nAnalyze the supplied data and return a concise result.\n'),
+    'repo/root/SKILL.md': strToU8('---\nname: categorized-root\ndescription: Delegate to the categorized dependency.\ncategory: 文档办公\n---\nCall the Skill tool with "categorized-dependency" and follow its instructions exactly.\n'),
+    'repo/dependency/SKILL.md': strToU8('---\nname: categorized-dependency\ndescription: Analyze the supplied data.\ncategory: MES 生产\n---\nAnalyze the supplied data and return a concise result.\n'),
   })
 }
 async function fixtureAcquire(source: SkillSource) {
@@ -100,7 +100,7 @@ after(async () => { await orchestration?.close(); await database?.dispose(); if 
 const source = real ? 'https://raw.githubusercontent.com/vercel-labs/agent-skills/main/skills/web-design-guidelines/SKILL.md' : 'https://example.org/skill.zip'
 async function send(message = source) {
   const sessionId = `admin-session-${randomUUID()}`, requestId = randomUUID()
-  const detail = await service.send(actor, { sessionId, requestId, message, installationCategory: '其他' })
+  const detail = await service.send(actor, { sessionId, requestId, message, installationCategory: '通用协作' })
   return { sessionId, requestId, runId: detail.runs[0]!.id }
 }
 async function wait(sessionId: string) {
@@ -381,7 +381,7 @@ test('DSH tool preview, explicit confirmation, atomic idempotent install and dur
     const conflictResult = await service.detail(actor, conflictRequest.sessionId)
     assert.match(conflictResult.messages.find(message => message.text.includes('安装失败'))?.text ?? '', /本次未创建或覆盖 Skill/)
   }
-  const duplicate = await service.send(actor, { sessionId, requestId, message: source, installationCategory: '其他' })
+  const duplicate = await service.send(actor, { sessionId, requestId, message: source, installationCategory: '通用协作' })
   assert.equal(duplicate.runs.length, 1)
   assert.ok((await service.list(actor)).some(item => item.id === sessionId))
   await assert.rejects(service.detail('U00001', sessionId), /不存在或不可访问/)
@@ -400,16 +400,16 @@ test('root install category overrides only the selected package and must be expl
   await assert.rejects(service.prepareZip(actor, { fileName: 'missing-category.zip', bytes }), (error: Error & { status?: number }) => error.status === 422 && /分类/.test(error.message))
   await assert.rejects(service.prepareLink(actor, { url: 'https://github.com/fixture/categorized', selected: 'categorized-root' }), (error: Error & { status?: number }) => error.status === 422 && /分类/.test(error.message))
   await assert.rejects(service.prepareLink(actor, { url: 'https://github.com/fixture/categorized', selected: 'categorized-root', category: '未登记分类' }), (error: Error & { status?: number }) => error.status === 422 && /分类/.test(error.message))
-  const preview = await service.prepareLink(actor, { url: 'https://github.com/fixture/categorized', selected: 'categorized-root', category: '办公与文档' })
-  assert.equal(preview.package?.category, '办公与文档')
+  const preview = await service.prepareLink(actor, { url: 'https://github.com/fixture/categorized', selected: 'categorized-root', category: '文档办公' })
+  assert.equal(preview.package?.category, '文档办公')
   assert.deepEqual(preview.plan?.packages.map(pkg => [pkg.name, pkg.category]), [
-    ['categorized-root', '办公与文档'],
-    ['categorized-dependency', '数据与分析'],
+    ['categorized-root', '文档办公'],
+    ['categorized-dependency', 'MES 生产'],
   ])
 })
 
 test('ZIP upload reuses package parsing, compatibility planning, folder storage and atomic confirmation', { skip: real }, async () => {
-  const preview = await service.prepareZip(actor, { fileName: 'installation-test.zip', bytes, category: '其他' })
+  const preview = await service.prepareZip(actor, { fileName: 'installation-test.zip', bytes, category: '通用协作' })
   assert.equal(preview.runId, null)
   assert.equal(preview.source, 'installation-test.zip')
   assert.equal(preview.status, 'pending')
@@ -440,7 +440,7 @@ test('ZIP upload reuses package parsing, compatibility planning, folder storage 
 
 test('installation refuses Skill names reserved for platform built-in Skills', async () => {
   const reserved = zipSync({ 'SKILL.md': strToU8(body.replace('name: installation-test', 'name: HTML 页面（平台内置）')), 'references/value.txt': strToU8('v') })
-  await assert.rejects(service.prepareZip(actor, { fileName: 'reserved.zip', bytes: reserved, category: '其他' }), /保留给平台内置 Skill/)
+  await assert.rejects(service.prepareZip(actor, { fileName: 'reserved.zip', bytes: reserved, category: '通用协作' }), /保留给平台内置 Skill/)
 })
 
 test('installing a package named like a Skill that predates installation identity adds its next version', { skip: real }, async () => {
@@ -449,7 +449,7 @@ test('installing a package named like a Skill that predates installation identit
   const countSkills = async () => (await database.client<{ count: number }[]>`select count(*)::int as count from skills`)[0]!.count
   const before = await countSkills()
   const zip = zipSync({ 'SKILL.md': strToU8(body.replace('name: installation-test', 'name: 文档处理')), 'references/value.txt': strToU8('seed-upgrade') })
-  const preview = await service.prepareZip(actor, { fileName: 'document.zip', bytes: zip, category: '其他' })
+  const preview = await service.prepareZip(actor, { fileName: 'document.zip', bytes: zip, category: '通用协作' })
   const installed = await service.confirmZip(actor, preview.id, preview.planSha256!)
   assert.deepEqual([installed.skillId, installed.resultType, installed.installedVersion], ['skill-document', 'updated', '1.1.0'])
   assert.equal(await countSkills(), before, 'no duplicate Skill with the same name is created')
@@ -464,7 +464,7 @@ test('an install after a rollback continues from the highest version, not the ac
   const rollbackBody = body.replace('installation-test', 'rollback-install')
   const install = async (suffix: string) => {
     const zip = zipSync({ 'SKILL.md': strToU8(`${rollbackBody}${suffix}`), 'references/value.txt': strToU8('rollback') })
-    const preview = await service.prepareZip(actor, { fileName: 'rollback-install.zip', bytes: zip, category: '其他' })
+    const preview = await service.prepareZip(actor, { fileName: 'rollback-install.zip', bytes: zip, category: '通用协作' })
     return service.confirmZip(actor, preview.id, preview.planSha256!)
   }
   const publish = async (skillId: string) => {
@@ -490,7 +490,7 @@ test('an installed draft can be discarded and replaced by a corrected package', 
   const original = zipSync({ 'SKILL.md': strToU8(draftBody), 'references/value.txt': strToU8('v1') })
   const corrected = zipSync({ 'SKILL.md': strToU8(`${draftBody}\nReturn one line.\n`), 'references/value.txt': strToU8('v1') })
   const install = async (zip: Uint8Array) => {
-    const preview = await service.prepareZip(actor, { fileName: 'discard-test.zip', bytes: zip, category: '其他' })
+    const preview = await service.prepareZip(actor, { fileName: 'discard-test.zip', bytes: zip, category: '通用协作' })
     return service.confirmZip(actor, preview.id, preview.planSha256!)
   }
   const first = await install(original)
@@ -523,7 +523,7 @@ test('an installed draft can be discarded and replaced by a corrected package', 
 test('discarding works per installation graph and refuses drafts it does not own', { skip: real }, async () => {
   const skills = new PostgresSkillService(database.client, operations, artifactStore)
   const link = async (repository: string, selected?: string) => {
-    const preview = await service.prepareLink(actor, { url: `https://github.com/fixture/${repository}`, ...(selected ? { selected } : {}), category: '其他' })
+    const preview = await service.prepareLink(actor, { url: `https://github.com/fixture/${repository}`, ...(selected ? { selected } : {}), category: '通用协作' })
     return service.confirmDirect(actor, preview.id, preview.planSha256!)
   }
   const skillId = async (name: string) => (await database.client<{ id: string }[]>`select id from skills where name = ${name}`)[0]!.id
@@ -531,7 +531,7 @@ test('discarding works per installation graph and refuses drafts it does not own
     select sv.version, sv.status from skills s left join skill_versions sv on sv.id = s.draft_version_id where s.name = ${name}`)[0]
   // dg-dep was once installed and published on its own, so it still has an installed entry installation.
   const standalone = zipSync({ 'SKILL.md': strToU8(body.replace('installation-test', 'dg-dep')), 'references/value.txt': strToU8('dg-dep-v1') })
-  const preview = await service.prepareZip(actor, { fileName: 'dg-dep.zip', bytes: standalone, category: '其他' })
+  const preview = await service.prepareZip(actor, { fileName: 'dg-dep.zip', bytes: standalone, category: '通用协作' })
   const own = await service.confirmZip(actor, preview.id, preview.planSha256!)
   await database.client`update skill_versions set status = 'published' where skill_id = ${own.skillId!} and version = '0.1.0'`
   await database.client`update skills set active_version_id = draft_version_id, draft_version_id = null, status = 'published' where id = ${own.skillId!}`
@@ -555,7 +555,7 @@ test('discarding works per installation graph and refuses drafts it does not own
 
   // Drafts saved from an employee submission are reviewed under 待审核, not discarded here.
   const submitted = zipSync({ 'SKILL.md': strToU8(body.replace('installation-test', 'dg-submitted')), 'references/value.txt': strToU8('s') })
-  const submittedPreview = await service.prepareZip(actor, { fileName: 'dg-submitted.zip', bytes: submitted, category: '其他' })
+  const submittedPreview = await service.prepareZip(actor, { fileName: 'dg-submitted.zip', bytes: submitted, category: '通用协作' })
   const submittedSkill = await service.confirmZip(actor, submittedPreview.id, submittedPreview.planSha256!)
   await database.client`update skill_versions set manifest = manifest || '{"submissionVersionId":"submission-version-test"}'::jsonb where skill_id = ${submittedSkill.skillId!}`
   await assert.rejects(skills.discardDraft({ skillId: submittedSkill.skillId!, actor }), (error: Error & { code?: string }) => error.code === 'skill_submission_review_required')
@@ -567,7 +567,7 @@ test('published script Skills are rechecked against the execution image and refu
   const installer = new AdminSkillInstallationService(database.client, orchestration, new PostgresAuthorizationService(database.client), fixtureAcquire, true, ['pandas'], artifactStore, undefined, modules)
   // pandas is imported but never declared: the plan records it as a dependency found from the import.
   const zip = zipSync({ 'SKILL.md': strToU8(body.replace('installation-test', 'py-gap').replace('description:', 'python-entries: [scripts/run.py]\ndescription:')), 'references/value.txt': strToU8('v'), 'scripts/run.py': strToU8('import os\nimport pandas as pd\n') })
-  const preview = await installer.prepareZip(actor, { fileName: 'py-gap.zip', bytes: zip, category: '其他' })
+  const preview = await installer.prepareZip(actor, { fileName: 'py-gap.zip', bytes: zip, category: '通用协作' })
   assert.equal(preview.plan?.compatibility.status, 'compatible')
   assert.ok(preview.package?.requirements.some(item => item.name === 'python-package:pandas' && /由 import 识别/.test(item.evidence)))
   const installed = await installer.confirmZip(actor, preview.id, preview.planSha256!)
@@ -592,7 +592,7 @@ test('published script Skills are rechecked against the execution image and refu
   assert.equal((await skills.resolveRuntimeSkills([reference], { dependencyGaps: 'ignore' })).length, 1)
   // An entry Skill left out because a dependency lacks a package is reported under its own name.
   const rootZip = zipSync({ 'SKILL.md': strToU8(body.replace('installation-test', 'py-root')), 'references/value.txt': strToU8('v') })
-  const rootPreview = await installer.prepareZip(actor, { fileName: 'py-root.zip', bytes: rootZip, category: '其他' })
+  const rootPreview = await installer.prepareZip(actor, { fileName: 'py-root.zip', bytes: rootZip, category: '通用协作' })
   const root = await installer.confirmZip(actor, rootPreview.id, rootPreview.planSha256!)
   await database.client`update skill_versions set status = 'published', manifest = manifest || ${database.client.json({ dependencies: [reference] })} where skill_id = ${root.skillId!}`
   await database.client`update skills set active_version_id = draft_version_id, draft_version_id = null, status = 'published' where id = ${root.skillId!}`
@@ -721,7 +721,7 @@ test('admin HTTP routes allow read-only chat but protect management writes and c
   const base = `http://127.0.0.1:${address.port}/api/admin/v1/assistant`
   try {
     assert.equal((await fetch(`${base}/messages`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).status, 422)
-    assert.equal((await fetch(`http://127.0.0.1:${address.port}/api/admin/v1/skill-installations?category=${encodeURIComponent('其他')}`, { method: 'POST', headers: { 'Content-Type': 'application/zip', 'X-File-Name': 'test.zip' }, body: bytes })).status, 403)
+    assert.equal((await fetch(`http://127.0.0.1:${address.port}/api/admin/v1/skill-installations?category=${encodeURIComponent('通用协作')}`, { method: 'POST', headers: { 'Content-Type': 'application/zip', 'X-File-Name': 'test.zip' }, body: bytes })).status, 403)
     assert.equal((await fetch(`${base}/sessions/${saved.sessionId}`)).status, 200)
     userId = 'U00001'
     assert.equal((await fetch(`${base}/sessions/${saved.sessionId}`)).status, 403)
@@ -730,7 +730,7 @@ test('admin HTTP routes allow read-only chat but protect management writes and c
     permissions = ['admin:write']
     assert.equal((await fetch(`http://127.0.0.1:${address.port}/api/admin/v1/skill-installations`, { method: 'POST', headers: { 'Content-Type': 'application/zip', 'X-File-Name': encodeURIComponent('缺少分类.zip') }, body: bytes })).status, 422)
     assert.equal((await fetch(`http://127.0.0.1:${address.port}/api/admin/v1/skill-installations?category=${encodeURIComponent('无效分类')}`, { method: 'POST', headers: { 'Content-Type': 'application/zip', 'X-File-Name': encodeURIComponent('无效分类.zip') }, body: bytes })).status, 422)
-    const uploaded = await fetch(`http://127.0.0.1:${address.port}/api/admin/v1/skill-installations?category=${encodeURIComponent('办公与文档')}`, { method: 'POST', headers: { 'Content-Type': 'application/zip', 'X-File-Name': encodeURIComponent('接口安装.zip') }, body: bytes })
+    const uploaded = await fetch(`http://127.0.0.1:${address.port}/api/admin/v1/skill-installations?category=${encodeURIComponent('文档办公')}`, { method: 'POST', headers: { 'Content-Type': 'application/zip', 'X-File-Name': encodeURIComponent('接口安装.zip') }, body: bytes })
     assert.equal(uploaded.status, 201)
     const prepared = await uploaded.json() as { data: { id: string; planSha256: string; package: { name: string }; status: string } }
     assert.equal(prepared.data.package.name, 'installation-test')
@@ -746,7 +746,7 @@ test('a later message selects the previous repository and snapshots only its own
   const before = await wait(first.sessionId)
   assert.equal(before.installations.length, 0)
   const requestId = randomUUID()
-  const second = await service.send(actor, { sessionId: first.sessionId, requestId, message: '选上一个仓库中的 wanted', installationCategory: '其他' })
+  const second = await service.send(actor, { sessionId: first.sessionId, requestId, message: '选上一个仓库中的 wanted', installationCategory: '通用协作' })
   const completed = await wait(first.sessionId)
   assert.equal(completed.installations[0]?.package?.name, 'wanted')
   const run = second.runs.find(run => run.id !== first.runId)!
@@ -757,7 +757,7 @@ test('a later message selects the previous repository and snapshots only its own
   assert.equal(JSON.parse(attempt!.manifest.installation_source!).selected, 'wanted')
   assert.ok(attempt!.manifest.input.conversation_history?.some(message => message.content === 'https://github.com/fixture/multiple'))
   assert.ok(attempt!.manifest.input.conversation_history!.every(message => before.messages.some(previous => previous.text === message.content)))
-  assert.equal((await service.send(actor, { sessionId: first.sessionId, requestId, message: '选上一个仓库中的 wanted', installationCategory: '其他' })).runs.length, 2)
+  assert.equal((await service.send(actor, { sessionId: first.sessionId, requestId, message: '选上一个仓库中的 wanted', installationCategory: '通用协作' })).runs.length, 2)
   const other = await send('选择 wanted')
   const unrelated = await wait(other.sessionId)
   assert.equal(unrelated.installations.length, 0)
@@ -811,7 +811,7 @@ test('legacy packaged versions migrate to folders without weakening published-ve
 test('review 8a: same-version resource change cannot relabel a completed trial or publish it', { skip: real, timeout: 30000 }, async () => {
   const name = `binding-${randomUUID().slice(0, 8)}`
   const originalBytes = zipSync({ 'SKILL.md': strToU8(body.replace('installation-test', name)), 'references/value.txt': strToU8('ORIGINAL') })
-  const preview = await service.prepareZip(actor, { fileName: 'binding.zip', bytes: originalBytes, category: '其他' })
+  const preview = await service.prepareZip(actor, { fileName: 'binding.zip', bytes: originalBytes, category: '通用协作' })
   const installed = await service.confirmZip(actor, preview.id, preview.planSha256!)
   const skillId = installed.skillId!
   const skills = new PostgresSkillService(database.client, undefined, artifactStore)

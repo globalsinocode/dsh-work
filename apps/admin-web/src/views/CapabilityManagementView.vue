@@ -180,6 +180,30 @@ async function saveSkillVisibility() {
     actionLoading.value = ''
   }
 }
+// 分类是 Skill 级治理属性：事后调整不改写不可变版本，须填写原因并写审计。
+const categoryDraft = reactive({ value: '', reason: '' })
+const categoryChanged = computed(() => Boolean(selectedSkill.value && categoryDraft.value !== selectedSkill.value.category))
+const categoryInvalid = computed(() => !contentStore.skillCategories.includes(categoryDraft.value) || !categoryDraft.reason.trim())
+watch([selectedSkill, detailOpen], ([skill]) => {
+  categoryDraft.value = skill?.category ?? ''
+  categoryDraft.reason = ''
+}, { immediate: true })
+
+async function saveSkillCategory() {
+  const skill = selectedSkill.value
+  if (!skill || !categoryChanged.value || categoryInvalid.value) return
+  actionLoading.value = `skill-category:${skill.id}`
+  try {
+    await contentStore.setSkillCategory(skill.id, categoryDraft.value, categoryDraft.reason.trim())
+    categoryDraft.reason = ''
+    ElMessage.success('分类已保存；历史 Skill Version 不受影响')
+  } catch (cause) {
+    ElMessage.error(cause instanceof Error ? cause.message : '分类保存失败，请稍后重试')
+  } finally {
+    actionLoading.value = ''
+  }
+}
+
 const selectedSkillVersions = computed(() => contentStore.skillVersions.filter((item) => item.skillId === detailTargetId.value))
 const selectedSkillReleases = computed(() => contentStore.skillReleaseRecords.filter((item) => item.skillId === detailTargetId.value))
 
@@ -956,6 +980,18 @@ onMounted(() => {
         <p v-if="!selectedConnector.mcp.employeeIdentity.available" class="capability-detail__hint" role="note">
           {{ selectedConnector.mcp.employeeIdentity.enabled ? `当前不满足开启条件，运行时不发送员工身份：${selectedConnector.mcp.employeeIdentity.unavailableReason}` : selectedConnector.mcp.employeeIdentity.unavailableReason }}
         </p>
+      </section>
+      <section v-if="detailType === 'skill' && skillDetailTab === 'config' && selectedSkill" class="capability-detail__coverage" aria-labelledby="skill-category-title">
+        <h3 id="skill-category-title">业务分类</h3>
+        <p>分类属于 Skill 本身，不随版本发布或回滚变化。修改须填写原因并写入审计。</p>
+        <p v-if="!authStore.canWrite('skill')">{{ selectedSkill.category }}</p>
+        <template v-else>
+          <el-select v-model="categoryDraft.value" aria-label="Skill 分类" placeholder="选择业务分类" class="capability-detail__visibility-roles">
+            <el-option v-for="category in contentStore.skillCategories" :key="category" :label="category" :value="category" />
+          </el-select>
+          <el-input v-if="categoryChanged" v-model="categoryDraft.reason" maxlength="500" aria-label="分类调整原因" placeholder="调整原因（必填，写入审计）" class="capability-detail__visibility-reason" />
+          <el-button size="small" type="primary" :disabled="!categoryChanged || categoryInvalid" :loading="actionLoading === `skill-category:${selectedSkill.id}`" data-action="save-skill-category" @click="saveSkillCategory">保存分类</el-button>
+        </template>
       </section>
       <section v-if="detailType === 'skill' && skillDetailTab === 'config' && selectedSkill && builtinScenarioOptions.length" class="capability-detail__coverage" aria-labelledby="skill-coverage-title">
         <h3 id="skill-coverage-title">覆盖内置场景</h3>

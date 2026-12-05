@@ -17,6 +17,7 @@ const api = vi.hoisted(() => ({
   getRuntimes: vi.fn(),
   getSession: vi.fn(),
   getSkillReleaseRecords: vi.fn(),
+  getSkillCategories: vi.fn(),
   getSkills: vi.fn(),
   getSkillVersions: vi.fn(),
   getTasks: vi.fn(),

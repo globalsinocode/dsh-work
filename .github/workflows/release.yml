@@ -60,19 +60,27 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          # CI 拆成并行 Job 后没有汇总检查（d968729），逐个要求 ci.yml 的 Job 成功。集成与浏览器测试是矩阵 Job，
-          # 检查名带分片后缀（如 "Browser tests (p0 1/2)"），同一前缀下的每个分片都必须成功；同名检查取最新一次。
+          # ci.yml 当前产生精确的 8 个检查。显式列出每个矩阵成员，避免某个分片缺失时被同前缀的其他成功检查掩盖；
+          # 同名检查（例如重跑）只取 started_at 最新的一次。
           runs=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/check-runs?per_page=100")
-          for check in "Static checks and build" "Unit tests" "PostgreSQL integration tests" "Browser tests"; do
-            conclusions=$(jq -r --arg name "${check}" '
-              [.check_runs[] | select(.name == $name or (.name | startswith($name + " (")))]
-              | group_by(.name) | map(max_by(.started_at) | "\(.name)=\(.conclusion // "pending")") | .[]' <<<"${runs}")
-            test -n "${conclusions}" \
+          required_checks=(
+            "Static checks and build"
+            "Unit tests"
+            "PostgreSQL integration tests (1/2)"
+            "PostgreSQL integration tests (2/2)"
+            "Browser tests (p0 1/2)"
+            "Browser tests (p0 2/2)"
+            "Browser tests (p1 workbench)"
+            "Browser tests (p1 admin)"
+          )
+          for check in "${required_checks[@]}"; do
+            conclusion=$(jq -r --arg name "${check}" '
+              [.check_runs[] | select(.name == $name)]
+              | if length == 0 then "missing" else max_by(.started_at) | (.conclusion // "pending") end' <<<"${runs}")
+            test "${conclusion}" != missing \
               || { echo "CI check missing for ${GITHUB_SHA}: ${check}" >&2; exit 1; }
-            while IFS= read -r entry; do
-              test "${entry##*=}" = "success" \
-                || { echo "CI check not successful for ${GITHUB_SHA}: ${entry}" >&2; exit 1; }
-            done <<<"${conclusions}"
+            test "${conclusion}" = success \
+              || { echo "CI check not successful for ${GITHUB_SHA}: ${check}=${conclusion}" >&2; exit 1; }
           done
 
       - name: Set up locked pnpm and Node.js

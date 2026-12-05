@@ -36,7 +36,7 @@ function detail(overrides: Partial<SkillSubmissionReviewDetail> = {}): SkillSubm
 }
 
 async function render(canManage = true) {
-  vi.spyOn(adminApi, 'getSkillCategories').mockResolvedValue({ categories: ['其他', '写作与内容'] })
+  vi.spyOn(adminApi, 'getSkillCategories').mockResolvedValue({ categories: ['通用协作', '文档办公'] })
   const pinia = createPinia()
   setActivePinia(pinia)
   useAuthStore().$patch({ permissions: canManage ? ['admin:write'] : ['admin:read'] })

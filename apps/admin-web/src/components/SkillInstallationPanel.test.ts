@@ -25,7 +25,7 @@ const pending: SkillInstallation = {
 }
 
 function render() {
-  vi.spyOn(adminApi, 'getSkillCategories').mockResolvedValue({ categories: ['其他', '办公与文档'] })
+  vi.spyOn(adminApi, 'getSkillCategories').mockResolvedValue({ categories: ['通用协作', '文档办公'] })
   const wrapper = mount(SkillInstallationPanel, { global: { plugins: [ElementPlus] } })
   wrappers.push(wrapper)
   return wrapper
