@@ -364,6 +364,8 @@ export const adminApi = {
     request<SkillSubmissionReviewDetail & { skill: SkillDefinition }>(`/skill-submissions/${encodeURIComponent(id)}/approve`, { method: 'POST', body: JSON.stringify(input) }),
   rejectSkillSubmission: (id: string, input: { versionId: string; note: string }) =>
     request<SkillSubmissionReviewDetail>(`/skill-submissions/${encodeURIComponent(id)}/reject`, { method: 'POST', body: JSON.stringify(input) }),
+  setSkillCategory: (skillId: string, input: { category: string; reason: string }) =>
+    request<SkillDefinition>(`/skills/${encodeURIComponent(skillId)}/category`, { method: 'PUT', body: JSON.stringify(input) }),
   setSkillVisibility: (skillId: string, input: { roleIds: string[] | null; reason: string }) =>
     request<SkillDefinition>(`/skills/${encodeURIComponent(skillId)}/visibility`, { method: 'PUT', body: JSON.stringify(input) }),
   getMcpReconciliation: (status: 'pending' | 'resolved', connectorId?: string) =>

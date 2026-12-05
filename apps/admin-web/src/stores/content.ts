@@ -37,6 +37,7 @@ export const useContentStore = defineStore('admin-content', () => {
   const skills = ref<SkillDefinition[]>([])
   const skillVersions = ref<SkillVersionRecord[]>([])
   const skillReleaseRecords = ref<SkillReleaseRecord[]>([])
+  const skillCategories = ref<string[]>([])
   const connectors = ref<ConnectorDefinition[]>([])
   const builtinTools = ref<BuiltinToolStatus | null>(null)
   const builtinSkills = ref<BuiltinSkillStatus | null>(null)
@@ -89,6 +90,7 @@ export const useContentStore = defineStore('admin-content', () => {
       skillData,
       skillVersionData,
       skillReleaseData,
+      skillCategoryData,
       connectorData,
       builtinToolData,
       builtinSkillData,
@@ -105,6 +107,7 @@ export const useContentStore = defineStore('admin-content', () => {
       when(authStore.canRead('skill') || authStore.canWrite('agent'), adminApi.getSkills, []),
       when(authStore.canRead('skill'), adminApi.getSkillVersions, []),
       when(authStore.canRead('skill'), adminApi.getSkillReleaseRecords, []),
+      when(authStore.canRead('skill'), adminApi.getSkillCategories, { categories: [] }),
       when(authStore.canRead('connector') || authStore.canWrite('agent'), adminApi.getMcpConnectors, []),
       when(authStore.canRead('connector') || authStore.canRead('skill') || authStore.canWrite('agent'), adminApi.getBuiltinTools, null),
       when(authStore.canRead('skill') || authStore.canWrite('agent'), adminApi.getBuiltinSkills, null),
@@ -119,6 +122,7 @@ export const useContentStore = defineStore('admin-content', () => {
     skills.value = skillData
     skillVersions.value = skillVersionData
     skillReleaseRecords.value = skillReleaseData
+    skillCategories.value = skillCategoryData.categories
     connectors.value = connectorData
     builtinTools.value = builtinToolData
     builtinSkills.value = builtinSkillData
@@ -284,6 +288,12 @@ export const useContentStore = defineStore('admin-content', () => {
     return skill
   }
 
+  async function setSkillCategory(skillId: string, category: string, reason: string) {
+    const skill = await adminApi.setSkillCategory(skillId, { category, reason })
+    replaceById(skills.value, skill)
+    return skill
+  }
+
   async function setSkillVisibility(skillId: string, roleIds: string[] | null, reason: string) {
     const skill = await adminApi.setSkillVisibility(skillId, { roleIds, reason })
     replaceById(skills.value, skill)
@@ -386,6 +396,7 @@ export const useContentStore = defineStore('admin-content', () => {
     skills,
     skillVersions,
     skillReleaseRecords,
+    skillCategories,
     connectors,
     builtinTools,
     builtinSkills,
@@ -418,6 +429,7 @@ export const useContentStore = defineStore('admin-content', () => {
     rollbackSkill,
     discardSkillDraft,
     setSkillBuiltinCoverage,
+    setSkillCategory,
     setSkillVisibility,
     checkConnector,
     testMcpConnection,

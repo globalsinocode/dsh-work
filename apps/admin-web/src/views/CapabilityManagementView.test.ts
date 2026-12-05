@@ -30,6 +30,8 @@ const ElDropdownItemStub = defineComponent({
 })
 
 const wrappers: VueWrapper[] = []
+const categorySelect = (wrapper: VueWrapper) => wrapper.findAllComponents({ name: 'ElSelect' })
+  .find(component => component.attributes('aria-label') === 'Skill 分类')!
 afterEach(() => {
   wrappers.splice(0).forEach(wrapper => wrapper.unmount())
   vi.useRealTimers()
@@ -57,6 +59,7 @@ async function render(canManage = true, initial = '/skills') {
       stubs: {
         teleport: true,
         ElSelect: {
+          name: 'ElSelect',
           props: ['modelValue'],
           emits: ['update:modelValue'],
           template: '<div class="el-select-stub"><slot /></div>',
@@ -79,7 +82,7 @@ function strictDraftSkill(): import('../types/domain').SkillDefinition {
     id: 'skill-strict-test',
     name: '严格试运行 Skill',
     version: '0.1.0',
-    category: '测试',
+    category: '通用协作',
     owner: '平台管理员',
     status: 'draft',
     description: '用于验证严格试运行交互反馈。',
@@ -203,12 +206,36 @@ describe('Skill installation sibling tab', () => {
     })
     await wrapper.get('[data-action="view-skill"]').trigger('click')
     await flushPromises()
-    const coverage = wrapper.get('.capability-detail__coverage')
+    const coverage = wrapper.get('[aria-labelledby="skill-coverage-title"]')
     expect(coverage.get('[data-action="save-builtin-coverage"]').attributes('disabled')).toBeDefined()
     await coverage.findAll('input[type="checkbox"]')[1]!.setValue(true)
     await coverage.get('[data-action="save-builtin-coverage"]').trigger('click')
     await flushPromises()
     expect(save).toHaveBeenCalledWith('skill-strict-test', ['html-page'])
+  })
+
+  it('edits the Skill-level category only with a reason', async () => {
+    const { wrapper, content } = await render()
+    content.skillCategories.push('MES 生产', 'PLM 研发', '品质管理', '文档办公', 'AI 方法', '研发技术', '通用协作')
+    content.skills.push({ ...strictDraftSkill(), status: 'published' })
+    const save = vi.spyOn(content, 'setSkillCategory').mockImplementation(async (_skillId, category) => {
+      const skill = { ...content.skills[0]!, category }
+      content.skills.splice(0, 1, skill)
+      return skill
+    })
+    await flushPromises()
+    await wrapper.get('[data-action="view-skill"]').trigger('click')
+    await flushPromises()
+    const section = wrapper.get('[aria-labelledby="skill-category-title"]')
+    const button = () => section.get('[data-action="save-skill-category"]')
+    expect(button().attributes('disabled')).toBeDefined()
+    categorySelect(wrapper).vm.$emit('update:modelValue', 'MES 生产')
+    await flushPromises()
+    expect(button().attributes('disabled'), '没有原因不能保存').toBeDefined()
+    await section.get('input[aria-label="分类调整原因"]').setValue('改为生产取数类')
+    await button().trigger('click')
+    await flushPromises()
+    expect(save).toHaveBeenCalledWith('skill-strict-test', 'MES 生产', '改为生产取数类')
   })
 
   it('restores a role-limited Skill to everyone only with a reason', async () => {

@@ -27,6 +27,15 @@ export function registerSkillRoutes(router: Router, service: PostgresSkillServic
       actor: requireRequestIdentity(context, 'admin').userId,
     }), 'postgres')
   })
+  router.put(`${basePath}/skills/:skillId/category`, async (request, context) => {
+    const input = await readJsonBody<{ category: unknown; reason: unknown }>(request)
+    return envelope('admin', await service.setCategory({
+      skillId: context.params['skillId'] ?? '',
+      category: input.category,
+      reason: input.reason,
+      actor: requireRequestIdentity(context, 'admin').userId,
+    }), 'postgres')
+  })
   router.put(`${basePath}/skills/:skillId/visibility`, async (request, context) => {
     const input = await readJsonBody<{ roleIds: unknown; reason: unknown }>(request)
     return envelope('admin', await service.setVisibleRoles({

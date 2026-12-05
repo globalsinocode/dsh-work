@@ -33,7 +33,9 @@ interface SkillRow {
   activeArtifact?: SkillPackageArtifact | null
   missingPythonDependencies?: string[]
   name: string
+  /** 版本分类只作不可变历史元数据；管理列表和广场展示 Skill 级当前分类。 */
   category: string
+  skillCategory: string
   description: string
   instructions: string
   owner: string
@@ -234,7 +236,7 @@ export class PostgresSkillService {
   /** 员工在 Skill 广场可选用的 Skill：已发布、为安装根节点，且可见范围为全员或包含员工当前角色之一。 */
   async listWorkbenchSkills(roleIds: string[]): Promise<WorkbenchSkillDefinition[]> {
     const rows = await this.database<WorkbenchSkillRow[]>`
-      select s.id, sv.name, sv.version, sv.category, sv.description,
+      select s.id, sv.name, sv.version, s.category, sv.description,
              owner.display_name as owner, sv.test_prompt as "testPrompt",
              s.updated_at as "updatedAt"
         from skills s
@@ -282,6 +284,29 @@ export class PostgresSkillService {
     if (!row) throw skillNotFound('Skill 不存在、未发布或已停用')
     if (!row.visible) throw authorizationDenied('当前用户角色不可使用所选 Skill')
     return { id: row.id, reference: `${row.skillId}@${row.version}` }
+  }
+
+  /** 分类是 Skill 级可变治理属性，不修改或回写任何不可变 Skill Version。 */
+  async setCategory(input: { skillId: string; category: unknown; reason: unknown; actor: string }) {
+    const actor = await this.requireActor(input.actor)
+    assertSkillId(input.skillId)
+    const reason = typeof input.reason === 'string' ? input.reason.trim() : ''
+    if (!reason || reason.length > 500) throw skillInvalid('请填写 1～500 字的调整原因')
+    if (typeof input.category !== 'string' || normalizeSkillCategory(input.category) !== input.category.trim()) {
+      throw skillInvalid('请选择平台分类清单中的分类')
+    }
+    const category = normalizeSkillCategory(input.category)
+    const [current] = await this.database<{ category: string }[]>`
+      select category from skills where tenant_id = ${tenantId} and id = ${input.skillId}`
+    if (!current) throw skillNotFound(`Skill 不存在：${input.skillId}`)
+    const previous = normalizeSkillCategory(current.category)
+    if (previous === category) throw skillConflict('Skill 已经属于该分类')
+    await this.database`
+      update skills set category = ${category}, updated_at = now()
+       where tenant_id = ${tenantId} and id = ${input.skillId}`
+    await this.audit(actor.id, 'skill.category.update', input.skillId, 'success',
+      `分类：${previous} → ${category}；原因：${reason}`)
+    return this.requireSkill(input.skillId)
   }
 
   /**
@@ -612,7 +637,7 @@ export class PostgresSkillService {
       }
       await transaction`
         update skills set active_version_id = ${target.id}, draft_version_id = null,
-                          status = 'published', name = ${target.name}, category = ${target.category},
+                          status = 'published', name = ${target.name},
                           description = ${target.description}, updated_at = now()
          where tenant_id = ${tenantId} and id = ${input.skillId}
       `
@@ -1079,7 +1104,7 @@ export class PostgresSkillService {
 
   private async readSkillRows(skillId?: string): Promise<SkillRow[]> {
     const rows = await this.database<SkillRow[]>`
-      select s.id, sv.name, sv.category, sv.description, sv.instructions,
+      select s.id, sv.name, sv.category, s.category as "skillCategory", sv.description, sv.instructions,
              owner.display_name as owner, s.status as "persistedStatus",
              s.active_version_id as "activeVersionId", s.draft_version_id as "draftVersionId",
              sv.id as "versionId", sv.version, active.version as "activeVersion",
@@ -1181,7 +1206,7 @@ function toSkillDefinition(row: SkillRow): SkillDefinition {
     name: row.name,
     version: row.version,
     ...(row.activeVersion ? { activeVersion: row.activeVersion } : {}),
-    category: normalizeSkillCategory(row.category),
+    category: normalizeSkillCategory(row.skillCategory),
     owner: row.owner,
     status: row.draftVersionId ? 'draft' : row.persistedStatus,
     description: row.description,
