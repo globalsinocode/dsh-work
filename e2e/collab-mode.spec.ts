@@ -192,7 +192,7 @@ test('MODE-E2E-18: in collaboration mode the Skill plaza starts a new conversati
   const created = page.waitForRequest(isCreate)
   await page.getByRole('button', { name: '发送消息' }).click()
   const withSkill = (await created).postDataJSON() as Record<string, unknown>
-  expect(withSkill).toMatchObject({ skillId: 'order-analysis', title: '分析本月订单交付风险。' })
+  expect(withSkill).toMatchObject({ skillId: 'order-analysis@1.3.0', title: '分析本月订单交付风险。' })
   expect(withSkill).not.toHaveProperty('agentId')
 
   // 移除标签后按原规则发送：冒烟夹具中通用助手已更新版本、没有可续写的会话，所以经同一入口为该助手开启普通新会话。
