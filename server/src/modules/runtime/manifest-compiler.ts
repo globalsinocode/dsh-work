@@ -141,6 +141,15 @@ export function compileRuntimeManifest(input: RuntimeManifest): CompiledRuntimeM
       throw new TypeError(`skill instruction is not declared in skills: ${skill.id}@${skill.version}`)
     }
   }
+  if (input.selected_skill !== undefined) {
+    if (input.session_id === null || input.purpose !== undefined || !/^[^@]+@[^@]+$/.test(input.selected_skill)) {
+      throw new TypeError('selected_skill is only allowed on employee Session runs and must be id@version')
+    }
+    if (!skillReferences.has(input.selected_skill)) throw new TypeError('selected_skill is not declared in skills')
+    if (!input.agent_configuration.skill_instructions.some(skill => `${skill.id}@${skill.version}` === input.selected_skill)) {
+      throw new TypeError('selected_skill is not declared in skill_instructions')
+    }
+  }
   if (input.builtin_skill_exclusions !== undefined) {
     const exclusions = input.builtin_skill_exclusions
     if (!Array.isArray(exclusions) || exclusions.length === 0 || exclusions.length > 32) throw new TypeError('builtin_skill_exclusions must be a non-empty bounded array')

@@ -161,12 +161,12 @@ test('Skill 广场与会话选择按员工当前角色过滤', async () => {
   await restrict(skill.skillId, [SALES])
   await setSales(false)
   assert.equal((await visibleNames()).includes('周报汇总-广场'), false)
-  await assert.rejects(skills.resolveWorkbenchSkillVersion(skill.skillId, await employeeRoles()), { code: 'permission_denied' })
+  await assert.rejects(skills.resolveWorkbenchSkillVersion(skill.reference, await employeeRoles()), { code: 'permission_denied' })
 
   await setSales(true)
   try {
     assert.ok((await visibleNames()).includes('周报汇总-广场'))
-    assert.equal((await skills.resolveWorkbenchSkillVersion(skill.skillId, await employeeRoles())).reference, skill.reference)
+    assert.equal((await skills.resolveWorkbenchSkillVersion(skill.reference, await employeeRoles())).reference, skill.reference)
   } finally {
     await setSales(false)
   }

@@ -80,6 +80,8 @@ export interface RuntimeManifest {
   session_id: string | null
   workspace_id: string
   agent_version_id: string | null
+  /** 员工在 Skill 广场为本 Session 指定的精确根 Skill；系统/管理运行不得伪造。 */
+  selected_skill?: string
   agent_configuration: {
     system_prompt: string
     skill_instructions: Array<{

@@ -107,6 +107,17 @@ function applySkill(mutate: (skill: SkillInstruction) => void) {
   return manifest
 }
 
+it('selected_skill is an exact Session root reference fixed in both skill snapshots', () => {
+  const manifest = baseManifest()
+  const skill = inlineSkill()
+  manifest.skills = [{ id: skill.id, version: skill.version }]
+  manifest.agent_configuration.skill_instructions = [skill]
+  manifest.selected_skill = `${skill.id}@${skill.version}`
+  assertBothAccept(manifest, 'selected root')
+  assert.throws(() => compileRuntimeManifest({ ...manifest, selected_skill: `${skill.id}@9.9.9` }), /selected_skill is not declared/)
+  assert.throws(() => compileRuntimeManifest({ ...manifest, purpose: 'automation' }), /selected_skill is only allowed/)
+})
+
 function schemaErrors(manifest: RuntimeManifest) {
   const valid = validate(JSON.parse(JSON.stringify(manifest)))
   return { valid, errors: validate.errors ?? [] }

@@ -531,7 +531,7 @@ async function start() {
     proposeAdminTask: (input, manifest, signal) => assistantService.proposeTask(input, manifest, signal),
     prepareAdminAction: (input, manifest, signal) => assistantService.prepareAction(input, manifest, signal),
     loadSkillArtifact: skill => skillArtifacts.readRuntimeArtifact(skill.artifact_ref!, skill.files ?? [], skill.instructions_sha256!),
-    recordSkillActivation: (manifest, skill, digest) => installationService.recordActivation(manifest, skill, digest),
+    recordSkillActivation: (manifest, skill, digest, source) => installationService.recordActivation(manifest, skill, digest, source),
     recordPythonExecution: (manifest, skillId, entry, succeeded) => installationService.recordPythonExecution(manifest, skillId, entry, succeeded),
     loadRuntimeOriginal: (manifest, fileId) => content.readRuntimeOriginal(manifest, fileId),
     collectArtifacts: (manifest, workspaceDirectory) => content.publishRuntimeArtifacts({ manifest, workspaceDirectory }),

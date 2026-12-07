@@ -110,9 +110,9 @@ export class AdminSkillInstallationService {
     const scenario = attempt.manifest.test_scenario === undefined ? undefined : normalizeSkillTestScenario(attempt.manifest.test_scenario, catalog)
     const requiredCatalog = scenario ? catalog.filter(skill => scenario.requiredSkills.includes(`${skill.id}@${skill.version}`)) : catalog
     const requiredSkillIds = requiredCatalog.map(item => item.id)
-    const activations = await this.db<{ attemptId: string; skillId: string; skillVersion: string; createdAt: Date }[]>`
-      select attempt_id as "attemptId", skill_id as "skillId", skill_version as "skillVersion", created_at as "createdAt"
-        from skill_runtime_activations where tenant_id = ${tenant} and run_id = ${runId} and attempt_id = ${attempt.id}
+    const activations = await this.db<{ attemptId: string; skillId: string; skillVersion: string; source: 'platform_preactivation' | 'model_activation'; createdAt: Date }[]>`
+      select attempt_id as "attemptId", skill_id as "skillId", skill_version as "skillVersion", source, created_at as "createdAt"
+        from skill_runtime_activation_events where tenant_id = ${tenant} and run_id = ${runId} and attempt_id = ${attempt.id}
         order by created_at
     `
     const pythonSkillIds = scenario ? [...new Set(scenario.requiredPythonEntries.map(entry => entry.skill.slice(0, entry.skill.lastIndexOf('@'))))]
@@ -132,7 +132,7 @@ export class AdminSkillInstallationService {
       select current_attempt_id as "attemptId" from runs where tenant_id = ${tenant} and id = ${runId}
     `
     if (current?.attemptId !== attempt.id) throw new RequestError(409, 'skill_test_attempt_changed', '试运行 Attempt 已变化，请刷新')
-    const activatedIds = new Set(activations.filter(row => catalog.some(skill => skill.id === row.skillId && skill.version === row.skillVersion)).map(row => row.skillId))
+    const activatedIds = new Set(activations.filter(row => row.source === 'model_activation' && catalog.some(skill => skill.id === row.skillId && skill.version === row.skillVersion)).map(row => row.skillId))
     const { missingActivations, missingPython, passed, assertionResults, validationLevel } = evaluateAttemptEvidence({
       attemptId: attempt.id, runStatus: owned.status, attemptStatus: attempt.status,
       manifest: attempt.manifest, activations, pythonExecutions, events,
@@ -150,7 +150,7 @@ export class AdminSkillInstallationService {
       { id: 'scheduled', title: '等待 Runtime 调度', description: owned.status === 'queued' ? '正在等待可用的 DSH Worker' : 'Runtime 已接收本次试运行', status: owned.status === 'queued' ? 'running' : 'completed', occurredAt: attempt.startedAt?.toISOString() },
       { id: 'worker', title: '启动 DSH Worker', description: workerStarted ? 'Worker 已启动并加载固定运行清单' : owned.status === 'queued' ? '等待可用 Worker' : '正在启动 Worker', status: activeStatus(Boolean(workerStarted), owned.status === 'running'), occurredAt: workerStarted?.occurredAt.toISOString() },
       ...requiredCatalog.map((item, index) => {
-        const activation = activations.find(row => row.skillId === item.id && row.skillVersion === item.version)
+        const activation = activations.find(row => row.source === 'model_activation' && row.skillId === item.id && row.skillVersion === item.version)
         return { id: `activation:${item.id}`, title: `${index === 0 ? '激活根 Skill' : '激活依赖 Skill'}：${item.name ?? item.id}`, description: activation ? `已校验 ${activation.skillId}@${activation.skillVersion} 的锁定内容摘要` : '等待 DSH 调用 activate_skill', status: activeStatus(Boolean(activation), owned.status === 'running' && (index === 0 || activatedIds.has(requiredCatalog[index - 1]!.id))), ...(activation ? { occurredAt: activation.createdAt.toISOString() } : {}) }
       }),
       ...(scenario ? scenario.requiredPythonEntries.map(entry => ({
@@ -398,11 +398,22 @@ export class AdminSkillInstallationService {
     return this.detail(userId, run.sessionId)
   }
 
-  async recordActivation(manifest: RuntimeManifest, skill: RuntimeManifest['agent_configuration']['skill_instructions'][number], contentSha256: string) {
+  async recordActivation(
+    manifest: RuntimeManifest,
+    skill: RuntimeManifest['agent_configuration']['skill_instructions'][number],
+    contentSha256: string,
+    source: 'platform_preactivation' | 'model_activation' = 'model_activation',
+  ) {
     await this.requireActiveAttempt(manifest)
-    await this.db`insert into skill_runtime_activations (id, tenant_id, run_id, attempt_id, skill_id, skill_version, content_sha256)
-      values (${`skill-activation-${randomUUID()}`}, ${tenant}, ${manifest.run_id}, ${manifest.attempt_id}, ${skill.id}, ${skill.version}, ${contentSha256})
-      on conflict (tenant_id, attempt_id, skill_id, skill_version) do nothing`
+    await this.db.begin(async transaction => {
+      // Legacy projection stays writable/readable for one-version rollback compatibility.
+      await transaction`insert into skill_runtime_activations (id, tenant_id, run_id, attempt_id, skill_id, skill_version, content_sha256)
+        values (${`skill-activation-${randomUUID()}`}, ${tenant}, ${manifest.run_id}, ${manifest.attempt_id}, ${skill.id}, ${skill.version}, ${contentSha256})
+        on conflict (tenant_id, attempt_id, skill_id, skill_version) do nothing`
+      await transaction`insert into skill_runtime_activation_events (id, tenant_id, run_id, attempt_id, skill_id, skill_version, source, content_sha256)
+        values (${`skill-activation-event-${randomUUID()}`}, ${tenant}, ${manifest.run_id}, ${manifest.attempt_id}, ${skill.id}, ${skill.version}, ${source}, ${contentSha256})
+        on conflict (tenant_id, attempt_id, skill_id, skill_version, source) where source = 'platform_preactivation' do nothing`
+    })
   }
   async recordPythonExecution(manifest: RuntimeManifest, skillId: string, entry: string, succeeded: boolean) {
     await this.requireActiveAttempt(manifest)

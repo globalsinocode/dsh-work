@@ -146,6 +146,8 @@ export interface RuntimeSkillConfiguration {
 
 export interface WorkbenchSkillDefinition {
   id: string
+  /** 广场展示时固定的精确版本引用。 */
+  reference: string
   name: string
   version: string
   category: string
@@ -237,6 +239,7 @@ export class PostgresSkillService {
   async listWorkbenchSkills(roleIds: string[]): Promise<WorkbenchSkillDefinition[]> {
     const rows = await this.database<WorkbenchSkillRow[]>`
       select s.id, sv.name, sv.version, s.category, sv.description,
+             s.id || '@' || sv.version as reference,
              owner.display_name as owner, sv.test_prompt as "testPrompt",
              s.updated_at as "updatedAt"
         from skills s
@@ -263,14 +266,15 @@ export class PostgresSkillService {
     }))
   }
 
-  /** 会话选择 Skill：同 Skill 广场的口径；Skill 存在但不对员工当前角色可见时按无权限拒绝。 */
-  async resolveWorkbenchSkillVersion(skillId: string, roleIds: string[]) {
-    assertSkillId(skillId)
+  /** 会话选择 Skill：前端传广场展示的精确 id@version；发送前版本已变化/撤回时拒绝，不静默升级。 */
+  async resolveWorkbenchSkillVersion(reference: string, roleIds: string[]) {
+    assertSkillId(reference)
+    const requested = parseReference(reference)
     const [row] = await this.database<{ id: string; skillId: string; version: string; visible: boolean }[]>`
       select sv.id, sv.skill_id as "skillId", sv.version, ${this.visibleTo(roleIds)} as visible
         from skills s
         join skill_versions sv on sv.tenant_id = s.tenant_id and sv.id = s.active_version_id
-       where s.tenant_id = ${tenantId} and s.id = ${skillId}
+       where s.tenant_id = ${tenantId} and s.id = ${requested.id} and sv.version = ${requested.version}
          and s.status = 'published' and sv.status = 'published'
          and (
            not (sv.manifest ? 'installationId')
@@ -899,9 +903,9 @@ export class PostgresSkillService {
       if (seenScenarios.has(scenarioId)) continue
       seenScenarios.add(scenarioId)
       if (row.testStatus !== 'passed') continue
-      const activations = await transaction<{ attemptId: string; skillId: string; skillVersion: string }[]>`
-        select attempt_id as "attemptId", skill_id as "skillId", skill_version as "skillVersion"
-          from skill_runtime_activations where tenant_id = ${tenantId} and run_id = ${row.runId} and attempt_id = ${row.attemptId}
+      const activations = await transaction<{ attemptId: string; skillId: string; skillVersion: string; source: 'platform_preactivation' | 'model_activation' }[]>`
+        select attempt_id as "attemptId", skill_id as "skillId", skill_version as "skillVersion", source
+          from skill_runtime_activation_events where tenant_id = ${tenantId} and run_id = ${row.runId} and attempt_id = ${row.attemptId}
       `
       const pythonExecutions = await transaction<{ attemptId: string; skillId: string; entry: string; succeeded: boolean }[]>`
         select attempt_id as "attemptId", skill_id as "skillId", entry_path as entry, succeeded

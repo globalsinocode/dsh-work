@@ -96,7 +96,7 @@ const presetPrompt = ref('')
 const composerKey = ref(0)
 const referencedWorkspaceFileIds = ref<string[]>([])
 const selectedAgentId = ref('')
-const selectedSkillId = ref('')
+const selectedSkillReference = ref('')
 /** 推荐卡片跳转（功能规则 2.4）：预填问题时的提示；目标同事已不可用时提示且不选中。 */
 const recommendationNotice = ref<'' | 'prefilled' | 'unavailable'>('')
 
@@ -132,7 +132,7 @@ function removeKnowledge(id: string) {
   selectedKnowledge.value = selectedKnowledge.value.filter(item => item.id !== id)
 }
 const selectedSkill = computed<WorkbenchSkill | undefined>(() =>
-  contentStore.skills.find(skill => skill.id === selectedSkillId.value),
+  contentStore.skills.find(skill => `${skill.id}@${skill.version}` === selectedSkillReference.value),
 )
 const selectedAgent = computed<WorkbenchAgent | undefined>(() =>
   contentStore.agents.find(agent => agent.id === selectedAgentId.value),
@@ -254,7 +254,7 @@ async function submitTask(payload: { prompt: string; files: File[]; workspaceId:
       props.workspaceLocked ? props.workspaceName : composerWorkspaceName.value,
       props.workspaceLocked ? undefined : selectedAgentId.value || undefined,
       referencedWorkspaceFileIds.value,
-      selectedSkillId.value || undefined,
+      selectedSkillReference.value || undefined,
       workspaceAgentMemberId,
       mentionedUserIds,
       ...(knowledgeBaseIds.length ? [knowledgeBaseIds] as const : []),
@@ -273,8 +273,8 @@ async function submitTask(payload: { prompt: string; files: File[]; workspaceId:
 }
 
 function syncSkillFromRoute() {
-  const skillId = typeof route.query.skill === 'string' ? route.query.skill : ''
-  selectedSkillId.value = contentStore.skills.some(skill => skill.id === skillId) ? skillId : ''
+  const reference = typeof route.query.skill === 'string' ? route.query.skill : ''
+  selectedSkillReference.value = contentStore.skills.some(skill => `${skill.id}@${skill.version}` === reference) ? reference : ''
   const skill = selectedSkill.value
   if (skill) {
     selectedTask.value = ''
@@ -311,7 +311,7 @@ function clearSelectedAgent() {
 }
 
 function clearSelectedSkill() {
-  selectedSkillId.value = ''
+  selectedSkillReference.value = ''
   const query = { ...route.query }
   delete query.skill
   void router.replace({ query })

@@ -67,6 +67,8 @@ export class AttemptDispatcher {
     preparedFiles?: PreparedRuntimeFile[]
     authorization?: RuntimeAuthorizationDecision
     additionalSkillReferences?: string[]
+    /** Session 不可变 FK 解析出的用户指定根 Skill；仅员工 Session 路径传入。 */
+    selectedSkillReference?: string | null
     history?: RuntimeManifest['input']['conversation_history']
     /** EX-02 summary of the conversation between the first message and the recent history. */
     conversationSummary?: RuntimeManifest['input']['conversation_summary'] | null
@@ -232,9 +234,13 @@ export class AttemptDispatcher {
       : null
     const budget = await this.budget.manifest(run, limits)
     // 知识检索结果只影响 Manifest 的知识字段、知识检索工具与引用快照；其余部分在检索前就已确定。
+    if (input.selectedSkillReference && (input.purpose || !run.sessionId)) {
+      throw invalidRequest('selectedSkillReference 只允许员工 Session 运行')
+    }
     const buildManifest = (knowledge: KnowledgeResolution | null): RuntimeManifest => ({
       manifest_version: '1.0',
       ...(input.purpose ? { purpose: input.purpose } : {}),
+      ...(input.selectedSkillReference ? { selected_skill: input.selectedSkillReference } : {}),
       model_requirements: agent.modelRequirements,
       run_id: run.id,
       attempt_id: attemptId,

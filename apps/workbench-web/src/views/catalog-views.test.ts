@@ -15,6 +15,7 @@ vi.mock('vue-router', () => ({ useRouter: () => router }))
 const skills: WorkbenchSkill[] = [
   {
     id: 'skill-knowledge',
+    reference: 'skill-knowledge@1.0.0',
     name: '企业知识问答',
     version: '1.0.0',
     category: '知识',
@@ -25,6 +26,7 @@ const skills: WorkbenchSkill[] = [
   },
   {
     id: 'skill-sheet',
+    reference: 'skill-sheet@1.1.0',
     name: '表格分析',
     version: '1.1.0',
     category: '文件',
@@ -67,7 +69,7 @@ describe('员工能力目录', () => {
 
     await wrapper.get('button[aria-label="使用 Skill：表格分析"]').trigger('click')
     expect(wrapper.get('button[aria-label="使用 Skill：表格分析"]').text()).toContain('去对话')
-    expect(router.push).toHaveBeenCalledWith({ path: '/workbench', query: { skill: 'skill-sheet' } })
+    expect(router.push).toHaveBeenCalledWith({ path: '/workbench', query: { skill: 'skill-sheet@1.1.0' } })
     // 员工没有可用的 Skill 创建专家时不显示“创建 Skill”。
     expect(wrapper.find('[data-testid="skill-plaza-create"]').exists()).toBe(false)
   })

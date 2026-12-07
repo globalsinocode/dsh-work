@@ -471,6 +471,7 @@ export class RunOrchestrationService {
         preparedFiles,
         authorization,
         additionalSkillReferences,
+        selectedSkillReference: session.selectedSkillReference,
         history: context.history,
         conversationSummary: context.summary,
         limits: attemptLimitsForBudget(normalizedBudget),
@@ -743,6 +744,7 @@ export class RunOrchestrationService {
           fileIds,
           authorization,
           additionalSkillReferences,
+          selectedSkillReference: session.selectedSkillReference,
           history: context.history,
           conversationSummary: context.summary,
           // 重试由人发起：团队空间与原运行一样装配项目任务工具（S6）。
@@ -769,6 +771,7 @@ export class RunOrchestrationService {
       fileIds,
       authorization,
       additionalSkillReferences,
+      selectedSkillReference: session.selectedSkillReference,
       history: continued.history,
       conversationSummary: context.summary,
       limits: lastAttempt?.manifest

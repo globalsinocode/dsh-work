@@ -14,6 +14,7 @@ vi.mock('@/api/client', () => ({
     markConversationTargetRead: vi.fn(),
     resolveConversation: vi.fn(),
     getAgents: vi.fn(),
+    getSkills: vi.fn(),
   },
 }))
 
@@ -116,14 +117,15 @@ describe('CollabChatsView: 从 Skill 广场选用 Skill（MODE-E2E-18）', () =>
   beforeEach(() => {
     vi.mocked(workbenchApi.listConversationTargets).mockReset().mockResolvedValue({ items: [], nextCursor: null })
     vi.mocked(workbenchApi.getAgents).mockReset().mockResolvedValue([agent, { ...agent, id: 'other', name: '其他同事' }])
+    vi.mocked(workbenchApi.getSkills).mockReset().mockResolvedValue([{ id: 'skill-report', reference: 'skill-report@1.0.0', name: '区域汇总', version: '1.0.0', category: '文件', description: '', owner: '', testPrompt: '', updatedAt: '' }])
   })
 
   it('opens the first visible AI colleague (the platform assistant) with the Skill kept in the address', async () => {
     const { wrapper, router } = await mountAt('/c/chats?skill=skill-report')
     expect(router.currentRoute.value.name).toBe('collab-agent-chat')
     expect(router.currentRoute.value.params.agentId).toBe('assistant')
-    expect(router.currentRoute.value.query.skill).toBe('skill-report')
-    expect(wrapper.findComponent({ name: 'CollabAgentChat' }).props('skillId')).toBe('skill-report')
+    expect(router.currentRoute.value.query.skill).toBe('skill-report@1.0.0')
+    expect(wrapper.findComponent({ name: 'CollabAgentChat' }).props('skillId')).toBe('skill-report@1.0.0')
     wrapper.unmount()
   })
 

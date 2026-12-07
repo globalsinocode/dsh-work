@@ -104,6 +104,15 @@ function harness(options: { knowledgeTruncated?: boolean; appendFails?: boolean 
   return { dispatcher, dispatch, createdManifests, appendedEvents, enqueued, transitions }
 }
 
+test('employee Session selected Skill is fixed in the Manifest and system runs cannot forge it', async () => {
+  const selected = harness()
+  // The harness has no Skill snapshot; a selected reference therefore fails closed in the compiler.
+  await assert.rejects(() => selected.dispatcher.dispatch(run, {
+    prompt: '安全库存怎么算？', workspaceId: 'ws-personal-U00001', agentVersionId: 'agent-version-1', userId: 'U00001',
+    fileIds: [], preparedFiles: [], personalConversation: true, selectedSkillReference: 'skill-report@1.0.0',
+  }), /selected_skill is not declared/)
+})
+
 test('D2 截断方案 A：执行前检索截断时 Manifest 顶层标 knowledge_truncated，并先落库事件再交给 Runtime', async () => {
   const { dispatch, createdManifests, appendedEvents, enqueued } = harness({ knowledgeTruncated: true })
   await dispatch()

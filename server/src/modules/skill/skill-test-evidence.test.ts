@@ -18,6 +18,17 @@ function evidence() {
 test('current successful Attempt with exact evidence passes', () => {
   assert.equal(evaluateAttemptEvidence(evidence()).passed, true)
 })
+test('platform preactivation does not count as model activation evidence', () => {
+  const input = evidence()
+  const activation = input.activations[0]!
+  const activations: Array<typeof activation & { source: 'platform_preactivation' | 'model_activation' }> = [
+    { ...activation, source: 'platform_preactivation' },
+  ]
+  const withSources = { ...input, activations }
+  assert.equal(evaluateAttemptEvidence(withSources).passed, false)
+  withSources.activations.push({ ...activation, source: 'model_activation' })
+  assert.equal(evaluateAttemptEvidence(withSources).passed, true)
+})
 test('old Attempt activation and Python evidence cannot make a retry pass', () => {
   const input = evidence()
   input.activations[0]!.attemptId = 'attempt-1'
