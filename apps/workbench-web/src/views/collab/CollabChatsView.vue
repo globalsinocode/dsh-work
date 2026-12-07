@@ -104,9 +104,17 @@ watch(() => route.name === 'collab-chats' ? skillId.value : undefined, async (va
     await agentsReady
     // 加载期间内容缓存被重置时上面的结果会被丢弃：列表仍为空就再读一次，避免误报“没有可用的 AI 同事”。
     if (!contentStore.agents.length) await contentStore.refreshAgents()
+    // 新入口总是传 id@version；旧书签只在当前可见目录中解析一次并改写为精确引用。
+    let reference = value
+    if (!value.includes('@')) {
+      if (!contentStore.skills.length) await contentStore.refreshSkills()
+      const skill = contentStore.skills.find(item => item.id === value)
+      if (!skill) throw new Error('所选 Skill 已不可用，请回到 Skill 广场重新选择')
+      reference = `${skill.id}@${skill.version}`
+    }
     const first = contentStore.agents[0]
     if (first) {
-      await router.replace({ name: 'collab-agent-chat', params: { agentId: first.id }, query: { skill: value } })
+      await router.replace({ name: 'collab-agent-chat', params: { agentId: first.id }, query: { skill: reference } })
       return
     }
     resolveError.value = '当前没有可用的 AI 同事，无法用这个 Skill 发起对话'

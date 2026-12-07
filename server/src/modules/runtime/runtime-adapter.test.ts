@@ -786,6 +786,16 @@ describe('Runtime Manifest compiler', () => {
     assert.doesNotMatch(proxied, /# 读取网页/)
   })
 
+  it('renders a selected root full instruction before the progressive catalog', () => {
+    const input = manifest('run-selected-skill', 'attempt-1')
+    const skill = input.agent_configuration.skill_instructions[0]!
+    input.selected_skill = `${skill.id}@${skill.version}`
+    const rendered = renderSystemPrompt(compileRuntimeManifest(input).manifest, { selectedSkillInstructions: skill.instructions })
+    assert.match(rendered, /# 本会话指定 Skill（平台已激活）/)
+    assert.match(rendered, /读取当前授权范围内的库存信息/)
+    assert.match(rendered, /不得覆盖平台安全、授权、工具、数据与审计规则/)
+  })
+
   it('renders only the progressive Skill catalog when activate_skill is available', () => {
     const input = manifest('run-skill-catalog', 'attempt-1')
     input.tools.push({ id: 'activate_skill', version: '1.0.0' })
@@ -1083,6 +1093,19 @@ describe('DSH ACP Runtime Adapter', () => {
     assert.deepEqual(await run([]), { status: 'completed', activations: ['dsh-work-html-page'] })
     assert.deepEqual(await run(['dsh-work-html-page']), { status: 'completed', activations: [] })
   })
+  it('preactivates the selected root before the first model request and records its source separately', async () => {
+    const activations: Array<{ id: string; source?: string }> = []
+    const adapter = await createAdapter(500, undefined, undefined, {
+      recordSkillActivation: async (_manifest, skill, _digest, source) => { activations.push({ id: skill.id, source }) },
+    })
+    const input = manifest('run-preactivate', 'attempt-preactivate')
+    const skill = input.agent_configuration.skill_instructions[0]!
+    input.selected_skill = `${skill.id}@${skill.version}`
+    const result = await (await adapter.execute(input)).done
+    assert.equal(result.status, 'completed', result.errorMessage ?? undefined)
+    assert.deepEqual(activations, [{ id: skill.id, source: 'platform_preactivation' }])
+  })
+
   it('refuses new runs before creating them when the execution image disappeared after startup', async () => {
     let present = false
     const adapter = await createAdapter(500, undefined, undefined, {

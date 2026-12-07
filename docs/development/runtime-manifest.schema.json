@@ -57,6 +57,11 @@
       ],
       "description": "直接使用平台默认助手时可为 null。"
     },
+    "selected_skill": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}@[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+      "description": "员工为产品 Session 指定的精确根 Skill id@version；必须属于本 Attempt 固定快照。"
+    },
     "agent_configuration": {
       "type": "object",
       "required": [

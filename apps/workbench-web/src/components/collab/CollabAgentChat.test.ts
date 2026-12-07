@@ -201,7 +201,7 @@ describe('CollabAgentChat: 选用 Skill 开始新会话（MODE-E2E-18）', () =>
   })
 
   it('shows the Skill chip and starts a new session with it, letting the server pick the AI colleague', async () => {
-    const wrapper = await mountChat({ skillId: 'skill-report' })
+    const wrapper = await mountChat({ skillId: 'skill-report@1.0.0' })
     expect(wrapper.get('[aria-label="已选择 Skill"]').text()).toContain('@区域汇总')
     expect(wrapper.get('[data-testid="skill-session-notice"]').text()).toContain('发送后将开始新的对话')
     expect(wrapper.find('[data-testid="new-session-notice"]').exists()).toBe(false)
@@ -211,7 +211,7 @@ describe('CollabAgentChat: 选用 Skill 开始新会话（MODE-E2E-18）', () =>
     api.resolveConversation.mockResolvedValue({ type: 'agent', agentId: 'agent-x', sessionId: 's-skill' })
     const confirm = await submit(wrapper, '按区域汇总')
     // 与工作模式“新对话”相同：不指定 AI 同事（第 5 个参数），由服务端选出能提供该 Skill 工具的一位。
-    expect(create).toHaveBeenCalledWith('按区域汇总', [], undefined, undefined, undefined, [], 'skill-report', undefined, [], [])
+    expect(create).toHaveBeenCalledWith('按区域汇总', [], undefined, undefined, undefined, [], 'skill-report@1.0.0', undefined, [], [])
     expect(start).not.toHaveBeenCalled()
     expect(confirm).toHaveBeenCalled()
     expect(api.resolveConversation).toHaveBeenCalledWith('r-skill')
@@ -220,7 +220,7 @@ describe('CollabAgentChat: 选用 Skill 开始新会话（MODE-E2E-18）', () =>
   })
 
   it('moves to the AI colleague the server picked when it is not this chat', async () => {
-    const wrapper = await mountChat({ skillId: 'skill-report' })
+    const wrapper = await mountChat({ skillId: 'skill-report@1.0.0' })
     const store = useTaskStore()
     vi.spyOn(store, 'createTask').mockResolvedValue(run('r-skill', 's-skill', '汇总'))
     api.resolveConversation.mockResolvedValue({ type: 'agent', agentId: 'agent-search', sessionId: 's-skill' })
@@ -232,7 +232,7 @@ describe('CollabAgentChat: 选用 Skill 开始新会话（MODE-E2E-18）', () =>
   it('keeps the knowledge-base choice for the new session instead of the one it would have continued', async () => {
     api.getKnowledgeStatus.mockResolvedValue({ enabled: true, level: 'bases' })
     api.getSessionKnowledgeBases.mockResolvedValue([{ id: 'kb-old', name: '旧选择', available: true }])
-    const wrapper = await mountChat({ skillId: 'skill-report' })
+    const wrapper = await mountChat({ skillId: 'skill-report@1.0.0' })
     expect(api.getSessionKnowledgeBases).not.toHaveBeenCalled()
     await wrapper.setProps({ skillId: undefined })
     await flushPromises()
@@ -240,7 +240,7 @@ describe('CollabAgentChat: 选用 Skill 开始新会话（MODE-E2E-18）', () =>
   })
 
   it('continues the latest session again once the Skill is removed', async () => {
-    const wrapper = await mountChat({ skillId: 'skill-report' })
+    const wrapper = await mountChat({ skillId: 'skill-report@1.0.0' })
     await wrapper.setProps({ skillId: undefined })
     await flushPromises()
     expect(wrapper.find('[aria-label="已选择 Skill"]').exists()).toBe(false)
@@ -255,13 +255,13 @@ describe('CollabAgentChat: 选用 Skill 开始新会话（MODE-E2E-18）', () =>
 
   it('prefills the Skill’s suggested question only when it has one', async () => {
     api.getSkills.mockResolvedValue([{ ...skill, testPrompt: '按区域汇总本月金额' }])
-    const wrapper = await mountChat({ skillId: 'skill-report' })
+    const wrapper = await mountChat({ skillId: 'skill-report@1.0.0' })
     expect((wrapper.get('textarea').element as HTMLTextAreaElement).value).toBe('按区域汇总本月金额')
     expect(wrapper.find('[data-testid="recommendation-prefill-notice"]').exists()).toBe(false)
   })
 
   it('asks the page to drop the Skill when its chip is removed', async () => {
-    const wrapper = await mountChat({ skillId: 'skill-report' })
+    const wrapper = await mountChat({ skillId: 'skill-report@1.0.0' })
     await wrapper.get('[aria-label="移除已选择 Skill"]').trigger('click')
     expect(wrapper.emitted('skill-cleared')).toHaveLength(1)
   })

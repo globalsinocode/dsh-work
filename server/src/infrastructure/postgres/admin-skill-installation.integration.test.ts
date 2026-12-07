@@ -83,7 +83,7 @@ before(async () => {
     proposeAdminTask: (input, manifest, signal) => assistant.proposeTask(input, manifest, signal),
     prepareAdminAction: (input, manifest, signal) => assistant.prepareAction(input, manifest, signal),
     loadSkillArtifact: skill => artifactStore.readRuntimeArtifact(skill.artifact_ref!, skill.files ?? [], skill.instructions_sha256!),
-    recordSkillActivation: (manifest, skill, digest) => service.recordActivation(manifest, skill, digest),
+    recordSkillActivation: (manifest, skill, digest, source) => service.recordActivation(manifest, skill, digest, source),
   })
   const auth = new PostgresAuthorizationService(database.client)
   operations = new PostgresOperationsService(database.client, runtime, auth)
@@ -651,7 +651,7 @@ test('one confirmed plan atomically installs, tests and publishes same-source Sk
   assert.deepEqual(rootDefinition?.dependencies?.map(item => item.name), ['grilling'])
   assert.equal(dependencyDefinition?.installationRole, 'dependency')
   assert.deepEqual((await skills.listWorkbenchSkills([])).filter(item => ['grill-me', 'grilling'].includes(item.name)).map(item => item.name), ['grill-me'])
-  await assert.rejects(skills.resolveWorkbenchSkillVersion(dependencyDefinition!.id, []), /不存在、未发布或已停用/)
+  await assert.rejects(skills.resolveWorkbenchSkillVersion(`${dependencyDefinition!.id}@${dependencyDefinition!.version}`, []), /不存在、未发布或已停用/)
 
   const directDependencyRequest = await send('npx skills@latest add fixture/delegated --skill=grilling')
   const directDependencyDetail = await wait(directDependencyRequest.sessionId)

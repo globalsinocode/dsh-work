@@ -305,6 +305,67 @@ describe('TaskComposer', () => {
     expect(wrapper.text()).not.toContain('未加入工作空间')
   })
 
+  it('keeps enhancement immediately left of send or stop in the trailing actions', async () => {
+    stubEnhancementFetch({ ok: true })
+    const ready = mountComposer({ promptEnhancementEnabled: true, initialPrompt: '分析库存' })
+    await flushPromises()
+
+    const trailing = ready.get('.composer__trailing-actions')
+    const enhance = trailing.get('[aria-label="增强提问"]')
+    const send = trailing.get('[aria-label="发送消息"]')
+    expect(ready.get('.composer__leading-actions').find('[aria-label="增强提问"]').exists()).toBe(false)
+    expect(enhance.element.nextElementSibling).toBe(send.element)
+    expect(trailing.find('[aria-label="语音输入"]').exists()).toBe(true)
+    expect(trailing.element.contains(enhance.element)).toBe(true)
+
+    const running = mountComposer({ promptEnhancementEnabled: true, initialPrompt: '保留草稿', running: true })
+    await flushPromises()
+    const runningTrailing = running.get('.composer__trailing-actions')
+    const runningEnhance = runningTrailing.get('[aria-label="增强提问"]')
+    const stop = runningTrailing.get('[aria-label="停止本轮执行"]')
+    expect(runningEnhance.element.nextElementSibling).toBe(stop.element)
+  })
+
+  it('keeps narrow pill actions conditional and enhancement next to the primary action', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: query.includes('max-width'), addEventListener: () => undefined, removeEventListener: () => undefined }))
+    stubEnhancementFetch({ ok: true })
+    const wrapper = mountComposer({ compact: true, promptEnhancementEnabled: true, initialPrompt: '分析库存' })
+    await flushPromises()
+
+    expect(wrapper.classes()).toContain('composer--pill')
+    expect(wrapper.find('[aria-label="展开对话输入"]').exists()).toBe(true)
+    expect(wrapper.find('.composer__trailing-actions').exists()).toBe(true)
+
+    await wrapper.get('[aria-label="展开对话输入"]').trigger('click')
+    const trailing = wrapper.get('.composer__trailing-actions')
+    const enhance = trailing.get('[aria-label="增强提问"]')
+    const send = trailing.get('[aria-label="发送消息"]')
+    expect(wrapper.classes()).not.toContain('composer--pill')
+    expect(trailing.find('[aria-label="语音输入"]').exists()).toBe(false)
+    expect(enhance.element.nextElementSibling).toBe(send.element)
+
+    const running = mountComposer({ compact: true, promptEnhancementEnabled: true, initialPrompt: '保留草稿', running: true })
+    await flushPromises()
+    expect(running.classes()).not.toContain('composer--pill')
+    const runningEnhance = running.get('.composer__trailing-actions [aria-label="增强提问"]')
+    expect(runningEnhance.element.nextElementSibling).toBe(running.get('[aria-label="停止本轮执行"]').element)
+  })
+
+  it('keeps undo outside the enhancement and send pair', async () => {
+    stubEnhancementFetch({ ok: true, text: '增强后的提问' })
+    const wrapper = mountComposer({ promptEnhancementEnabled: true, initialPrompt: '帮我写周报' })
+    await flushPromises()
+    await wrapper.get('[aria-label="增强提问"]').trigger('click')
+    await flushPromises()
+
+    const undo = wrapper.get('.composer__undo-enhance')
+    const leading = wrapper.get('.composer__leading-actions')
+    const trailing = wrapper.get('.composer__trailing-actions')
+    expect(leading.element.contains(undo.element)).toBe(true)
+    expect(trailing.element.contains(undo.element)).toBe(false)
+    expect(trailing.get('[aria-label="增强提问"]').element.nextElementSibling).toBe(trailing.get('[aria-label="发送消息"]').element)
+  })
+
   it('applies a successful prompt enhancement and allows one undo', async () => {
     stubEnhancementFetch({ ok: true, text: '增强后的提问：请补充目标与交付格式' })
     const wrapper = mountComposer({ promptEnhancementEnabled: true, initialPrompt: '帮我写周报' })

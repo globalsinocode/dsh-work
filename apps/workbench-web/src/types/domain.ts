@@ -984,6 +984,7 @@ export interface SpeechTranscriptionStatus {
 
 export interface WorkbenchSkill {
   id: string
+  reference: string
   name: string
   version: string
   category: string

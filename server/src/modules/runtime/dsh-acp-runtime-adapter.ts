@@ -238,7 +238,7 @@ export interface DshAcpRuntimeAdapterConfiguration {
   loadSkillArtifact?: (
     skill: RuntimeManifest['agent_configuration']['skill_instructions'][number],
   ) => Promise<{ instructions: string; files: Array<{ path: string; content: string; sha256: string; size: number }> }>
-  recordSkillActivation?: (manifest: RuntimeManifest, skill: RuntimeManifest['agent_configuration']['skill_instructions'][number], contentSha256: string) => Promise<void>
+  recordSkillActivation?: (manifest: RuntimeManifest, skill: RuntimeManifest['agent_configuration']['skill_instructions'][number], contentSha256: string, source?: 'platform_preactivation' | 'model_activation') => Promise<void>
   executePython?: (input: Record<string, unknown>, manifest: RuntimeManifest, workspaceDirectory: string, signal: AbortSignal) => Promise<unknown>
   proposeMemory?: (input: Record<string, unknown>, manifest: RuntimeManifest, signal: AbortSignal) => Promise<unknown>
   /** 项目空间 S6：Agent 查看与维护项目任务。 */
@@ -757,6 +757,21 @@ export class DshAcpRuntimeAdapter implements AgentRuntimePort {
     await Promise.allSettled([...this.runTasks, ...this.mcpInspectionCleanups])
   }
 
+  /** 根 Skill 预激活与模型 activate_skill 共用物化内容、摘要和 Attempt 状态原语。 */
+  private async activateMaterializedSkill(
+    record: ExecutionRecord,
+    skill: RuntimeManifest['agent_configuration']['skill_instructions'][number],
+    source: 'platform_preactivation' | 'model_activation',
+  ) {
+    const exactName = skill.name ?? skill.id
+    const materialized = record.materializedSkills.get(skill.id)
+    if (!materialized) throw toolUnavailable(`Skill 文件夹未装载：${exactName}`)
+    const contentSha256 = createHash('sha256').update(JSON.stringify({ instructions: materialized.instructions, files: skill.files ?? [] })).digest('hex')
+    await this.configuration.recordSkillActivation?.(record.manifest, skill, contentSha256, source)
+    record.activatedSkills.add(skill.id)
+    return { materialized, contentSha256 }
+  }
+
   /** 执行隔离 2b-4：原始文件在授权复核后读取，校验后只读写入 input/original/。 */
   private async mountOriginalFiles(record: ExecutionRecord, workspaceDirectory: string): Promise<void> {
     const mounts = record.manifest.input.original_mounts ?? []
@@ -827,11 +842,7 @@ export class DshAcpRuntimeAdapter implements AgentRuntimePort {
             try { disabled = await this.configuration.disabledBuiltinSkills() } catch { throw toolUnavailable('内置 Skill 停用状态暂不可读，本次未激活') }
             if (disabled.includes(skill.id)) throw toolUnavailable(`平台内置 Skill ${exactName} 已被管理员临时停用，请不依赖它继续完成任务`)
           }
-          const materialized = record.materializedSkills.get(skill.id)
-          if (!materialized) throw toolUnavailable(`Skill 文件夹未装载：${exactName}`)
-          const contentSha256 = createHash('sha256').update(JSON.stringify({ instructions: materialized.instructions, files: skill.files ?? [] })).digest('hex')
-          await this.configuration.recordSkillActivation?.(record.manifest, skill, contentSha256)
-          record.activatedSkills.add(skill.id)
+          const { materialized, contentSha256 } = await this.activateMaterializedSkill(record, skill, 'model_activation')
           return {
             id: skill.id,
             name: skill.name ?? skill.id,
@@ -927,6 +938,13 @@ export class DshAcpRuntimeAdapter implements AgentRuntimePort {
       if (record.manifest.mcp_connections?.length && !mcpConnections) {
         throw new Error('MCP 连接解析服务未接入')
       }
+      let selectedSkillInstructions: string | undefined
+      if (record.manifest.selected_skill) {
+        const selected = resolveSkillActivationTarget(record.manifest.agent_configuration.skill_instructions, record.manifest.selected_skill)
+        if (!selected) throw dependencyUnavailable(`本会话指定 Skill 不在锁定快照中：${record.manifest.selected_skill}`)
+        const activated = await this.activateMaterializedSkill(record, selected, 'platform_preactivation')
+        selectedSkillInstructions = activated.materialized.instructions
+      }
       const processConfiguration = await prepareAttemptProcess(
         {
           ...this.configuration.process,
@@ -957,6 +975,7 @@ export class DshAcpRuntimeAdapter implements AgentRuntimePort {
               webFetchLimit: record.webFetchLimit,
               executionToolchain: remoteExecution?.toolchain,
               ...(remoteExecution ? { executionWorkspace: workspaceDirectory } : {}),
+              ...(selectedSkillInstructions ? { selectedSkillInstructions } : {}),
             }),
             DSH_ALLOWED_TOOLS_JSON: JSON.stringify(record.manifest.tools.map(tool => tool.id)),
             DSH_MAX_TOOL_CALLS: String(record.manifest.limits.max_tool_calls),

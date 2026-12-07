@@ -180,7 +180,8 @@ test('MODE-E2E-18: in collaboration mode the Skill plaza starts a new conversati
   await page.getByRole('menuitem', { name: 'Skill 广场' }).click()
   await page.getByRole('button', { name: '使用 Skill：订单分析' }).click()
   // 通用助手（冒烟夹具 dsh-work-assistant）是员工可见 AI 同事的第一位；地址保留 Skill，输入框上方显示可移除的 Skill 标签。
-  await expect(page).toHaveURL(/\/c\/chats\/agent\/dsh-work-assistant\?skill=order-analysis$/)
+  await expect(page).toHaveURL(/\/c\/chats\/agent\/dsh-work-assistant/)
+  await expect.poll(() => new URL(page.url()).searchParams.get('skill')).toBe('order-analysis@1.3.0')
   await expect(page.getByLabel('已选择 Skill', { exact: true })).toHaveText(/@订单分析/)
   await expect(page.getByRole('status').filter({ hasText: '已选用 Skill“订单分析”，发送后将开始新的对话。' })).toBeVisible()
   await expect(page.getByLabel('对话输入')).toHaveValue('分析本月订单交付风险。')
@@ -191,7 +192,7 @@ test('MODE-E2E-18: in collaboration mode the Skill plaza starts a new conversati
   const created = page.waitForRequest(isCreate)
   await page.getByRole('button', { name: '发送消息' }).click()
   const withSkill = (await created).postDataJSON() as Record<string, unknown>
-  expect(withSkill).toMatchObject({ skillId: 'order-analysis', title: '分析本月订单交付风险。' })
+  expect(withSkill).toMatchObject({ skillId: 'order-analysis@1.3.0', title: '分析本月订单交付风险。' })
   expect(withSkill).not.toHaveProperty('agentId')
 
   // 移除标签后按原规则发送：冒烟夹具中通用助手已更新版本、没有可续写的会话，所以经同一入口为该助手开启普通新会话。

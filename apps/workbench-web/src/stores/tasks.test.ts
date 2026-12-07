@@ -277,11 +277,11 @@ describe('task store', () => {
     api.startRun.mockResolvedValue({ ...baseTask, sessionId: 'session-skill-001' })
     const store = useTaskStore()
 
-    await store.createTask('分析本月订单交付风险', [], undefined, undefined, undefined, [], 'order-analysis')
+    await store.createTask('分析本月订单交付风险', [], undefined, undefined, undefined, [], 'order-analysis@1.3.0')
 
     expect(api.createSession).toHaveBeenCalledWith({
       title: '分析本月订单交付风险',
-      skillId: 'order-analysis',
+      skillId: 'order-analysis@1.3.0',
     })
     expect(api.startRun).toHaveBeenCalledWith('session-skill-001', expect.objectContaining({
       prompt: '分析本月订单交付风险',

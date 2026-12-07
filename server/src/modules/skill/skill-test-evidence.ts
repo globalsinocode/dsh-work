@@ -48,7 +48,7 @@ export function runtimeSkillFingerprint(root: RuntimeSkillConfiguration, executi
 
 export function evaluateAttemptEvidence(input: {
   attemptId: string; runStatus: string; attemptStatus: string; manifest: RuntimeManifest;
-  activations: Array<{ attemptId: string; skillId: string; skillVersion: string }>;
+  activations: Array<{ attemptId: string; skillId: string; skillVersion: string; source?: 'platform_preactivation' | 'model_activation' }>;
   pythonExecutions: Array<{ attemptId: string; skillId: string; entry: string; succeeded: boolean }>;
   events: Array<{ attemptId: string; eventType: string; displayMessage: string | null }>;
 }) {
@@ -56,8 +56,10 @@ export function evaluateAttemptEvidence(input: {
   const scenario = input.manifest.test_scenario === undefined ? undefined
     : normalizeSkillTestScenario(input.manifest.test_scenario, catalog)
   const required = scenario ? catalog.filter(skill => scenario.requiredSkills.includes(`${skill.id}@${skill.version}`)) : catalog
+  // 平台预激活只证明正文已确定性提供；严格试运行仍要求模型实际调用 activate_skill。
   const missingActivations = required.filter(skill => !input.activations.some(row =>
-    row.attemptId === input.attemptId && row.skillId === skill.id && row.skillVersion === skill.version,
+    row.attemptId === input.attemptId && row.skillId === skill.id && row.skillVersion === skill.version
+      && (row.source === undefined || row.source === 'model_activation'),
   )).map(skill => `${skill.id}@${skill.version}`)
   const missingPython = scenario
     ? scenario.requiredPythonEntries.filter(entry => !input.pythonExecutions.some(row =>

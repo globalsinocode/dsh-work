@@ -144,7 +144,7 @@ const expanded = ref(false)
 // 有要随消息发送的内容（文件、Skill、知识库）或不能发送的原因时保持展开，收起会把它们藏起来。
 // 录音、转写、增强进行中或有增强结果时也保持展开：收起会把录音按钮、计时器和结果藏起来（下游同步评审）。
 const mustStayOpen = computed(() => files.value.length > 0 || !!props.selectedSkillName || props.pinExpanded || !!props.blockedReason
-  || voiceRecording.value || voiceTranscribing.value || enhancing.value || !!enhancementResult.value)
+  || props.running || voiceRecording.value || voiceTranscribing.value || enhancing.value || !!enhancementResult.value)
 const collapsed = computed(() => pillCapable.value && !expanded.value && !mustStayOpen.value)
 // 添加了文件或选中 Skill 即视为展开：之后移除它们时，正在输入的卡片不会突然收起。
 watch(mustStayOpen, open => { if (open) expanded.value = true }, { immediate: true })
@@ -805,18 +805,6 @@ defineExpose({
           </el-dropdown>
           <!-- 调用方附加的左侧操作（如“添加知识库”）。 -->
           <slot name="leading-actions" />
-          <button
-            v-if="promptEnhancementEnabled"
-            class="composer__icon-action composer__enhance"
-            :class="{ 'composer__enhance--active': enhancing }"
-            type="button"
-            :aria-label="enhancing ? '取消增强' : '增强提问'"
-            :title="enhancing ? '取消增强' : '增强提问'"
-            :disabled="!enhancing && !prompt.trim()"
-            @click="enhancePrompt"
-          >
-            <el-icon :class="{ 'is-loading': enhancing }"><MagicStick /></el-icon>
-          </button>
           <button v-if="enhancementUndo" class="composer__undo-enhance" type="button" @click="undoEnhancement">撤销增强</button>
           <span v-if="selectedAgentName" class="composer__agent-reference" aria-label="已选择 AI 同事">
             <span class="composer__agent-avatar" aria-hidden="true"><el-icon><Cpu /></el-icon></span>
@@ -863,6 +851,18 @@ defineExpose({
             <el-icon v-else-if="voiceRecording"><VideoPause /></el-icon>
             <el-icon v-else><Microphone /></el-icon>
             <span v-if="voiceRecording" class="composer__voice-timer" aria-hidden="true">{{ voiceSeconds }}s</span>
+          </button>
+          <button
+            v-if="promptEnhancementEnabled"
+            class="composer__icon-action composer__enhance"
+            :class="{ 'composer__enhance--active': enhancing }"
+            type="button"
+            :aria-label="enhancing ? '取消增强' : '增强提问'"
+            :title="enhancing ? '取消增强' : '增强提问'"
+            :disabled="!enhancing && !prompt.trim()"
+            @click="enhancePrompt"
+          >
+            <el-icon :class="{ 'is-loading': enhancing }"><MagicStick /></el-icon>
           </button>
           <button
             class="composer__send"

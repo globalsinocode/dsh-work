@@ -72,7 +72,7 @@ const continueSessionId = computed(() => conversation.value?.continueSessionId ?
  * 选用的 Skill 只在新会话创建时固定（与工作模式“新对话”同一入口），所以选用后发送总是开始新会话；
  * 员工可见的 Skill 中找不到时视为未选用。
  */
-const selectedSkill = computed(() => props.skillId ? contentStore.skills.find(item => item.id === props.skillId) : undefined)
+const selectedSkill = computed(() => props.skillId ? contentStore.skills.find(item => `${item.id}@${item.version}` === props.skillId) : undefined)
 /** 知识库选择所属的会话：选用 Skill 时发送会开启新会话，选择只用于新会话，不读写最近一段会话。 */
 const knowledgeSessionId = computed(() => selectedSkill.value ? null : continueSessionId.value)
 const canSend = computed(() => agent.value?.available === true)
@@ -318,7 +318,7 @@ async function submit(payload: { prompt: string; files: File[]; workspaceId: str
       if (skill) {
         // 选用 Skill：与工作模式“新对话”相同，不指定 AI 同事，由服务端在本人可见的 AI 同事中依次选出
         // 能提供该 Skill 所需工具的一位（通常是通用助手）；落到其他 AI 同事时转到它的单聊。
-        const task = await taskStore.createTask(payload.prompt, payload.files, undefined, undefined, undefined, references, skill.id, undefined, [], knowledgeBaseIds)
+        const task = await taskStore.createTask(payload.prompt, payload.files, undefined, undefined, undefined, references, `${skill.id}@${skill.version}`, undefined, [], knowledgeBaseIds)
         payload.confirm()
         referencedArtifacts.value = []
         const location = await workbenchApi.resolveConversation(task.id).catch(() => null)
@@ -354,13 +354,13 @@ watch(() => props.agentId, () => {
 /** 带着 Skill 进入时读取员工可见的 Skill（Skill 广场已加载时直接复用），有推荐提问则预填。 */
 watch(() => props.skillId, async (skillId) => {
   if (!skillId) return
-  if (!contentStore.skills.some(item => item.id === skillId)) {
+  if (!contentStore.skills.some(item => `${item.id}@${item.version}` === skillId)) {
     try { await contentStore.refreshSkills() } catch (cause) {
       notifyActionFailure('加载 Skill', 'Skill 广场', cause, '仍可继续发送普通对话；稍后刷新页面重试 Skill。')
       return
     }
   }
-  const skill = contentStore.skills.find(item => item.id === skillId)
+  const skill = contentStore.skills.find(item => `${item.id}@${item.version}` === skillId)
   if (skill?.testPrompt && !recommendationPrefill.value) {
     skillPrefill.value = skill.testPrompt
     composerKey.value += 1

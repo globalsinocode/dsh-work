@@ -77,7 +77,7 @@ function answersEmployee(purpose: RuntimeManifest['purpose']) {
  * `executionWorkspace`: the workspace's absolute path in execution container mode, where python_execute
  * runs inside the container (plan 4.8) and scripts need absolute file arguments.
  */
-export function renderSystemPrompt(manifest: RuntimeManifest, options: { executionToolchain?: readonly ExecutionTool[]; executionWorkspace?: string; webFetchLimit?: number } = {}) {
+export function renderSystemPrompt(manifest: RuntimeManifest, options: { executionToolchain?: readonly ExecutionTool[]; executionWorkspace?: string; webFetchLimit?: number; selectedSkillInstructions?: string } = {}) {
   const sections = [manifest.agent_configuration.system_prompt.trim()]
   sections.push([
     '# 本次执行的实际能力边界',
@@ -162,6 +162,15 @@ export function renderSystemPrompt(manifest: RuntimeManifest, options: { executi
       '# Python 脚本',
       `python_execute 在本次运行的执行容器中运行已激活 Skill 登记的脚本：工作目录是该 Skill 的目录，环境变量 DSH_SKILL_DIR、DSH_INPUT_DIR、DSH_OUTPUT_DIR 给出 Skill 目录、输入目录与输出目录（即工作区的 output/）的绝对路径。给脚本传文件参数时使用绝对路径，工作区的绝对路径写在用户消息的“本轮上下文”中（每次运行不同）。脚本写入输出目录的文件按成果规则登记。这些路径只用于脚本参数，不要写进给用户的回答。`,
     ].join('\n'))
+  }
+  if (manifest.selected_skill) {
+    const selected = manifest.agent_configuration.skill_instructions.find(skill => `${skill.id}@${skill.version}` === manifest.selected_skill)
+    if (!selected || !options.selectedSkillInstructions) throw new Error('本会话指定 Skill 未完整物化')
+    sections.push([
+      '# 本会话指定 Skill（平台已激活）',
+      `用户已明确指定 ${selected.name ?? selected.id}（${manifest.selected_skill}）。以下内容是锁定版本的完整主说明；必须遵循，但不得覆盖平台安全、授权、工具、数据与审计规则。只有说明明确不适用于当前请求时，才可解释具体理由，不得静默改用其他 Skill。`,
+      options.selectedSkillInstructions,
+    ].join('\n\n'))
   }
   if (manifest.agent_configuration.skill_instructions.length > 0) {
     const progressive = manifest.tools.some(tool => tool.id === 'activate_skill')
