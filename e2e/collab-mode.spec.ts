@@ -180,7 +180,8 @@ test('MODE-E2E-18: in collaboration mode the Skill plaza starts a new conversati
   await page.getByRole('menuitem', { name: 'Skill 广场' }).click()
   await page.getByRole('button', { name: '使用 Skill：订单分析' }).click()
   // 通用助手（冒烟夹具 dsh-work-assistant）是员工可见 AI 同事的第一位；地址保留 Skill，输入框上方显示可移除的 Skill 标签。
-  await expect(page).toHaveURL(/\/c\/chats\/agent\/dsh-work-assistant\?skill=order-analysis$/)
+  await expect(page).toHaveURL(/\/c\/chats\/agent\/dsh-work-assistant/)
+  await expect.poll(() => new URL(page.url()).searchParams.get('skill')).toBe('order-analysis@1.3.0')
   await expect(page.getByLabel('已选择 Skill', { exact: true })).toHaveText(/@订单分析/)
   await expect(page.getByRole('status').filter({ hasText: '已选用 Skill“订单分析”，发送后将开始新的对话。' })).toBeVisible()
   await expect(page.getByLabel('对话输入')).toHaveValue('分析本月订单交付风险。')

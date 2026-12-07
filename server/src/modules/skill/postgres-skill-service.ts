@@ -6,6 +6,7 @@ import { normalizeSkillTestScenario, type SkillTestScenario } from '../../domain
 import { undeclaredPythonEntry } from '../../domain/skill-python-entries.ts'
 import { RequestError } from '../../domain/request-errors.ts'
 import { assertStartedSkillTest, runtimeSkillFingerprint, SKILL_TEST_EVIDENCE_POLICY, SKILL_TEST_SCENARIO_POLICY, evaluateAttemptEvidence } from './skill-test-evidence.ts'
+import { readSkillActivationEvidence } from './skill-activation-evidence.ts'
 import type { SkillPackageArtifact } from './skill-package.ts'
 import { createHash, randomUUID } from 'node:crypto'
 
@@ -903,10 +904,7 @@ export class PostgresSkillService {
       if (seenScenarios.has(scenarioId)) continue
       seenScenarios.add(scenarioId)
       if (row.testStatus !== 'passed') continue
-      const activations = await transaction<{ attemptId: string; skillId: string; skillVersion: string; source: 'platform_preactivation' | 'model_activation' }[]>`
-        select attempt_id as "attemptId", skill_id as "skillId", skill_version as "skillVersion", source
-          from skill_runtime_activation_events where tenant_id = ${tenantId} and run_id = ${row.runId} and attempt_id = ${row.attemptId}
-      `
+      const activations = await readSkillActivationEvidence(transaction, { tenantId, runId: row.runId, attemptId: row.attemptId })
       const pythonExecutions = await transaction<{ attemptId: string; skillId: string; entry: string; succeeded: boolean }[]>`
         select attempt_id as "attemptId", skill_id as "skillId", entry_path as entry, succeeded
           from skill_python_executions where tenant_id = ${tenantId} and run_id = ${row.runId} and attempt_id = ${row.attemptId}

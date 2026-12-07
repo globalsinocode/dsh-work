@@ -3,6 +3,7 @@ import { skillNotFound, skillConflict } from './skill-errors.ts'
 import { DEFAULT_SKILL_TEST_PROMPT, installationKey, lockInstallationKey, nextInstalledVersion } from './skill-identity.ts'
 import { normalizeSkillTestScenario } from '../../domain/skill-test-scenario.ts'
 import { evaluateAttemptEvidence, SKILL_TEST_EVIDENCE_POLICY, SKILL_TEST_SCENARIO_POLICY } from './skill-test-evidence.ts'
+import { readSkillActivationEvidence } from './skill-activation-evidence.ts'
 import { authorizationDenied, requestInvalid } from '../../domain/authorization-errors.ts'
 import { ExecutionCapabilityUnavailableError } from '../runtime/execution-capabilities.ts'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -110,11 +111,7 @@ export class AdminSkillInstallationService {
     const scenario = attempt.manifest.test_scenario === undefined ? undefined : normalizeSkillTestScenario(attempt.manifest.test_scenario, catalog)
     const requiredCatalog = scenario ? catalog.filter(skill => scenario.requiredSkills.includes(`${skill.id}@${skill.version}`)) : catalog
     const requiredSkillIds = requiredCatalog.map(item => item.id)
-    const activations = await this.db<{ attemptId: string; skillId: string; skillVersion: string; source: 'platform_preactivation' | 'model_activation'; createdAt: Date }[]>`
-      select attempt_id as "attemptId", skill_id as "skillId", skill_version as "skillVersion", source, created_at as "createdAt"
-        from skill_runtime_activation_events where tenant_id = ${tenant} and run_id = ${runId} and attempt_id = ${attempt.id}
-        order by created_at
-    `
+    const activations = await readSkillActivationEvidence(this.db, { tenantId: tenant, runId, attemptId: attempt.id })
     const pythonSkillIds = scenario ? [...new Set(scenario.requiredPythonEntries.map(entry => entry.skill.slice(0, entry.skill.lastIndexOf('@'))))]
       : catalog.filter(item => item.files?.some(file => file.path.endsWith('.py'))).map(item => item.id)
     const pythonExecutions = await this.db<{ attemptId: string; skillId: string; entry: string; succeeded: boolean; createdAt: Date }[]>`
@@ -406,8 +403,9 @@ export class AdminSkillInstallationService {
   ) {
     await this.requireActiveAttempt(manifest)
     await this.db.begin(async transaction => {
-      // Legacy projection stays writable/readable for one-version rollback compatibility.
-      await transaction`insert into skill_runtime_activations (id, tenant_id, run_id, attempt_id, skill_id, skill_version, content_sha256)
+      // Only a real model call enters the legacy projection: an old binary must never mistake
+      // deterministic platform preactivation for model activation after rollback.
+      if (source === 'model_activation') await transaction`insert into skill_runtime_activations (id, tenant_id, run_id, attempt_id, skill_id, skill_version, content_sha256)
         values (${`skill-activation-${randomUUID()}`}, ${tenant}, ${manifest.run_id}, ${manifest.attempt_id}, ${skill.id}, ${skill.version}, ${contentSha256})
         on conflict (tenant_id, attempt_id, skill_id, skill_version) do nothing`
       await transaction`insert into skill_runtime_activation_events (id, tenant_id, run_id, attempt_id, skill_id, skill_version, source, content_sha256)
