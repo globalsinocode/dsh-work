@@ -30,5 +30,8 @@ test('evaluation reports failures separately and validates labels before making 
   const result = await evaluateKnowledge(client, cases)
   assert.equal(result.unavailableRate, 1)
   assert.equal(result.zeroInjectionRate, null)
+  assert.equal(result.recallAt3, null)
+  assert.equal(result.negativeInjectionRate, null)
+  assert.equal(result.endToEndRecallAt3, 0)
   assert.ok(!JSON.stringify(result).includes('private'))
 })

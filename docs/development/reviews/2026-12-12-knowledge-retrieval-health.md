@@ -6,7 +6,7 @@
 
 每次 Attempt 的 Manifest 增加可选候选命中数、最高分和原因分类，类型、编译校验与 JSON Schema 同步。补充查询成功时记录其诊断；补充查询失败时保留首次空结果的诊断。没有修改 0.5 相关度门槛，也没有自动重试。旧 Attempt 缺少字段表示未知。
 
-只读评测工具：`node --experimental-strip-types scripts/knowledge/evaluate.ts cases.json`，连接从 `WEKNORA_BASE_URL`、`WEKNORA_API_KEY` 环境读取。用例为 `{id,query,knowledgeBaseIds,expectedDocumentIds}` 数组，空 expectedDocumentIds 表示已确认负例。顺序执行，每例检索及元数据共享十秒时限、最多一百例，输出用例 ID、Recall@3、负例注入率、零注入率、不可用率和延迟，不输出问题或正文。`scripts/knowledge/health-report.sql` 提供手动只读近 24 小时统计，旧版本没有诊断的样本单列未知；尚未建立定时任务或告警通道。
+只读评测工具：`node --experimental-strip-types scripts/knowledge/evaluate.ts cases.json`，连接从 `WEKNORA_BASE_URL`、`WEKNORA_API_KEY` 环境读取。用例为 `{id,query,knowledgeBaseIds,expectedDocumentIds}` 数组，空 expectedDocumentIds 表示已确认负例。顺序执行，每例检索及元数据共享十秒时限、最多一百例，输出用例 ID、Recall@3、负例注入率、零注入率、不可用率和延迟，不输出问题或正文。不可用样本不伪装为有效召回/负例质量样本，零有效样本时质量指标为 null；端到端召回另列并把不可用记为未召回。`scripts/knowledge/health-report.sql` 提供手动只读近 24 小时统计，旧版本没有诊断的样本单列未知；尚未建立定时任务或告警通道。
 
 采购部一篇 PDF 在独立 WeKnora 库验证，未映射员工库、未重解析原件。视觉管线生成 8 个 OCR 分块、9 个图片描述分块；具体原文、ID、哈希、30 例初步评测与原件核对留在部署目录的受控记录。用例来自已识别正文和目录，未由业务人员逐条确认，不能据此下调全局门槛或批量重解析。
 

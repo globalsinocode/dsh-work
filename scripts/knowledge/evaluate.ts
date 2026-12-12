@@ -42,17 +42,22 @@ export async function evaluateKnowledge(client: Pick<WeKnoraClient, 'search' | '
   const positives = rows.filter(row => !row.negative)
   const negatives = rows.filter(row => row.negative)
   const available = rows.filter(row => !row.unavailable)
+  const availablePositives = available.filter(row => !row.negative)
+  const availableNegatives = available.filter(row => row.negative)
   return { threshold, cases: rows.length, positives: positives.length, negatives: negatives.length,
-    recallAt3: positives.length ? positives.reduce((sum, row) => sum + (row.recallAt3 ?? 0), 0) / positives.length : null,
+    observedPositives: availablePositives.length, observedNegatives: availableNegatives.length,
+    recallAt3: availablePositives.length ? availablePositives.reduce((sum, row) => sum + (row.recallAt3 ?? 0), 0) / availablePositives.length : null,
+    endToEndRecallAt3: positives.length ? positives.reduce((sum, row) => sum + (row.recallAt3 ?? 0), 0) / positives.length : null,
     zeroInjectionRate: available.length ? available.filter(row => !row.injectedDocumentIds.length).length / available.length : null,
-    negativeInjectionRate: negatives.length ? negatives.filter(row => row.injectedDocumentIds.length).length / negatives.length : null,
+    negativeInjectionRate: availableNegatives.length ? availableNegatives.filter(row => row.injectedDocumentIds.length).length / availableNegatives.length : null,
     unavailableRate: rows.filter(row => row.unavailable).length / rows.length, rows }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const path = process.argv[2]
   if (!path || !process.env.WEKNORA_BASE_URL || !process.env.WEKNORA_API_KEY) throw new Error('Usage: WEKNORA_BASE_URL=... WEKNORA_API_KEY=... node --experimental-strip-types scripts/knowledge/evaluate.ts cases.json')
-  const cases = JSON.parse(await readFile(path, 'utf8')) as KnowledgeEvaluationCase[]
+  let cases: KnowledgeEvaluationCase[]
+  try { cases = JSON.parse(await readFile(path, 'utf8')) as KnowledgeEvaluationCase[] } catch { throw new Error('Cannot read valid evaluation JSON') }
   const report = await evaluateKnowledge(new WeKnoraClient({ baseUrl: process.env.WEKNORA_BASE_URL, apiKey: process.env.WEKNORA_API_KEY }), cases)
   console.log(JSON.stringify(report, null, 2))
 }
