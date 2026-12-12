@@ -121,12 +121,28 @@ class InferenceGuard:
             self.counters["busy"] += 1
             raise Rejected(503, "busy")
         recover = False
+        transport = None
         try:
             if self.closed.is_set() or not self.status()["ready"]:
                 recover = not self.closed.is_set()
                 raise Rejected(503, "model_unavailable")
-            self.connection.send(request)
+            # Keep both IPC writes and reads inside the deadline. A stopped
+            # worker may not consume a large request, so Connection.send itself
+            # can block before inference begins. Only one exchange thread exists.
+            connection = self.connection
+            complete = threading.Event()
+            exchange = {}
+            def transfer():
+                try:
+                    connection.send(request)
+                    exchange["response"] = connection.recv()
+                except (EOFError, BrokenPipeError, OSError):
+                    exchange["response"] = ("worker_exited", None)
+                finally:
+                    complete.set()
+            transport = threading.Thread(target=transfer, daemon=True)
             deadline = time.monotonic() + self.timeout
+            transport.start()
             while True:
                 if cancelled():
                     self.counters["cancelled"] += 1
@@ -137,12 +153,12 @@ class InferenceGuard:
                     self.counters["timeout"] += 1
                     recover = True
                     raise Rejected(504, "inference_timeout")
-                if self.connection.poll(min(0.05, remaining)):
-                    kind, scores = self.connection.recv()
+                if complete.wait(min(0.05, remaining)):
+                    kind, scores = exchange["response"]
                     if kind != "result":
                         self.counters["model_error"] += 1
                         recover = True
-                        raise Rejected(502, "model_error")
+                        raise Rejected(502, "worker_exited" if kind == "worker_exited" else "model_error")
                     self.counters["completed"] += 1
                     return scores
         except (EOFError, BrokenPipeError, OSError):
@@ -152,6 +168,13 @@ class InferenceGuard:
         finally:
             if recover:
                 self._stop()
+            if transport:
+                transport.join(1)
+                if transport.is_alive():
+                    # A failed IPC cleanup must not accumulate daemon threads or
+                    # permit a replacement to overlap the stuck exchange.
+                    self.closed.set()
+                    self.ready = False
             self.gate.release()
             if recover:
                 self.start()

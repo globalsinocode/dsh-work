@@ -2,6 +2,7 @@
 import http.client
 import json
 import os
+import signal
 import socket
 import threading
 import time
@@ -69,6 +70,19 @@ class GuardTests(unittest.TestCase):
         self.assertLess(time.monotonic() - started, 2)
         wait_for(lambda: self.guard.status()["ready"])
         self.assertNotEqual(original.pid, self.guard.process.pid)
+        self.assertEqual(self.guard.score(request()), [0.9, 0.1])
+
+    @unittest.skipUnless(hasattr(signal, "SIGSTOP"), "requires POSIX process suspension")
+    def test_stopped_worker_cannot_block_a_large_ipc_write_past_deadline(self):
+        original = self.guard.process
+        os.kill(original.pid, signal.SIGSTOP)
+        started = time.monotonic()
+        with self.assertRaises(Rejected) as raised:
+            self.guard.score(request("normal", ["x" * 16000] * 64))
+        self.assertEqual(raised.exception.code, "inference_timeout")
+        self.assertLess(time.monotonic() - started, 2)
+        self.assertFalse(original.is_alive())
+        wait_for(lambda: self.guard.status()["ready"])
         self.assertEqual(self.guard.score(request()), [0.9, 0.1])
 
     def test_concurrent_request_is_rejected_without_queueing(self):
