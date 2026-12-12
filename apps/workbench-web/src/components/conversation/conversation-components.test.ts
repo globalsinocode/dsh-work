@@ -321,7 +321,7 @@ describe('RunMessageList', () => {
 
   it('UA-S1c: lists unused personal apps under the answer; only the latest round offers to authorize in place', async () => {
     const jira = { runId: 'run-1', connectorId: 'jira', name: 'Jira', authType: 'user_token' as const, reason: 'not_authorized' as const, skippedAt: '2026-12-12T02:00:00.000Z', authorized: false, authorizable: true, scheduled: false }
-    const connection = { connectorId: 'jira', name: 'Jira', authType: 'user_token' as const, agents: ['代码助手'], status: 'not_authorized' as const, enabled: true, authorizedAt: null, lastUsedAt: null, tokenInstructions: '' }
+    const connection = { connectorId: 'jira', name: 'Jira', authType: 'user_token' as const, agents: ['代码助手'], status: 'not_authorized' as const, enabled: true, authorizedAt: null, lastUsedAt: null, tokenInstructions: '', revocable: false }
     const mountList = (mcpSkips: TaskRun['mcpSkips'], overrides: Partial<TaskRun> = {}) => mount(RunMessageList, {
       global: { ...global, stubs: { teleport: true } },
       props: {

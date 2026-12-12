@@ -9,7 +9,7 @@ import McpConnectionsSection from './McpConnectionsSection.vue'
 function connection(overrides: Partial<McpUserConnection> = {}): McpUserConnection {
   return {
     connectorId: 'jira', name: 'Jira', authType: 'user_token', agents: ['代码助手', '项目助手'], status: 'not_authorized', enabled: true,
-    authorizedAt: null, lastUsedAt: null, tokenInstructions: '在 Jira 个人设置中创建', ...overrides,
+    authorizedAt: null, lastUsedAt: null, tokenInstructions: '在 Jira 个人设置中创建', revocable: false, ...overrides,
   }
 }
 
@@ -124,14 +124,19 @@ describe('用户中心 › 员工 OAuth (UA-S2b)', () => {
     return { wrapper, tabs, open, create, status }
   }
 
-  it('shows only 断开 once authorized, and how the platform revokes it', async () => {
-    const wrapper = await mountSection([github(), github({ status: 'active' }), github({ status: 'needs_reauth' })])
+  it('shows only 断开 once authorized, and says who revokes it', async () => {
+    const wrapper = await mountSection([github(), github({ status: 'active' }), github({ status: 'needs_reauth', name: 'Linear', revocable: true })])
     const rows = wrapper.findAll('li')
     expect(rows.map(row => row.findAll('button').map(item => item.text()))).toEqual([['授权'], ['断开'], ['重新授权', '断开']])
     expect(rows[2]!.text()).toContain('授权已失效')
     await rows[1]!.get('button').trigger('click')
     await flushPromises()
-    expect(wrapper.text()).toContain('平台删除你的授权并通知 GitHub 撤销，之后的对话不再使用 GitHub。')
+    const confirmation = () => wrapper.get('.mcp-connections__confirm').text()
+    // GitHub 没有撤销端点：不能说已经通知对方。
+    expect(confirmation()).toBe('平台删除你的授权，之后的对话不再使用 GitHub。如需彻底撤销，请到 GitHub 的设置中操作。')
+    await rows[2]!.findAll('button')[1]!.trigger('click')
+    await flushPromises()
+    expect(confirmation()).toBe('平台删除你的授权并通知 Linear 撤销，之后的对话不再使用 Linear。')
   })
 
   it('opens the new tab within the click, then updates this page by itself', async () => {

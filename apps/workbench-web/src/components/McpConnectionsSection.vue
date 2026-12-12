@@ -67,6 +67,13 @@ function openDisconnect(connection: McpUserConnection) {
   disconnectOpen.value = true
 }
 
+function disconnectText({ name, authType, revocable }: McpUserConnection) {
+  const ending = `之后的对话不再使用 ${name}。`
+  if (authType === 'user_token') return `平台删除你保存的 Token，${ending}`
+  if (revocable) return `平台删除你的授权并通知 ${name} 撤销，${ending}`
+  return `平台删除你的授权，${ending}如需彻底撤销，请到 ${name} 的设置中操作。`
+}
+
 async function disconnect() {
   if (!disconnecting.value) return
   busy.value = true
@@ -118,7 +125,7 @@ onMounted(async () => {
 
     <McpAuthorizeDialog v-model="authorizeOpen" :connection="authorizing" @saved="connections = $event" />
     <el-dialog v-model="disconnectOpen" :title="disconnecting ? `断开 ${disconnecting.name}？` : ''" width="min(420px, calc(100vw - 32px))" append-to-body>
-      <p class="mcp-connections__confirm">{{ disconnecting?.authType === 'user_oauth' ? `平台删除你的授权并通知 ${disconnecting.name} 撤销` : '平台删除你保存的 Token' }}，之后的对话不再使用 {{ disconnecting?.name }}。</p>
+      <p class="mcp-connections__confirm">{{ disconnecting ? disconnectText(disconnecting) : '' }}</p>
       <p v-if="disconnectError" role="alert" class="mcp-connections__confirm mcp-connections__confirm--error">{{ disconnectError }}</p>
       <template #footer>
         <el-button :disabled="busy" @click="disconnectOpen = false">取消</el-button>

@@ -33,6 +33,7 @@ interface ConnectionRow {
   status: 'active' | 'needs_reauth' | null
   authorizedAt: Date | null
   lastUsedAt: Date | null
+  revocable: boolean
 }
 
 /** MCP 员工个人授权方案 5.2：员工保存、更换与断开个人 Token，以及回答下方的跳过列表。 */
@@ -73,6 +74,7 @@ export class PostgresMcpUserConnectionService implements McpUserConnectionStore 
       authorizedAt: row.authorizedAt?.toISOString() ?? null,
       lastUsedAt: row.lastUsedAt?.toISOString() ?? null,
       tokenInstructions: row.tokenInstructions,
+      revocable: row.revocable,
     }))
   }
 
@@ -161,9 +163,11 @@ export class PostgresMcpUserConnectionService implements McpUserConnectionStore 
     const rows = await this.database<ConnectionRow[]>`
       select c.id as "connectorId", c.name, c.endpoint, c.auth_type as "authType", c.status as "connectorStatus",
              p.token_instructions as "tokenInstructions",
-             a.status, a.authorized_at as "authorizedAt", a.last_used_at as "lastUsedAt"
+             a.status, a.authorized_at as "authorizedAt", a.last_used_at as "lastUsedAt",
+             (c.auth_type = 'user_oauth' and o.revocation_endpoint is not null) as revocable
         from connectors c
         join mcp_connector_profiles p on p.tenant_id = c.tenant_id and p.connector_id = c.id
+        left join mcp_oauth_clients o on o.tenant_id = c.tenant_id and o.connector_id = c.id
         left join mcp_user_authorizations a
           on a.tenant_id = c.tenant_id and a.connector_id = c.id and a.user_id = ${userId}
        where c.tenant_id = ${tenantId} and c.protocol = 'mcp' and c.auth_type in ('user_token', 'user_oauth') and c.deleted_at is null

@@ -607,6 +607,10 @@ test('UA-S2b 授权：带 PKCE、资源标识与权限前往提供方，回调�
   const listed = (await connections.list(userId)).find(item => item.connectorId === id)
   assert.equal(listed?.authType, 'user_oauth')
   assert.equal(listed?.status, 'not_authorized')
+  assert.equal(listed?.revocable, true)
+  await throwaway.client`update mcp_oauth_clients set revocation_endpoint = null where tenant_id = ${tenantId} and connector_id = ${id}`
+  assert.equal((await connections.list(userId)).find(item => item.connectorId === id)?.revocable, false, '提供方没有撤销端点')
+  await throwaway.client`update mcp_oauth_clients set revocation_endpoint = ${`${base}/revoke`} where tenant_id = ${tenantId} and connector_id = ${id}`
 
   const flow = await beginAuthorization(id, userId)
   assert.equal(flow.startUrl, `${workbenchOrigin}/oauth/mcp/start?request=${flow.id}`)

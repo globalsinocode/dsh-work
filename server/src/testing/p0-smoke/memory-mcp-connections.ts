@@ -11,7 +11,7 @@ const GITHUB = 'connector-mcp-github'
 function unauthorized(connectorId: string, name: string, authType: McpUserConnection['authType'], tokenInstructions: string): McpUserConnection {
   return {
     connectorId, name, authType, agents: ['dsh-work 通用助手'], status: 'not_authorized', enabled: true,
-    authorizedAt: null, lastUsedAt: null, tokenInstructions,
+    authorizedAt: null, lastUsedAt: null, tokenInstructions, revocable: false,
   }
 }
 

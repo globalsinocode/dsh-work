@@ -487,7 +487,7 @@ test('UA-S1c 已连接的应用：只列本人的 AI 同事用到的应用，含
   const row = (await connections.list(employee)).find(item => item.connectorId === github.id)
   assert.deepEqual(row, {
     connectorId: github.id, name: 'GitHub', agents: ['代码助手', '项目助手'], status: 'not_authorized', enabled: true,
-    authType: 'user_token', authorizedAt: null, lastUsedAt: null, tokenInstructions: '在个人设置 › Token 中创建',
+    authType: 'user_token', authorizedAt: null, lastUsedAt: null, tokenInstructions: '在个人设置 › Token 中创建', revocable: false,
   })
   // 较早的个人会话固定着旧版本，继续对话时仍会用到 Wiki。
   await seedSession(employee, coder.versionIds[0]!)

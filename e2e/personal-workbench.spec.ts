@@ -114,7 +114,7 @@ test('UA-EMP-OAUTH-P0: 员工 OAuth 在新标签页授权，原页面自动更�
 
   await row.getByRole('button', { name: '断开' }).click()
   const confirm = page.getByRole('dialog', { name: '断开 GitHub？' })
-  await expect(confirm).toContainText('平台删除你的授权并通知 GitHub 撤销')
+  await expect(confirm).toContainText('平台删除你的授权，之后的对话不再使用 GitHub。如需彻底撤销，请到 GitHub 的设置中操作。')
   await confirm.getByRole('button', { name: '断开' }).click()
   await expect(row).toContainText('未授权')
 })
