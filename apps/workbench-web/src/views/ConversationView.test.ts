@@ -882,6 +882,30 @@ describe('ConversationView 归档只读态（design §2.7 / AC-23）', () => {
     expect(api.postSessionMessage).not.toHaveBeenCalled()
   })
 
+  it('keeps the composer blocked until task context resolves, then preserves the pending prompt', async () => {
+    route.params = { id: 'session-001' }
+    api.getSessionThread.mockResolvedValue(sessionThread())
+    let resolveLookup!: (value: ProjectTaskPage) => void
+    api.listProjectTasks.mockReturnValue(new Promise<ProjectTaskPage>(resolve => { resolveLookup = resolve }))
+    const { wrapper } = await mountView({ item: null })
+    const composer = wrapper.getComponent(TaskComposer)
+    expect(composer.props('blockedReason')).toBe('正在读取任务信息，请稍候再发送')
+    const confirm = vi.fn()
+    composer.vm.$emit('submit', { prompt: '输入保留', files: [], workspaceId: 'ws-team', mentions: [], confirm })
+    await flushPromises()
+    expect(api.postSessionMessage).not.toHaveBeenCalled()
+    expect(api.startRun).not.toHaveBeenCalled()
+    expect(confirm).not.toHaveBeenCalled()
+    resolveLookup(page([]))
+    await flushPromises()
+    expect(composer.props('blockedReason')).toBe('')
+    api.postSessionMessage.mockResolvedValue({ messageId: 'new-message', sessionId: 'session-001' })
+    composer.vm.$emit('submit', { prompt: '输入保留', files: [], workspaceId: 'ws-team', mentions: [], confirm })
+    await flushPromises()
+    expect(api.postSessionMessage).toHaveBeenCalledTimes(1)
+    expect(confirm).toHaveBeenCalledTimes(1)
+  })
+
   it('任务线程信息读取失败时阻止发送，避免静默降级为讨论消息（P2-8）', async () => {
     route.params = { id: 'session-001' }
     api.getSessionThread.mockResolvedValue(sessionThread())
@@ -889,6 +913,7 @@ describe('ConversationView 归档只读态（design §2.7 / AC-23）', () => {
     const { wrapper } = await mountView({ item: null })
 
     expect(wrapper.get('[data-testid="task-thread-error"]').text()).toContain('项目任务读取失败')
+    expect(wrapper.getComponent(TaskComposer).props('blockedReason')).toBe('任务信息读取失败，请先重试读取')
     wrapper.getComponent(TaskComposer).vm.$emit('submit', {
       prompt: '再看看华南', files: [], workspaceId: 'ws-team', mentions: [],
     })
