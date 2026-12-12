@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto'
 
+import { inspectDocumentRetrieval, invalidateDocumentRetrieval } from './document-retrieval-health.ts'
+
 import type { DatabaseClient, DatabaseTransaction } from '../../infrastructure/postgres/database.ts'
 import type { AuditTrail } from '../../domain/audit-trail.ts'
 import { accessDenied, dependencyUnavailable, invalidRequest, notFound, stateConflict } from '../../domain/request-errors.ts'
@@ -423,12 +425,16 @@ export class PostgresKnowledgeBaseService implements KnowledgeBaseService {
       : documentStatusFilters[input.status]
     if (input.status && input.status !== 'all' && !parseStatuses) throw invalidRequest('status 必须为 all、parsing、completed 或 failed')
     const keyword = input.keyword?.trim().slice(0, 100) || undefined
-    const result = await this.call(client => listByStatuses(client, row.externalId, { keyword, parseStatuses, page, pageSize }))
+    const { result, retrievalStates } = await this.call(async client => {
+      const result = await listByStatuses(client, row.externalId, { keyword, parseStatuses, page, pageSize })
+      const retrievalStates = await inspectDocumentRetrieval(client, result.items)
+      return { result, retrievalStates: new Map(result.items.map((document, index) => [document.id, retrievalStates[index]!])) }
+    })
     const documents = result.items.filter(item => item.parseStatus !== 'deleting')
     const uploaders = await this.uploaders(documents.map(item => item.id))
     // “删除中”的文档不显示，总数随之扣除本页去掉的条数（其他页的删除中文档由 WeKnora 清理后自然消失）。
     const total = Math.max(result.total - (result.items.length - documents.length), documents.length)
-    return { items: documents.map(item => toDocumentView(item, uploaders.get(item.id) ?? null)), total, page, pageSize }
+    return { items: documents.map(item => ({ ...toDocumentView(item, uploaders.get(item.id) ?? null), retrievalState: retrievalStates.get(item.id) ?? 'unknown' })), total, page, pageSize }
   }
 
   async uploadDocument(userId: string, knowledgeBaseId: string, input: { fileName: string; mimeType: string; read: () => Promise<Buffer> }) {
@@ -462,14 +468,14 @@ export class PostgresKnowledgeBaseService implements KnowledgeBaseService {
   async reparseDocument(userId: string, knowledgeBaseId: string, documentId: string) {
     const row = await this.requireManage(userId, knowledgeBaseId, 'docs')
     const document = await this.requireDocument(row, documentId)
-    await this.call(client => client.reparseDocument(document.id))
+    await this.call(async client => { await client.reparseDocument(document.id); invalidateDocumentRetrieval(client, document.id) })
     await this.record(userId, 'knowledge.document.reparse', document.id, `重新解析知识库“${row.name}”中的“${document.fileName}”`, 'knowledge_document', row.id)
   }
 
   async deleteDocument(userId: string, knowledgeBaseId: string, documentId: string) {
     const row = await this.requireManage(userId, knowledgeBaseId, 'docs')
     const document = await this.requireDocument(row, documentId)
-    await this.call(client => client.deleteDocument(document.id))
+    await this.call(async client => { await client.deleteDocument(document.id); invalidateDocumentRetrieval(client, document.id) })
     await this.record(userId, 'knowledge.document.delete', document.id, `删除知识库“${row.name}”中的“${document.fileName}”`, 'knowledge_document', row.id)
   }
 

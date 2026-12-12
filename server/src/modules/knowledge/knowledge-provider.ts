@@ -31,6 +31,7 @@ export interface KnowledgeResolution {
    * D2（计划 6.4）：执行前按会话选择展开（父库 + 当前可见子库）后，可见库总数超过单次对话 20 个上限、
    * 检索范围被稳定截断。只对之后的 Attempt 生效（Manifest 顶层 `knowledge_truncated` 由调用方接线）。
    */
+  diagnostics?: { hits: number; topScore: number | null; degradedReason?: 'no_results' | 'below_threshold' | 'filtered_results' }
   truncated?: boolean
 }
 

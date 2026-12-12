@@ -339,6 +339,9 @@ export function compileRuntimeManifest(input: RuntimeManifest): CompiledRuntimeM
     && !['not_selected', 'skipped', 'ok', 'unavailable'].includes(input.knowledge_status)) {
     throw new TypeError('knowledge_status is invalid')
   }
+  if (input.knowledge_hits !== undefined && (!Number.isSafeInteger(input.knowledge_hits) || input.knowledge_hits < 0)) throw new TypeError('knowledge_hits is invalid')
+  if (input.knowledge_top_score !== undefined && input.knowledge_top_score !== null && !Number.isFinite(input.knowledge_top_score)) throw new TypeError('knowledge_top_score is invalid')
+  if (input.knowledge_degraded_reason !== undefined && !/^[a-z_]{1,40}$/.test(input.knowledge_degraded_reason)) throw new TypeError('knowledge_degraded_reason is invalid')
   // 旧 Attempt 没有 knowledge_status 但可能带知识片段；新写入的非 ok 状态不得带片段。
   if (input.knowledge_status !== undefined && input.knowledge_status !== 'ok' && input.knowledge_context.length > 0) {
     throw new TypeError('knowledge_context requires knowledge_status ok')

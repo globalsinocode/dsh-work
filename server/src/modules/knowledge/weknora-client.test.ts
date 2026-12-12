@@ -105,3 +105,11 @@ test('整体时限已到时不再发请求，按超时处理；未到时限照�
   assert.equal(results.length, 1)
   assert.equal(client(1234).searchTimeoutMs, 1234)
 })
+
+test('只读分块接口携带分页，校验文档归属与总数', async () => {
+  assert.deepEqual(await client().listChunks('doc-1', { page: 1, pageSize: 10, deadline: Date.now() + 2000 }), { contents: ['安全库存不低于七天用量。'], total: 1 })
+  assert.equal(double.requests.at(-1)?.method, 'GET')
+  assert.match(double.requests.at(-1)?.path ?? '', /chunks\/doc-1/)
+  const malformed = new WeKnoraClient({ baseUrl, apiKey: double.apiKey, fetch: async () => Response.json({ total: 1, data: [{ content: 'text', knowledge_id: 'other' }] }) })
+  await assert.rejects(malformed.listChunks('doc-1', { page: 1, pageSize: 10 }), WeKnoraUnavailableError)
+})

@@ -149,6 +149,10 @@ export interface RuntimeManifest {
    * 企业知识检索结果（功能规则第 11 节）。缺省即 not_applicable：本次执行不支持检索。
    */
   knowledge_status?: Exclude<RuntimeKnowledgeStatus, 'not_applicable'>
+  /** Retrieval metadata only; never includes the question or chunk contents. */
+  knowledge_hits?: number
+  knowledge_top_score?: number | null
+  knowledge_degraded_reason?: string
   /** 所选但已删除或对员工不可见、本次跳过的知识库名称；只用于回答页脚，不进入提示词。 */
   knowledge_skipped_bases?: string[]
   /**

@@ -231,3 +231,13 @@ it('上传在确认前固定目标，确认期间切换知识库不会改变存�
   expect(workbenchApi.uploadKnowledgeDocument).toHaveBeenCalledWith('kb-1', file)
   wrapper.unmount()
 })
+
+it('只对疑似扫描件显示抽样警告，保留解析状态和文档操作', async () => {
+  vi.mocked(workbenchApi.listKnowledgeDocuments).mockResolvedValue({ items: ['images_only', 'text', 'unknown'].map((state, index) => ({ id: String(index), title: `文档${index}`, fileName: `${index}.pdf`, fileSize: 1, status: 'completed' as const, retrievalState: state as 'images_only' | 'text' | 'unknown', errorMessage: null, uploadedBy: null, updatedAt: null })), total: 3, page: 1, pageSize: 20 })
+  const wrapper = mount(KnowledgeBaseDetailView, { global: { plugins: [ElementPlus] } })
+  await flushPromises()
+  expect(wrapper.text().match(/疑似无可检索文本/g)).toHaveLength(1)
+  expect(wrapper.text()).toContain('已完成')
+  expect(wrapper.findAll('button').filter(button => button.text() === '预览')).toHaveLength(3)
+  wrapper.unmount()
+})

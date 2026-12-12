@@ -122,6 +122,7 @@ function confirm() {
     <p class="knowledge-picker__hint" data-testid="knowledge-picker-hint">
       只列出你当前可以查看的知识库，可按树展开浏览并直接选择。<strong>选择父库时将同时检索其可见子库（最多 20 个可见知识库）</strong>。
     </p>
+    <p class="knowledge-picker__hint">扫描件需完成文字识别后才能检索，可在知识库文档列表查看提示。</p>
     <el-input v-model="keyword" clearable placeholder="搜索知识库名称" aria-label="搜索知识库名称" class="knowledge-picker__search" />
     <el-skeleton v-if="loading" :rows="3" animated />
     <el-empty v-else-if="error" :description="error" :image-size="64" />

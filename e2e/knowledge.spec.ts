@@ -40,7 +40,7 @@ test('KB-P0-01: 知识库列表与详情按项目空间布局展示', async ({ p
   const crumbs = page.getByRole('navigation', { name: '当前位置' })
   await expect(crumbs.getByRole('link', { name: '知识库' })).toBeVisible()
   await expect(crumbs.getByText('计划组工作手册')).toBeVisible()
-  await expect(page.getByRole('cell', { name: '补货会议规则', exact: true })).toBeVisible()
+  await expect(page.getByText('补货会议规则', { exact: true })).toBeVisible()
   await expect(page.getByRole('row', { name: /旧版补货口径/ }).getByText('解析失败')).toBeVisible()
   const info = page.getByLabel('知识库信息', { exact: true })
   await expect(info.getByText('知识库管理')).toBeVisible()
@@ -48,7 +48,7 @@ test('KB-P0-01: 知识库列表与详情按项目空间布局展示', async ({ p
 
   await page.getByRole('button', { name: '解析中' }).click()
   await expect(page.getByRole('cell', { name: '排产计划模板说明', exact: true })).toBeVisible()
-  await expect(page.getByRole('cell', { name: '补货会议规则', exact: true })).toHaveCount(0)
+  await expect(page.getByText('补货会议规则', { exact: true })).toHaveCount(0)
 })
 
 test('KB-P0-01: 三种权限看到不同的操作', async ({ page }) => {
@@ -57,7 +57,7 @@ test('KB-P0-01: 三种权限看到不同的操作', async ({ page }) => {
   await expect(page.getByRole('heading', { name: '知识库', exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: '新建知识库' })).toHaveCount(0)
   await page.goto('/knowledge/kb-plan')
-  await expect(page.getByRole('cell', { name: '补货会议规则', exact: true })).toBeVisible()
+  await expect(page.getByText('补货会议规则', { exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: '上传文件' })).toHaveCount(0)
   await expect(page.getByRole('button', { name: /^更多操作/ })).toHaveCount(0)
   await expect(page.getByRole('button', { name: '管理可见部门' })).toHaveCount(0)
@@ -229,7 +229,7 @@ test('KB-12: 左树选择、面包屑与右侧直属文档一致，前进后退�
   await expect(page.getByRole('heading', { name: '计划组排产规范 · 本库文档' })).toBeVisible()
   await expect(page.getByText('上传到：计划组工作手册 / 计划组排产规范')).toBeVisible()
   await expect(page.getByRole('cell', { name: '班组交接规范', exact: true })).toBeVisible()
-  await expect(page.getByRole('cell', { name: '补货会议规则', exact: true })).toHaveCount(0)
+  await expect(page.getByText('补货会议规则', { exact: true })).toHaveCount(0)
   await expect(page.getByRole('button', { name: '选择知识库 计划组排产规范', exact: true })).toHaveAttribute('aria-current', 'page')
   await page.goBack()
   await expect(page.getByRole('heading', { name: '计划组工作手册 · 本库文档' })).toBeVisible()
@@ -248,4 +248,16 @@ test('KB-12: 窄屏通过目录抽屉切换子库', async ({ page }) => {
   await drawer.getByRole('button', { name: '选择知识库 计划组排产规范', exact: true }).click()
   await expect(drawer).toBeHidden()
   await expect(page.getByRole('heading', { name: '计划组排产规范 · 本库文档' })).toBeVisible()
+})
+
+test('KB-13: 已完成文档抽样警告不阻断浏览，未知文档不误标', async ({ page }) => {
+  await page.goto('/knowledge/kb-plan')
+  const suspect = page.getByRole('row', { name: /补货会议规则/ })
+  await expect(suspect.getByText('疑似无可检索文本')).toBeVisible()
+  await expect(suspect.getByText('已完成', { exact: true })).toBeVisible()
+  await suspect.getByText('疑似无可检索文本').hover()
+  await expect(page.getByText('抽查的分块未发现足够正文，可能是扫描件。请联系管理员检查 OCR，或上传可复制文字的版本。')).toBeVisible()
+  await expect(page.getByRole('row', { name: /需求预测评审流程/ }).getByText('疑似无可检索文本')).toHaveCount(0)
+  await suspect.getByRole('button', { name: '预览', exact: true }).click()
+  await expect(page.getByRole('dialog')).toBeVisible()
 })

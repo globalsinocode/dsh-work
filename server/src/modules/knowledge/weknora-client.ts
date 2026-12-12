@@ -164,6 +164,24 @@ export class WeKnoraClient {
     return { results, rerankOutcome }
   }
 
+  /** Read-only bounded text-chunk sample. No chunk contents leave the server. */
+  async listChunks(id: string, input: { page: number; pageSize: number; deadline?: number }): Promise<{ contents: string[]; total: number }> {
+    const query = new URLSearchParams({ page: String(input.page), page_size: String(input.pageSize) })
+    for (const type of ['text', 'image_ocr', 'image_caption']) query.append('chunk_type', type)
+    const body = await this.request('GET', `/api/v1/chunks/${encodeURIComponent(id)}?${query}`, undefined, this.boundedTimeout(input.deadline)) as { data?: unknown; total?: unknown }
+    if (!Array.isArray(body.data) || !Number.isInteger(body.total) || (body.total as number) < 0) {
+      throw new WeKnoraUnavailableError('protocol', 'WeKnora 分块响应无效')
+    }
+    const contents = body.data.map(item => {
+      const row = item as Record<string, unknown> | null
+      if (!row || typeof row.content !== 'string' || (row.knowledge_id !== undefined && row.knowledge_id !== id)) {
+        throw new WeKnoraUnavailableError('protocol', 'WeKnora 分块不属于当前文档')
+      }
+      return row.content
+    })
+    return { contents, total: body.total as number }
+  }
+
   async knowledgeBatch(ids: string[], options: { deadline?: number } = {}): Promise<WeKnoraKnowledge[]> {
     if (!ids.length) return []
     const query = new URLSearchParams()

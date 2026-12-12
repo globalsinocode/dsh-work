@@ -75,6 +75,8 @@ export interface KnowledgeDocumentView {
   fileName: string
   fileSize: number | null
   status: KnowledgeDocumentStatus
+  /** Read-only chunk sample; images_only is advisory, unknown includes unavailable sampling. */
+  retrievalState?: 'text' | 'images_only' | 'unknown'
   errorMessage: string | null
   uploadedBy: string | null
   updatedAt: string | null

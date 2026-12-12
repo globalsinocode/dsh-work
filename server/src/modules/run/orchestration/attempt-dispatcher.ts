@@ -289,6 +289,8 @@ export class AttemptDispatcher {
       data_scopes: effectiveDataScopes,
       knowledge_context: knowledge?.documents ?? [],
       ...(knowledge && knowledge.status !== 'not_applicable' ? { knowledge_status: knowledge.status } : {}),
+      ...(knowledge?.diagnostics ? { knowledge_hits: knowledge.diagnostics.hits, knowledge_top_score: knowledge.diagnostics.topScore } : {}),
+      ...(knowledge?.diagnostics?.degradedReason || knowledge?.failureReason ? { knowledge_degraded_reason: knowledge.diagnostics?.degradedReason ?? knowledge.failureReason } : {}),
       ...(knowledge?.skippedBases.length ? { knowledge_skipped_bases: knowledge.skippedBases } : {}),
       ...(knowledge?.movedBases?.length ? { knowledge_moved_bases: knowledge.movedBases } : {}),
       ...(knowledge?.skippedReason ? { knowledge_skipped_reason: knowledge.skippedReason } : {}),
