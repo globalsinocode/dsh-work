@@ -23,6 +23,8 @@ function base(overrides: Partial<KnowledgeBase>): KnowledgeBase {
     canManageDocuments: true,
     canManageBase: true,
     documentCount: 3,
+    subtreeDocumentCount: 3,
+    subtreeProcessingCount: 0,
     processingCount: 0,
     updatedAt: null,
     grants: [],
@@ -38,7 +40,7 @@ function base(overrides: Partial<KnowledgeBase>): KnowledgeBase {
   }
 }
 
-const root = base({ id: 'root', name: '计划制度库', documentCount: 3, visibleChildCount: 2 })
+const root = base({ id: 'root', name: '计划制度库', documentCount: 3, subtreeDocumentCount: 17, visibleChildCount: 2 })
 const hiddenChild = base({
   id: 'hidden-child',
   name: '采购规范',
@@ -76,13 +78,12 @@ describe('KnowledgeBasesView 知识库树列表（D1）', () => {
     wrapper.unmount()
   })
 
-  it('父库卡片分别显示自身文档数与 visibleChildCount，不聚合子库文档数', async () => {
+  it('父库卡片显示服务端子树汇总并标明含子库', async () => {
     const wrapper = await mountView([root, hiddenChild])
     const card = wrapper.findAll('button.knowledge-card').find(item => item.text().includes('计划制度库'))!
     expect(card.text()).toContain('子库 2')
-    expect(card.text()).toContain('3')
-    // 子库文档数 7 不能被聚合进父库（3 + 7 = 10）。
-    expect(card.text()).not.toContain('10')
+    expect(card.text()).toContain('17')
+    expect(card.text()).toContain('含子库')
     wrapper.unmount()
   })
 
@@ -93,4 +94,11 @@ describe('KnowledgeBasesView 知识库树列表（D1）', () => {
     expect(wrapper.text()).not.toContain('只读制度库')
     wrapper.unmount()
   })
+})
+
+
+it('统计未取得时不把未知文档数显示成零', async () => {
+  const wrapper = await mountView([base({ subtreeDocumentCount: null, subtreeProcessingCount: null })])
+  expect(wrapper.find('.knowledge-card__metrics').text()).toContain('—')
+  wrapper.unmount()
 })

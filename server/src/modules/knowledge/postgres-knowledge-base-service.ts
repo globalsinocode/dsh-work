@@ -22,6 +22,7 @@ import type { PostgresEncryptedCredentialStore } from '../tool/postgres-encrypte
 import type { PostgresKnowledgeConnection } from './knowledge-connection.ts'
 import { deleteKnowledgeBaseWithPlaceholder } from './knowledge-deleting.ts'
 import { expandKnowledgeScope, normalizeSessionKnowledgeBases } from './knowledge-scope.ts'
+import { summarizeKnowledgeTree, type KnowledgeSubtreeStatistics } from './knowledge-tree-statistics.ts'
 import { WeKnoraRequestError, WeKnoraUnavailableError, type WeKnoraClient, type WeKnoraDocument } from './weknora-client.ts'
 
 const tenantId = 'tenant-dsh-work'
@@ -143,14 +144,15 @@ export class PostgresKnowledgeBaseService implements KnowledgeBaseService {
     const visible = await this.visibleBases(userId)
     if (!visible.length) return []
     const tree = await this.treeFieldsOf(visible, level)
-    // 员工端列表只展示根库与“上级不可见”的子库；有可见父库的子库由详情页“子库”页签读取。
+    // 员工端列表只展示根库与“上级不可见”的子库；有可见父库的子库由详情页知识库树读取。
     const rows = visible.filter(row => tree.get(row.id)!.parentId === null)
     // 对话中的“添加知识库”只需要名称与归属部门，不读取 WeKnora 统计：WeKnora 暂不可用时也能选择。
     const stats = new Map(options.withStats === false
       ? []
       : (await this.call(client => client.listKnowledgeBases())).map(item => [item.id, item]))
     const grants = await this.grantsOf(rows.map(row => row.id))
-    return rows.map(row => this.view(row, level, grants, stats.get(row.externalId), tree.get(row.id)!))
+    const summaries = summarizeKnowledgeTree(visible, options.withStats === false ? undefined : stats)
+    return rows.map(row => this.view(row, level, grants, stats.get(row.externalId), tree.get(row.id)!, summaries.get(row.id)))
   }
 
   async listChildren(userId: string, knowledgeBaseId: string, options: { withStats?: boolean } = {}): Promise<KnowledgeBaseView[]> {
@@ -164,7 +166,8 @@ export class PostgresKnowledgeBaseService implements KnowledgeBaseService {
       ? []
       : (await this.call(client => client.listKnowledgeBases())).map(item => [item.id, item]))
     const grants = await this.grantsOf(rows.map(row => row.id))
-    return rows.map(row => this.view(row, level, grants, stats.get(row.externalId), tree.get(row.id)!))
+    const summaries = summarizeKnowledgeTree(visible, options.withStats === false ? undefined : stats)
+    return rows.map(row => this.view(row, level, grants, stats.get(row.externalId), tree.get(row.id)!, summaries.get(row.id)))
   }
 
   async get(userId: string, knowledgeBaseId: string, options: { withStats?: boolean } = {}): Promise<KnowledgeBaseView> {
@@ -174,11 +177,12 @@ export class PostgresKnowledgeBaseService implements KnowledgeBaseService {
     // 不可见与不存在同样回答，不泄露知识库名称。
     if (!row) throw notFound('知识库不存在或你没有查看权限')
     // 与 list 相同：带入对话只需要名称，不读取 WeKnora 统计，WeKnora 暂不可用时“用这个知识库提问”仍能带上知识库。
-    const stats = options.withStats === false
-      ? undefined
-      : (await this.call(client => client.listKnowledgeBases())).find(item => item.id === row.externalId)
+    const stats = new Map(options.withStats === false
+      ? []
+      : (await this.call(client => client.listKnowledgeBases())).map(item => [item.id, item]))
     const tree = await this.treeFieldsOf(rows, level)
-    return this.view(row, level, await this.grantsOf([row.id]), stats, tree.get(row.id)!)
+    return this.view(row, level, await this.grantsOf([row.id]), stats.get(row.externalId), tree.get(row.id)!,
+      summarizeKnowledgeTree(rows, options.withStats === false ? undefined : stats).get(row.id))
   }
 
   /**
@@ -683,6 +687,7 @@ export class PostgresKnowledgeBaseService implements KnowledgeBaseService {
     grants: GrantRow[],
     stats: { knowledgeCount: number; processingCount: number; updatedAt: string | null } | undefined,
     tree: TreeFields,
+    summary?: KnowledgeSubtreeStatistics,
   ): KnowledgeBaseView {
     return {
       id: row.id,
@@ -695,6 +700,8 @@ export class PostgresKnowledgeBaseService implements KnowledgeBaseService {
       ownerName: row.ownerName,
       canManageDocuments: row.ownedByMe && levelRank[level] >= levelRank.docs,
       canManageBase: row.ownedByMe && level === 'bases',
+      subtreeDocumentCount: summary?.subtreeDocumentCount ?? null,
+      subtreeProcessingCount: summary?.subtreeProcessingCount ?? null,
       documentCount: stats?.knowledgeCount ?? 0,
       processingCount: stats?.processingCount ?? 0,
       updatedAt: stats?.updatedAt ?? null,

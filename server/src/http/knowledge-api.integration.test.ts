@@ -559,3 +559,46 @@ test('KB-11 D2 会话选择：includedCount、展开 20 上限 422、归一化�
   `
 })
 
+
+
+test('KB-12 subtree totals are permission filtered, unpaginated, and refreshed after moves', async () => {
+  await d2Base('kb-stats-root', '统计根库')
+  await d2Base('kb-stats-a', '统计子库 A', { parentId: 'kb-stats-root' })
+  await d2Base('kb-stats-grand', '统计孙库', { parentId: 'kb-stats-a' })
+  await d2Base('kb-stats-b', '统计子库 B', { parentId: 'kb-stats-root' })
+  await d2Base('kb-stats-hidden', '秘密库', { parentId: 'kb-stats-root', grant: false })
+  await d2Base('kb-stats-unavailable', '不可用库', { parentId: 'kb-stats-root', status: 'unavailable' })
+  await d2Base('kb-stats-deleted', '已删除库', { parentId: 'kb-stats-root', status: 'deleted' })
+  await d2Base('kb-stats-other', '另一个统计根库')
+  const counts: Record<string, number> = { root: 2, a: 3, grand: 5, b: 7, hidden: 10, unavailable: 10, deleted: 10, other: 0 }
+  for (const [name, count] of Object.entries(counts)) {
+    const externalId = `ext-kb-stats-${name}`
+    double.knowledgeBases.set(externalId, { name })
+    for (let i = 0; i < count; i++) double.documents.push({ id: `stats-${name}-${i}`, knowledgeBaseId: externalId, title: `文档${i}`, fileName: `文档${i}.pdf`, updatedAt: '2026-12-01T00:00:00Z', parseStatus: name === 'grand' && i === 0 ? 'processing' : 'completed' })
+  }
+  const detail = await ok(users.viewer, 'GET', `${base}/knowledge-bases/kb-stats-root`)
+  assert.equal(detail.documentCount, 2)
+  assert.equal(detail.subtreeDocumentCount, 17)
+  assert.equal(detail.subtreeProcessingCount, 1)
+  const listed = await ok(users.viewer, 'GET', `${base}/knowledge-bases`)
+  assert.equal(listed.find((item: any) => item.id === 'kb-stats-root').subtreeDocumentCount, 17)
+  const children = await ok(users.viewer, 'GET', `${base}/knowledge-bases/kb-stats-root/children`)
+  assert.equal(children.find((item: any) => item.id === 'kb-stats-a').subtreeDocumentCount, 8)
+  assert.ok(!JSON.stringify(children).includes('秘密库'))
+  const docs = await ok(users.viewer, 'GET', `${base}/knowledge-bases/kb-stats-root/documents?page=1&pageSize=1`)
+  assert.equal(docs.total, 2)
+  assert.equal(docs.items.length, 1)
+  double.documents.push({ id: 'stats-new-upload', knowledgeBaseId: 'ext-kb-stats-root', title: '新增文档', fileName: '新增.pdf', updatedAt: '2026-12-12T00:00:00Z' })
+  assert.equal((await ok(users.viewer, 'GET', `${base}/knowledge-bases/kb-stats-root`)).subtreeDocumentCount, 18)
+  double.documents.pop()
+  const before = double.requests.length
+  const light = await ok(users.viewer, 'GET', `${base}/knowledge-bases/kb-stats-root?stats=false`)
+  assert.equal(light.subtreeDocumentCount, null)
+  assert.equal(double.requests.length, before)
+  assert.equal((await api(users.bases, 'DELETE', `${base}/knowledge-bases/kb-stats-root`)).status, 409)
+  await ok(users.bases, 'POST', `${base}/knowledge-bases/kb-stats-b/move`, { parentId: 'kb-stats-other' })
+  assert.equal((await ok(users.viewer, 'GET', `${base}/knowledge-bases/kb-stats-root`)).subtreeDocumentCount, 10)
+  assert.equal((await ok(users.viewer, 'GET', `${base}/knowledge-bases/kb-stats-other`)).subtreeDocumentCount, 7)
+  await database`update external_knowledge_base_grants set status='invalid', invalidated_at=now() where knowledge_base_id='kb-stats-a'`
+  assert.equal((await ok(users.viewer, 'GET', `${base}/knowledge-bases/kb-stats-root`)).subtreeDocumentCount, 2)
+})

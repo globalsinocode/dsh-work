@@ -27,6 +27,8 @@ function base(overrides: Partial<KnowledgeBase>): KnowledgeBase {
     canManageDocuments: true,
     canManageBase: true,
     documentCount: 5,
+    subtreeDocumentCount: 5,
+    subtreeProcessingCount: 0,
     processingCount: 0,
     updatedAt: null,
     grants: [],

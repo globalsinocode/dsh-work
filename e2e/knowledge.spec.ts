@@ -30,7 +30,7 @@ test('KB-P0-01: 知识库列表与详情按项目空间布局展示', async ({ p
   await page.getByLabel('搜索知识库名称或归属部门').fill('')
 
   await page.getByRole('button', { name: '打开知识库 我的个人资料库' }).click()
-  const personalInfo = page.getByRole('complementary', { name: '知识库信息' })
+  const personalInfo = page.getByLabel('知识库信息', { exact: true })
   await expect(personalInfo.getByText('我的个人库')).toBeVisible()
   await expect(page.getByRole('button', { name: '管理可见部门' })).toHaveCount(0)
   await page.goBack()
@@ -42,7 +42,7 @@ test('KB-P0-01: 知识库列表与详情按项目空间布局展示', async ({ p
   await expect(crumbs.getByText('计划组工作手册')).toBeVisible()
   await expect(page.getByRole('cell', { name: '补货会议规则', exact: true })).toBeVisible()
   await expect(page.getByRole('row', { name: /旧版补货口径/ }).getByText('解析失败')).toBeVisible()
-  const info = page.getByRole('complementary', { name: '知识库信息' })
+  const info = page.getByLabel('知识库信息', { exact: true })
   await expect(info.getByText('知识库管理')).toBeVisible()
   await expect(info.getByText('管理员授予')).toBeVisible()
 
@@ -61,7 +61,7 @@ test('KB-P0-01: 三种权限看到不同的操作', async ({ page }) => {
   await expect(page.getByRole('button', { name: '上传文件' })).toHaveCount(0)
   await expect(page.getByRole('button', { name: /^更多操作/ })).toHaveCount(0)
   await expect(page.getByRole('button', { name: '管理可见部门' })).toHaveCount(0)
-  await expect(page.getByRole('complementary', { name: '知识库信息' }).getByText('仅查看')).toBeVisible()
+  await expect(page.getByLabel('知识库信息', { exact: true }).getByText('仅查看')).toBeVisible()
 
   await useLevel(page, 'docs')
   await page.reload()
@@ -88,7 +88,7 @@ test('KB-P0-01: 新建知识库、调整可见部门与删除', async ({ page })
   await expect(createDialog.getByText('权限不同的文档请放在不同的知识库里')).toBeVisible()
   await createDialog.getByRole('button', { name: '创建' }).click()
   await expect(page).toHaveURL(/\/knowledge\/kb-new-/)
-  await expect(page.getByText('还没有文档')).toBeVisible()
+  await expect(page.getByText('本库暂无直属文档，可从左侧选择子库')).toBeVisible()
 
   await page.getByRole('button', { name: '管理可见部门' }).click()
   const grantDialog = page.getByRole('dialog', { name: '可见部门' })
@@ -146,10 +146,10 @@ test('KB-10: 树形列表只显示根库与“上级库不可见”子库，父�
   await page.goto('/knowledge')
   await expect(page.getByRole('heading', { name: '知识库', exact: true })).toBeVisible()
 
-  // 父库卡片显示可见子库数，文档数不聚合子库；直接子库不进入顶层列表。
+  // 父库卡片汇总直属 4 + 子库 1；直接子库不进入顶层列表。
   const parentCard = page.getByRole('button', { name: '打开知识库 计划组工作手册' })
   await expect(parentCard).toContainText('子库 1')
-  await expect(parentCard).toContainText('4')
+  await expect(parentCard).toContainText('5 篇文档（含子库）')
   await expect(page.getByRole('button', { name: '打开知识库 计划组排产规范' })).toHaveCount(0)
 
   // 隐藏祖先的子库作为顶层展示并标注，但列表不泄露隐藏父库名称。
@@ -160,13 +160,13 @@ test('KB-10: 树形列表只显示根库与“上级库不可见”子库，父�
   await expect(page.getByText('销售合同评审办法')).toHaveCount(0)
 })
 
-test('KB-10: 父库详情“子库”页签列出可见子库并可新建子库', async ({ page }) => {
+test('KB-10: 父库详情目录树列出可见子库并可新建子库', async ({ page }) => {
   await page.goto('/knowledge/kb-plan')
   const crumbs = page.getByRole('navigation', { name: '当前位置' })
   await expect(crumbs.getByText('计划组工作手册')).toBeVisible()
 
-  await page.getByRole('tab', { name: /子库\s*1/ }).click()
-  await expect(page.getByRole('button', { name: '计划组排产规范' })).toBeVisible()
+  await page.getByRole('button', { name: '展开 计划组工作手册', exact: true }).click()
+  await expect(page.getByRole('button', { name: '选择知识库 计划组排产规范', exact: true })).toBeVisible()
   // 父库可管理且真实深度允许：显示“新建子库”入口。
   const createChild = page.getByRole('button', { name: '新建子库' })
   await expect(createChild).toBeVisible()
@@ -180,19 +180,18 @@ test('KB-10: 父库详情“子库”页签列出可见子库并可新建子库'
   await expect(page).toHaveURL(/\/knowledge\/kb-new-\d+$/)
   await expect(page.getByRole('navigation', { name: '当前位置' }).getByRole('link', { name: '计划组工作手册' })).toBeVisible()
 
-  // 回到父库，新建的子库出现在“子库 2”页签中。
+  // 回到父库，展开目录后可见新建子库。
   await page.goto('/knowledge/kb-plan')
-  await page.getByRole('tab', { name: /子库\s*2/ }).click()
-  await expect(page.getByRole('button', { name: '计划组班组排产规范' })).toBeVisible()
+  await page.getByRole('button', { name: '展开 计划组工作手册', exact: true }).click()
+  await expect(page.getByRole('button', { name: '选择知识库 计划组班组排产规范', exact: true })).toBeVisible()
 })
 
 test('KB-10: 隐藏祖先下按 canCreateChild 隐藏“新建子库”', async ({ page }) => {
   await page.goto('/knowledge/kb-hidden-leaf')
-  const info = page.getByRole('complementary', { name: '知识库信息' })
+  const info = page.getByLabel('知识库信息', { exact: true })
   await expect(info.getByText('上级库不可见')).toBeVisible()
   // 可见 depth 为 0，但真实深度已是 2：入口只能用服务端 canCreateChild 判断。
-  await page.getByRole('tab', { name: '子库', exact: true }).click()
-  await expect(page.getByText('还没有子库')).toBeVisible()
+  await expect(page.getByRole('navigation', { name: '知识库目录' })).toBeVisible()
   await expect(page.getByRole('button', { name: '新建子库' })).toHaveCount(0)
 })
 
@@ -218,4 +217,35 @@ test('KB-10: 添加知识库选择器树形展开，选择父库时检索其可�
   const chips = page.getByLabel('本对话检索的知识库')
   await expect(chips.getByText('计划组工作手册')).toBeVisible()
   await expect(chips.getByText('计划组排产规范')).toBeVisible()
+})
+
+
+test('KB-12: 左树选择、面包屑与右侧直属文档一致，前进后退保持位置', async ({ page }) => {
+  await page.goto('/knowledge/kb-plan')
+  await expect(page.getByRole('heading', { name: '计划组工作手册 · 本库文档' })).toBeVisible()
+  await expect(page.getByText('本库直属 4 篇 / 含子库共 5 篇')).toBeVisible()
+  await page.getByRole('button', { name: '展开 计划组工作手册', exact: true }).click()
+  await page.getByRole('button', { name: '选择知识库 计划组排产规范', exact: true }).click()
+  await expect(page.getByRole('heading', { name: '计划组排产规范 · 本库文档' })).toBeVisible()
+  await expect(page.getByText('上传到：计划组工作手册 / 计划组排产规范')).toBeVisible()
+  await expect(page.getByRole('cell', { name: '班组交接规范', exact: true })).toBeVisible()
+  await expect(page.getByRole('cell', { name: '补货会议规则', exact: true })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '选择知识库 计划组排产规范', exact: true })).toHaveAttribute('aria-current', 'page')
+  await page.goBack()
+  await expect(page.getByRole('heading', { name: '计划组工作手册 · 本库文档' })).toBeVisible()
+  await page.goForward()
+  await expect(page.getByRole('heading', { name: '计划组排产规范 · 本库文档' })).toBeVisible()
+  await page.getByRole('button', { name: '预览', exact: true }).click()
+  await expect(page.getByRole('dialog').getByText('所在位置：计划组工作手册 / 计划组排产规范')).toBeVisible()
+})
+
+test('KB-12: 窄屏通过目录抽屉切换子库', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('/knowledge/kb-plan')
+  await page.getByRole('button', { name: '知识库目录', exact: true }).click()
+  const drawer = page.getByRole('dialog', { name: '知识库目录', exact: true })
+  await drawer.getByRole('button', { name: '展开 计划组工作手册', exact: true }).click()
+  await drawer.getByRole('button', { name: '选择知识库 计划组排产规范', exact: true }).click()
+  await expect(drawer).toBeHidden()
+  await expect(page.getByRole('heading', { name: '计划组排产规范 · 本库文档' })).toBeVisible()
 })

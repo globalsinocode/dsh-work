@@ -1,3 +1,4 @@
+import { summarizeKnowledgeTree } from '../../modules/knowledge/knowledge-tree-statistics.ts'
 import { accessDenied, invalidRequest, notFound, stateConflict } from '../../domain/request-errors.ts'
 import type { KnowledgeLevel } from '../../modules/knowledge/knowledge-access.ts'
 import type {
@@ -137,25 +138,25 @@ export class MemoryKnowledgeBaseStore implements KnowledgeBaseService {
     return myDepartments.map((department, index) => ({ ...department, primary: index === 0 }))
   }
 
-  async list() {
+  async list(_userId?: string, options: { withStats?: boolean } = {}) {
     this.requireLevel('view')
-    // 服务端只返回根库与“上级库不可见”的子库；可见父库的子库只能从父库详情的“子库”页签读取。
+    // 服务端只返回根库与“上级库不可见”的子库；可见父库的子库只能从父库详情的知识库树读取。
     return this.visible()
       .filter(base => !base.parentId || !this.visible().some(item => item.id === base.parentId))
-      .map(base => this.view(base))
+      .map(base => this.view(base, options.withStats !== false))
   }
 
-  async listChildren(_userId: string, knowledgeBaseId: string) {
+  async listChildren(_userId: string, knowledgeBaseId: string, options: { withStats?: boolean } = {}) {
     this.requireLevel('view')
     this.find(knowledgeBaseId)
     return this.visible()
       .filter(base => base.parentId === knowledgeBaseId)
-      .map(base => this.view(base))
+      .map(base => this.view(base, options.withStats !== false))
   }
 
-  async get(_userId: string, knowledgeBaseId: string) {
+  async get(_userId: string, knowledgeBaseId: string, options: { withStats?: boolean } = {}) {
     this.requireLevel('view')
-    return this.view(this.find(knowledgeBaseId))
+    return this.view(this.find(knowledgeBaseId), options.withStats !== false)
   }
 
   async create(userId: string, input: { name: string; description?: string; ownerDepartmentId?: string; includeDescendants?: boolean; parentId?: string }) {
@@ -458,7 +459,12 @@ export class MemoryKnowledgeBaseStore implements KnowledgeBaseService {
     return false
   }
 
-  private view(base: MemoryBase): KnowledgeBaseView {
+  private view(base: MemoryBase, withStats = true): KnowledgeBaseView {
+    const visible = this.visible()
+    const summaries = summarizeKnowledgeTree(
+      visible.map(item => ({ id: item.id, externalId: item.id, parentId: item.parentId ?? null })),
+      new Map(visible.map(item => [item.id, { knowledgeCount: item.documents.length, processingCount: item.documents.filter(doc => doc.status === 'parsing').length }])),
+    )
     const owned = base.scope === 'personal' || myDepartments.some(item => item.id === base.ownerDepartmentId)
     const owner = Object.values(departments).find(item => item.id === base.ownerDepartmentId)
     const parent = base.parentId ? this.visible().find(item => item.id === base.parentId) : undefined
@@ -483,6 +489,8 @@ export class MemoryKnowledgeBaseStore implements KnowledgeBaseService {
       ownerUserId: base.ownerUserId ?? null, ownerName: base.ownerName ?? null,
       canManageDocuments: owned && levelRank[this.level] >= levelRank.docs,
       canManageBase: owned && this.level === 'bases',
+      subtreeDocumentCount: withStats ? summaries.get(base.id)?.subtreeDocumentCount ?? null : null,
+      subtreeProcessingCount: withStats ? summaries.get(base.id)?.subtreeProcessingCount ?? null : null,
       documentCount: base.documents.length,
       processingCount: base.documents.filter(item => item.status === 'parsing').length,
       updatedAt: base.updatedAt,

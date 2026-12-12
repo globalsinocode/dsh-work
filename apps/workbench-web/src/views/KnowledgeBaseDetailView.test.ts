@@ -1,3 +1,4 @@
+import { reactive } from 'vue'
 import ElementPlus from 'element-plus'
 import { createPinia, setActivePinia } from 'pinia'
 import { flushPromises, mount } from '@vue/test-utils'
@@ -9,7 +10,8 @@ import KnowledgeBaseDetailView from './KnowledgeBaseDetailView.vue'
 
 const router = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn() }))
 const route = vi.hoisted(() => ({ params: { id: 'kb-1' }, query: {} as Record<string, unknown> }))
-vi.mock('vue-router', () => ({ useRouter: () => router, useRoute: () => route }))
+const routeState = reactive(route)
+vi.mock('vue-router', () => ({ useRouter: () => router, useRoute: () => routeState }))
 vi.mock('@/api/client', () => ({
   workbenchApi: {
     getKnowledgeBase: vi.fn(),
@@ -19,12 +21,15 @@ vi.mock('@/api/client', () => ({
     moveKnowledgeBase: vi.fn(),
     listKnowledgeBases: vi.fn(),
     updateKnowledgeBase: vi.fn(),
+    uploadKnowledgeDocument: vi.fn(),
+    previewKnowledgeDocument: vi.fn(),
   },
 }))
+const confirm = vi.hoisted(() => vi.fn())
 const prompt = vi.hoisted(() => vi.fn())
 vi.mock('element-plus', async importOriginal => {
   const actual = await importOriginal<typeof import('element-plus')>()
-  return { ...actual, ElMessageBox: { ...actual.ElMessageBox, prompt } }
+  return { ...actual, ElMessageBox: { ...actual.ElMessageBox, prompt, confirm } }
 })
 const notifyActionFailure = vi.hoisted(() => vi.fn())
 vi.mock('@/utils/feedback', () => ({ notifyActionFailure }))
@@ -42,6 +47,8 @@ function base(overrides: Partial<KnowledgeBase> = {}): KnowledgeBase {
     canManageDocuments: true,
     canManageBase: true,
     documentCount: 4,
+    subtreeDocumentCount: 4,
+    subtreeProcessingCount: 0,
     processingCount: 0,
     updatedAt: null,
     grants: [{ id: 'g1', departmentId: 'd1', departmentName: '计划部', includeDescendants: false, grantedVia: 'employee' }],
@@ -62,7 +69,8 @@ async function mountView(
   children: KnowledgeBase[] = [],
   options: { stubs?: Record<string, unknown> } = {},
 ) {
-  route.params = { id: detail.id }
+  routeState.params = { id: detail.id }
+  vi.mocked(workbenchApi.listKnowledgeBases).mockResolvedValue([detail])
   vi.mocked(workbenchApi.getKnowledgeBase).mockResolvedValue(detail)
   vi.mocked(workbenchApi.listKnowledgeDocuments).mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 20 })
   vi.mocked(workbenchApi.listKnowledgeBaseChildren).mockResolvedValue(children)
@@ -88,12 +96,9 @@ async function mountView(
   return wrapper
 }
 
-function childrenTab(wrapper: Awaited<ReturnType<typeof mountView>>) {
-  return wrapper.findAll('button').find(button => button.text().startsWith('子库'))!
-}
-
 beforeEach(() => {
   prompt.mockResolvedValue({ value: '当前库' })
+  confirm.mockResolvedValue('confirm')
 })
 afterEach(() => vi.clearAllMocks())
 
@@ -118,21 +123,21 @@ describe('KnowledgeBaseDetailView 父子库（D1）', () => {
     wrapper.unmount()
   })
 
-  it('“子库”页签列出可见子库的文档数与可见部门', async () => {
-    const child = base({ id: 'child-1', name: '采购子库', documentCount: 9, grants: [{ id: 'g2', departmentId: 'd2', departmentName: '采购部', includeDescendants: true, grantedVia: 'employee' }] })
-    const wrapper = await mountView(base({ visibleChildCount: 1 }), [child])
-    await childrenTab(wrapper).trigger('click')
+  it('左树按需展开子库，右侧保持当前库直属文档与独立汇总', async () => {
+    const child = base({ id: 'child-1', name: '采购子库', documentCount: 9 })
+    const wrapper = await mountView(base({ parentId: null, ancestors: [], visibleChildCount: 1, subtreeDocumentCount: 13 }), [child])
+    expect(wrapper.text()).toContain('本库直属 4 篇 / 含子库共 13 篇')
+    expect(wrapper.find('[role="tablist"]').exists()).toBe(false)
+    await wrapper.get('button[aria-label="展开 当前库"]').trigger('click')
     await flushPromises()
-    expect(workbenchApi.listKnowledgeBaseChildren).toHaveBeenCalledWith('kb-1')
-    expect(wrapper.text()).toContain('采购子库')
-    expect(wrapper.text()).toContain('采购部（含下级）')
-    expect(wrapper.text()).toContain('9')
+    expect(workbenchApi.listKnowledgeBaseChildren).toHaveBeenCalledWith('kb-1', { stats: false })
+    await wrapper.get('button[aria-label="选择知识库 采购子库"]').trigger('click')
+    expect(router.push).toHaveBeenCalledWith('/knowledge/child-1')
     wrapper.unmount()
   })
 
   it('用服务端 canCreateChild 决定“新建子库”入口，不用可见 depth 推断', async () => {
     const allowed = await mountView(base({ depth: 0, trueDepth: 1, canCreateChild: true }), [])
-    await childrenTab(allowed).trigger('click')
     await flushPromises()
     const createButton = allowed.findAll('button').find(button => button.text() === '新建子库')!
     expect(createButton).toBeTruthy()
@@ -141,7 +146,6 @@ describe('KnowledgeBaseDetailView 父子库（D1）', () => {
     allowed.unmount()
 
     const denied = await mountView(base({ depth: 1, trueDepth: 2, canCreateChild: false }), [])
-    await childrenTab(denied).trigger('click')
     await flushPromises()
     expect(denied.findAll('button').some(button => button.text() === '新建子库')).toBe(false)
     denied.unmount()
@@ -149,7 +153,7 @@ describe('KnowledgeBaseDetailView 父子库（D1）', () => {
 
   it('侧栏显示上级知识库链接、子库数与“调整上级”，并说明子库独立授权', async () => {
     const wrapper = await mountView(base({ visibleChildCount: 2 }))
-    const aside = wrapper.get('aside[aria-label="知识库信息"]')
+    const aside = wrapper.get('details[aria-label="知识库信息"]')
     expect(aside.text()).toContain('上级知识库')
     expect(aside.text()).toContain('子库')
     expect(aside.text()).toContain('子库独立授权，不继承父库可见部门')
@@ -160,7 +164,7 @@ describe('KnowledgeBaseDetailView 父子库（D1）', () => {
 
   it('有子库时删除按钮禁用并提示先处理子库', async () => {
     const wrapper = await mountView(base({ visibleChildCount: 2 }))
-    const aside = wrapper.get('aside[aria-label="知识库信息"]')
+    const aside = wrapper.get('details[aria-label="知识库信息"]')
     const deleteButton = aside.findAll('button').find(button => button.text() === '删除知识库')!
     expect(deleteButton.attributes('disabled')).toBeDefined()
     expect(aside.text()).toContain('删除前请先删除或移出 2 个子库')
@@ -173,7 +177,7 @@ describe('KnowledgeBaseDetailView 父子库（D1）', () => {
     vi.mocked(workbenchApi.deleteKnowledgeBase).mockResolvedValue({ deleted: true, status: 'deleting' })
     vi.useFakeTimers()
     try {
-      const deleteButton = wrapper.get('aside[aria-label="知识库信息"]').findAll('button').find(button => button.text() === '删除知识库')!
+      const deleteButton = wrapper.get('details[aria-label="知识库信息"]').findAll('button').find(button => button.text() === '删除知识库')!
       await deleteButton.trigger('click')
       await vi.advanceTimersByTimeAsync(0)
       expect(wrapper.text()).toContain('删除处理中')
@@ -187,4 +191,43 @@ describe('KnowledgeBaseDetailView 父子库（D1）', () => {
     expect(wrapper.text()).toContain('删除未完成')
     wrapper.unmount()
   })
+})
+
+
+it('快速切换知识库时清空筛选，旧文档响应不会覆盖新位置', async () => {
+  const wrapper = await mountView(base())
+  let finishOld!: (value: { items: never[]; total: number; page: number; pageSize: number }) => void
+  vi.mocked(workbenchApi.getKnowledgeBase).mockImplementation(async id => base({ id, name: id, parentId: null, ancestors: [] }))
+  vi.mocked(workbenchApi.listKnowledgeDocuments).mockImplementation(id => id === 'old'
+    ? new Promise(resolve => { finishOld = resolve })
+    : Promise.resolve({ items: [], total: 0, page: 1, pageSize: 20 }))
+  await wrapper.get('input[aria-label="按标题或文件名搜索"]').setValue('旧库关键词')
+  routeState.params = { id: 'old' }
+  await flushPromises()
+  routeState.params = { id: 'new' }
+  await flushPromises()
+  finishOld({ items: [], total: 999, page: 1, pageSize: 20 })
+  await flushPromises()
+  expect(wrapper.get('h1').text()).toContain('new · 本库文档')
+  expect(wrapper.find('.knowledge-pagination').exists()).toBe(false)
+  expect((wrapper.get('input[aria-label="按标题或文件名搜索"]').element as HTMLInputElement).value).toBe('')
+  wrapper.unmount()
+})
+
+it('上传在确认前固定目标，确认期间切换知识库不会改变存放位置', async () => {
+  const wrapper = await mountView(base())
+  let approve!: () => void
+  confirm.mockImplementationOnce(() => new Promise<void>(resolve => { approve = resolve }))
+  vi.mocked(workbenchApi.uploadKnowledgeDocument).mockResolvedValue({ id: 'uploaded' } as never)
+  const input = wrapper.get('input[type="file"]')
+  const file = new File(['sample'], 'sample.txt', { type: 'text/plain' })
+  Object.defineProperty(input.element, 'files', { value: [file], configurable: true })
+  await input.trigger('change')
+  vi.mocked(workbenchApi.getKnowledgeBase).mockResolvedValue(base({ id: 'new', name: '新库' }))
+  routeState.params = { id: 'new' }
+  await flushPromises()
+  approve()
+  await flushPromises()
+  expect(workbenchApi.uploadKnowledgeDocument).toHaveBeenCalledWith('kb-1', file)
+  wrapper.unmount()
 })

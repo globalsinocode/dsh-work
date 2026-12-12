@@ -619,9 +619,9 @@ export const workbenchApi = {
     request<KnowledgeBase[]>(options.stats === false ? '/knowledge-bases?stats=false' : '/knowledge-bases'),
   getKnowledgeBase: (knowledgeBaseId: string, options: { stats?: boolean } = {}) =>
     request<KnowledgeBase>(`/knowledge-bases/${encodeURIComponent(knowledgeBaseId)}${options.stats === false ? '?stats=false' : ''}`),
-  /** 当前用户可见的直接子库（D1 详情页“子库”页签与选择器树形浏览使用）。 */
-  listKnowledgeBaseChildren: (knowledgeBaseId: string) =>
-    request<KnowledgeBase[]>(`/knowledge-bases/${encodeURIComponent(knowledgeBaseId)}/children`),
+  /** 当前用户可见的直接子库（D1 详情页知识库树与选择器树形浏览使用）。 */
+  listKnowledgeBaseChildren: (knowledgeBaseId: string, options: { stats?: boolean } = {}) =>
+    request<KnowledgeBase[]>(`/knowledge-bases/${encodeURIComponent(knowledgeBaseId)}/children${options.stats === false ? '?stats=false' : ''}`),
   createKnowledgeBase: (input: KnowledgeBaseCreateInput) =>
     request<KnowledgeBase>('/knowledge-bases', { method: 'POST', body: JSON.stringify(input) }),
   /** 调整上级：`parentId: null` 设为顶级库。 */
