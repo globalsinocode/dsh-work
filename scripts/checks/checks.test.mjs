@@ -20,6 +20,7 @@ function fixture(t) {
     'scripts/deploy/release.sh', 'scripts/deploy/release-wait.mjs',
     'scripts/release/build-release.sh', 'scripts/acceptance/c-tier-p2.mjs', 'scripts/runtime/probe.ts', 'scripts/runtime/run-timings.ts',
     'scripts/checks/contracts.mjs', 'scripts/testing/p0-smoke-server.ts',
+    'scripts/knowledge/reranker/README.md',
     'apps/workbench-web/vitest.config.ts', 'apps/admin-web/vitest.config.ts', 'playwright.config.ts',
     'e2e/mvp-smoke.spec.ts', 'e2e/TEST-CATALOG.md', 'e2e/catalog', 'e2e/automation-smoke.spec.ts',
     'e2e/automation.integration.spec.ts', 'e2e/personal-integration/task-result.spec.ts',
