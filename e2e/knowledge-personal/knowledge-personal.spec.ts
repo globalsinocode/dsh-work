@@ -19,7 +19,7 @@ test('KB-09 个人库生命周期：创建、隔离、转换与目标部门可�
   await dialog.getByRole('button', { name: '创建' }).click()
   await expect(page).toHaveURL(/\/knowledge\/[^/]+$/)
   const knowledgeBaseId = page.url().split('/').at(-1)!
-  const info = page.getByRole('complementary', { name: '知识库信息' })
+  const info = page.getByLabel('知识库信息', { exact: true })
   await expect(info.getByText('我的个人库')).toBeVisible()
   await expect(page.getByRole('button', { name: '管理可见部门' })).toHaveCount(0)
 

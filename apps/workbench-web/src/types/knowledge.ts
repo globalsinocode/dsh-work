@@ -47,7 +47,11 @@ export interface KnowledgeBase {
   ownerName: string | null
   canManageDocuments: boolean
   canManageBase: boolean
+  /** 当前库直属文档数；不含子库。 */
   documentCount: number
+  /** 自身及全部可浏览 active 后代的汇总；未取统计或统计缺失时为 null。 */
+  subtreeDocumentCount: number | null
+  subtreeProcessingCount: number | null
   processingCount: number
   updatedAt: string | null
   grants: KnowledgeGrant[]

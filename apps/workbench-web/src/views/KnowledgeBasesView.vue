@@ -123,12 +123,12 @@ onMounted(() => {
         <h2>{{ base.name }}</h2>
         <p>{{ base.description || '暂无说明' }}</p>
         <div class="knowledge-card__metrics">
-          <div><strong>{{ base.documentCount }}</strong><span>文档</span></div>
-          <div><strong>{{ base.processingCount }}</strong><span>解析中</span></div>
+          <div><strong>{{ base.subtreeDocumentCount ?? '—' }}</strong><span>文档（含子库）</span></div>
+          <div><strong>{{ base.subtreeProcessingCount ?? '—' }}</strong><span>解析中</span></div>
           <div v-if="base.scope === 'personal'"><strong>—</strong><span>仅自己可见</span></div>
           <div v-else><strong>{{ base.grants.length }}</strong><span>可见部门</span></div>
         </div>
-        <p class="knowledge-card__summary">{{ base.documentCount }} 个文档<template v-if="base.processingCount"> · {{ base.processingCount }} 个解析中</template><template v-if="base.visibleChildCount > 0"> · 子库 {{ base.visibleChildCount }}</template> · {{ base.grants.length }} 个可见部门</p>
+        <p class="knowledge-card__summary">{{ base.subtreeDocumentCount ?? '—' }} 篇文档（含子库）<template v-if="base.subtreeProcessingCount"> · {{ base.subtreeProcessingCount ?? '—' }} 个解析中</template><template v-if="base.visibleChildCount > 0"> · 子库 {{ base.visibleChildCount }}</template> · {{ base.grants.length }} 个可见部门</p>
         <div class="knowledge-card__footer">
           <span>{{ ownerLabel(base) }}<template v-if="base.updatedAt"> · {{ formatKnowledgeDate(base.updatedAt) }}更新</template></span>
           <el-icon><ArrowRight /></el-icon>

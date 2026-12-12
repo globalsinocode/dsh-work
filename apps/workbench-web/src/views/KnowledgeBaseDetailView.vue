@@ -7,6 +7,7 @@ import { ChatDotRound, Notebook, Plus, Search, Upload } from '@element-plus/icon
 import { StatusTag } from '@dsh-work/ui-core'
 import { workbenchApi } from '@/api/client'
 import CreateKnowledgeBaseDialog from '@/components/knowledge/CreateKnowledgeBaseDialog.vue'
+import KnowledgeBaseTree from '@/components/knowledge/KnowledgeBaseTree.vue'
 import KnowledgeBaseMoveDialog from '@/components/knowledge/KnowledgeBaseMoveDialog.vue'
 import KnowledgeGrantDialog from '@/components/knowledge/KnowledgeGrantDialog.vue'
 import type { KnowledgeBase, KnowledgeDocument, KnowledgeDocumentStatus } from '@/types/knowledge'
@@ -16,8 +17,7 @@ import { describeKnowledgeGrants, formatKnowledgeDate, formatKnowledgeDateTime }
 import { saveBlobAsFile } from '@/utils/save-file'
 
 /**
- * 知识库详情（功能规则第 11 节）：面包屑、“文档”页签与右侧“知识库信息”，与项目空间
- * 详情一致。按钮只按服务端返回的 canManageDocuments / canManageBase 显示，最终权限由服务端校验。
+ * 知识库详情（功能规则第 11 节）：左侧目录、当前位置、直属文档和可展开知识库信息。按钮只按服务端返回的 canManageDocuments / canManageBase 显示，最终权限由服务端校验。
  */
 const route = useRoute()
 const router = useRouter()
@@ -38,17 +38,16 @@ const status = ref<'all' | KnowledgeDocumentStatus>('all')
 const grantOpen = ref(false)
 const createChildOpen = ref(false)
 const moveOpen = ref(false)
-const activeTab = ref<'documents' | 'children'>('documents')
-const children = ref<KnowledgeBase[]>([])
-const childrenLoading = ref(false)
-const childrenError = ref('')
+const treeOpen = ref(false)
+const treeRevision = ref(0)
 const deletePending = ref(false)
 const deleteRestoredNotice = ref('')
 let deleteWatchTimer: ReturnType<typeof setTimeout> | undefined
 let deleteWatchTries = 0
 const uploading = ref(false)
 const fileInput = ref<HTMLInputElement>()
-const preview = ref<{ title: string; text: string; truncated: boolean } | null>(null)
+const preview = ref<{ title: string; text: string; truncated: boolean; location: string } | null>(null)
+const currentPath = computed(() => [...(base.value?.hasHiddenParent ? ['上级库不可见'] : (base.value?.ancestors ?? []).map(item => item.name)), base.value?.name ?? ''].filter(Boolean).join(' / '))
 
 const visibleAncestors = computed(() => base.value?.ancestors ?? [])
 const hasHiddenParent = computed(() => base.value?.hasHiddenParent === true)
@@ -71,11 +70,16 @@ const statusLabels: Record<KnowledgeDocumentStatus, { label: string; tone: 'succ
 const myRight = computed(() => base.value?.canManageBase ? '知识库管理' : base.value?.canManageDocuments ? '文档管理' : '仅查看')
 const visibleDepartments = computed(() => describeKnowledgeGrants(base.value?.grants ?? []))
 
+let baseToken = 0
 async function loadBase() {
+  const token = ++baseToken
+  const id = knowledgeBaseId.value
   loadError.value = ''
   try {
-    base.value = await workbenchApi.getKnowledgeBase(knowledgeBaseId.value)
+    const result = await workbenchApi.getKnowledgeBase(id)
+    if (token === baseToken && id === knowledgeBaseId.value) base.value = result
   } catch (cause) {
+    if (token !== baseToken || id !== knowledgeBaseId.value) return
     base.value = null
     loadError.value = cause instanceof Error ? cause.message : '知识库服务暂不可用，请稍后重试'
   }
@@ -84,17 +88,18 @@ async function loadBase() {
 let documentToken = 0
 async function loadDocuments() {
   const token = ++documentToken
+  const id = knowledgeBaseId.value
   documentsLoading.value = true
   documentsError.value = ''
   try {
-    const result = await workbenchApi.listKnowledgeDocuments(knowledgeBaseId.value, {
+    const result = await workbenchApi.listKnowledgeDocuments(id, {
       keyword: keyword.value.trim(), status: status.value, page: page.value, pageSize,
     })
-    if (token !== documentToken) return
+    if (token !== documentToken || id !== knowledgeBaseId.value) return
     documents.value = result.items
     total.value = result.total
   } catch (cause) {
-    if (token !== documentToken) return
+    if (token !== documentToken || id !== knowledgeBaseId.value) return
     documents.value = []
     documentsError.value = cause instanceof Error ? cause.message : '知识库服务暂不可用，请稍后重试'
   } finally {
@@ -108,34 +113,32 @@ watch(keyword, () => {
   searchTimer = setTimeout(() => { page.value = 1; void loadDocuments() }, 300)
 })
 watch(status, () => { page.value = 1; void loadDocuments() })
-watch(knowledgeBaseId, () => { void reload() })
+watch(knowledgeBaseId, () => {
+  ++documentToken
+  base.value = null
+  documents.value = []
+  total.value = 0
+  page.value = 1
+  keyword.value = ''
+  status.value = 'all'
+  preview.value = null
+  treeOpen.value = false
+  stopDeleteWatch()
+  deletePending.value = false
+  deleteRestoredNotice.value = ''
+  void reload()
+})
 
 async function reload() {
+  const id = knowledgeBaseId.value
   await loadBase()
+  if (id !== knowledgeBaseId.value) return
   if (base.value) await loadDocuments()
-  if (base.value && activeTab.value === 'children') await loadChildren()
-}
-
-async function loadChildren() {
-  if (!base.value) return
-  childrenLoading.value = true
-  childrenError.value = ''
-  try {
-    children.value = await workbenchApi.listKnowledgeBaseChildren(base.value.id)
-  } catch (cause) {
-    children.value = []
-    childrenError.value = cause instanceof Error ? cause.message : '子库读取失败，请稍后重试'
-  } finally {
-    childrenLoading.value = false
-  }
-}
-
-function selectTab(tab: 'documents' | 'children') {
-  activeTab.value = tab
-  if (tab === 'children' && !children.value.length && !childrenLoading.value) void loadChildren()
+  treeRevision.value += 1
 }
 
 function openChild(childId: string) {
+  treeOpen.value = false
   void router.push(`/knowledge/${childId}`)
 }
 
@@ -146,8 +149,8 @@ function onChildCreated(created: KnowledgeBase) {
 }
 
 function onMoved(updated: KnowledgeBase) {
-  base.value = updated
-  void loadChildren()
+  if (updated.id === knowledgeBaseId.value) base.value = updated
+  void reload()
 }
 
 function stopDeleteWatch() {
@@ -158,14 +161,17 @@ function stopDeleteWatch() {
 
 /** 异步删除受理后轮询：404 视为已删除；重新能读到即外部删除失败、库已恢复可用（须给出可见提示）。 */
 async function watchDeletingState(name: string) {
+  const targetId = knowledgeBaseId.value
   deleteWatchTries += 1
   try {
-    await workbenchApi.getKnowledgeBase(knowledgeBaseId.value)
+    await workbenchApi.getKnowledgeBase(targetId)
+    if (targetId !== knowledgeBaseId.value) return
     deletePending.value = false
     deleteRestoredNotice.value = `“${name}”的删除未完成，知识库已恢复为可用。请稍后重试或联系管理员。`
     ElMessage.warning(`“${name}”删除未完成，已恢复为可用`)
     stopDeleteWatch()
   } catch (cause) {
+    if (targetId !== knowledgeBaseId.value) return
     const status = (cause as { status?: number }).status
     if (status === 404) {
       deletePending.value = false
@@ -195,6 +201,8 @@ async function onFileChosen(event: Event) {
   const files = [...(input.files ?? [])]
   input.value = ''
   if (!files.length || !base.value) return
+  const targetId = base.value.id
+  const targetName = base.value.name
   try {
     // WK13：上传前提示文档将对哪些部门可见；个人库仅自己可见。
     await ElMessageBox.confirm(
@@ -211,19 +219,20 @@ async function onFileChosen(event: Event) {
   let succeeded = 0
   for (const file of files) {
     try {
-      await workbenchApi.uploadKnowledgeDocument(base.value.id, file)
+      await workbenchApi.uploadKnowledgeDocument(targetId, file)
       succeeded += 1
     } catch (cause) {
       notifyActionFailure('上传文件', file.name, cause, '检查文件大小与格式后重试。')
     }
   }
   uploading.value = false
-  if (succeeded) ElMessage.success(`已上传 ${succeeded} 个文件，解析完成后即可检索`)
+  if (succeeded) ElMessage.success(`已上传 ${succeeded} 个文件到“${targetName}”，解析完成后即可检索`)
   await reload()
 }
 
 async function renameDocument(document: KnowledgeDocument) {
   if (!base.value) return
+  const targetId = base.value.id
   try {
     const { value } = await ElMessageBox.prompt('新的标题', '修改标题', {
       inputValue: document.title,
@@ -231,7 +240,7 @@ async function renameDocument(document: KnowledgeDocument) {
       confirmButtonText: '保存',
       cancelButtonText: '取消',
     })
-    await workbenchApi.updateKnowledgeDocument(base.value.id, document.id, value.trim())
+    await workbenchApi.updateKnowledgeDocument(targetId, document.id, value.trim())
     ElMessage.success('标题已修改')
     await loadDocuments()
   } catch (cause) {
@@ -242,8 +251,9 @@ async function renameDocument(document: KnowledgeDocument) {
 
 async function reparse(document: KnowledgeDocument) {
   if (!base.value) return
+  const targetId = base.value.id
   try {
-    await workbenchApi.reparseKnowledgeDocument(base.value.id, document.id)
+    await workbenchApi.reparseKnowledgeDocument(targetId, document.id)
     ElMessage.success('已重新提交解析')
     await loadDocuments()
   } catch (cause) {
@@ -253,6 +263,7 @@ async function reparse(document: KnowledgeDocument) {
 
 async function removeDocument(document: KnowledgeDocument) {
   if (!base.value) return
+  const targetId = base.value.id
   try {
     await ElMessageBox.confirm(`删除后对话中不再检索“${document.title}”。`, '删除文档', {
       confirmButtonText: '删除', cancelButtonText: '取消', type: 'warning',
@@ -261,7 +272,7 @@ async function removeDocument(document: KnowledgeDocument) {
     return
   }
   try {
-    await workbenchApi.deleteKnowledgeDocument(base.value.id, document.id)
+    await workbenchApi.deleteKnowledgeDocument(targetId, document.id)
     ElMessage.success(`已删除“${document.title}”`)
     await reload()
   } catch (cause) {
@@ -271,8 +282,9 @@ async function removeDocument(document: KnowledgeDocument) {
 
 async function download(document: KnowledgeDocument) {
   if (!base.value) return
+  const targetId = base.value.id
   try {
-    const blob = await workbenchApi.downloadKnowledgeDocument(base.value.id, document.id)
+    const blob = await workbenchApi.downloadKnowledgeDocument(targetId, document.id)
     await saveBlobAsFile(blob, document.fileName || document.title)
   } catch (cause) {
     notifyActionFailure('下载', document.fileName, cause, '请稍后重试。')
@@ -281,9 +293,12 @@ async function download(document: KnowledgeDocument) {
 
 async function openPreview(document: KnowledgeDocument) {
   if (!base.value) return
+  const targetId = base.value.id
+  const location = currentPath.value
   try {
-    const result = await workbenchApi.previewKnowledgeDocument(base.value.id, document.id)
-    preview.value = { title: document.title, ...result }
+    const result = await workbenchApi.previewKnowledgeDocument(targetId, document.id)
+    if (targetId !== knowledgeBaseId.value) return
+    preview.value = { title: document.title, location, ...result }
   } catch (cause) {
     notifyActionFailure('预览', document.fileName, cause, '可以下载原文件查看。')
   }
@@ -291,13 +306,15 @@ async function openPreview(document: KnowledgeDocument) {
 
 async function renameBase() {
   if (!base.value) return
+  const target = base.value
   try {
     const { value } = await ElMessageBox.prompt('知识库名称', '修改名称', {
-      inputValue: base.value.name,
+      inputValue: target.name,
       inputValidator: (text: string) => (text.trim() && text.trim().length <= 60) || '名称长度为 1～60 个字',
       confirmButtonText: '保存', cancelButtonText: '取消',
     })
-    base.value = await workbenchApi.updateKnowledgeBase(base.value.id, { name: value.trim() })
+    const updated = await workbenchApi.updateKnowledgeBase(target.id, { name: value.trim() })
+    if (target.id === knowledgeBaseId.value) { base.value = updated; treeRevision.value += 1 }
     ElMessage.success('已保存')
   } catch (cause) {
     if (cause === 'cancel' || cause === 'close') return
@@ -307,13 +324,15 @@ async function renameBase() {
 
 async function editDescription() {
   if (!base.value) return
+  const target = base.value
   try {
     const { value } = await ElMessageBox.prompt('知识库说明', '修改说明', {
-      inputValue: base.value.description,
+      inputValue: target.description,
       inputValidator: (text: string) => text.trim().length <= 200 || '说明不能超过 200 个字',
       confirmButtonText: '保存', cancelButtonText: '取消',
     })
-    base.value = await workbenchApi.updateKnowledgeBase(base.value.id, { description: value.trim() })
+    const updated = await workbenchApi.updateKnowledgeBase(target.id, { description: value.trim() })
+    if (target.id === knowledgeBaseId.value) { base.value = updated; treeRevision.value += 1 }
     ElMessage.success('已保存')
   } catch (cause) {
     if (cause === 'cancel' || cause === 'close') return
@@ -327,6 +346,7 @@ async function removeBase() {
     ElMessage.warning(`“${base.value.name}”下还有 ${visibleChildCount.value} 个子库，请先删除或移出子库`)
     return
   }
+  const targetId = base.value.id
   const name = base.value.name
   try {
     await ElMessageBox.prompt(
@@ -342,7 +362,8 @@ async function removeBase() {
     return
   }
   try {
-    const result = await workbenchApi.deleteKnowledgeBase(base.value.id)
+    const result = await workbenchApi.deleteKnowledgeBase(targetId)
+    if (targetId !== knowledgeBaseId.value) { ElMessage.info(`已提交删除“${name}”`); return }
     if (result.status === 'deleting') {
       deletePending.value = true
       deleteRestoredNotice.value = ''
@@ -365,17 +386,21 @@ function onDocumentCommand(command: string, document: KnowledgeDocument) {
 }
 
 function onGrantsChanged(updated: KnowledgeBase) {
-  base.value = updated
+  if (updated.id === knowledgeBaseId.value) { base.value = updated; treeRevision.value += 1 }
 }
 
 onMounted(() => { void reload() })
-onBeforeUnmount(stopDeleteWatch)
+onBeforeUnmount(() => { ++baseToken; ++documentToken; clearTimeout(searchTimer); stopDeleteWatch() })
 </script>
 
 <template>
   <div class="knowledge-detail">
+    <aside v-if="base" class="knowledge-detail__directory">
+      <KnowledgeBaseTree :current-base="base" :revision="treeRevision" @select="openChild" />
+    </aside>
     <section class="knowledge-detail__main">
       <div class="knowledge-detail__topbar">
+        <el-button v-if="base" class="knowledge-directory-toggle" @click="treeOpen = true">知识库目录</el-button>
         <nav class="knowledge-crumbs" aria-label="当前位置">
           <el-icon class="knowledge-crumbs__icon" aria-hidden="true"><Notebook /></el-icon>
           <RouterLink class="knowledge-crumbs__link" to="/knowledge">知识库</RouterLink>
@@ -416,25 +441,13 @@ onBeforeUnmount(stopDeleteWatch)
       </el-empty>
 
       <template v-else-if="base">
-        <header class="knowledge-detail__tabs" role="tablist" aria-label="知识库内容">
-          <button
-            type="button"
-            class="knowledge-detail__tab"
-            :class="{ 'is-active': activeTab === 'documents' }"
-            role="tab"
-            :aria-selected="activeTab === 'documents'"
-            @click="selectTab('documents')"
-          >文档</button>
-          <button
-            type="button"
-            class="knowledge-detail__tab"
-            :class="{ 'is-active': activeTab === 'children' }"
-            role="tab"
-            :aria-selected="activeTab === 'children'"
-            @click="selectTab('children')"
-          >子库<template v-if="visibleChildCount"> {{ visibleChildCount }}</template></button>
-        </header>
-        <div v-if="activeTab === 'documents'" class="knowledge-detail__body">
+        <div class="knowledge-detail__body">
+          <header class="knowledge-documents-heading">
+            <h1>{{ base.name }} · 本库文档</h1>
+            <p>本库直属 {{ base.documentCount }} 篇 / 含子库共 {{ base.subtreeDocumentCount ?? '—' }} 篇</p>
+            <el-button v-if="canCreateChild" :icon="Plus" @click="createChildOpen = true">新建子库</el-button>
+          </header>
+          <p class="knowledge-upload-target">上传到：{{ currentPath }}</p>
           <div class="knowledge-docs-toolbar">
             <el-input v-model="keyword" :prefix-icon="Search" clearable placeholder="按标题或文件名搜索" aria-label="按标题或文件名搜索" />
             <div class="knowledge-filter" role="group" aria-label="解析状态">
@@ -498,7 +511,7 @@ onBeforeUnmount(stopDeleteWatch)
           <el-empty v-else-if="keyword || status !== 'all'" description="没有匹配的文档">
             <el-button @click="keyword = ''; status = 'all'">清除筛选</el-button>
           </el-empty>
-          <el-empty v-else description="还没有文档">
+          <el-empty v-else description="本库暂无直属文档，可从左侧选择子库">
             <p class="knowledge-empty-hint">上传制度、规范等文件后，对话中添加此知识库即可检索。</p>
             <el-button v-if="base.canManageDocuments" type="primary" :icon="Upload" @click="chooseFile">上传文件</el-button>
           </el-empty>
@@ -512,43 +525,12 @@ onBeforeUnmount(stopDeleteWatch)
             @current-change="loadDocuments"
           />
         </div>
-        <div v-else class="knowledge-detail__body">
-          <div class="knowledge-children-toolbar">
-            <span class="knowledge-children-toolbar__title">可见子库 {{ visibleChildCount }} 个</span>
-            <el-button v-if="canCreateChild" type="primary" :icon="Plus" @click="createChildOpen = true">新建子库</el-button>
-          </div>
-          <p class="knowledge-empty-hint knowledge-children-hint">子库独立授权，不继承父库可见部门。点击子库可进入其详情。</p>
-          <el-empty v-if="childrenError" :description="childrenError">
-            <el-button @click="loadChildren">重试</el-button>
-          </el-empty>
-          <el-table v-else-if="children.length || childrenLoading" v-loading="childrenLoading" :data="children" class="knowledge-children-table">
-            <el-table-column label="子库" min-width="180">
-              <template #default="{ row }">
-                <button type="button" class="knowledge-aside__link" @click="openChild(row.id)">{{ row.name }}</button>
-                <StatusTag v-if="row.hasHiddenParent" status="warning" label="上级库不可见" />
-              </template>
-            </el-table-column>
-            <el-table-column label="文档" width="90">
-              <template #default="{ row }">{{ row.documentCount }}</template>
-            </el-table-column>
-            <el-table-column label="可见部门" min-width="200">
-              <template #default="{ row }">{{ row.scope === 'personal' ? '仅自己可见' : describeKnowledgeGrants(row.grants) }}</template>
-            </el-table-column>
-            <el-table-column label="更新时间" width="130">
-              <template #default="{ row }">{{ formatKnowledgeDate(row.updatedAt) || '—' }}</template>
-            </el-table-column>
-          </el-table>
-          <el-empty v-else description="还没有子库">
-            <p class="knowledge-empty-hint">子库在 WeKnora 中是独立知识库，需要单独授权；父库授权不会下放给子库。</p>
-            <el-button v-if="canCreateChild" type="primary" :icon="Plus" @click="createChildOpen = true">新建子库</el-button>
-          </el-empty>
-        </div>
       </template>
       <div v-else class="knowledge-detail__body"><el-skeleton :rows="6" animated /></div>
     </section>
 
-    <aside v-if="base" class="knowledge-detail__aside" aria-label="知识库信息">
-      <div class="knowledge-aside__title">知识库信息</div>
+    <details v-if="base" class="knowledge-detail__aside" aria-label="知识库信息" open>
+      <summary>知识库信息</summary>
       <section class="knowledge-aside__card">
         <div class="knowledge-aside__head">
           <span class="knowledge-aside__icon"><el-icon><Notebook /></el-icon></span>
@@ -568,7 +550,8 @@ onBeforeUnmount(stopDeleteWatch)
             </dd>
           </div>
           <div><dt>子库</dt><dd>{{ visibleChildCount }} 个</dd></div>
-          <div><dt>文档</dt><dd>{{ base.documentCount }} 篇<template v-if="base.updatedAt"> · {{ formatKnowledgeDate(base.updatedAt) }}更新</template></dd></div>
+          <div><dt>本库直属文档</dt><dd>{{ base.documentCount }} 篇<template v-if="base.updatedAt"> · {{ formatKnowledgeDate(base.updatedAt) }}更新</template></dd></div>
+          <div><dt>含子库文档</dt><dd>{{ base.subtreeDocumentCount ?? '—' }} 篇</dd></div>
           <div><dt>我的权限</dt><dd>{{ myRight }}</dd></div>
         </dl>
         <div v-if="base.canManageBase" class="knowledge-aside__actions">
@@ -608,13 +591,18 @@ onBeforeUnmount(stopDeleteWatch)
           删除前请先删除或移出 {{ visibleChildCount }} 个子库。
         </p>
       </div>
-    </aside>
+    </details>
+
+    <el-drawer v-if="base" v-model="treeOpen" title="知识库目录" direction="ltr" size="min(320px, 90vw)">
+      <KnowledgeBaseTree v-if="treeOpen" :current-base="base" :revision="treeRevision" @select="openChild" />
+    </el-drawer>
 
     <KnowledgeGrantDialog v-if="base && base.scope === 'department'" v-model="grantOpen" :base="base" @changed="onGrantsChanged" />
     <CreateKnowledgeBaseDialog v-model="createChildOpen" :parent="base" @created="onChildCreated" />
     <KnowledgeBaseMoveDialog v-model="moveOpen" :base="base" @moved="onMoved" />
 
     <el-dialog :model-value="Boolean(preview)" :title="preview ? `预览：${preview.title}` : '预览'" width="720px" append-to-body @close="preview = null">
+      <p class="knowledge-upload-target">所在位置：{{ preview?.location }}</p>
       <pre class="knowledge-preview">{{ preview?.text }}</pre>
       <p v-if="preview?.truncated" class="knowledge-empty-hint">预览只显示前 200 KB，完整内容请下载原文件。</p>
     </el-dialog>
@@ -624,12 +612,21 @@ onBeforeUnmount(stopDeleteWatch)
 <style scoped>
 .knowledge-detail {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 336px;
+  grid-template-columns: 250px minmax(0, 1fr);
+  align-items: start;
   min-height: 100vh;
   background: #fff;
 }
 
+.knowledge-detail__directory { grid-column: 1; grid-row: 1 / span 2; align-self: stretch; background: #fafaf9; border-right: 1px solid #ececee; }
+.knowledge-directory-toggle { display: none; }
+.knowledge-documents-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.knowledge-documents-heading h1 { margin: 0; font-size: var(--dsh-font-size-subheading); }
+.knowledge-documents-heading p, .knowledge-upload-target { color: var(--dsh-color-muted); font-size: var(--dsh-font-size-caption); overflow-wrap: anywhere; }
+.knowledge-detail__aside > summary { cursor: pointer; padding: 8px 0; font-weight: 600; }
+.knowledge-aside__card { margin-bottom: 12px; }
 .knowledge-detail__main {
+  grid-column: 2;
   display: flex;
   min-width: 0;
   flex-direction: column;
@@ -683,46 +680,6 @@ onBeforeUnmount(stopDeleteWatch)
   white-space: nowrap;
 }
 
-.knowledge-detail__tabs {
-  display: flex;
-  gap: 4px;
-  padding: 6px 16px 0;
-  border-bottom: 1px solid #eef0ec;
-}
-
-.knowledge-detail__tab {
-  position: relative;
-  padding: 8px 12px 12px;
-  border: 0;
-  background: transparent;
-  color: #6b6f6c;
-  cursor: pointer;
-  font-family: inherit;
-  font-size: var(--dsh-font-size-section);
-}
-
-.knowledge-detail__tab:focus-visible {
-  outline: 2px solid #7bb8a6;
-  outline-offset: -2px;
-  border-radius: 4px;
-}
-
-.knowledge-detail__tab.is-active {
-  color: #1d201e;
-  font-weight: 650;
-}
-
-.knowledge-detail__tab.is-active::after {
-  position: absolute;
-  right: 12px;
-  bottom: -1px;
-  left: 12px;
-  height: 2px;
-  border-radius: 2px;
-  background: #1d201e;
-  content: '';
-}
-
 .knowledge-detail__body {
   padding: 16px 28px 32px;
 }
@@ -733,30 +690,6 @@ onBeforeUnmount(stopDeleteWatch)
 
 .knowledge-detail__notice {
   margin: 12px 28px 0;
-}
-
-.knowledge-children-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 8px;
-}
-
-.knowledge-children-toolbar__title {
-  color: var(--dsh-color-text);
-  font-size: var(--dsh-font-size-body);
-  font-weight: 600;
-}
-
-.knowledge-children-hint {
-  margin: 0 0 12px;
-  text-align: left;
-}
-
-.knowledge-children-table__name {
-  color: var(--dsh-color-ink);
-  font-weight: 500;
 }
 
 .knowledge-docs-toolbar {
@@ -852,12 +785,13 @@ onBeforeUnmount(stopDeleteWatch)
 }
 
 .knowledge-detail__aside {
-  display: flex;
+  grid-column: 2;
+  display: block;
   min-width: 0;
   flex-direction: column;
   gap: 12px;
   padding: 18px 16px 24px;
-  border-left: 1px solid #ececee;
+  border-top: 1px solid #ececee;
   background: #fafaf9;
 }
 
@@ -1037,6 +971,10 @@ onBeforeUnmount(stopDeleteWatch)
   .knowledge-detail {
     grid-template-columns: minmax(0, 1fr);
   }
+
+  .knowledge-detail__directory { display: none; }
+  .knowledge-directory-toggle { display: inline-flex; }
+  .knowledge-detail__main, .knowledge-detail__aside { grid-column: 1; }
 
   .knowledge-detail__aside {
     border-top: 1px solid #ececee;
