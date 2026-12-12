@@ -60,7 +60,7 @@ export class MemoryKnowledgeBaseStore implements KnowledgeBaseService {
 
   constructor() {
     const doc = (id: string, title: string, fileName: string, uploadedBy: string, updatedAt: string, status: KnowledgeDocumentStatus): KnowledgeDocumentView => ({
-      id, title, fileName, fileSize: 120_000, status, errorMessage: status === 'failed' ? '未能识别文字内容' : null, uploadedBy, updatedAt,
+      id, title, fileName, fileSize: 120_000, status, retrievalState: id === 'doc-replenish' ? 'images_only' : 'unknown', errorMessage: status === 'failed' ? '未能识别文字内容' : null, uploadedBy, updatedAt,
     })
     this.bases = [
       {

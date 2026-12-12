@@ -128,6 +128,13 @@ export class WeKnoraDouble {
     if (apiKey !== this.apiKey) return { status: 401, body: { success: false, error: { code: 1001, message: 'unauthorized' } } }
     if (this.failWith) return { status: this.failWith, body: { success: false, error: { code: 1007, message: 'failure' } } }
 
+    const chunkMatch = url.pathname.match(/^\/api\/v1\/chunks\/([^/]+)$/)
+    if (request.method === 'GET' && chunkMatch) {
+      const chunks = this.chunks.filter(chunk => chunk.knowledgeId === decodeURIComponent(chunkMatch[1]!))
+      const page = Number(url.searchParams.get('page') ?? 1)
+      const pageSize = Number(url.searchParams.get('page_size') ?? 10)
+      return { status: 200, body: { success: true, total: chunks.length, data: chunks.slice((page - 1) * pageSize, page * pageSize).map(chunk => ({ content: chunk.content, knowledge_id: chunk.knowledgeId })) } }
+    }
     if (request.method === 'POST' && url.pathname === '/api/v1/knowledge-search') {
       this.searchCount += 1
       if (this.failSearchNumber === this.searchCount) return { status: 503, body: { success: false, error: { code: 1007, message: 'failure' } } }

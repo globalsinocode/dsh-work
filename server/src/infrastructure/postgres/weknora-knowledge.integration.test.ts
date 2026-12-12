@@ -995,3 +995,17 @@ test('D2 截断方案 A：页脚提示截断且只出现一次，并与资料/�
   assert.equal(step.status, 'succeeded')
   assert.match(step.detail ?? '', /知识库检索范围超过单次对话上限/)
 })
+
+test('检索诊断固定候选数/最高分/零结果原因，低分仍不注入', async () => {
+  double.chunks = [{ id: 'low', knowledgeId: 'doc-safety', content: '真实但低于门槛的知识正文。', score: 0.48 }]
+  const low = await ask(await session(['kb-supply']), '低分问题')
+  assert.equal(low.manifest.knowledge_hits, 1)
+  assert.equal(low.manifest.knowledge_top_score, 0.48)
+  assert.equal(low.manifest.knowledge_degraded_reason, 'below_threshold')
+  assert.equal(low.manifest.knowledge_context.length, 0)
+  double.chunks = []
+  const empty = await ask(await session(['kb-supply']), '无结果问题')
+  assert.equal(empty.manifest.knowledge_hits, 0)
+  assert.equal(empty.manifest.knowledge_top_score, null)
+  assert.equal(empty.manifest.knowledge_degraded_reason, 'no_results')
+})

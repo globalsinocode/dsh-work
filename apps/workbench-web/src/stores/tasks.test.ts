@@ -6,6 +6,7 @@ import type { TaskResult, TaskRun } from '../types/domain'
 const api = vi.hoisted(() => ({
   getTasks: vi.fn(),
   createSession: vi.fn(),
+  setSessionKnowledgeBases: vi.fn(),
   uploadSessionFile: vi.fn(),
   deleteSessionFile: vi.fn(),
   startRun: vi.fn(),
@@ -795,5 +796,28 @@ describe('task store', () => {
     expect(store.tasks[0]?.steps).toHaveLength(2)
     expect(store.tasks[0]?.steps.map(step => step.callId)).toEqual(['call-grep', 'call-read'])
     expect(store.tasks[0]?.steps.some(step => step.status === 'running')).toBe(false)
+  })
+})
+
+describe('new conversation knowledge selection', () => {
+  beforeEach(() => { vi.clearAllMocks(); setActivePinia(createPinia()); vi.stubGlobal('EventSource', FakeEventSource) })
+  it('writes selection before the first Run and keeps the active session', async () => {
+    const { useTaskStore } = await import('./tasks')
+    api.createSession.mockResolvedValue({ id: 'fresh-session' })
+    api.setSessionKnowledgeBases.mockResolvedValue([])
+    api.startRun.mockResolvedValue(baseTask)
+    await useTaskStore().createTask('知识库问题', [], undefined, undefined, undefined, [], undefined, undefined, [], ['kb-1'])
+    expect(api.setSessionKnowledgeBases).toHaveBeenCalledWith('fresh-session', ['kb-1'])
+    expect(api.setSessionKnowledgeBases.mock.invocationCallOrder[0]).toBeLessThan(api.startRun.mock.invocationCallOrder[0]!)
+    expect(api.deleteSession).not.toHaveBeenCalled()
+  })
+  it('surfaces selection failure without starting a Run; only cleans its own newly created empty session', async () => {
+    const { useTaskStore } = await import('./tasks')
+    api.createSession.mockResolvedValue({ id: 'fresh-empty-session' })
+    api.setSessionKnowledgeBases.mockRejectedValue(new Error('知识库已不可见'))
+    api.deleteSession.mockRejectedValue(new Error('cleanup unavailable'))
+    await expect(useTaskStore().createTask('知识库问题', [], undefined, undefined, undefined, [], undefined, undefined, [], ['kb-1'])).rejects.toThrow('知识库已不可见')
+    expect(api.startRun).not.toHaveBeenCalled()
+    expect(api.deleteSession).toHaveBeenCalledExactlyOnceWith('fresh-empty-session')
   })
 })

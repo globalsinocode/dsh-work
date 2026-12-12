@@ -649,7 +649,18 @@ describe('Runtime Manifest Schema / compiler boundary', () => {
     assert.equal(schemaErrors(nested).valid, false, 'knowledge_truncated must stay at the manifest root')
   })
 
-  it('rejects the removed Agent delegation fields', () => {
+  it('retrieval diagnostics accept finite metadata and reject malformed values in both contracts', () => {
+    const manifest = { ...baseManifest(), knowledge_hits: 5, knowledge_top_score: 0.48, knowledge_degraded_reason: 'below_threshold' }
+    assertBothAccept(manifest, 'retrieval diagnostics')
+    assertBothAccept({ ...manifest, knowledge_hits: 0, knowledge_top_score: null }, 'empty retrieval')
+    assertBothReject({ ...manifest, knowledge_hits: -1 }, /knowledge_hits|>= 0/, 'negative hits')
+    assertBothReject({ ...manifest, knowledge_hits: 0.5 }, /knowledge_hits|integer/, 'fractional hits')
+    assert.throws(() => compileRuntimeManifest({ ...manifest, knowledge_top_score: Infinity }), /knowledge_top_score/)
+    assertBothReject({ ...manifest, knowledge_top_score: 'invalid' } as unknown as RuntimeManifest, /knowledge_top_score|number/, 'non-number score')
+    assertBothReject({ ...manifest, knowledge_degraded_reason: 'private question?' }, /knowledge_degraded_reason|pattern/, 'unsafe reason')
+  })
+
+  it('rejects the removed Agent delegation fields' , () => {
     const manifest = { ...baseManifest(), delegation_policy: { allowed_agent_version_ids: [] } } as unknown as RuntimeManifest
     assert.equal(schemaErrors(manifest).valid, false)
   })

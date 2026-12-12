@@ -472,7 +472,12 @@ onBeforeUnmount(() => { ++baseToken; ++documentToken; clearTimeout(searchTimer);
           </el-empty>
           <el-table v-else-if="documents.length || documentsLoading" v-loading="documentsLoading" :data="documents" class="knowledge-docs-table">
             <el-table-column label="标题" min-width="150">
-              <template #default="{ row }"><span class="knowledge-docs-table__title">{{ row.title }}</span></template>
+              <template #default="{ row }">
+                <span class="knowledge-docs-table__title">{{ row.title }}</span>
+                <el-tooltip v-if="row.retrievalState === 'images_only'" content="抽查的分块未发现足够正文，可能是扫描件。请联系管理员检查 OCR，或上传可复制文字的版本。" placement="top">
+                  <el-tag type="warning" size="small">疑似无可检索文本</el-tag>
+                </el-tooltip>
+              </template>
             </el-table-column>
             <el-table-column prop="fileName" label="文件名" min-width="150" show-overflow-tooltip />
             <el-table-column label="上传人" width="90">

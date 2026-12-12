@@ -209,8 +209,7 @@ export class WeKnoraKnowledgeProvider implements KnowledgeProvider {
     if (!retrieved.documents.length && fallbackQuery && fallbackQuery !== input.query.trim()) {
       try {
         const second = await this.retrieve(client, fallbackQuery, scope, fallbackDeadline)
-        if (second.documents.length) retrieved = second
-        else retrieved = { ...retrieved, rerankOutcome: second.rerankOutcome ?? retrieved.rerankOutcome }
+        retrieved = { ...second, rerankOutcome: second.rerankOutcome ?? retrieved.rerankOutcome }
       } catch (error) {
         if (!(error instanceof WeKnoraUnavailableError || error instanceof WeKnoraRequestError)) throw error
         console.warn('WeKnora fallback search failed; keeping the first empty result')
@@ -245,6 +244,12 @@ export class WeKnoraKnowledgeProvider implements KnowledgeProvider {
       documents,
       citations,
       skippedBases: mergedSkipped,
+      diagnostics: {
+        hits: retrieved.rawHits,
+        topScore: retrieved.topScore,
+        ...(documents.length ? {} : { degradedReason: retrieved.rawHits === 0 ? 'no_results'
+          : retrieved.topScore !== null && retrieved.topScore < minimumRelevanceScore ? 'below_threshold' : 'filtered_results' }),
+      },
       ...(movedBases.length ? { movedBases } : {}),
       ...withTruncated(recheck.truncated),
     }
@@ -506,6 +511,8 @@ export class WeKnoraKnowledgeProvider implements KnowledgeProvider {
     documents: RuntimeKnowledgeDocument[]
     citations: KnowledgeCitation[]
     rerankOutcome: string | null
+    rawHits: number
+    topScore: number | null
   }> {
     const byExternalId = new Map(scope.map(base => [base.externalId, base]))
     const { results, rerankOutcome } = await client.search({
@@ -514,17 +521,19 @@ export class WeKnoraKnowledgeProvider implements KnowledgeProvider {
       matchCount: searchMatchCount,
       ...(deadline === undefined ? {} : { deadline }),
     })
+    const eligible = results.filter(result => Number.isFinite(result.score) && (result.knowledge_base_id === undefined || byExternalId.has(result.knowledge_base_id)))
+    const diagnostics = { rawHits: eligible.length, topScore: eligible.length ? Math.max(...eligible.map(result => result.score)) : null }
     // 4.4：去掉弱相关分段，每篇文档只留得分最高的分段；校验后取前 3 篇，被丢弃的由后面的候选补上。
     const best = new Map<string, typeof results[number]>()
     for (const result of [...results].sort((a, b) => b.score - a.score)) {
-      if (result.score < minimumRelevanceScore || best.has(result.knowledge_id)) continue
+      if (!Number.isFinite(result.score) || result.score < minimumRelevanceScore || best.has(result.knowledge_id)) continue
       if (result.knowledge_base_id !== undefined && !byExternalId.has(result.knowledge_base_id)) {
         console.warn('WeKnora returned a chunk outside the requested knowledge bases; dropped')
         continue
       }
       best.set(result.knowledge_id, result)
     }
-    if (!best.size) return { documents: [], citations: [], rerankOutcome }
+    if (!best.size) return { documents: [], citations: [], rerankOutcome, ...diagnostics }
     const metadata = new Map((await client.knowledgeBatch([...best.keys()], deadline === undefined ? {} : { deadline })).map(item => [item.id, item]))
     const documents: RuntimeKnowledgeDocument[] = []
     const citations: KnowledgeCitation[] = []
@@ -574,7 +583,7 @@ export class WeKnoraKnowledgeProvider implements KnowledgeProvider {
         relevanceScore: result.score,
       })
     }
-    return { documents, citations, rerankOutcome }
+    return { documents, citations, rerankOutcome, ...diagnostics }
   }
 
   /** 记录成功与本次重排序结果（功能规则第 11 节）：WeKnora 重排序降级时检索照常返回，只能靠这里让管理员看到。 */

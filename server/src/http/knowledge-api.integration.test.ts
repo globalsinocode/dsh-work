@@ -602,3 +602,20 @@ test('KB-12 subtree totals are permission filtered, unpaginated, and refreshed a
   await database`update external_knowledge_base_grants set status='invalid', invalidated_at=now() where knowledge_base_id='kb-stats-a'`
   assert.equal((await ok(users.viewer, 'GET', `${base}/knowledge-bases/kb-stats-root`)).subtreeDocumentCount, 2)
 })
+
+test('有权查看才抽样分块，正文/图片/未知返回可区分且不泄露正文', async () => {
+  const created = await ok(users.bases, 'POST', `${base}/knowledge-bases`, { name: '文档健康回归库', description: '', ownerDepartmentId: 'dept-plan' })
+  const [row] = await database`select external_id from external_knowledge_bases where id=${created.id}`
+  const version = new Date().toISOString()
+  for (const id of ['health-image', 'health-text', 'health-empty']) double.documents.push({ id, knowledgeBaseId: row!.external_id, title: id, fileName: `${id}.pdf`, updatedAt: version })
+  double.chunks.push({ id: 'img-only', knowledgeId: 'health-image', content: '![扫描件](resource://page.jpg)', score: 0.8 }, { id: 'plain', knowledgeId: 'health-text', content: '这是只有知识库服务端可以读取的内部抽样正文，内容足够长才能满足三十字符规则。', score: 0.8 })
+  const before = double.requests.length
+  assert.equal((await api(users.outsider, 'GET', `${base}/knowledge-bases/${created.id}/documents`)).status, 404)
+  assert.equal(double.requests.length, before)
+  const listed = await ok(users.viewer, 'GET', `${base}/knowledge-bases/${created.id}/documents`)
+  const states = new Map(listed.items.map((item: any) => [item.id, item.retrievalState]))
+  assert.equal(states.get('health-image'), 'images_only')
+  assert.equal(states.get('health-text'), 'text')
+  assert.equal(states.get('health-empty'), 'unknown')
+  assert.ok(!JSON.stringify(listed).includes('只有知识库服务端可以读取'))
+})
