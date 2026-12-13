@@ -1,5 +1,6 @@
 import { onMounted, watch } from 'vue'
 
+import { useAppShortcutsStore } from '@/stores/app-shortcuts'
 import { useAuthStore } from '@/stores/auth'
 import { useCollabConversationStore } from '@/stores/collab-conversations'
 import { useContentStore } from '@/stores/content'
@@ -15,11 +16,18 @@ export function useWorkbenchBootstrap() {
   const taskStore = useTaskStore()
   const contentStore = useContentStore()
   const collabConversations = useCollabConversationStore()
+  const appShortcuts = useAppShortcutsStore()
 
   watch(() => authStore.user.id, (id, previous) => {
-    if (previous && id !== previous) { taskStore.reset(); contentStore.reset(); collabConversations.reset() }
+    if (previous && id !== previous) {
+      taskStore.reset()
+      contentStore.reset()
+      collabConversations.reset()
+      appShortcuts.reset()
+    }
     if (id === '—') return
     void Promise.all([taskStore.load(), contentStore.load()]).catch(cause => notifyActionFailure('加载工作台', '工作内容', cause))
+    void appShortcuts.ensureLoaded()
   }, { immediate: true })
   onMounted(() => { void authStore.load().catch(cause => notifyActionFailure('加载身份', '当前账号', cause)) })
 }

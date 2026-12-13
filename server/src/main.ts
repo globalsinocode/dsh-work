@@ -1,4 +1,5 @@
 import { tenantId } from './domain/tenant.ts'
+import { isLocalhostHttpAllowed } from './domain/app-shortcut.ts'
 import { resolvePlatformTimezone } from './domain/execution-time.ts'
 import { readFileSync } from 'node:fs'
 import { createServer } from 'node:http'
@@ -40,6 +41,8 @@ import { listAgentMcpUsage } from './modules/agent/agent-workbench-directory.ts'
 import { PostgresDingTalkSelfBindingService } from './modules/identity/dingtalk/dingtalk-self-service.ts'
 import { registerConversationTargetRoutes } from './http/workbench/conversation-target-routes.ts'
 import { registerUserNotificationRoutes } from './http/workbench/user-notification-routes.ts'
+import { registerAppShortcutRoutes } from './http/workbench/app-shortcut-routes.ts'
+import { PostgresAppShortcutService } from './modules/workbench/application/postgres-app-shortcut-service.ts'
 import { registerKnowledgeRoutes } from './http/workbench/knowledge-routes.ts'
 import { registerKnowledgeAdminRoutes } from './http/admin/knowledge-admin-routes.ts'
 import { registerWorkspaceTimelineRoutes } from './http/workbench/workspace-timeline-routes.ts'
@@ -437,6 +440,7 @@ async function start() {
     plans: AgentPlanService
     knowledge: WeKnoraKnowledgeProvider
     skillSubmissions: SkillSubmissionService
+    appShortcuts: PostgresAppShortcutService
   }>({
     orchestration: '运行授权服务',
     mcp: 'MCP Connector 服务',
@@ -448,6 +452,7 @@ async function start() {
     plans: '计划服务',
     knowledge: '企业知识检索服务',
     skillSubmissions: 'Skill 提交服务',
+    appShortcuts: '个人应用目录服务',
   })
   // 平台模型网关（模型路由方案第 7 节、数据防护方案 DLP-S1）：正式执行的全部模型请求与联网搜索经网关，
   // 用 DSH_CREDENTIAL_MASTER_KEY 加密保存的厂商密钥转发；DSH 只持有 Attempt 短期令牌。只监听本机。
@@ -564,6 +569,12 @@ async function start() {
       return name === 'list_available_skills'
         ? submissions.listAvailableSkills(manifest, input)
         : submissions.saveDraft(manifest, input, workspaceDirectory)
+    },
+    appShortcutTool: async (name, input, manifest, signal) => {
+      const shortcuts = runtimePorts.require('appShortcuts')
+      return name === 'app_shortcut_save'
+        ? shortcuts.saveFromTool(manifest, input, signal)
+        : shortcuts.removeFromTool(manifest, input, signal)
     },
     prepareSkillInstallation: (manifest, signal) => installationService.prepare(manifest, signal),
     inspectAdminState: (input, manifest, signal) => assistantService.inspectState(input, manifest, signal),
@@ -850,6 +861,10 @@ async function start() {
   registerConversationTargetRoutes(router, new PostgresConversationTargetService(database, agents), authorization)
   const userNotifications = new PostgresUserNotificationService(database, { settings: platformSettings })
   registerUserNotificationRoutes(router, userNotifications, authorization)
+  const appShortcuts = runtimePorts.provide('appShortcuts', new PostgresAppShortcutService(database, {
+    allowLocalhostHttp: isLocalhostHttpAllowed(process.env),
+  }))
+  registerAppShortcutRoutes(router, appShortcuts, authorization)
   registerKnowledgeRoutes(router, knowledgeBases, authorization)
   registerKnowledgeAdminRoutes(router, knowledgeAdmin)
   // 站内通知 NC-S4：启动后与每天按运行参数的保留天数（默认 90 天）清扫一次更早的通知，不阻塞启动；清扫可重复执行。

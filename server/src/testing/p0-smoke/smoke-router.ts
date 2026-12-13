@@ -11,6 +11,7 @@ import { registerKnowledgeAdminRoutes } from '../../http/admin/knowledge-admin-r
 import { registerSkillInstallationRoutes } from '../../http/admin/skill-installation-routes.ts'
 import { registerConversationTargetRoutes } from '../../http/workbench/conversation-target-routes.ts'
 import { registerUserNotificationRoutes } from '../../http/workbench/user-notification-routes.ts'
+import { registerAppShortcutRoutes } from '../../http/workbench/app-shortcut-routes.ts'
 import { registerKnowledgeRoutes } from '../../http/workbench/knowledge-routes.ts'
 import { registerWorkspaceTimelineRoutes } from '../../http/workbench/workspace-timeline-routes.ts'
 import { Router, envelope, readJsonBody } from '../../http/router.ts'
@@ -25,6 +26,7 @@ import { registerDingTalkBindingRoutes } from '../../http/workbench/dingtalk-bin
 import { MemoryConversationTargetStore } from './memory-conversation-targets.ts'
 import { MemoryOrganizationStore } from './memory-organization.ts'
 import { MemoryUserNotificationStore } from './memory-user-notifications.ts'
+import { MemoryAppShortcutStore } from './memory-app-shortcuts.ts'
 import { MemoryKnowledgeBaseStore } from './memory-knowledge.ts'
 import { MemoryKnowledgeAdminStore } from './memory-knowledge-admin.ts'
 import { MemoryWorkspaceTimeline } from './memory-workspace-timeline.ts'
@@ -70,6 +72,7 @@ export function createSmokeRouter() {
   registerMcpConnectionRoutes(router, mcpConnections, mcpConnections, 'prototype-memory')
   registerConversationTargetRoutes(router, new MemoryConversationTargetStore(repository), undefined, 'prototype-memory')
   registerUserNotificationRoutes(router, new MemoryUserNotificationStore(), undefined, 'prototype-memory')
+  registerAppShortcutRoutes(router, new MemoryAppShortcutStore(), undefined, 'prototype-memory')
   const knowledge = new MemoryKnowledgeBaseStore()
   registerKnowledgeRoutes(router, knowledge, undefined, 'prototype-memory')
   // 测试专用：切换测试身份的知识库权限级别（KB-P0-01 在三种权限下运行）。

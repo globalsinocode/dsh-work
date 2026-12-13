@@ -275,6 +275,13 @@ export interface DshAcpRuntimeAdapterConfiguration {
     manifest: RuntimeManifest,
     workspaceDirectory: string,
   ) => Promise<unknown>
+  /** 功能规则 5.7：个人应用目录工具，仅预置应用开发专家在员工个人对话中装配，仅操作发起员工本人的目录入口。 */
+  appShortcutTool?: (
+    name: 'app_shortcut_save' | 'app_shortcut_remove',
+    input: Record<string, unknown>,
+    manifest: RuntimeManifest,
+    signal: AbortSignal,
+  ) => Promise<unknown>
   /**
    * 功能规则第 11 节（KO9）：在会话所选、员工当前可见的知识库中检索，只在个人对话且执行前检索为 ok 时装配。
    * callNumber 是本 Attempt 内的第几次调用（从 1 开始），由处理函数按次数上限（KS3）拒绝多余的调用。
@@ -839,6 +846,12 @@ export class DshAcpRuntimeAdapter implements AgentRuntimePort {
         const handle = this.configuration.skillCreationTool
         if (!handle) throw dependencyUnavailable('Skill 创建工具不可用：未配置 Skill 提交服务')
         registerPlatformTool(name, async input => handle(name, input, record.manifest, workspaceDirectory))
+      }
+      for (const name of ['app_shortcut_save', 'app_shortcut_remove'] as const) {
+        if (!record.manifest.tools.some(tool => tool.id === name)) continue
+        const handle = this.configuration.appShortcutTool
+        if (!handle) throw dependencyUnavailable('个人应用目录工具不可用：未配置个人应用目录服务')
+        registerPlatformTool(name, async (input, signal) => handle(name, input, record.manifest, signal))
       }
       const projectTaskNames = ['project_tasks_list', 'project_task_get', 'project_task_create', 'project_task_update', 'project_task_mark_done'] as const
       for (const name of projectTaskNames) {

@@ -157,6 +157,15 @@ export function renderSystemPrompt(manifest: RuntimeManifest, options: {
       '写好后调用 skill_draft_save，directory 填该目录的相对路径。返回 compatibility.status 为 incompatible 时按 issues 修改后重新保存。保存后草稿会作为卡片显示在你的回复下方；是否提交审核由员工在卡片上决定，你不能替员工提交，也不要说已经提交或已经发布。',
     ].join('\n'))
   }
+  // 功能规则 5.7：个人应用目录工具只在预置应用开发专家的个人对话中装配，用于收录/移除发起员工本人的应用入口。
+  if (manifest.tools.some(tool => tool.id === 'app_shortcut_save' || tool.id === 'app_shortcut_remove')) {
+    sections.push([
+      '# 个人应用目录',
+      '在 Ferry 侧通过 get_publish_status 确认应用发布成功并拿到访问地址后，调用 app_shortcut_save 把该应用收录到发起员工本人的“应用”目录：`appKey` 填 Ferry 应用名（同一应用重新发布时覆盖更新），`name` 填给员工看的应用名称，`url` 填 Ferry 返回的 HTTPS 访问地址，`description` 可选填简短说明。发布失败、未完成或未获得有效地址时不要调用。',
+      '员工要求下线应用并在 Ferry 下线成功后，调用 app_shortcut_remove（`appKey` 填 Ferry 应用名）从其个人应用目录中移除对应入口。',
+      '个人应用目录只是发起员工本人的快捷书签，不代表 Ferry 上的实际线上状态；员工问“我发布过哪些应用”时，仍调用 Ferry 工具查询，不要以个人应用目录为准。',
+    ].join('\n'))
+  }
   // 回答在电脑与手机（含钉钉）窄屏上显示，员工多是扫读：模型常用“加粗行 + 长段落”，窄屏上分不出层次。
   // 只给回答由员工阅读的运行加：管理运行不加；会话摘要与项目档案员的输出给平台使用（档案只能是 JSON），也不加。
   // 规则是静态文本，不影响缓存前缀。

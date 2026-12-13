@@ -553,8 +553,8 @@ function isRecord(value) {
 
 // Public DSH tools registry contract, shared by both locked ACP profiles.
 export const DELEGATE_TASK_TOOL = 'delegate_task'
-/** 子 Agent 不能再委派，也不能做需要员工回应或面向员工展示的事（提问、计划、推荐、Skill 草稿）。 */
-const CHILD_DENIED_TOOLS = [DELEGATE_TASK_TOOL, 'ask_user', 'propose_plan', 'list_colleague_agents', 'recommend_agents', 'list_available_skills', 'skill_draft_save']
+/** 子 Agent 不能再委派，也不能做需要员工回应或面向员工展示的事（提问、计划、推荐、Skill 草稿、个人应用目录）。 */
+const CHILD_DENIED_TOOLS = [DELEGATE_TASK_TOOL, 'ask_user', 'propose_plan', 'list_colleague_agents', 'recommend_agents', 'list_available_skills', 'skill_draft_save', 'app_shortcut_save', 'app_shortcut_remove']
 const CHILD_MAX_DEPTH = 1
 const CHILD_PERSONA_NOTE = '\n\n# 你正在执行被委派的子任务\n'
   + '你是上面这个 Agent 派出的子 Agent，只负责下面这一项子任务。你看不到员工与主 Agent 的对话，'

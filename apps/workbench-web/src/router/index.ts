@@ -97,6 +97,8 @@ const router = createRouter({
     // 企业知识库（WK-S2）：两种模式共用，与定时任务一样不绑定模式。
     { path: '/knowledge', name: 'knowledge', component: () => import('@/views/KnowledgeBasesView.vue'), meta: { title: '知识库', section: '员工工作台' } },
     { path: '/knowledge/:id', name: 'knowledge-detail', component: () => import('@/views/KnowledgeBaseDetailView.vue'), meta: { title: '知识库', section: '员工工作台' } },
+    // 个人应用目录（功能规则 5.7）：仅本人可见，由应用开发专家发布后自动收录。
+    { path: '/apps', name: 'apps', component: () => import('@/views/AppsView.vue'), meta: { title: '应用', section: '员工工作台' } },
     {
       path: '/automations',
       name: 'automations',

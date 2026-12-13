@@ -302,6 +302,33 @@ export const platformToolContracts = {
     outputSchema: objectOutput,
     effect: 'write', retryPolicy: 'never', concurrencyPolicy: 'serialized', timeoutMs: 60_000,
   }),
+  app_shortcut_save: contract({
+    description: 'Save or update a personal app shortcut in the employee\'s own App directory after the app is successfully published on Ferry. Only the employee who started this conversation can see it. Use the Ferry app name as appKey so republishing updates the existing shortcut instead of creating duplicates. url must be the valid HTTPS address returned by Ferry (no userinfo, no IP literals).',
+    inputSchema: {
+      type: 'object', additionalProperties: false,
+      properties: {
+        appKey: { type: 'string', minLength: 1, maxLength: 128, description: 'Ferry app name used as the unique key within the employee\'s personal App directory.' },
+        name: { type: 'string', minLength: 1, maxLength: 120, description: 'Display name of the app.' },
+        url: { type: 'string', minLength: 1, maxLength: 2048, description: 'Published HTTPS access URL of the app.' },
+        description: { type: 'string', maxLength: 500, description: 'Optional short description of the app.' },
+      },
+      required: ['appKey', 'name', 'url'],
+    },
+    outputSchema: objectOutput,
+    effect: 'write', retryPolicy: 'never', concurrencyPolicy: 'serialized', timeoutMs: 30_000,
+  }),
+  app_shortcut_remove: contract({
+    description: 'Remove a personal app shortcut from the employee\'s own App directory by appKey after the app has been taken offline on Ferry. Only affects the employee\'s own directory.',
+    inputSchema: {
+      type: 'object', additionalProperties: false,
+      properties: {
+        appKey: { type: 'string', minLength: 1, maxLength: 128, description: 'Ferry app name to remove from the employee\'s personal App directory.' },
+      },
+      required: ['appKey'],
+    },
+    outputSchema: objectOutput,
+    effect: 'write', retryPolicy: 'never', concurrencyPolicy: 'serialized', timeoutMs: 30_000,
+  }),
   /**
    * 功能规则第 11 节（KO9）：在会话所选、员工当前可见的知识库中检索。读工具：写入的引用快照与审计是
    * 执行证据，不是业务效果，不进入 task_operations 登记；同一 Attempt 内串行，保证引用序号连续。
@@ -464,6 +491,7 @@ const projectTaskTools = new Set<string>([
   'project_tasks_list', 'project_task_get', 'project_task_create', 'project_task_update', 'project_task_mark_done',
   'list_colleague_agents', 'recommend_agents',
   'list_available_skills', 'skill_draft_save',
+  'app_shortcut_save', 'app_shortcut_remove',
   'knowledge_search',
   'ask_user', 'propose_plan',
 ])

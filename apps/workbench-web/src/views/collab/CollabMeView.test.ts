@@ -12,6 +12,7 @@ vi.mock('@/api/client', () => ({
   workbenchApi: {
     getSession: vi.fn(),
     getNotificationUnreadCount: vi.fn().mockResolvedValue({ unread: 0 }),
+    listAppShortcuts: vi.fn().mockResolvedValue({ items: [] }),
   },
 }))
 
@@ -52,6 +53,20 @@ describe('CollabMeView', () => {
     const labels = wrapper.findAll('.collab-me__label').map(label => label.text())
     expect(labels).not.toContain('打开管理后台')
     expect(labels).not.toContain('下载手机 App')
+    wrapper.unmount()
+  })
+
+  it('shows the Apps row above Skill Plaza only when shortcuts exist', async () => {
+    vi.mocked(workbenchApi.listAppShortcuts).mockResolvedValueOnce({
+      items: [{
+        id: 's1', appKey: 'team-signup', name: '团建报名', url: 'https://ferry.example.com/apps/team-signup',
+        description: '', sourceSessionId: null, sourceRunId: null, createdAt: '', updatedAt: '',
+      }],
+    })
+    const wrapper = await setup('employee')
+    const labels = wrapper.findAll('.collab-me__label').map(label => label.text())
+    expect(labels.indexOf('应用')).toBe(labels.indexOf('Skill 广场') - 1)
+    expect(wrapper.get('.collab-me__count').text()).toBe('1')
     wrapper.unmount()
   })
 })

@@ -288,7 +288,7 @@ test('delegate_task starts one foreground spawn child limited to one level and h
   try {
     const starts = []
     let disposed = 0
-    const registeredNames = new Set(['delegate_task', 'ask_user', 'propose_plan', 'read'])
+    const registeredNames = new Set(['delegate_task', 'ask_user', 'propose_plan', 'app_shortcut_save', 'app_shortcut_remove', 'read'])
     const ctx = {
       tools: { get: name => registeredNames.has(name) ? {} : undefined },
       get: name => name === 'subagents' ? {
@@ -312,7 +312,7 @@ test('delegate_task starts one foreground spawn child limited to one level and h
     assert.deepEqual(request.prompt, [{ type: 'text', text: '读取 input/sales.csv 统计华东区销售额' }])
     assert.equal(request.maxDepth, 1)
     // 只隐藏当前确实注册了的工具（DSH 对未知名称报错）。
-    assert.deepEqual(request.toolFilter, { deny: ['delegate_task', 'ask_user', 'propose_plan'] })
+    assert.deepEqual(request.toolFilter, { deny: ['delegate_task', 'ask_user', 'propose_plan', 'app_shortcut_save', 'app_shortcut_remove'] })
     assert.match(request.persona, /^你是销售助手。/)
     assert.match(request.persona, /被委派的子任务/)
   } finally {

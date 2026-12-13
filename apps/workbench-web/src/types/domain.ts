@@ -1258,3 +1258,16 @@ export interface DingTalkSelfBinding {
   invalid: { reason: string | null; at: string } | null
   selfRebindLocked: boolean
 }
+
+/** 个人应用目录快捷入口（功能规则 5.7）：仅本人可见，由应用开发专家发布到 Ferry 后自动收录。 */
+export interface AppShortcutItem {
+  id: string
+  appKey: string
+  name: string
+  url: string
+  description: string
+  sourceSessionId: string | null
+  sourceRunId: string | null
+  createdAt: string
+  updatedAt: string
+}

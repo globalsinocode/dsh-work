@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { assertRuntimeModelRequirements } from '../../runtime/execution-capabilities.ts'
 import type { RuntimeManifest } from '../../runtime/runtime-types.ts'
 import { compileRuntimeManifest } from '../../runtime/manifest-compiler.ts'
-import { agentRecommendationToolNames, artifactVerificationToolNames, askUserToolNames, proposePlanToolNames, builtinToolReference, executionToolNames, knowledgeSearchToolNames, projectTaskToolNames, projectTaskMarkDoneToolNames, skillCreationToolNames } from '../../runtime/builtin-tools.ts'
+import { agentRecommendationToolNames, appShortcutToolNames, artifactVerificationToolNames, askUserToolNames, proposePlanToolNames, builtinToolReference, executionToolNames, knowledgeSearchToolNames, projectTaskToolNames, projectTaskMarkDoneToolNames, skillCreationToolNames } from '../../runtime/builtin-tools.ts'
 import type { PreparedRuntimeFile } from '../../workbench/application/postgres-content-service.ts'
 import type { RuntimeAuthorizationDecision } from '../../authorization/postgres-authorization-service.ts'
 import { authorizationDenied } from '../../../domain/authorization-errors.ts'
@@ -217,6 +217,12 @@ export class AttemptDispatcher {
             enabled: agent.skillCreationEnabled,
             personalConversation: input.personalConversation === true,
             bashAvailable: !disabledTools.has('bash'),
+          })
+        : []),
+      ...(!input.purpose
+        ? appShortcutToolNames({
+            agentId: agent.agentId,
+            personalConversation: input.personalConversation === true,
           })
         : []),
     ].filter(name => !disabledTools.has(name))

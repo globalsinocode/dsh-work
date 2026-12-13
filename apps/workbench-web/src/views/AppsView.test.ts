@@ -1,0 +1,199 @@
+import ElementPlus, { ElMessageBox } from 'element-plus'
+import { createPinia, setActivePinia } from 'pinia'
+import { flushPromises, mount } from '@vue/test-utils'
+import { createMemoryHistory, createRouter } from 'vue-router'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { workbenchApi } from '@/api/client'
+import { APP_DEVELOPER_AGENT_ID, useAppShortcutsStore } from '@/stores/app-shortcuts'
+import { useContentStore } from '@/stores/content'
+import type { AppShortcutItem, WorkbenchAgent } from '@/types/domain'
+import { recommendationPrefillState } from '@/utils/recommendation-prefill'
+import AppsView from './AppsView.vue'
+
+vi.mock('@/api/client', () => ({
+  workbenchApi: {
+    listAppShortcuts: vi.fn(),
+    deleteAppShortcut: vi.fn(),
+    getAgents: vi.fn(),
+  },
+}))
+
+vi.mock('@/utils/feedback', () => ({
+  notifyActionFailure: vi.fn(),
+}))
+
+function stubScreen(narrow: boolean) {
+  vi.stubGlobal(
+    'matchMedia',
+    vi.fn().mockReturnValue({ matches: narrow, addEventListener: vi.fn(), removeEventListener: vi.fn() }),
+  )
+}
+
+function shortcut(id: string, appKey: string, name: string, overrides: Partial<AppShortcutItem> = {}): AppShortcutItem {
+  return {
+    id,
+    appKey,
+    name,
+    url: `https://ferry.example.com/apps/${appKey}`,
+    description: `${name}说明`,
+    sourceSessionId: 'session-1',
+    sourceRunId: 'run-1',
+    createdAt: '2026-12-13T08:00:00.000Z',
+    updatedAt: '2026-12-13T09:00:00.000Z',
+    ...overrides,
+  }
+}
+
+const appDeveloperAgent: WorkbenchAgent = {
+  id: APP_DEVELOPER_AGENT_ID,
+  name: '应用开发专家',
+  version: '1.0.0',
+  description: '制作并发布网页应用到 Ferry',
+  canCreateSkills: false,
+  welcomeMessage: '',
+  examplePrompts: [],
+}
+
+async function setup(options: {
+  items: AppShortcutItem[]
+  agents?: WorkbenchAgent[]
+  narrow?: boolean
+}) {
+  stubScreen(options.narrow ?? false)
+  vi.mocked(workbenchApi.listAppShortcuts).mockResolvedValue({ items: options.items })
+  vi.mocked(workbenchApi.getAgents).mockResolvedValue(options.agents ?? [])
+
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  const contentStore = useContentStore()
+  if (options.agents?.length) contentStore.agents = options.agents
+
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [
+      { path: '/apps', name: 'apps', component: AppsView },
+      { path: '/c/chats', name: 'collab-chats', component: { template: '<div>对话</div>' } },
+      { path: '/c/chats/agent/:agentId', name: 'collab-agent-chat', component: { template: '<div>单聊</div>' } },
+      { path: '/c/me', name: 'collab-me', component: { template: '<div>我的</div>' } },
+    ],
+  })
+  await router.push('/apps')
+  await router.isReady()
+
+  const wrapper = mount(AppsView, {
+    attachTo: document.body,
+    global: { plugins: [pinia, router, ElementPlus] },
+  })
+  await flushPromises()
+  return { wrapper, router, appShortcuts: useAppShortcutsStore() }
+}
+
+describe('AppsView', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    window.history.replaceState({}, '')
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  })
+
+  it('renders safe external links with target=_blank and rel=noopener noreferrer', async () => {
+    const { wrapper } = await setup({
+      items: [
+        shortcut('s1', 'team-signup', '团建报名'),
+        shortcut('s2', 'bad-link', '异常链接', { url: 'javascript:alert(1)' }),
+      ],
+      agents: [appDeveloperAgent],
+    })
+
+    const link = wrapper.get('a[aria-label="打开 团建报名"]')
+    expect(link.attributes('href')).toBe('https://ferry.example.com/apps/team-signup')
+    expect(link.attributes('target')).toBe('_blank')
+    expect(link.attributes('rel')).toBe('noopener noreferrer')
+    expect(wrapper.find('a[aria-label="打开 异常链接"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('shows create/modify actions when app-developer agent is visible and prefills modify prompt', async () => {
+    const item = shortcut('s1', 'team-signup', '团建报名')
+    const { wrapper, router } = await setup({
+      items: [item],
+      agents: [appDeveloperAgent],
+    })
+    const push = vi.spyOn(router, 'push')
+
+    const createButton = wrapper.findAll('button').find(button => button.text().includes('新建应用'))
+    expect(createButton).toBeTruthy()
+    await createButton!.trigger('click')
+    await flushPromises()
+    expect(push).toHaveBeenCalledWith({
+      name: 'collab-agent-chat',
+      params: { agentId: APP_DEVELOPER_AGENT_ID },
+      state: recommendationPrefillState(''),
+    })
+    expect(router.currentRoute.value.path).toBe(`/c/chats/agent/${APP_DEVELOPER_AGENT_ID}`)
+
+    await router.push('/apps')
+    await flushPromises()
+    push.mockClear()
+    await wrapper.get('button[aria-label="修改 团建报名"]').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe(`/c/chats/agent/${APP_DEVELOPER_AGENT_ID}`)
+    const modifyCall = push.mock.calls[0]?.[0] as { state?: Record<string, string> }
+    const prefill = modifyCall?.state?.agentRecommendationPrefill ?? ''
+    expect(prefill).toContain('团建报名')
+    expect(prefill).toContain('team-signup')
+    expect(prefill).toContain(item.url)
+    wrapper.unmount()
+  })
+
+  it('hides create and modify actions when user cannot access app-developer agent', async () => {
+    const { wrapper } = await setup({
+      items: [shortcut('s1', 'team-signup', '团建报名')],
+      agents: [],
+    })
+
+    expect(wrapper.text()).not.toContain('新建应用')
+    expect(wrapper.find('button[aria-label="修改 团建报名"]').exists()).toBe(false)
+    expect(wrapper.find('a[aria-label="打开 团建报名"]').exists()).toBe(true)
+    expect(wrapper.find('button[aria-label="移除 团建报名"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('redirects back to /c/chats on wide screen after removing the last shortcut', async () => {
+    vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as never)
+    vi.mocked(workbenchApi.deleteAppShortcut).mockResolvedValue({ removed: true, id: 's1' })
+
+    const { wrapper, router, appShortcuts } = await setup({
+      items: [shortcut('s1', 'team-signup', '团建报名')],
+      agents: [appDeveloperAgent],
+      narrow: false,
+    })
+
+    await wrapper.get('button[aria-label="移除 团建报名"]').trigger('click')
+    await flushPromises()
+
+    expect(ElMessageBox.confirm).toHaveBeenCalledWith(
+      expect.stringContaining('不影响 Ferry 上的应用'),
+      expect.stringContaining('团建报名'),
+      expect.any(Object),
+    )
+    expect(appShortcuts.hasItems).toBe(false)
+    expect(router.currentRoute.value.path).toBe('/c/chats')
+    wrapper.unmount()
+  })
+
+  it('redirects back to /c/me on narrow screen when visiting /apps with no shortcuts', async () => {
+    const { wrapper, router } = await setup({
+      items: [],
+      agents: [appDeveloperAgent],
+      narrow: true,
+    })
+
+    expect(router.currentRoute.value.path).toBe('/c/me')
+    wrapper.unmount()
+  })
+})

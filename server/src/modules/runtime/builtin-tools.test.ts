@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
-import { platformToolContracts } from './platform-tool-contracts.ts'
+import { assertPlatformToolPurpose, platformToolContracts } from './platform-tool-contracts.ts'
 import { test } from 'node:test'
 import {
+  APP_DEVELOPER_AGENT_ID,
+  appShortcutToolNames,
   artifactVerificationToolNames,
   knowledgeSearchToolNames,
   agentBuiltinToolNames, agentRecommendationToolNames, askUserToolNames, proposePlanToolNames, builtinTool, builtinToolsWithParameters, executionToolNames, invalidSkillToolReferences, isDshBuiltinTool,
@@ -137,4 +139,30 @@ test('delegate_task is a DSH tool assembled by the subagents switch and cannot b
   assert.equal(agentBuiltinToolNames({ subagentsEnabled: true, disabledTools: ['delegate_task'] }).includes('delegate_task'), false, 'Runtime 可紧急停用')
   assert.equal(skillToolName('DelegateTask'), undefined)
   assert.deepEqual(invalidSkillToolReferences(['delegate_task@1.0.0']), ['delegate_task@1.0.0'])
+})
+
+// 功能规则 5.7：个人应用目录工具仅预置应用开发专家在个人对话中装配，无管理端开关，Skill 不能声明。
+test('app shortcut tools assemble only for agent-app-developer in personal conversations', () => {
+  assert.deepEqual(appShortcutToolNames({ agentId: APP_DEVELOPER_AGENT_ID, personalConversation: true }), ['app_shortcut_save', 'app_shortcut_remove'])
+  assert.deepEqual(appShortcutToolNames({ agentId: APP_DEVELOPER_AGENT_ID, personalConversation: false }), [])
+  assert.deepEqual(appShortcutToolNames({ agentId: 'agent-other', personalConversation: true }), [])
+  assert.deepEqual(appShortcutToolNames({ agentId: undefined, personalConversation: true }), [])
+
+  for (const name of ['app_shortcut_save', 'app_shortcut_remove'] as const) {
+    const tool = builtinTool(name)
+    assert.deepEqual(
+      { source: tool?.source, effect: tool?.effect, risk: tool?.risk, assembly: tool?.assembly },
+      { source: 'platform', effect: 'write', risk: 'low', assembly: 'personal-conversation' },
+    )
+    assert.ok(tool?.constraints.some(item => item.includes('仅应用开发专家，仅本人可见')), `${name} 约束需说明仅应用开发专家且仅本人可见`)
+    assert.equal(isDshBuiltinTool(name), false)
+    assert.deepEqual(invalidSkillToolReferences([`${name}@1.0.0`]), [`${name}@1.0.0`])
+    assert.equal(agentBuiltinToolNames({ webSearchEnabled: true, skillCreationEnabled: true }).includes(name), false)
+    assert.equal(platformToolContracts[name].effect, 'write')
+    assert.equal(platformToolContracts[name].retryPolicy, 'never')
+    for (const purpose of ['automation', 'agent-routine', 'agent-release-trial', 'admin-assistant'] as const) {
+      assert.throws(() => assertPlatformToolPurpose({ purpose, tools: [{ id: name, version: '1.0.0' }] }), /不允许用于当前运行用途/)
+    }
+    assert.doesNotThrow(() => assertPlatformToolPurpose({ purpose: undefined, tools: [{ id: name, version: '1.0.0' }] }))
+  }
 })

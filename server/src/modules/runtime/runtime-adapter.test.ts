@@ -1015,6 +1015,40 @@ describe('DSH ACP Runtime Adapter', () => {
     assert.deepEqual(calls[1]?.input, { directory: 'drafts/weekly-report' })
     assert.match(calls[1]?.skillMd ?? '', /^---\nname: 销售周报汇总/, 'handler reads the same workspace the worker wrote')
   })
+  it('routes app shortcut tools and injects prompt instructions only when assembled', async () => {
+    const calls: Array<{ name: string; input: Record<string, unknown> }> = []
+    const adapter = await createAdapter(500, undefined, undefined, {
+      appShortcutTool: async (name, input) => {
+        calls.push({ name, input })
+        return name === 'app_shortcut_save'
+          ? { saved: true, created: true, shortcut: { id: 'sc-1', ...input } }
+          : { removed: true, appKey: input['appKey'], id: 'sc-1' }
+      },
+    })
+    const input = manifest('run-app-shortcut', 'attempt-app-shortcut', '帮我做一个团建报名表[mock:app-shortcut]')
+    input.tools = [...input.tools, { id: 'app_shortcut_save', version: '1.0.0' }, { id: 'app_shortcut_remove', version: '1.0.0' }]
+    const prompt = renderSystemPrompt(input)
+    assert.match(prompt, /# 个人应用目录[\s\S]*app_shortcut_save[\s\S]*app_shortcut_remove/)
+    assert.match(prompt, /不以个人应用目录为准|不要以个人应用目录为准/)
+    assert.doesNotMatch(renderSystemPrompt(manifest('run-plain', 'attempt-plain')), /# 个人应用目录/)
+    const result = await (await adapter.execute(input)).done
+    assert.equal(result.status, 'completed', result.errorMessage ?? undefined)
+    assert.deepEqual(calls, [
+      {
+        name: 'app_shortcut_save',
+        input: {
+          appKey: 'team-signup',
+          name: '部门团建报名表',
+          url: 'https://team-signup.ferry.example.com/',
+          description: '收集部门团建报名与忌口信息',
+        },
+      },
+      {
+        name: 'app_shortcut_remove',
+        input: { appKey: 'team-signup' },
+      },
+    ])
+  })
   it('rejects activating an emergency-disabled built-in Skill once, without failing the Attempt', async () => {
     const run = async (disabled: string[]) => {
       const activations: string[] = []

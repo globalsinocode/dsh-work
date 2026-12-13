@@ -11,6 +11,7 @@ import { useRunActions } from '@/composables/useRunActions'
 import { useOpenRecommendedAgent } from '@/composables/useOpenRecommendedAgent'
 import { takeRecommendationPrefill } from '@/utils/recommendation-prefill'
 import { workbenchApi } from '@/api/client'
+import { APP_DEVELOPER_AGENT_ID, useAppShortcutsStore } from '@/stores/app-shortcuts'
 import { useAuthStore } from '@/stores/auth'
 import { useCollabConversationStore } from '@/stores/collab-conversations'
 import { useContentStore } from '@/stores/content'
@@ -42,6 +43,7 @@ const taskStore = useTaskStore()
 const authStore = useAuthStore()
 const contentStore = useContentStore()
 const conversations = useCollabConversationStore()
+const appShortcuts = useAppShortcutsStore()
 const openRecommendedAgent = useOpenRecommendedAgent()
 /** 推荐卡片跳转带来的问题：预填进输入框，不自动发送；发送后提示消失。 */
 const recommendationPrefill = ref('')
@@ -393,7 +395,10 @@ watch(() => props.focusSessionId, (sessionId) => {
 watch(() => [latestTask.value?.messages.length, latestTask.value?.status] as const, (next, previous) => {
   if (!previous[1]) return
   if (isNearBottom()) void scrollToBottom()
-  if (next[1] !== previous[1] && ['succeeded', 'failed', 'cancelled'].includes(next[1] ?? '')) void conversations.refresh()
+  if (next[1] !== previous[1] && ['succeeded', 'failed', 'cancelled'].includes(next[1] ?? '')) {
+    void conversations.refresh()
+    if (props.agentId === APP_DEVELOPER_AGENT_ID) void appShortcuts.refresh()
+  }
 })
 // 流式回答在同一条消息上追加文本（条数不变），也要跟随到底部；连续增长用瞬时滚动。
 watch(() => latestTask.value?.messages.at(-1)?.content.length, (length, previous) => {

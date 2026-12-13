@@ -5,6 +5,7 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { workbenchApi } from '@/api/client'
+import { useAppShortcutsStore } from '@/stores/app-shortcuts'
 import { useAuthStore } from '@/stores/auth'
 import CollabShell from './CollabShell.vue'
 
@@ -14,6 +15,7 @@ vi.mock('@/api/client', () => ({
     listTasks: vi.fn(),
     listSessions: vi.fn(),
     getWorkspaces: vi.fn(),
+    listAppShortcuts: vi.fn().mockResolvedValue({ items: [] }),
   },
 }))
 
@@ -45,7 +47,7 @@ async function setup(role: 'employee' | 'platform_admin', path = '/c/chats') {
   const page = { template: '<div>页面</div>' }
   const router = createRouter({
     history: createMemoryHistory(),
-    routes: ['/c/chats', '/c/agents', '/c/groups', '/automations', '/settings', '/skills', '/files', '/history']
+    routes: ['/c/chats', '/c/agents', '/c/groups', '/apps', '/automations', '/settings', '/skills', '/files', '/history']
       .map(p => ({ path: `${p}/:rest(.*)*`, component: page })),
   })
   await router.push(path)
@@ -178,5 +180,43 @@ describe('CollabShell', () => {
     expect(wrapper.text()).not.toContain('打开管理后台')
     expect(wrapper.text()).toContain('页面')
     wrapper.unmount()
+  })
+
+  it('shows the Apps nav entry on wide screens only when shortcuts exist and keeps /apps under Me on narrow screens', async () => {
+    stubScreen(false)
+    vi.mocked(workbenchApi.listAppShortcuts).mockResolvedValueOnce({ items: [] })
+    const wide = await setup('employee')
+    expect(tabs(wide.wrapper).map(b => b.text())).toEqual(['对话', 'AI 同事', '群组', '定时任务'])
+
+    // 0 -> 有：刷新后自动出现在「群组/知识库」之后、「定时任务」之前。
+    vi.mocked(workbenchApi.listAppShortcuts).mockResolvedValueOnce({
+      items: [{
+        id: 's1', appKey: 'team-signup', name: '团建报名', url: 'https://ferry.example.com/apps/team-signup',
+        description: '', sourceSessionId: null, sourceRunId: null, createdAt: '', updatedAt: '',
+      }],
+    })
+    const appShortcuts = useAppShortcutsStore()
+    await appShortcuts.refresh()
+    await flushPromises()
+    expect(tabs(wide.wrapper).map(b => b.text())).toEqual(['对话', 'AI 同事', '群组', '应用', '定时任务'])
+
+    // 删光后隐藏。
+    appShortcuts.items = []
+    await flushPromises()
+    expect(tabs(wide.wrapper).map(b => b.text())).toEqual(['对话', 'AI 同事', '群组', '定时任务'])
+    wide.wrapper.unmount()
+
+    // 窄屏底部标签栏不变，/apps 高亮「我的」。
+    stubScreen(true)
+    vi.mocked(workbenchApi.listAppShortcuts).mockResolvedValueOnce({
+      items: [{
+        id: 's1', appKey: 'team-signup', name: '团建报名', url: 'https://ferry.example.com/apps/team-signup',
+        description: '', sourceSessionId: null, sourceRunId: null, createdAt: '', updatedAt: '',
+      }],
+    })
+    const narrow = await setup('employee', '/apps')
+    expect(tabs(narrow.wrapper).map(b => b.text())).toEqual(['对话', '通讯录', '我的'])
+    expect(narrow.wrapper.findAll('nav button[aria-current="page"]').map(b => b.text())).toEqual(['我的'])
+    narrow.wrapper.unmount()
   })
 })

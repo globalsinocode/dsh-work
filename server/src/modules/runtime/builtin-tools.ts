@@ -53,6 +53,7 @@ const skillCreationOnly = 'Agent 版本开启“可创建 Skill”时装配，�
 const knowledgeOnly = '仅个人对话，执行前检索成功时装配；只检索会话所选且员工当前可见的知识库'
 const planningOnly = 'Agent 版本开启“复杂任务先出计划”时装配，仅个人对话'
 const askUserOnly = 'Agent 版本开启“可向员工提问”时装配，仅个人对话'
+const appDeveloperOnly = '仅应用开发专家，仅本人可见'
 
 export const builtinTools: readonly BuiltinTool[] = [
   { name: 'read', label: '读取文本文件', source: 'dsh', effect: 'read', risk: 'low', assembly: 'always', constraints: [workspace] },
@@ -89,6 +90,8 @@ export const builtinTools: readonly BuiltinTool[] = [
   { name: 'skill_draft_save', label: '保存 Skill 草稿', source: 'platform', effect: 'write', risk: 'low', assembly: 'personal-conversation', constraints: [skillCreationOnly, '只保存草稿，提交审核由员工决定', '按 Skill 包规则校验，不覆盖已有 Skill'] },
   { name: 'propose_plan', label: '提出执行计划', source: 'platform', effect: 'write', risk: 'low', assembly: 'personal-conversation', constraints: [planningOnly, '2～10 步，提出后结束本轮', '员工确认或修改意见作为下一条消息发出'] },
   { name: 'ask_user', label: '向员工提问', source: 'platform', effect: 'write', risk: 'low', assembly: 'personal-conversation', constraints: [askUserOnly, '每次 1～3 个问题，提问后结束本轮', '员工的回答作为下一条消息发出'] },
+  { name: 'app_shortcut_save', label: '收录个人应用入口', source: 'platform', effect: 'write', risk: 'low', assembly: 'personal-conversation', constraints: [appDeveloperOnly, '仅个人对话，只写入发起员工本人的应用目录', '按应用名去重更新，仅接受合法 HTTPS 网址'] },
+  { name: 'app_shortcut_remove', label: '移除个人应用入口', source: 'platform', effect: 'write', risk: 'low', assembly: 'personal-conversation', constraints: [appDeveloperOnly, '仅个人对话，只移除发起员工本人的应用目录入口'] },
 ]
 
 const byName = new Map(builtinTools.map(tool => [tool.name, tool]))
@@ -190,6 +193,21 @@ export const skillCreationToolNamesList = ['list_available_skills', 'skill_draft
 export function skillCreationToolNames(input: { enabled: boolean; personalConversation: boolean; bashAvailable: boolean }): string[] {
   if (!input.enabled || !input.personalConversation) return []
   return input.bashAvailable ? [...skillCreationToolNamesList] : ['list_available_skills']
+}
+
+/** 预置应用开发专家 ID：个人应用目录工具的唯一装配目标。 */
+export const APP_DEVELOPER_AGENT_ID = 'agent-app-developer'
+
+/**
+ * 个人应用目录工具（功能规则 5.7）：仅当预置应用开发专家在个人空间中由员工发起交互运行时自动装配；
+ * 团队空间、定时与主动任务、发布试运行与子代理均不装配。
+ */
+export const appShortcutToolNamesList = ['app_shortcut_save', 'app_shortcut_remove'] as const
+
+export function appShortcutToolNames(input: { agentId?: string; personalConversation: boolean }): string[] {
+  return input.agentId === APP_DEVELOPER_AGENT_ID && input.personalConversation
+    ? [...appShortcutToolNamesList]
+    : []
 }
 
 /**

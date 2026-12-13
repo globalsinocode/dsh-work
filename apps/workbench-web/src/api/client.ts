@@ -58,6 +58,7 @@ import type {
   McpAuthorizationOutcome,
   McpOAuthCallbackParameters,
   McpUserConnection,
+  AppShortcutItem,
 } from '../types/domain'
 import type {
   KnowledgeBase,
@@ -644,6 +645,11 @@ export const workbenchApi = {
       method: 'PUT',
       body: JSON.stringify({ knowledgeBaseIds }),
     }),
+
+  // 个人应用目录（功能规则 5.7）：仅本人可见的 Ferry 应用快捷书签。
+  listAppShortcuts: () => request<{ items: AppShortcutItem[] }>('/app-shortcuts'),
+  deleteAppShortcut: (shortcutId: string) =>
+    request<{ removed: true; id: string }>(`/app-shortcuts/${encodeURIComponent(shortcutId)}`, { method: 'DELETE' }),
 }
 
 /**

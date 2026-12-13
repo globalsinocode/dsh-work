@@ -51,6 +51,8 @@ import { registerWorkspaceUsageRoutes } from '../../http/workbench/workspace-usa
 import { registerSkillSubmissionRoutes } from '../../http/workbench/skill-submission-routes.ts'
 import { registerUserNotificationRoutes } from '../../http/workbench/user-notification-routes.ts'
 import { PostgresUserNotificationService } from '../../modules/workbench/application/postgres-user-notification-service.ts'
+import { registerAppShortcutRoutes } from '../../http/workbench/app-shortcut-routes.ts'
+import { PostgresAppShortcutService } from '../../modules/workbench/application/postgres-app-shortcut-service.ts'
 import { SkillSubmissionService } from '../../modules/skill/skill-submission-service.ts'
 import { SkillArtifactStore } from '../../modules/skill/skill-artifact-store.ts'
 import { PostgresSkillService } from '../../modules/skill/postgres-skill-service.ts'
@@ -129,6 +131,7 @@ export async function personalWorkbenchFixture(prefix: string, options: {
   registerSkillSubmissionRoutes(router, skillSubmissions)
   // 站内通知（NC-S1/S2）：两种模式的铃铛都会请求，与 main.ts 一致挂上。
   registerUserNotificationRoutes(router, new PostgresUserNotificationService(db.client), auth)
+  registerAppShortcutRoutes(router, new PostgresAppShortcutService(db.client), auth)
   let projectResources: {
     workspaceAgentMembers: PostgresWorkspaceAgentMemberService
     projects: PostgresProjectService

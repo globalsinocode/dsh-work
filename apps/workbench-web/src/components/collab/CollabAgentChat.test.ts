@@ -3,6 +3,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { APP_DEVELOPER_AGENT_ID, useAppShortcutsStore } from '@/stores/app-shortcuts'
 import { useAuthStore } from '@/stores/auth'
 import { useContentStore } from '@/stores/content'
 import { useTaskStore } from '@/stores/tasks'
@@ -19,6 +20,7 @@ const api = vi.hoisted(() => ({
   resolveConversation: vi.fn(),
   getKnowledgeStatus: vi.fn(),
   getSessionKnowledgeBases: vi.fn(),
+  listAppShortcuts: vi.fn(),
 }))
 vi.mock('@/api/client', () => ({ workbenchApi: api }))
 vi.mock('@/utils/feedback', () => ({ notifyActionFailure: vi.fn(), downloadArtifactFile: vi.fn() }))
@@ -299,5 +301,42 @@ describe('CollabAgentChat: 选用 Skill 开始新会话（MODE-E2E-18）', () =>
     await submit(wrapper, '继续')
     expect(start).toHaveBeenCalled()
     expect(useContentStore().skills.map(item => item.id)).toEqual(['skill-report'])
+  })
+
+  it('refreshes app shortcuts when an app-developer run finishes, and skips for other agents', async () => {
+    const runningTask = { ...run('r-new', 's-new', '做个报名表'), status: 'running' as const }
+    api.getAgentConversation.mockResolvedValue(conversation({
+      agent: { id: APP_DEVELOPER_AGENT_ID, name: '应用开发专家', description: '制作应用', version: '1.0.0', available: true },
+    }))
+    api.getRun.mockImplementation(async (id: string) => id === 'r-new' ? runningTask : run(id, 's-old', '上周'))
+    api.listAppShortcuts.mockResolvedValue({
+      items: [{
+        id: 's1', appKey: 'team-signup', name: '团建报名', url: 'https://ferry.example.com/apps/team-signup',
+        description: '', sourceSessionId: 's-new', sourceRunId: 'r-new', createdAt: '', updatedAt: '',
+      }],
+    })
+
+    await mountChat({ agentId: APP_DEVELOPER_AGENT_ID })
+    const taskStore = useTaskStore()
+    const appShortcuts = useAppShortcutsStore()
+    expect(api.listAppShortcuts).not.toHaveBeenCalled()
+
+    taskStore.getTask('r-new')!.status = 'succeeded'
+    await flushPromises()
+    expect(api.listAppShortcuts).toHaveBeenCalledTimes(1)
+    expect(appShortcuts.hasItems).toBe(true)
+
+    // 普通 AI 同事完成时不刷新个人应用目录。
+    api.listAppShortcuts.mockClear()
+    const otherRunning = { ...run('r-other', 's-other', '查库存'), status: 'running' as const }
+    api.getAgentConversation.mockResolvedValue(conversation({
+      items: [segment('s-other', 'r-other', '查库存', '2026-10-22T09:00:00.000Z')],
+      continueSessionId: 's-other',
+    }))
+    api.getRun.mockResolvedValue(otherRunning)
+    await mountChat({ agentId: 'agent-x' })
+    taskStore.getTask('r-other')!.status = 'succeeded'
+    await flushPromises()
+    expect(api.listAppShortcuts).not.toHaveBeenCalled()
   })
 })

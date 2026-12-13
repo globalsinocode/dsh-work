@@ -35,13 +35,13 @@ test('MODE-E2E-01: employees land in the collaboration shell and there is no mod
   await expect(page.getByRole('button', { name: '切换模式' })).toHaveCount(0)
 })
 
-test('MODE-E2E-03: collaboration shell has five entries and an avatar menu for shared pages', async ({ page }) => {
+test('MODE-E2E-03: collaboration shell has primary entries (including conditional Apps) and an avatar menu for shared pages', async ({ page }) => {
   await switchToCollab(page)
   const navigation = page.getByRole('navigation', { name: '协作模式主导航' })
-  // 宽屏图标栏只显示图标：入口名称在可访问名称与悬停提示中。
+  // 宽屏图标栏只显示图标：入口名称在可访问名称与悬停提示中；P0 默认员工有预置应用入口，显示“应用”。
   const entries = navigation.getByRole('button')
-  await expect(entries).toHaveCount(5)
-  for (const [index, label] of ['对话', 'AI 同事', '群组', '知识库', '定时任务'].entries()) {
+  await expect(entries).toHaveCount(6)
+  for (const [index, label] of ['对话', 'AI 同事', '群组', '知识库', '应用', '定时任务'].entries()) {
     await expect(entries.nth(index)).toHaveAccessibleName(label)
   }
   await expect(navigation.getByText('对话', { exact: true })).toBeHidden()
@@ -78,7 +78,7 @@ test('MODE-E2E-03: collaboration shell has five entries and an avatar menu for s
 
 test('NC-03: the rail bell above the avatar opens notifications and a mention opens the group', async ({ page }) => {
   await switchToCollab(page)
-  await expect(page.getByRole('navigation', { name: '协作模式主导航' }).getByRole('button')).toHaveCount(5)
+  await expect(page.getByRole('navigation', { name: '协作模式主导航' }).getByRole('button')).toHaveCount(6)
   const bell = page.getByRole('button', { name: '通知，2 条未读' })
   const avatar = page.getByRole('button', { name: '打开用户菜单' })
   const [bellBox, avatarBox] = [await bell.boundingBox(), await avatar.boundingBox()]
@@ -180,10 +180,10 @@ test('MODE-E2E-03: on narrow screens the browser uses the same tab bar as DingTa
   await expect(navigation.getByRole('button', { name: '通讯录' })).toHaveAttribute('aria-current', 'page')
   await expect(page.getByRole('heading', { name: '群组', level: 1 })).toBeVisible()
 
-  // 我的：原头像菜单的入口（含下载手机 App）。
+  // 我的：原头像菜单的入口（含应用与下载手机 App）。
   await navigation.getByRole('button', { name: /^我的/ }).click()
   await expect(page).toHaveURL(/\/c\/me$/)
-  for (const name of ['通知，2 条未读', '定时任务', 'Skill 广场', '我的文件', '历史对话', '用户中心', '下载手机 App']) {
+  for (const name of ['通知，2 条未读', '定时任务', '应用', 'Skill 广场', '我的文件', '历史对话', '用户中心', '下载手机 App']) {
     await expect(page.getByRole('link', { name, exact: true })).toBeVisible()
   }
   await page.getByRole('link', { name: '定时任务', exact: true }).click()
@@ -194,7 +194,7 @@ test('MODE-E2E-03: on narrow screens the browser uses the same tab bar as DingTa
   expect(overflow).toBeLessThanOrEqual(0)
 
   await page.setViewportSize({ width: 1280, height: 800 })
-  await expect(navigation.getByRole('button')).toHaveCount(5)
+  await expect(navigation.getByRole('button')).toHaveCount(6)
 })
 
 test('MODE-E2E-04: work-mode links and bookmarks land on the collaboration counterpart', async ({ page }) => {
@@ -730,7 +730,7 @@ test('MODE-E2E-03: inside DingTalk on a phone, chats fill the screen and inputs 
     await navigation.getByRole('button', { name: /^我的/ }).click()
     await expect(page).toHaveURL(/\/c\/me$/)
     await expect(page.getByText('林岚', { exact: true })).toBeVisible()
-    for (const name of ['通知，2 条未读', '定时任务', 'Skill 广场', '我的文件', '历史对话', '用户中心']) {
+    for (const name of ['通知，2 条未读', '定时任务', '应用', 'Skill 广场', '我的文件', '历史对话', '用户中心']) {
       await expect(page.getByRole('link', { name, exact: true })).toBeVisible()
     }
     await page.getByRole('link', { name: '定时任务', exact: true }).click()

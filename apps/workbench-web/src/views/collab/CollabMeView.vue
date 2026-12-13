@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted } from 'vue'
-import { AlarmClock, ArrowRight, Bell, Clock, Document, Grid, Iphone, Monitor, Setting } from '@element-plus/icons-vue'
+import { AlarmClock, ArrowRight, Bell, Clock, Document, Grid, Iphone, Menu as MenuIcon, Monitor, Setting } from '@element-plus/icons-vue'
 
+import { useAppShortcutsStore } from '@/stores/app-shortcuts'
 import { useAuthStore } from '@/stores/auth'
 import { useNotificationStore } from '@/stores/notifications'
 import { canOfferAppDownload, openAdminConsole } from '@/utils/app-links'
@@ -13,16 +14,26 @@ import { canOfferAppDownload, openAdminConsole } from '@/utils/app-links'
  */
 const authStore = useAuthStore()
 const notifications = useNotificationStore()
+const appShortcuts = useAppShortcutsStore()
 
 const unread = computed(() => (notifications.unread > 99 ? '99+' : String(notifications.unread)))
 const subtitle = computed(() => [authStore.user.title, authStore.user.department].filter(Boolean).join(' · '))
 
-const groups = computed(() => [
+interface MeEntry {
+  label: string
+  to: string
+  icon: unknown
+  badge: string
+  count?: string
+}
+
+const groups = computed<MeEntry[][]>(() => [
   [
     { label: '通知', to: '/c/notifications', icon: Bell, badge: notifications.unread > 0 ? unread.value : '' },
     { label: '定时任务', to: '/automations', icon: AlarmClock, badge: '' },
   ],
   [
+    ...(appShortcuts.hasItems ? [{ label: '应用', to: '/apps', icon: MenuIcon, badge: '', count: String(appShortcuts.items.length) }] : []),
     { label: 'Skill 广场', to: '/skills', icon: Grid, badge: '' },
     { label: '我的文件', to: '/files', icon: Document, badge: '' },
     { label: '历史对话', to: '/history', icon: Clock, badge: '' },
@@ -38,7 +49,10 @@ function entryLabel(entry: { label: string; badge: string }) {
   return entry.badge ? `${entry.label}，${entry.badge} 条未读` : entry.label
 }
 
-onMounted(() => void notifications.refreshUnread())
+onMounted(() => {
+  void notifications.refreshUnread()
+  void appShortcuts.ensureLoaded()
+})
 </script>
 
 <template>
@@ -57,6 +71,7 @@ onMounted(() => void notifications.refreshUnread())
         <el-icon class="collab-me__icon" aria-hidden="true"><component :is="entry.icon" /></el-icon>
         <span class="collab-me__label">{{ entry.label }}</span>
         <span v-if="entry.badge" class="collab-me__badge" aria-hidden="true">{{ entry.badge }}</span>
+        <span v-else-if="entry.count" class="collab-me__count" aria-hidden="true">{{ entry.count }}</span>
         <el-icon class="collab-me__chevron" aria-hidden="true"><ArrowRight /></el-icon>
       </RouterLink>
       <button v-if="index === groups.length - 1 && authStore.canAccessAdmin" type="button" class="collab-me__row collab-me__row--button" @click="openAdminConsole()">
@@ -163,6 +178,11 @@ onMounted(() => void notifications.refreshUnread())
   font-weight: 700;
   line-height: 20px;
   text-align: center;
+}
+
+.collab-me__count {
+  color: var(--dsh-color-muted);
+  font-size: var(--dsh-font-size-caption);
 }
 
 .collab-me__chevron { color: #8a8e8a; font-size: var(--dsh-font-size-body); }

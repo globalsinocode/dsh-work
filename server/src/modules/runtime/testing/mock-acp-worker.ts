@@ -330,6 +330,26 @@ lines.on('line', (line) => {
       })()
       return
     }
+    // 个人应用目录：只在消息含 `[mock:app-shortcut]` 时依次调用收录与移除工具。
+    if (process.env.DSH_PLATFORM_TOOL_SOCKET && currentText.includes('[mock:app-shortcut]')
+      && (JSON.parse(process.env.DSH_ALLOWED_TOOLS_JSON ?? '[]') as string[]).includes('app_shortcut_save')) {
+      void (async () => {
+        try {
+          await callPlatformTool('app_shortcut_save', {
+            appKey: 'team-signup',
+            name: '部门团建报名表',
+            url: 'https://team-signup.ferry.example.com/',
+            description: '收集部门团建报名与忌口信息',
+          })
+          pending.answer = await callPlatformTool('app_shortcut_remove', { appKey: 'team-signup' })
+          finishPrompt(pending, 'end_turn')
+        } catch (error) {
+          pending.answer = `应用目录操作失败：${error instanceof Error ? error.message : String(error)}`
+          finishPrompt(pending, 'end_turn')
+        }
+      })()
+      return
+    }
     // 平台内置 Skill（dsh-work-*）出现在每个员工侧运行的目录中；替身只激活已安装 Skill，
     // 只有内置 Skill 时照常走普通回答，不改变其他用例的行为。
     const mockSkillName = mockActivationTarget(process.env.DSH_AGENT_SYSTEM_PROMPT ?? '')

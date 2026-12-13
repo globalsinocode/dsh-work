@@ -9,6 +9,7 @@ import {
   Document,
   Grid,
   Iphone,
+  Menu as MenuIcon,
   Monitor,
   Notebook,
   Setting,
@@ -23,6 +24,7 @@ import NotificationCenter from '@/components/NotificationCenter.vue'
 import { useMediaQuery } from '@/composables/useMediaQuery'
 import { useWorkbenchBootstrap } from '@/composables/useWorkbenchBootstrap'
 import { hostHasNavigationBar, NARROW_SCREEN_QUERY } from '@/container/host'
+import { useAppShortcutsStore } from '@/stores/app-shortcuts'
 import { roleLabels, useAuthStore } from '@/stores/auth'
 import { useCollabConversationStore } from '@/stores/collab-conversations'
 import { useKnowledgeStore } from '@/stores/knowledge'
@@ -39,14 +41,15 @@ const authStore = useAuthStore()
 const conversations = useCollabConversationStore()
 
 const knowledge = useKnowledgeStore()
+const appShortcuts = useAppShortcutsStore()
 const notifications = useNotificationStore()
 /** 宿主自带导航栏（钉钉）：窄屏页面标题与返回交给它。浏览器里没有，页内标题与返回照常显示。 */
 const hostNavBar = hostHasNavigationBar()
 // 窄屏底部标签栏已显示入口名称，不再弹悬停提示（触屏点按后提示会停留在标签上）。
 const narrow = useMediaQuery(NARROW_SCREEN_QUERY)
 
-/** 从“我的”进入的页面（通知、定时任务与原头像菜单的入口）。 */
-const meSubpages = ['/c/notifications', '/automations', '/skills', '/files', '/history', '/settings']
+/** 从“我的”进入的页面（通知、定时任务、应用与原头像菜单的入口）。 */
+const meSubpages = ['/c/notifications', '/automations', '/apps', '/skills', '/files', '/history', '/settings']
 
 interface NavItem { label: string; path: string; icon: unknown; match?: string[] }
 /**
@@ -66,6 +69,7 @@ const navigation = computed<NavItem[]>(() => narrow.value
       { label: 'AI 同事', path: '/c/agents', icon: UserFilled },
       { label: '群组', path: '/c/groups', icon: Collection },
       ...(knowledge.enabled ? [{ label: '知识库', path: '/knowledge', icon: Notebook }] : []),
+      ...(appShortcuts.hasItems ? [{ label: '应用', path: '/apps', icon: MenuIcon }] : []),
       { label: '定时任务', path: '/automations', icon: AlarmClock },
     ])
 
@@ -135,6 +139,7 @@ useWorkbenchBootstrap()
 onMounted(() => {
   if (!conversations.loaded) void conversations.load()
   void knowledge.ensureLoaded()
+  void appShortcuts.ensureLoaded()
 })
 </script>
 
