@@ -352,7 +352,7 @@ export interface UpdateRuntimeConfigurationInput {
   disabledBuiltinSkills?: string[]
 }
 
-export type BuiltinSkillScenario = 'file-analysis' | 'html-page' | 'office-document'
+export type BuiltinSkillScenario = 'file-analysis' | 'html-page' | 'office-document' | 'app-development'
 
 /** 平台内置 Skill：随代码发布，只读展示。 */
 export interface BuiltinSkill {

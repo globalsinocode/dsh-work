@@ -171,6 +171,7 @@ export class AttemptDispatcher {
     // 平台内置 Skill 排在 Agent 固定与会话选择的 Skill 之后；被覆盖或紧急停用的记录在 Manifest 中。
     // 内置 Skill 不经 Skill 授权或空间授权，执行前复核也不把它们当作附加 Skill（功能规则 5.5）。
     const builtin = this.deps.builtinSkills?.resolve({
+      agentId: agent.agentId,
       disabled: runtimePolicy?.disabledBuiltinSkills ?? [],
       covering: agent.coveringSkills,
     }) ?? { skills: [], exclusions: [] }

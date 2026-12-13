@@ -389,3 +389,34 @@ P1 每例准备独立任务、Session、测试用户与数据，结束后清理�
 - **操作：** 管理员在 Agent 配置页「主动任务」标签按 Agent 已批准的能力启用规则，手动触发、查看执行记录，再暂停；服务集成测试创建手动、定时和事件规则并重复触发相同事件，检查错过槽位及接收人读权限。
 - **可观察结果：** 浏览器中批准、触发和暂停状态与执行记录一致；服务集成中仅一次受理，重叠和遗漏有原因，Task 发起与执行身份均为 Agent Principal，Run 无员工 Session；停用或收权阻断后续动作，仅指定接收人且有当前 Workspace 授权者能看到结果。
 - **Spec：** `e2e/agent-routines.integration.spec.ts`（独立 P1 管理端配置）；`server/src/infrastructure/postgres/agent-routines.integration.test.ts`（服务、身份、接收结果）。员工浏览器和真实 DSH 另列 P2 验收。
+
+---
+
+# 应用开发专家（Ferry）
+
+### APD-01 默认预置应用开发专家
+
+**优先级：** P1 · **角色：** 平台管理员、员工 · **运行层级：** 专用可丢弃 PostgreSQL、服务启动时预置、Manifest 装配<br>
+**前置数据：** 已迁移的数据库；平台管理员账号<br>
+**spec：** `server/src/infrastructure/postgres/app-developer-preset.integration.test.ts`、`server/src/infrastructure/postgres/builtin-skills.integration.test.ts`、`server/src/modules/skill/builtin-skills.test.ts`
+
+1. 服务启动后，Agent 列表出现“应用开发专家”未发布草稿：SOUL.md、AGENTS.md 与测试问题已写好，只开启“向员工提问”，工具调用上限 60 次、超时 600 秒；员工看不到它。
+2. 管理员选择 Ferry 的 MCP、设置可见范围并批准能力后，验证前检查全部通过。
+3. 重复启动不再建、不改动；多实例同时启动只建成一个；上次未写入测试问题的草稿下次启动补写。
+4. 它的运行装配“应用开发”内置 Skill 及参考资料，其他 Agent 的运行不装配。
+
+**验收：** 管理员不需要自己写 SOUL.md、AGENTS.md 或 Skill。
+
+### APD-P2 真实 DSH 下制作、发布并修改应用
+
+**优先级：** P2 · **角色：** 两名员工、平台管理员 · **运行层级：** 真实 DSH Run/Attempt、执行容器、真实 Ferry<br>
+**前置数据：** 已发布的应用开发专家；Ferry 上传地址在出站白名单中；员工已授权 Ferry<br>
+**spec：** 无（人工验收）
+
+1. 员工要求制作带数据库的报名表并发布，得到可打开的地址。
+2. 员工要求增加字段并再次发布，已有数据保留。
+3. 第二名员工不能修改第一名员工提交的数据，也不能修改其应用。
+4. 发布失败时，Agent 依据返回的原因修改后重新发布，或说明不能继续。
+5. 员工要求下线，Agent 只给出确认链接，员工在 Ferry 网页确认后应用不可访问。
+
+**验收：** 全程在 Runtime 时限内完成；Agent 说明的状态与 Ferry 实际状态一致。

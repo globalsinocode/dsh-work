@@ -324,11 +324,11 @@
 
 已达到代码级（P0/P1）；2026-11-22 本机真实 DSH 完成 `BSK-P2` 三个场景与有无内置 Skill 的对比，结论为不影响计算正确性、主要提升交付规范（见[总览第 10 节](overview.md#10-当前边界与独立开发)）。“文件分析”曾未被模型激活，1.1.0 起按触发场景描述，HTML 页面与 Office 文档在内容来自用户文件时要求先激活它。
 
-- 首批三个：文件分析、HTML 页面、Office 文档，内容在 `server/config/builtin-skills/`，随代码与发布包发布。不写入 Skill 表，每次运行以内联 Skill 写入 Manifest。服务启动时校验：`versions.lock.json` 固定每个版本的内容摘要，同一版本号内容变化或缺少摘要时服务不启动。
+- 共用三个：文件分析、HTML 页面、Office 文档；另有只为应用开发专家装配的“应用开发”（5.7）。内容在 `server/config/builtin-skills/`，随代码与发布包发布。不写入 Skill 表，每次运行以内联 Skill 写入 Manifest。服务启动时校验：`versions.lock.json` 固定每个版本的内容摘要，同一版本号内容变化或缺少摘要时服务不启动。
 - 只为员工侧 Agent 运行（对话、定时任务、发布试运行）装配，排在 Agent 固定与会话选择的 Skill 之后；系统与管理运行不装配。不进入员工端 Skill 广场。
 - 只声明读工具，不新增工具或权限；HTML 与 Office 正文引导用执行容器中的 `bash` 生成，`bash` 被停用时改为 Markdown 并说明原因。
 - 与内置工具一样由平台提供：不需要 Skill 授权或项目空间能力授权，不进入 Agent 依赖闭包与空间授权快照；派发授权与执行前复核按来源分离，内置 Skill 只核对仍为当前注册版本且未紧急停用，其余复核项不放宽。
-- 已安装 Skill 可由管理员在 Skill 详情中标记“覆盖内置场景”（文件分析、HTML 页面、Office 文档，可多选），立即对新运行生效并写审计；运行中有标记覆盖且可由模型调用的 Agent 固定或会话选择 Skill 时去掉对应内置 Skill，Manifest 的 `builtin_skill_exclusions` 记录被覆盖的内置 Skill 与覆盖者。未标记的同类 Skill 与内置 Skill 并存。与内置 Skill 同名的已安装 Skill（历史数据）视为覆盖。
+- 已安装 Skill 可由管理员在 Skill 详情中标记“覆盖内置场景”（文件分析、HTML 页面、Office 文档、应用开发，可多选），立即对新运行生效并写审计；运行中有标记覆盖且可由模型调用的 Agent 固定或会话选择 Skill 时去掉对应内置 Skill，Manifest 的 `builtin_skill_exclusions` 记录被覆盖的内置 Skill 与覆盖者。未标记的同类 Skill 与内置 Skill 并存。与内置 Skill 同名的已安装 Skill（历史数据）视为覆盖。
 - 管理端在“Skill 管理”只读展示内置 Skill 及其正文，不能编辑、发布、回滚或删除；Runtime 配置可紧急停用某个内置 Skill，新运行不装配并在 Manifest 记录原因，执行中再激活只拒绝该次调用。三个安装入口拒绝以“（平台内置）”结尾的名称。
 - 内置 Skill 新版本随代码发布生效，不作废 Agent 验证结果；每次发布前跑内置 Skill 评测并写入发布说明。
 
@@ -346,6 +346,15 @@
 - 通过前：提交存下的 Skill 不进入 Skill 列表、不占用安装名称（通过时再核对重名，重名不能发布）；Skill 详情不能直接发布来自提交的待发布版本，只能经“待审核”。员工撤回或管理员拒绝时释放该待发布版本指针，试运行证据保留；原样再次提交沿用已有证据，修改后再提交或被拒时，此前存下的待发布版本标为停用、其安装记录取消。重名按与安装相同的规范化名称判断（忽略首尾空白与大小写），草稿保存时即拒绝。已发布 Skill 的修订在审核期间占用待发布版本，此时不能停用该 Skill，需先审核或拒绝。
 - **Skill 广场入口：** 员工可用的 AI 同事中有当前启用版本开启“可创建 Skill”的，Skill 广场显示“创建 Skill”，进入与其中排在最前的一个的新对话（A 新对话页选中该 Agent，B 单聊），不预填。员工 AI 同事列表接口只多返回 `canCreateSkills`；入口不写死 Agent 标识，员工看不到该 Agent 时不显示。
 - 提交人在草稿卡片上看到“已发布”或“未通过”与拒绝原因；被拒后在原会话继续修改，保存为新版本后可重新提交。审核结论另以站内通知告知提交人（只写已发布或未通过，不含拒绝原因；站内通知 NC-S3），点通知打开提交时的对话。
+
+### 5.7 应用开发专家（Ferry）
+
+2026-12-13 确认内置。“应用开发专家”帮员工制作网页小应用并发布到 Ferry。SOUL.md、AGENTS.md 与验证问题在 `server/config/agent-presets/app-developer/`，开发与发布方法是平台内置 Skill `dsh-work-ferry-app`（5.5），都随代码发布。它是普通 Agent，执行、授权与出站都走已有机制，平台代码不含 Ferry 的接口调用。
+
+- **默认预置：** 服务启动时建成未发布草稿（`APD-01`），已存在则不改动；新版本的 SOUL.md、AGENTS.md 不更新已建成的 Agent，内置 Skill 随代码更新。
+- **启用：** 管理员登记 Ferry 的 MCP Connector（员工 OAuth 或个人 Token；共享 Token 会让所有人的应用归到同一个 Ferry 账号），在该 Agent 的“能力”中选择它，再按普通 Agent 设置可见范围、批准能力、验证并发布。验证不调用 MCP，发布后应由一名员工实际制作并发布一个应用。
+- **专用 Skill：** `dsh-work-ferry-app` 只为这个 Agent 装配，不提供给其他 Agent，也不出现在 `list_available_skills`；可覆盖、可紧急停用，与其他内置 Skill 相同。DSH 不把 MCP 服务自带的使用说明交给模型，所以发布步骤写在 Skill 中；Ferry 的发布流程变化时要同步修改。
+- **前提：** Ferry 的上传地址加入出站白名单；非本机部署在 Ferry 的“Agent 接入”页填写回调地址 `<员工工作台地址>/oauth/mcp/callback`；默认模型足够快——一次制作并发布约 25 次工具调用，DeepSeek V4 Pro 用时约 3 分半，超过 Runtime“单次执行超时”会中断。
 
 ## 6. Skill Python 执行
 

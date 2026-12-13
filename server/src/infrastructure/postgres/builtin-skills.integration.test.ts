@@ -69,9 +69,9 @@ function orchestration() {
   )
 }
 
-async function createAgent(agentSkills: string[] = []) {
+async function createAgent(agentSkills: string[] = [], id = `agent-bsk-${randomUUID().slice(0, 8)}`) {
   return agents.createAgent({
-    id: `agent-bsk-${randomUUID().slice(0, 8)}`,
+    id,
     name: '资料整理助手', description: '整理员工提供的资料并输出成果。', owner: '平台治理', department: '平台治理',
     welcomeMessage: '', examplePrompts: ['整理资料'], systemPrompt: '你是资料整理助手，只处理当前工作区中已经授权的资料。',
     maxOutputBytes: 65536, maxToolCalls: 20, timeoutSeconds: 300, skills: agentSkills,
@@ -117,6 +117,9 @@ async function manifestFor(agentVersionId: string, selected?: { skillId: string;
   return attempt.manifest
 }
 
+/** 全部员工侧 Agent 共用的内置 Skill，不含某个 Agent 专用的。 */
+const shared = () => catalog.skills.filter(skill => !skill.agentId)
+
 const ref = (scenario: string) => {
   const skill = catalog.skills.find(item => item.scenario === scenario)!
   return { id: skill.id, reference: `${skill.id}@${skill.version}` }
@@ -138,12 +141,12 @@ test('迁移新增覆盖场景与内置 Skill 停用清单，默认均为空', a
   assert.deepEqual((await operations.getRuntimePolicy('runtime-local-01')).disabledBuiltinSkills, [])
 })
 
-test('未配置 Skill 的 Agent：员工对话以内联形式装配全部内置 Skill，并提供 activate_skill', async () => {
+test('未配置 Skill 的 Agent：员工对话以内联形式装配共用的内置 Skill，并提供 activate_skill', async () => {
   const created = await createAgent()
   const manifest = await manifestFor(created.version.id)
-  const builtin = catalog.skills.map(skill => `${skill.id}@${skill.version}`)
+  const builtin = shared().map(skill => `${skill.id}@${skill.version}`)
   assert.deepEqual(manifest.skills.map(skill => `${skill.id}@${skill.version}`), builtin)
-  assert.deepEqual(manifest.agent_configuration.skill_instructions.map(skill => skill.id), catalog.skills.map(skill => skill.id))
+  assert.deepEqual(manifest.agent_configuration.skill_instructions.map(skill => skill.id), shared().map(skill => skill.id))
   for (const skill of manifest.agent_configuration.skill_instructions) {
     assert.equal(skill.artifact_ref, undefined)
     assert.ok((skill.instructions ?? '').length > 200, '正文随 Manifest 留存')
@@ -152,6 +155,14 @@ test('未配置 Skill 的 Agent：员工对话以内联形式装配全部内置 
   assert.equal(manifest.builtin_skill_exclusions, undefined)
   const [rows] = await database<{ count: number }[]>`select count(*)::integer as count from skills where tenant_id = ${tenantId} and id like 'dsh-work-%'`
   assert.equal(rows?.count, 0, '内置 Skill 不写入 Skill 表')
+})
+
+test('APD-01: 应用开发 Skill 只为应用开发专家装配', async () => {
+  const created = await createAgent([], 'agent-app-developer')
+  const manifest = await manifestFor(created.version.id)
+  assert.deepEqual(manifest.skills.map(skill => skill.id), catalog.skills.map(skill => skill.id))
+  const skill = manifest.agent_configuration.skill_instructions.find(item => item.id === 'dsh-work-ferry-app')
+  assert.ok(skill?.files?.some(file => file.path === 'references/publish-failures.md'))
 })
 
 test('标记覆盖 html-page 的 Skill 让位对应内置 Skill，未标记的并存', async () => {
@@ -218,7 +229,7 @@ test('团队空间只授权 Agent 时，执行前复核不把内置 Skill 当作
     insert into workspace_capability_grants (tenant_id, workspace_id, capability_type, capability_version_id)
     values (${tenantId}, ${workspaceId}, 'agent', ${created.version.id})
   `
-  const builtin = catalog.skills.map(skill => ({ id: skill.id, version: skill.version }))
+  const builtin = shared().map(skill => ({ id: skill.id, version: skill.version }))
   const manifest = {
     workspace_id: workspaceId, agent_version_id: created.version.id,
     user_context: { user_id: 'U00001', tenant_id: tenantId, role_ids: [] },

@@ -319,14 +319,14 @@
 **优先级：** P0
 **角色：** 平台管理员
 **运行层级：** P0 冒烟服务与管理端组件测试；接口契约测试补充边界
-**前置数据：** 代码中的三个内置 Skill；一个已发布的已安装 Skill；默认 Runtime
+**前置数据：** 代码中的内置 Skill；一个已发布的已安装 Skill；默认 Runtime
 **spec：** `e2e/mvp-smoke.spec.ts`、`apps/admin-web/src/views/CapabilityManagementView.test.ts`、`apps/admin-web/src/views/RuntimeManagementView.test.ts`、`server/src/http/api-contract.test.ts`
 
-1. 进入“Skill 管理”，看到“平台内置”区域列出文件分析、HTML 页面、Office 文档三个内置 Skill，各自显示版本与场景；打开详情只能查看说明与正文，没有编辑、发布、回滚、停用或删除入口。
+1. 进入“Skill 管理”，看到“平台内置”区域列出文件分析、HTML 页面、Office 文档、应用开发四个内置 Skill，各自显示版本与场景；打开详情只能查看说明与正文，没有编辑、发布、回滚、停用或删除入口。
 2. 打开一个已安装 Skill 的详情，在“覆盖内置场景”中勾选“HTML 页面”并保存；再次打开时准确回显，审计日志出现对应记录。
 3. 进入“安全与运维 → Runtimes”，Runtime 详情列出内置 Skill 及版本；在“配置 Runtime”中选择紧急停用“HTML 页面”内置 Skill，保存后详情显示已停用；清空后恢复。
 
-**验收：** 内置 Skill 只读展示；唯一可改的是已安装 Skill 的覆盖场景与 Runtime 级紧急停用；覆盖场景只接受三个固定场景，内置 Skill 不能设置覆盖。
+**验收：** 内置 Skill 只读展示；唯一可改的是已安装 Skill 的覆盖场景与 Runtime 级紧急停用；覆盖场景只接受固定场景，内置 Skill 不能设置覆盖。
 
 ### BSK-02 员工侧运行装配内置 Skill，按覆盖与停用让位
 
@@ -336,7 +336,7 @@
 **前置数据：** 未固定任何 Skill 的已发布 Agent；一个已发布并标记覆盖 `html-page` 的 Skill；一个团队空间（只授权该 Agent，不授权额外 Skill）
 **spec：** `server/src/infrastructure/postgres/builtin-skills.integration.test.ts`、`server/src/infrastructure/postgres/admin-skill-installation.integration.test.ts`、`server/src/modules/skill/builtin-skills.test.ts`、`server/src/modules/run/current-execution-authorization.test.ts`、`server/src/modules/runtime/runtime-adapter.test.ts`
 
-1. 员工在个人空间与该 Agent 对话：Manifest 含三个内置 Skill（内联正文、`id@version`），装配 `activate_skill`；目录中内置 Skill 排在最后。
+1. 员工在个人空间与该 Agent 对话：Manifest 含三个共用的内置 Skill（内联正文、`id@version`），装配 `activate_skill`；目录中内置 Skill 排在最后。
 2. 在团队空间与该 Agent 对话并让运行排队后再执行：派发授权与执行前复核都不因内置 Skill 报“工作空间未授权 Skill”。
 3. 为 Agent 固定标记覆盖 `html-page` 的 Skill 并发布，再对话：Manifest 中没有 HTML 页面内置 Skill，并记录被覆盖的内置 Skill 与覆盖者；另两个内置 Skill 仍在。员工从 Skill 广场选择该 Skill 时同样生效。
 4. 管理员在 Runtime 中紧急停用“文件分析”内置 Skill：新运行不再装配，Manifest 记录停用；执行中的运行再激活它时只拒绝这一次并告知模型，运行继续。

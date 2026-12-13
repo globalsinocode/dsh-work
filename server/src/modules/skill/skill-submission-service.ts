@@ -80,7 +80,7 @@ export class SkillSubmissionService {
     await this.authorization.authorizeWorkbench({ userId: manifest.user_context.user_id })
     const installed = (await this.skills.listWorkbenchSkills(manifest.user_context.user_id))
       .map(skill => ({ name: skill.name, description: skill.description, source: 'skill-plaza' as const }))
-    const builtin = (this.builtinSkills?.skills ?? [])
+    const builtin = (this.builtinSkills?.skills ?? []).filter(skill => !skill.agentId)
       .map(skill => ({ name: skill.name, description: skill.description, source: 'platform-builtin' as const }))
     const matches = [...installed, ...builtin]
       .filter(skill => !query || `${skill.name}\n${skill.description}`.toLowerCase().includes(query))

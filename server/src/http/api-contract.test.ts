@@ -203,7 +203,7 @@ test('prototype admin shows built-in Skills read-only and only accepts fixed cov
     data: { skills: Array<{ id: string; scenario: string; version: string }>; scenarios: Array<{ id: string }>; disabledBuiltinSkills: string[] }
   }>('/api/admin/v1/skills/builtin')
   assert.equal(builtin.response.status, 200)
-  assert.deepEqual(builtin.body.data.skills.map(skill => skill.scenario).sort(), ['file-analysis', 'html-page', 'office-document'])
+  assert.deepEqual(builtin.body.data.skills.map(skill => skill.scenario).sort(), ['app-development', 'file-analysis', 'html-page', 'office-document'])
   assert.ok(builtin.body.data.skills.every(skill => skill.id.startsWith('dsh-work-')))
   assert.deepEqual(builtin.body.data.disabledBuiltinSkills, [])
 

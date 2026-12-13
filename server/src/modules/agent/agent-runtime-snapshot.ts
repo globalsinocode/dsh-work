@@ -25,6 +25,8 @@ export const AGENT_APPROVAL_MODE = 'never' as const
 
 export interface RuntimeAgentSnapshot {
   versionId: string
+  /** 用于装配某个 Agent 专用的平台内置 Skill。 */
+  agentId?: string
   /** Identity supplied by the platform directory, never the governance owner. */
   principalId?: string
   principalAuthorizationVersion?: number
@@ -137,7 +139,7 @@ export async function buildRuntimeSnapshot(
     modelInvocable: !skill.disableModelInvocation,
   }))
   const systemPrompt = assembleAgentInstructions(row.agentSpec)
-  const { agentId: _agentId, agentSpec: _agentSpec, versionStatus: _versionStatus, ...snapshot } = row
+  const { agentSpec: _agentSpec, versionStatus: _versionStatus, ...snapshot } = row
   return {
     ...snapshot, systemPrompt, skills: runtimeSkills, skillInstructions, coveringSkills, unavailableSkills,
     runtimeTools, mcpConnections, approvalMode: AGENT_APPROVAL_MODE,

@@ -1,61 +1,14 @@
 import { tenantId } from '../../domain/tenant.ts'
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
-
 import type { DatabaseClient } from '../../infrastructure/postgres/database.ts'
 import { findPlatformAdminActor } from '../authorization/admin-actor.ts'
+import { loadAgentPreset, type AgentPreset } from './agent-preset.ts'
 import type { PostgresAgentValidationService } from './agent-validation-service.ts'
 import type { PostgresAgentService } from './postgres-agent-service.ts'
 
 /** 0002 引导的平台管理员；与 dsh-work 助手的预置负责人一致，不可用时取任一本地平台管理员。 */
 const bootstrapAdminId = 'U00008'
 
-export interface SkillCreatorPreset {
-  id: string
-  name: string
-  description: string
-  welcomeMessage: string
-  examplePrompts: string[]
-  testPrompts: string[]
-  systemPrompt: string
-}
-
-/**
- * 定义随代码发布（功能规则 5.6）：`preset.json` 与 `SOUL.md`。
- * 文件缺失或字段不完整属于发布缺陷：抛错，由启动流程拒绝启动，不能静默少一个预置 Agent。
- */
-export function loadSkillCreatorPreset(root: string): SkillCreatorPreset {
-  const directory = join(root, 'skill-creator')
-  const fail = (detail: string): never => { throw new Error(`Skill 创建专家预置定义无效（${directory}）：${detail}`) }
-  const read = (file: string) => {
-    try {
-      return readFileSync(join(directory, file), 'utf8')
-    } catch (error) {
-      return fail(`无法读取 ${file}：${error instanceof Error ? error.message : String(error)}`)
-    }
-  }
-  const json = read('preset.json')
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(json)
-  } catch (error) {
-    return fail(`preset.json 不是有效 JSON：${error instanceof Error ? error.message : String(error)}`)
-  }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return fail('preset.json 必须是 JSON 对象')
-  const raw = parsed as Record<string, unknown>
-  const text = (key: string) => typeof raw[key] === 'string' && raw[key].trim() ? raw[key] : fail(`缺少 ${key}`)
-  const list = (key: string) => {
-    const value = raw[key]
-    return Array.isArray(value) && value.length && value.every(item => typeof item === 'string' && item.trim())
-      ? value as string[] : fail(`${key} 必须是非空字符串数组`)
-  }
-  const systemPrompt = read('SOUL.md')
-  if (!systemPrompt.trim()) fail('SOUL.md 为空')
-  return {
-    id: text('id'), name: text('name'), description: text('description'), welcomeMessage: text('welcomeMessage'),
-    examplePrompts: list('examplePrompts'), testPrompts: list('testPrompts'), systemPrompt,
-  }
-}
+export const loadSkillCreatorPreset = (root: string): AgentPreset => loadAgentPreset(root, 'skill-creator', 'Skill 创建专家')
 
 export type SkillCreatorSeedResult =
   | { status: 'created'; agentId: string }
@@ -72,7 +25,7 @@ export async function seedSkillCreatorDraft(
   database: DatabaseClient,
   agents: Pick<PostgresAgentService, 'createAgent'>,
   validation: Pick<PostgresAgentValidationService, 'replaceTestCases'>,
-  preset: SkillCreatorPreset,
+  preset: AgentPreset,
 ): Promise<SkillCreatorSeedResult> {
   const [existing] = await database<{ id: string; unpublished: boolean; hasTestCases: boolean }[]>`
     select a.id,

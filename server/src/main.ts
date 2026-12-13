@@ -107,6 +107,7 @@ import { PostgresWorkspaceUsageService } from './modules/workbench/application/p
 import { PostgresWorkspaceService } from './modules/workbench/application/postgres-workspace-service.ts'
 import { PostgresAgentService } from './modules/agent/postgres-agent-service.ts'
 import { PostgresAgentValidationService } from './modules/agent/agent-validation-service.ts'
+import { loadAppDeveloperPreset, seedAppDeveloperDraft } from './modules/agent/app-developer-preset.ts'
 import { loadSkillCreatorPreset, seedSkillCreatorDraft } from './modules/agent/skill-creator-preset.ts'
 import { registerAgentValidationRoutes } from './http/admin/agent-validation-routes.ts'
 import { PostgresAgentRunHistory } from './modules/agent/agent-run-history.ts'
@@ -342,8 +343,9 @@ async function start() {
   const dataRoot = resolve(projectRoot, process.env.DSH_WORK_DATA_ROOT ?? '.runtime')
   // 平台内置 Skill 随代码发布；内容与版本锁不一致属于发布缺陷，服务不启动（功能规则 5.5）。
   const builtinSkills = loadBuiltinSkillCatalog(resolve(projectRoot, 'server/config/builtin-skills'))
-  // Agent 预置定义同样随代码发布，缺失或格式错误属于发布缺陷，服务不启动（功能规则 5.6）。
+  // Agent 预置定义同样随代码发布，缺失或格式错误属于发布缺陷，服务不启动（功能规则 5.6、5.7）。
   const skillCreatorPreset = loadSkillCreatorPreset(resolve(projectRoot, 'server/config/agent-presets'))
+  const appDeveloperPreset = loadAppDeveloperPreset(resolve(projectRoot, 'server/config/agent-presets'))
   // Android 内部分发：安装包放在数据目录下，GitHub 预发布（android-v*）定时同步过来；
   // DSH_WORK_ANDROID_RELEASE_SYNC=false 时只提供手工放入的版本。
   const androidReleases = new AndroidReleaseStore(resolve(dataRoot, 'mobile-app/android'))
@@ -882,6 +884,14 @@ async function start() {
     else if (seeded.reason === 'no_admin') console.warn('skill creator preset skipped: 没有可用的本地平台管理员，下次启动重试')
   } catch (error) {
     console.warn('skill creator preset skipped:', error instanceof Error ? error.message : error)
+  }
+  // 功能规则 5.7（APD-01）：默认预置应用开发专家的未发布草稿；写库失败只记录，不阻止启动。
+  try {
+    const seeded = await seedAppDeveloperDraft(database, agents, agentValidation, appDeveloperPreset)
+    if (seeded.status !== 'skipped') console.info('app developer preset', seeded)
+    else if (seeded.reason === 'no_admin') console.warn('app developer preset skipped: 没有可用的本地平台管理员，下次启动重试')
+  } catch (error) {
+    console.warn('app developer preset skipped:', error instanceof Error ? error.message : error)
   }
   registerAgentValidationRoutes(router, agents, agentValidation, new PostgresAgentRunHistory(database))
   registerSkillRoutes(router, skills, async () => builtinSkills.status((await operations.getRuntimePolicy('runtime-local-01')).disabledBuiltinSkills))
