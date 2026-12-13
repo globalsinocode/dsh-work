@@ -25,7 +25,7 @@
 
 ### PS-E2E-00 （已移除）Agent 可交付数据范围随成员收紧与恢复
 
-随[角色与组织架构权限模型收敛方案](../../docs/design/role-org-authorization-plan.md) RO1 移除（RO-S1）：数据范围已停用，空间信息与「管理 Agent」不再显示可交付数据范围，添加成员不再提示范围缩小。成员加入、移除与收权链路仍由其他条目与服务端集成测试覆盖。
+随角色与组织架构权限模型收敛 RO1 移除（RO-S1，规则见[功能规则 3.3](../../docs/development/feature-rules.md#33-agent-成员)）：数据范围已删除，空间信息与「管理 Agent」不再显示可交付数据范围，添加成员不再提示范围缩小。成员加入、移除与收权链路仍由其他条目与服务端集成测试覆盖。
 
 ### PS-E2E-01 项目简报查看与编辑（项目空间 S1）
 
@@ -175,7 +175,7 @@
 **spec：** `e2e/project-space.integration.spec.ts`（PS-E2E-07）、`server/src/http/project-space-api.integration.test.ts`、`server/src/modules/workbench/application/project-task-progress.test.ts`、`apps/workbench-web/src/components/ProjectTaskPanel.test.ts`、`apps/workbench-web/src/views/ConversationView.test.ts`
 **方案：** [项目空间方案第 14.2 节](../../docs/design/project-space-plan.md)
 
-1. 员工任务负责人在任务对话中发言（TK-S1，[项目任务优化方案](../../docs/design/project-task-optimization-plan.md) 4.4）：去掉 @提及后的正文（前 80 字）成为当前进展，显示在状态旁；不写任务事件与动态。只有提及的发言、其他成员的发言不更新进展。
+1. 员工任务负责人在任务对话中发言（TK-S1，[功能规则 3.9](../../docs/development/feature-rules.md#39-项目简报与项目任务s1s3-统一任务与任务对话s4-执行规则s6-agent-任务工具)）：去掉 @提及后的正文（前 80 字）成为当前进展，显示在状态旁；不写任务事件与动态。只有提及的发言、其他成员的发言不更新进展。
 2. 任务列表：有进展的任务在标题下显示这句进展（定时暂停、执行中优先显示）。
 3. 界面不再单独改写进展；`PUT .../progress`（Agent 工具使用）成员都可调用，非成员服务端 403，仍写事件与动态。
 4. Agent 任务执行成功：当前进展自动更新为最终回复首句，不写任务事件，最近动态显示“…的一次执行，进展已更新”；失败或停止保留原进展。
@@ -192,7 +192,7 @@
 **运行层级：** P1 集成用户旅程（专用可丢弃 PostgreSQL + 合成 Runtime）；服务端集成测试覆盖丢弃登记的各种情况
 **前置数据：** “P1 项目空间”含可用 Agent 成员“项目空间助手”；合成 Runtime 对输入带 `P1-判断完成` 的执行经项目任务工具处理器调用 `project_task_mark_done`（测试夹具，非真实 DSH 或模型判断）
 **spec：** `e2e/project-space.integration.spec.ts`（PS-E2E-12）、`server/src/http/project-space-api.integration.test.ts`（`TK-S3 Agent 自主完成…`）
-**方案：** [项目任务优化方案 4.2](../../docs/design/project-task-optimization-plan.md)
+**方案：** [功能规则 3.9](../../docs/development/feature-rules.md#39-项目简报与项目任务s1s3-统一任务与任务对话s4-执行规则s6-agent-任务工具)“Agent 自主完成”（TK-S3）
 
 1. 新建执行规则为手动的 Agent 任务并打开：状态为“未开始”。
 2. 点“立即执行”：执行中 Agent 登记已完成；执行成功结束后任务对话出现“项目空间助手 判断任务已完成”，状态为“已完成”，任务信息显示完成日期，完成说明为登记的说明。

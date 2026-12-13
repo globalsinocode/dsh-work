@@ -1,7 +1,7 @@
 import type { DatabaseClient } from '../../../infrastructure/postgres/database.ts'
 
 /**
- * 空间动态的对象名称（群组对话系统消息优化方案 SM2）：别名为 `alias` 的 `workspace_activity_events`
+ * 空间动态的对象名称（docs/development/feature-rules.md 3.7，SM2）：别名为 `alias` 的 `workspace_activity_events`
  * 行所指向的成员或 Agent 的当前名称，供“管理员 添加了 张三”这类文案使用。
  *
  * - 成员添加 / 移除：`safe_metadata.userId`；创建人转交：`safe_metadata.toUserId`；

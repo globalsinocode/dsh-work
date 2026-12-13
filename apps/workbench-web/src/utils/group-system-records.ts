@@ -2,7 +2,7 @@ import type { WorkspaceTimelineItem } from '@/types/domain'
 import { nameValue } from './workspace-activity-copy'
 
 /**
- * 群组对话的系统消息合并（群组对话系统消息优化方案 SM1、SM7、SM8）。
+ * 群组对话的系统消息合并（docs/development/feature-rules.md 3.7，SM1、SM7、SM8）。
  *
  * 建群、添加成员、添加 Agent 这三种系统消息，在中间没有其他条目、操作人相同、
  * 且与该组第一条相隔不超过 5 分钟时合为一行，如

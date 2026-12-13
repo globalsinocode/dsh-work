@@ -3,7 +3,7 @@
  *
  * 服务端 `GET /workspaces/:id/activity` 返回 `kind` + `actorDisplayName` +
  * `safeMetadata`（id／角色／版本号白名单），成员与 Agent 类动态另带服务端解析的
- * 对象名称 `subjectDisplayName`（群组对话系统消息优化方案 SM2）。这里只根据
+ * 对象名称 `subjectDisplayName`（docs/development/feature-rules.md 3.7，SM2）。这里只根据
  * kind、白名单字段与这些名称生成文案，绝不把 `objectId` 当名称渲染；取不到对象
  * 名称时用“添加了成员”这类兜底文案。文件类动态的名称由宿主从「成员本来就能读」
  * 的文件列表解析后以 `fileName` 传入，解析不到时使用「一个文件」这类中性占位。

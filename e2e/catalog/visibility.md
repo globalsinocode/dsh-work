@@ -1,6 +1,6 @@
 # 可见范围（RO-S2）
 
-规则见[角色与组织架构权限模型收敛方案](../../docs/design/role-org-authorization-plan.md)第 5.2 节（RO5）与[功能规则](../../docs/development/feature-rules.md)第 5、8、11 节。Agent、Skill、企业知识库共用一套“可见范围”：全体员工，或指定部门（默认含下级）和指定人员。证据层级与写法见[验收目录索引](../TEST-CATALOG.md)。
+规则见[功能规则](../../docs/development/feature-rules.md)第 5、8、11 节（RO5）。Agent、Skill、企业知识库共用一套“可见范围”：全体员工，或指定部门（默认含下级）和指定人员。证据层级与写法见[验收目录索引](../TEST-CATALOG.md)。
 
 ### VIS-P0-01 管理端设置 Agent 的可见范围（谁能用）
 

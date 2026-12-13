@@ -37,7 +37,7 @@ import {
 
 /**
  * 项目空间任务页签（docs/design/project-space-plan.md 第 5、11 节）。
- * TK-S1（docs/design/project-task-optimization-plan.md 4.1、4.4～4.6）：列表按 进行中 / 未开始 / 已完成 分组，
+ * TK-S1（docs/development/feature-rules.md 3.9）：列表按 进行中 / 未开始 / 已完成 分组，
  * 每行一条副信息与一个时间短语，一个情境主操作，其余收进 ⋯；人只决定“完成”，未开始 → 进行中由平台自动推进。
  * 写入口按服务端返回的 allowedActions 渲染，服务端仍是最终裁决。
  *

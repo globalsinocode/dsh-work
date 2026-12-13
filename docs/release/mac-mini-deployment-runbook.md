@@ -714,9 +714,9 @@ fi
 
 适用于升级到包含迁移 `0131_mcp_employee_identity` 的版本。迁移只新增列和表，可以向后兼容，不需要改 `runtime.env`；所有 MCP 连接器的“发送员工身份”默认关闭，升级后行为不变。按第 12 节常规升级即可，不需要单独的维护窗口。
 
-**为某个外部业务应用开启“发送员工身份”**（[功能规则第 14 节](../development/feature-rules.md#14-外部业务应用接入)、[外部业务应用接入方案](../design/external-app-integration-plan.md)第 6 节）：
+**为某个外部业务应用开启“发送员工身份”**（历史步骤，仅适用于 0131～0175 版本；现行外部应用接入规则见[功能规则第 14 节](../development/feature-rules.md#14-外部业务应用接入)）：
 
-1. 与外部应用的开发方按[方案第 6 节](../design/external-app-integration-plan.md#6-外部应用的接入约定)逐项核对接入约定，至少包括：
+1. 与外部应用的开发方逐项核对原调用上下文接入约定，至少包括：
    - 外部应用校验 Bearer 凭据，凭据只给 dsh-work 使用；跨网络访问用 HTTPS；
    - 调用工具时拒绝以下请求：缺少 `X-DSH-Work-Visibility` 或取值不是 `personal`、`shared`；`personal` 却没有任何 `X-DSH-Work-Viewer-*`；`shared` 却带有 `X-DSH-Work-Viewer-*`；
    - 按 `X-DSH-Work-Viewer-Mobile` 识别员工（其次钉钉 userid、邮箱，都对应不上按无权限处理），按员工在本系统中的权限返回数据；`shared` 调用只返回所有员工可见的数据；
@@ -765,7 +765,7 @@ fi
 
 ### 12.7 项目任务跟进人（TK-S2，迁移 0178）
 
-适用于升级到包含迁移 `0178_project_task_follower` 的版本（[项目任务优化方案](../design/project-task-optimization-plan.md) 4.3）。迁移随服务启动自动执行，不需要改 `runtime.env`；只加列与约束，旧版本忽略新列，回退应用不需要恢复数据库。
+适用于升级到包含迁移 `0178_project_task_follower` 的版本（[功能规则 3.9](../development/feature-rules.md#39-项目简报与项目任务s1s3-统一任务与任务对话s4-执行规则s6-agent-任务工具)“跟进人”）。迁移随服务启动自动执行，不需要改 `runtime.env`；只加列与约束，旧版本忽略新列，回退应用不需要恢复数据库。
 
 **影响：** 已有任务的跟进人按创建人回填（创建人已不在空间的为空）。之后“任务被他人完成”与“定时执行被自动暂停或停止”的站内通知发给跟进人；原来收到暂停 / 停止通知的规则设置人，若不是跟进人就不再收到。跟进人为空时发给空间创建人。
 
@@ -774,7 +774,7 @@ fi
 
 ### 12.8 Agent 自主完成（TK-S3，迁移 0179）
 
-适用于升级到包含迁移 `0179_project_task_completion_claims` 的版本（[项目任务优化方案](../design/project-task-optimization-plan.md) 4.2）。迁移随服务启动自动执行，不需要改 `runtime.env`；只新建表，回退应用不需要恢复数据库（旧版本不读这张表，已登记未收尾的完成登记不再生效）。
+适用于升级到包含迁移 `0179_project_task_completion_claims` 的版本（[功能规则 3.9](../development/feature-rules.md#39-项目简报与项目任务s1s3-统一任务与任务对话s4-执行规则s6-agent-任务工具)“Agent 自主完成”）。迁移随服务启动自动执行，不需要改 `runtime.env`；只新建表，回退应用不需要恢复数据库（旧版本不读这张表，已登记未收尾的完成登记不再生效）。
 
 **影响：** 执行规则为手动的 Agent 任务，成员发起执行后，Agent 判断已完成时任务会在执行成功结束后自动进入“已完成”，任务对话出现“某 Agent 判断任务已完成”，跟进人收到完成通知。定时任务不受影响。
 

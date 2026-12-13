@@ -121,7 +121,7 @@ export function renderSystemPrompt(manifest: RuntimeManifest, options: {
     ].join('\n'))
   }
   if (manifest.tools.some(tool => tool.id === 'project_task_mark_done')) {
-    // TK-S3（项目任务优化方案 4.2 第 6 步）：Agent 自主判断任务是否已完成。
+    // TK-S3（docs/development/feature-rules.md 3.9“Agent 自主完成”）：Agent 自主判断任务是否已完成。
     sections.push([
       '# 判断任务是否已完成',
       '本次执行所在的任务对话属于一项项目任务。任务说明要求的内容都已交付时才调用 project_task_mark_done，completionNote 用一两句话说明交付了什么；可附上本空间的共享文件作为交付文件。',

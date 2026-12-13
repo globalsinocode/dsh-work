@@ -34,7 +34,7 @@
 | --- | --- |
 | 每个 Attempt 创建目录、准备输入和 Skill 文件、启动 Worker 并新建 ACP Session；Adapter 在 `run.started` 中上报 `prepare_ms`、`worker_spawn_ms`、`worker_init_ms`、`session_ready_ms`，在终态事件中上报 `elapsed_ms`、`execution_ms`、`first_output_ms`、Token 与工具调用数；Worker 启动时限与执行时限分开 | [Runtime Adapter](../../server/src/modules/runtime/dsh-acp-runtime-adapter.ts) |
 | 排队等待取 Attempt 创建到领取（`run_attempts.created_at` → `started_at`）；`pnpm report:run-timings` 汇总各阶段 p50/p95 与失败率；终态事件另报成果收集耗时与 Worker 结束时的 RSS、CPU 时间 | [汇总脚本](../../scripts/runtime/run-timings.ts) |
-| 每次工具调用在 Attempt 结束时以 `tool.completed` 事件补齐（成功、失败原因、未收到结果）；执行过程中看不到工具步骤，ACP `tool_call` 实时通知未经验证 | 同上；测试目录 EX-TOOL-01 |
+| 执行过程中通过 ACP `tool_call`/`tool_call_update` 转发实时工具步骤（`tool.started`/`tool.completed`，2026-10-17 交付）并展示逐步进度（2026-10-28 交付），Attempt 结束时按会话日志对账补齐（成功、失败原因、未收到结果）；真实 DSH 下的实时步骤待 P2 确认 | 同上；测试目录 EX-TOOL-01 |
 | 员工会话每轮携带首条消息原文、较早对话的摘要与最近消息原文，合计不超过 64000 字符；摘要由后台 `session-summary` 运行生成，缺失时退回保留首条的裁剪。管理会话仍为最近 12 条、24000 字符 | [对话上下文](../../server/src/domain/conversation-context.ts)、[摘要运行](../../server/src/modules/run/orchestration/session-summary-entry.ts) |
 | 超时中断的 Attempt 把已生成的部分回答落库，重试时带入；员工可在对话中“继续修改”上一轮成果，同名输出登记为下一版本 | 测试目录 EX-ARTIFACT-01 |
 | PF-04 持久化审批（真实 Agent 审批当前固定为 `never`，2026-11-23 起不属于 PF-07，不得开放发布，见 [PF-07 验收手册](../development/pf07-platform-acceptance.md)）：Worker 在审批前保存有界检查点（待执行参数、已完成工具结果、输出工作文件、未提交的部分回答），释放 Worker；批准后以 `new-attempt-context-v1` 策略新建 Attempt，从检查点上下文继续 | [持久化等待服务](../../server/src/modules/run/postgres-persistent-wait-service.ts) |

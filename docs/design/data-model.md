@@ -9,7 +9,7 @@ PostgreSQL 是产品事实来源。本文按领域说明表的作用、关系和
 ```mermaid
 flowchart LR
   subgraph 身份
-    Users[用户 / 本地账号 / 外部身份映射] --> Roles[角色 / 权限 / 数据范围]
+    Users[用户 / 本地账号 / 外部身份映射] --> Roles[角色 / 权限 / 组织可见范围]
     Principal[执行身份 Principal<br/>人 · Agent · 系统]
   end
   Users --> Workspace[个人或团队 Workspace]
@@ -75,11 +75,11 @@ Task 创建时由触发器写入发起 Principal：员工请求为本人，系�
 | --- | --- | --- |
 | `workspaces` | 个人或团队空间 | 每位用户唯一默认个人空间；团队空间可归档，归档后只读 |
 | `workspace_brief_versions` | 项目空间简报（迁移 0088） | 每次保存新增版本，最新版本即当前简报；任务线程的执行在 Manifest `project_context` 中固定所用版本 |
-| `project_tasks`、`project_task_files` | 项目任务及其引用的共享文件版本（迁移 0088） | 业务层工作项，不复用执行层 `tasks`；Agent 任务以 `session_id` 关联任务线程，状态由最近一次 Run 推算；逻辑移除。`follow_user_id`（迁移 0178，TK-S2）为跟进人，复合外键指向 `workspace_members`，成员删除时只置空该列 |
+| `project_tasks`、`project_task_files` | 项目任务及其引用的共享文件版本（迁移 0088） | 业务层工作项，不复用执行层 `tasks`；两类任务均以 `session_id` 关联任务对话，状态存于 `project_tasks.status`（未开始 / 进行中 / 已完成）；逻辑移除。`follow_user_id`（迁移 0178，TK-S2）为跟进人，复合外键指向 `workspace_members`，成员删除时只置空该列 |
 | `project_task_completion_claims` | Agent 自主完成的登记（迁移 0179，TK-S3） | 按 Run 一条，记下登记时的 Attempt；外键（执行、Attempt、任务、Agent 成员）均 on delete cascade；执行成功收尾时 `outcome` 记为 applied（已标记完成）或 discarded（`discard_reason`），不在调用时改任务状态 |
 | `project_task_events` | 员工任务的状态变更、完成与改派记录（迁移 0092） | 关联任务、事件发生时的任务对话与操作人，外键均带租户；改派到新对话后旧事件不迁移；作为系统记录展示，不进入 Agent 对话历史 |
 | `runs.cancel_requested_by` | 请求停止 Run 的员工（迁移 0090） | 线程与 Run 详情标注由谁停止；只记录第一个请求，系统撤权取消不写入 |
-| `workspace_members` | 空间成员与角色（owner、admin、member、viewer） | 个人空间成员关系受触发器保护；团队空间必须有且只有一名负责人（延迟约束触发器，违反时错误码 `DW001`） |
+| `workspace_members` | 空间成员与身份（`owner`、`member`，迁移 0173 移除 `admin`、`viewer`） | 个人空间成员关系受触发器保护；团队空间必须有且只有一名创建人（延迟约束触发器，违反时错误码 `DW001`） |
 | `workspace_capability_grants` | 空间可用的 Agent、Skill、Tool 版本 | 团队资源按成员与能力授权，默认拒绝 |
 | `workspace_grant_sources` | 能力授权的来源（Agent 成员、手工、历史未对账） | 一项授权可有多个来源；全部来源撤销后授权失效 |
 | `workspace_agent_members` | 团队空间里的 Agent 成员 | 同一 Agent 在一个空间只有一条；固定到具体 Agent Version |
@@ -235,7 +235,6 @@ flowchart LR
 | `personal_workspace_membership_guard`、`team_workspace_single_owner`（workspace_members） | 保护个人空间成员关系；团队空间必须有且只有一名负责人（`DW001`） |
 | `roles_bump_local_authorization`、`user_roles_bump_local_authorization` | 授权变化递增本地授权版本 |
 | `users_create_execution_principal`、`agents_create_execution_principal`、`tenants_create_execution_principal` | 自动创建人、Agent、系统执行身份 |
-| `agent_role_grant_version`、`agent_scope_grant_version` | Agent 授权变化递增其授权版本 |
 | `tasks_assign_initiator_principal` | 按来源写入并校验 Task 发起身份 |
 | `run_attempts_pin_task_executor_principal` | 把 Attempt 执行身份固定到声明的 Agent 或平台 |
 | `runs_ensure_task_identity`、`runs_sync_task_status` | 会话 Run 自动建 Task；Run 状态同步到 Task |

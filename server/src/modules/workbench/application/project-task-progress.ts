@@ -17,7 +17,7 @@ export function progressFromReply(reply: string): string | null {
 }
 
 /**
- * 员工任务负责人的发言作为当前进展（TK-S1，docs/design/project-task-optimization-plan.md 4.4）：
+ * 员工任务负责人的发言作为当前进展（TK-S1，docs/development/feature-rules.md 3.9）：
  * 去掉 @提及、合并空白后取前 80 字；只剩提及或空白时返回 null（不更新）。
  */
 export function progressFromMessage(content: string): string | null {

@@ -11,7 +11,7 @@ export interface WorkspaceActivityItem {
   kind: WorkspaceActivityKind
   actorUserId: string
   actorDisplayName: string
-  /** 动态指向的成员或 Agent 的当前名称（群组对话系统消息优化方案 SM2）；其他种类或取不到时为 null。 */
+  /** 动态指向的成员或 Agent 的当前名称（docs/development/feature-rules.md 3.7，SM2）；其他种类或取不到时为 null。 */
   subjectDisplayName: string | null
   objectType: WorkspaceActivityObjectType
   objectId: string

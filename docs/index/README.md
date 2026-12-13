@@ -14,14 +14,11 @@
 | DT-S1 账号绑定与钉钉内免登已实施到代码级，真实钉钉验收（P2）未做；DT-S2 工作通知与群组提醒未实施 | [钉钉接入方案](../design/dingtalk-integration-plan.md) |
 | M0、v0.1、内部分发已合并，待部署内测：Android App 混合架构（Compose 高频页 + WebView 员工端）、当前进度、里程碑与待确认事项 | [移动端方案（Android 优先）](../design/android-app-plan.md) |
 | 已实施（android-v0.1.0 已发布），正式服务器未部署：Android 固定签名发布、员工端下载页、App 内更新 | [Android 内部分发](../design/android-distribution.md) |
-| 已取消（由 UA9 取代，UA-S0 已删除）：外部业务应用的“发送员工身份”与调用上下文请求头 | [外部业务应用接入方案](../design/external-app-integration-plan.md) |
-| 已实现（EG-S1、EG-S2），待真实 DSH 验收：执行容器经平台出站代理访问出站白名单中的企业内部服务 | [执行容器出站白名单方案](../design/execution-egress-allowlist-plan.md) |
-| UA1～UA18 已确认，UA-S0 已实施（取消“发送员工身份”），UA-S1 原型已确认，UA-S1 已实施（个人 Token：数据与运行时、管理端、员工端），UA-S2 已实施（OAuth：数据与运行时〔迁移 0180〕、员工端、管理端），真实提供方未验证：MCP Connector 改为员工各自授权（个人 Token、OAuth） | [MCP 员工个人授权方案](../design/mcp-user-authorization-plan.md) |
-| 原型与 SM1～SM8 已确认，SM-S1、SM-S2 均已实现：群组对话系统消息合并为一行、写明对象、修正顺序与重复分隔 | [群组对话系统消息优化方案](../design/group-timeline-system-messages-plan.md) |
-| 原型与 TK1～TK10 已确认，TK-S1～TK-S3 已实现：任务列表按状态分组、时间自述、操作收敛，人只决定“完成”，手动 Agent 任务由 Agent 自主完成，新增跟进人，新任务详情 | [项目任务优化方案](../design/project-task-optimization-plan.md) |
+| 已实现（EG-S1、EG-S2），待 Linux Docker 与真实 DSH 验收：执行容器经平台出站代理访问出站白名单中的企业内部服务 | [执行容器出站白名单方案](../design/execution-egress-allowlist-plan.md) |
+| UA1～UA18 已确认，UA-S0～UA-S2 均已实现（迁移 0176、0177、0180），本机真实 DSH 已验证 GitHub（不支持自动注册），支持自动注册的 OAuth 提供方未验证：MCP Connector 员工个人授权（个人 Token、OAuth） | [MCP 员工个人授权方案](../design/mcp-user-authorization-plan.md) |
 | 平台基线真实验收（PF-07） | [PF-07 验收手册](../development/pf07-platform-acceptance.md) |
 | 进行中：执行观测、上下文延续与性能 | [Runtime 执行架构渐进优化方案](../design/runtime-execution-optimization-plan.md) |
-| 项目空间产品决策与切片背景（S0～S6 已实现；现行规则以功能规则为准，P2 与部分 P1 旅程仍开放） | [项目空间方案](../design/project-space-plan.md) |
+| 项目空间产品决策与切片背景（S0～S6、2026-12 改进与 TK-S1～TK-S3 已实现；现行规则以功能规则为准，部分 P2 仍开放） | [项目空间方案](../design/project-space-plan.md) |
 | 独立账号登录 | [独立登录](../release/local-authentication.md) |
 | 安装、验证与升级执行内核 | [DSH Runtime](../release/dsh-runtime-delivery.md) |
 | 发布、首次安装、升级、备份、恢复及地址变更 | [Mac mini 部署手册](../release/mac-mini-deployment-runbook.md) |

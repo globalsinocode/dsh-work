@@ -2,7 +2,7 @@ import type { ProjectTask, ProjectTaskStatus } from '@/types/domain'
 import { formatRunMoment, isActiveRunStatus, scheduleLabel, scheduleReasonLabel } from '@/utils/project-task-schedule'
 
 /**
- * TK-S1：任务列表与任务详情的展示规则（docs/design/project-task-optimization-plan.md 4.1、4.5）。
+ * TK-S1：任务列表与任务详情的展示规则（docs/development/feature-rules.md 3.9）。
  * 时间写成自述短语（“工作日 09:00 执行”“12月18日 截止”“逾期 1 天”），副信息只取一条。
  */
 
