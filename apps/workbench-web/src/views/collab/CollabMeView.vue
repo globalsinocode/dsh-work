@@ -2,7 +2,6 @@
 import { computed, onMounted } from 'vue'
 import { AlarmClock, ArrowRight, Bell, Clock, Document, Grid, Iphone, Menu as MenuIcon, Monitor, Setting } from '@element-plus/icons-vue'
 
-import { useAppShortcutsStore } from '@/stores/app-shortcuts'
 import { useAuthStore } from '@/stores/auth'
 import { useNotificationStore } from '@/stores/notifications'
 import { canOfferAppDownload, openAdminConsole } from '@/utils/app-links'
@@ -14,7 +13,6 @@ import { canOfferAppDownload, openAdminConsole } from '@/utils/app-links'
  */
 const authStore = useAuthStore()
 const notifications = useNotificationStore()
-const appShortcuts = useAppShortcutsStore()
 
 const unread = computed(() => (notifications.unread > 99 ? '99+' : String(notifications.unread)))
 const subtitle = computed(() => [authStore.user.title, authStore.user.department].filter(Boolean).join(' · '))
@@ -32,7 +30,7 @@ const groups = computed<MeEntry[][]>(() => [
     { label: '定时任务', to: '/automations', icon: AlarmClock, badge: '' },
   ],
   [
-    ...(appShortcuts.hasItems ? [{ label: '应用', to: '/apps', icon: MenuIcon, badge: '' }] : []),
+    { label: '应用', to: '/apps', icon: MenuIcon, badge: '' },
     { label: 'Skill 广场', to: '/skills', icon: Grid, badge: '' },
     { label: '我的文件', to: '/files', icon: Document, badge: '' },
     { label: '历史对话', to: '/history', icon: Clock, badge: '' },
@@ -50,7 +48,6 @@ function entryLabel(entry: { label: string; badge: string }) {
 
 onMounted(() => {
   void notifications.refreshUnread()
-  void appShortcuts.ensureLoaded()
 })
 </script>
 

@@ -1185,7 +1185,9 @@ describe('ConversationView 空间内嵌套视图（TW-10 导航）', () => {
       const { wrapper } = await mountView({ item: null, bridge: bridge({ taskValue: projectTask({ status: 'in_progress' }) }) })
       expect(api.getRun).toHaveBeenCalledWith('run-9')
       expect(wrapper.find('[data-testid="run-progress-card"]').exists()).toBe(true)
-      await wrapper.get('.run-progress__details').trigger('click')
+      expect(wrapper.find('.run-progress__details').exists()).toBe(false)
+      expect(wrapper.get('[data-testid="run-progress-card"]').text()).not.toContain('查看执行过程')
+      await wrapper.get('[data-testid="task-conversation-run"]').trigger('click')
       expect(router.push).toHaveBeenCalledWith('/c/chats/group/ws-team/tasks/ptask-1/thread/run-9')
     })
 

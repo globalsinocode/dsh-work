@@ -9,7 +9,7 @@ export const APP_DEVELOPER_AGENT_ID = 'agent-app-developer'
 
 /**
  * 个人应用目录（功能规则 5.7）：本人通过应用开发专家发布到 Ferry 后自动收录的快捷书签。
- * 无记录时隐藏入口；读取失败时保留已有列表（首次失败按空处理，不阻塞壳层）。
+ * 读取失败时保留已有列表（首次失败按空处理，不阻塞壳层）。
  */
 export const useAppShortcutsStore = defineStore('workbench-app-shortcuts', () => {
   const items = ref<AppShortcutItem[]>([])

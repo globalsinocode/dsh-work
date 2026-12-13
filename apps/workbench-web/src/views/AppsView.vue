@@ -1,45 +1,23 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, onMounted, ref } from 'vue'
 import { ElMessageBox } from 'element-plus'
 import { Delete, EditPen, Link, Plus } from '@element-plus/icons-vue'
 
 import PageHeader from '@/components/PageHeader.vue'
-import { useMediaQuery } from '@/composables/useMediaQuery'
 import { useOpenAgentChat } from '@/composables/useOpenRecommendedAgent'
-import { NARROW_SCREEN_QUERY } from '@/container/host'
 import { APP_DEVELOPER_AGENT_ID, useAppShortcutsStore } from '@/stores/app-shortcuts'
 import { useContentStore } from '@/stores/content'
 import type { AppShortcutItem } from '@/types/domain'
 import { notifyActionFailure } from '@/utils/feedback'
 
-const router = useRouter()
 const appShortcuts = useAppShortcutsStore()
 const contentStore = useContentStore()
 const openAgentChat = useOpenAgentChat()
-const narrow = useMediaQuery(NARROW_SCREEN_QUERY)
 
-const checked = ref(false)
 const removingId = ref<string | null>(null)
-let redirecting = false
 
 const canUseAppDeveloper = computed(() =>
   contentStore.agents.some(agent => agent.id === APP_DEVELOPER_AGENT_ID),
-)
-
-function fallbackPath() {
-  return narrow.value ? '/c/me' : '/c/chats'
-}
-
-function redirectIfEmpty() {
-  if (redirecting || !checked.value || appShortcuts.loading || appShortcuts.error || appShortcuts.hasItems) return
-  redirecting = true
-  void router.replace(fallbackPath())
-}
-
-watch(
-  [checked, () => appShortcuts.loading, () => appShortcuts.hasItems, () => appShortcuts.error],
-  () => redirectIfEmpty(),
 )
 
 function safeExternalUrl(raw: string): string | undefined {
@@ -81,7 +59,6 @@ async function removeApp(item: AppShortcutItem) {
   removingId.value = item.id
   try {
     await appShortcuts.remove(item.id)
-    redirectIfEmpty()
   } catch (cause) {
     notifyActionFailure('移除应用', item.name, cause, '请稍后重试。')
   } finally {
@@ -91,8 +68,6 @@ async function removeApp(item: AppShortcutItem) {
 
 async function load() {
   await appShortcuts.refresh()
-  checked.value = true
-  redirectIfEmpty()
 }
 
 onMounted(() => {
@@ -103,13 +78,13 @@ onMounted(() => {
 
 <template>
   <PageHeader title="应用">
-    <template v-if="canUseAppDeveloper" #actions>
+    <template v-if="canUseAppDeveloper && appShortcuts.hasItems" #actions>
       <el-button type="primary" :icon="Plus" @click="createApp">新建应用</el-button>
     </template>
   </PageHeader>
 
   <div class="page-container page-container--wide apps-page">
-    <div v-if="!appShortcuts.loaded && appShortcuts.loading" class="apps-grid" aria-label="正在加载应用">
+    <div v-if="(!appShortcuts.loaded || appShortcuts.loading) && !appShortcuts.hasItems" class="apps-grid" aria-label="正在加载应用">
       <div v-for="index in 3" :key="index" class="app-card panel app-card--skeleton">
         <el-skeleton :rows="3" animated />
       </div>
@@ -164,6 +139,10 @@ onMounted(() => {
         </div>
       </article>
     </div>
+
+    <el-empty v-else description="暂无应用">
+      <el-button v-if="canUseAppDeveloper" type="primary" :icon="Plus" @click="createApp">新建应用</el-button>
+    </el-empty>
   </div>
 </template>
 

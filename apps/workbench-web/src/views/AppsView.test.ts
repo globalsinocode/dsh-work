@@ -169,7 +169,7 @@ describe('AppsView', () => {
     wrapper.unmount()
   })
 
-  it('redirects back to /c/chats on wide screen after removing the last shortcut', async () => {
+  it('stays on /apps with empty state after removing the last shortcut', async () => {
     vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as never)
     vi.mocked(workbenchApi.deleteAppShortcut).mockResolvedValue({ removed: true, id: 's1' })
 
@@ -188,18 +188,51 @@ describe('AppsView', () => {
       expect.any(Object),
     )
     expect(appShortcuts.hasItems).toBe(false)
-    expect(router.currentRoute.value.path).toBe('/c/chats')
+    expect(router.currentRoute.value.path).toBe('/apps')
+    expect(wrapper.text()).toContain('暂无应用')
+    // 空态只在正文给出单个「新建应用」按钮，顶栏不重复展示。
+    expect(wrapper.find('.page-topbar__actions').exists()).toBe(false)
+    const createButtons = wrapper.findAll('button').filter(button => button.text().includes('新建应用'))
+    expect(createButtons).toHaveLength(1)
     wrapper.unmount()
   })
 
-  it('redirects back to /c/me on narrow screen when visiting /apps with no shortcuts', async () => {
+  it('shows empty state with a single create button when app-developer agent is visible', async () => {
     const { wrapper, router } = await setup({
       items: [],
       agents: [appDeveloperAgent],
+      narrow: false,
+    })
+    const push = vi.spyOn(router, 'push')
+
+    expect(router.currentRoute.value.path).toBe('/apps')
+    expect(wrapper.text()).toContain('暂无应用')
+    expect(wrapper.find('.page-topbar__actions').exists()).toBe(false)
+    const createButtons = wrapper.findAll('button').filter(button => button.text().includes('新建应用'))
+    expect(createButtons).toHaveLength(1)
+
+    await createButtons[0].trigger('click')
+    await flushPromises()
+    expect(push).toHaveBeenCalledWith({
+      name: 'collab-agent-chat',
+      params: { agentId: APP_DEVELOPER_AGENT_ID },
+      state: recommendationPrefillState(''),
+    })
+    expect(router.currentRoute.value.path).toBe(`/c/chats/agent/${APP_DEVELOPER_AGENT_ID}`)
+    wrapper.unmount()
+  })
+
+  it('shows empty state without create button when user cannot access app-developer agent', async () => {
+    const { wrapper, router } = await setup({
+      items: [],
+      agents: [],
       narrow: true,
     })
 
-    expect(router.currentRoute.value.path).toBe('/c/me')
+    expect(router.currentRoute.value.path).toBe('/apps')
+    expect(wrapper.text()).toContain('暂无应用')
+    expect(wrapper.find('.page-topbar__actions').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('新建应用')
     wrapper.unmount()
   })
 

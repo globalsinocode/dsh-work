@@ -35,10 +35,10 @@ test('MODE-E2E-01: employees land in the collaboration shell and there is no mod
   await expect(page.getByRole('button', { name: '切换模式' })).toHaveCount(0)
 })
 
-test('MODE-E2E-03: collaboration shell has primary entries (including conditional Apps) and an avatar menu for shared pages', async ({ page }) => {
+test('MODE-E2E-03: collaboration shell has primary entries and an avatar menu for shared pages', async ({ page }) => {
   await switchToCollab(page)
   const navigation = page.getByRole('navigation', { name: '协作模式主导航' })
-  // 宽屏图标栏只显示图标：入口名称在可访问名称与悬停提示中；P0 默认员工有预置应用入口，显示“应用”。
+  // 宽屏图标栏只显示图标：入口名称在可访问名称与悬停提示中；“应用”始终显示。
   const entries = navigation.getByRole('button')
   await expect(entries).toHaveCount(6)
   for (const [index, label] of ['对话', 'AI 同事', '群组', '知识库', '应用', '定时任务'].entries()) {
@@ -56,6 +56,11 @@ test('MODE-E2E-03: collaboration shell has primary entries (including conditiona
   await expect(page).toHaveURL(/\/c\/groups$/)
   await expect(page.getByRole('heading', { name: '群组', exact: true })).toBeVisible()
   await expect(navigation.getByRole('button', { name: '群组' })).toHaveAttribute('aria-current', 'page')
+  await navigation.getByRole('button', { name: '应用' }).click()
+  await expect(page).toHaveURL(/\/apps$/)
+  await expect(page).toHaveTitle(/应用 · dsh-work/)
+  await expect(page.getByRole('heading', { name: '应用', exact: true })).toBeVisible()
+  await expect(navigation.getByRole('button', { name: '应用' })).toHaveAttribute('aria-current', 'page')
   await navigation.getByRole('button', { name: '定时任务' }).click()
   await expect(page).toHaveURL(/\/automations$/)
   await expect(page).toHaveTitle(/定时任务 · dsh-work/)

@@ -1043,7 +1043,6 @@ watch(
                 <RunProgressCard
                   v-if="liveRun(item.run.runId)"
                   :task="liveRun(item.run.runId)!"
-                  @open-details="openSessionRun(item.run.runId)"
                 />
                 <RunApprovalNotice v-else-if="approvalRun(item.run.runId)" :task="approvalRun(item.run.runId)!" />
               </template>
@@ -1201,7 +1200,6 @@ watch(
             @continue-editing="continueEditing"
             @copy-answer="copyAnswer"
             @copy-link="copyConversationLink()"
-            @open-details="detailsOpen = true"
             @retry="retryRun"
             @open-recommended-agent="openRecommendedAgent"
             :answering-questions="answeringQuestions"

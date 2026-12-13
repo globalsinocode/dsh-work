@@ -673,8 +673,8 @@ describe('RunMessageList', () => {
     expect(running.findAll('[data-testid="run-progress-card"] > .run-progress > .run-progress-steps [data-testid="run-progress-step"]')
       .map(row => row.find('.run-progress-step__label').text())).toEqual(['正在调用 erp.query，进行中'])
     expect(running.text()).not.toContain('没有新的输出')
-    await running.get('[data-testid="run-progress-card"] button').trigger('click')
-    expect(running.emitted('open-details')).toHaveLength(1)
+    expect(running.find('.run-progress__details').exists()).toBe(false)
+    expect(running.get('[data-testid="run-progress-card"]').text()).not.toContain('查看执行过程')
 
     const approval = mount(RunMessageList, { global, props: { task: run({ status: 'awaiting_approval', result: result({ outcome: 'pending' }) }), isOwn: () => false } })
     expect(approval.text()).toContain('等待本轮工具权限确认')

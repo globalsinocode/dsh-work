@@ -611,16 +611,6 @@
   line-height: 1.75;
 }
 
-.run-progress__details {
-  margin-top: 6px;
-  padding: 0;
-  border: 0;
-  color: #34705f;
-  background: transparent;
-  cursor: pointer;
-  font-size: var(--dsh-font-size-badge);
-}
-
 .run-progress-summary {
   margin: 8px 0 0 42px;
   color: var(--dsh-color-muted);

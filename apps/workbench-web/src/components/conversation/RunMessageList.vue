@@ -51,7 +51,6 @@ const emit = defineEmits<{
   'continue-editing': [artifact: Artifact]
   'copy-answer': [content: string]
   'copy-link': []
-  'open-details': []
   retry: []
   /** 推荐卡片“去聊天”：带上推荐所在那一轮员工的问题，供目标对话预填。 */
   'open-recommended-agent': [recommendation: AgentRecommendation, prompt: string]
@@ -300,7 +299,6 @@ function messageBadge(message: ChatMessage) {
     v-if="isWorking"
     :task="task"
     :live-text="liveText"
-    @open-details="emit('open-details')"
   />
 
   <div

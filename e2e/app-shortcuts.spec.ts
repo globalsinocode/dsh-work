@@ -9,7 +9,7 @@ test.beforeEach(async ({ page }) => {
   await page.request.post('/api/testing/p0/reset')
 })
 
-test('APD-02: 宽屏显示应用入口、安全外链打开、移除最后一条后隐藏入口并自动回退', async ({ page }) => {
+test('APD-02: 宽屏始终显示应用入口、安全外链打开、移除最后一条后留在 /apps 展示空态', async ({ page }) => {
   await page.goto('/c/chats')
   const navigation = page.getByRole('navigation', { name: '协作模式主导航' })
   await expect(navigation.getByRole('button', { name: '应用' })).toBeVisible()
@@ -39,18 +39,23 @@ test('APD-02: 宽屏显示应用入口、安全外链打开、移除最后一条
   await expect(deviceCard).toBeVisible()
   await expect(navigation.getByRole('button', { name: '应用' })).toBeVisible()
 
-  // 移除最后一条：立即隐藏导航入口并自动回退到 /c/chats。
+  // 移除最后一条：留在 /apps 展示空态，主导航入口保持可见并高亮。
   await deviceCard.getByRole('button', { name: /^移除 / }).click()
   await page.getByRole('dialog').getByRole('button', { name: '移除', exact: true }).click()
-  await expect(page).toHaveURL(/\/c\/chats$/)
-  await expect(navigation.getByRole('button', { name: '应用' })).toHaveCount(0)
+  await expect(deviceCard).toHaveCount(0)
+  await expect(page).toHaveURL(/\/apps$/)
+  await expect(page.getByText('暂无应用', { exact: true })).toBeVisible()
+  await expect(navigation.getByRole('button', { name: '应用' })).toBeVisible()
+  await expect(navigation.getByRole('button', { name: '应用' })).toHaveAttribute('aria-current', 'page')
 
-  // 无记录时直接访问 /apps 自动回退到宽屏 /c/chats。
+  // 无记录时直接访问 /apps 仍停留在 /apps 并展示空态。
   await page.goto('/apps')
-  await expect(page).toHaveURL(/\/c\/chats$/)
+  await expect(page).toHaveURL(/\/apps$/)
+  await expect(page.getByText('暂无应用', { exact: true })).toBeVisible()
+  await expect(navigation.getByRole('button', { name: '应用' })).toBeVisible()
 })
 
-test('APD-02: 窄屏“我的”页常用分组顶部显示应用入口，无记录直访 /apps 回退到“我的”', async ({ page }) => {
+test('APD-02: 窄屏“我的”页常用分组顶部始终显示应用入口，无记录直访 /apps 展示空态', async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 760 })
   await page.goto('/c/me')
   const navigation = page.getByRole('navigation', { name: '协作模式主导航' })
@@ -63,7 +68,7 @@ test('APD-02: 窄屏“我的”页常用分组顶部显示应用入口，无记
   await expect(navigation.getByRole('button', { name: /^我的/ })).toHaveAttribute('aria-current', 'page')
   await expect(page.locator('article[data-app-key="team-signup"]')).toBeVisible()
 
-  // 通过接口移除全部记录后，直接访问 /apps 自动回退到窄屏 /c/me 且隐藏入口。
+  // 通过接口移除全部记录后，直接访问 /apps 留在空态，“我的”页常用分组顶部仍显示入口。
   const list = await page.request.get('/api/workbench/v1/app-shortcuts')
   const body = await list.json() as { data?: { items: Array<{ id: string }> }; items?: Array<{ id: string }> }
   const items = body.data?.items ?? body.items ?? []
@@ -73,6 +78,10 @@ test('APD-02: 窄屏“我的”页常用分组顶部显示应用入口，无记
   }
 
   await page.goto('/apps')
-  await expect(page).toHaveURL(/\/c\/me$/)
-  await expect(page.getByRole('navigation', { name: '常用' }).getByRole('link', { name: '应用', exact: true })).toHaveCount(0)
+  await expect(page).toHaveURL(/\/apps$/)
+  await expect(page.getByText('暂无应用', { exact: true })).toBeVisible()
+  await expect(navigation.getByRole('button', { name: /^我的/ })).toHaveAttribute('aria-current', 'page')
+
+  await page.goto('/c/me')
+  await expect(page.getByRole('navigation', { name: '常用' }).getByRole('link').first()).toHaveAccessibleName('应用')
 })

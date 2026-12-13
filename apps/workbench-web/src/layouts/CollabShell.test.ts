@@ -78,7 +78,7 @@ describe('CollabShell', () => {
 
     stubScreen(false)
     const wide = await setup('employee')
-    expect(wide.wrapper.findAllComponents({ name: 'ElTooltip' }).map(t => t.props('disabled'))).toEqual([false, false, false, false])
+    expect(wide.wrapper.findAllComponents({ name: 'ElTooltip' }).map(t => t.props('disabled'))).toEqual([false, false, false, false, false])
     wide.wrapper.unmount()
   })
 
@@ -124,13 +124,13 @@ describe('CollabShell', () => {
     wrapper.unmount()
   })
 
-  it('renders the four primary nav buttons in order', async () => {
+  it('renders the five primary nav buttons in order', async () => {
     const { wrapper } = await setup('employee')
     const nav = wrapper.findAll('nav[aria-label="协作模式主导航"]')
     expect(nav).toHaveLength(1)
-    expect(nav[0].findAll('button').map(b => b.text())).toEqual(['对话', 'AI 同事', '群组', '定时任务'])
+    expect(nav[0].findAll('button').map(b => b.text())).toEqual(['对话', 'AI 同事', '群组', '应用', '定时任务'])
     // 宽屏只显示图标：名称由可访问名称（与悬停提示）提供。
-    expect(nav[0].findAll('button').map(b => b.attributes('aria-label'))).toEqual(['对话', 'AI 同事', '群组', '定时任务'])
+    expect(nav[0].findAll('button').map(b => b.attributes('aria-label'))).toEqual(['对话', 'AI 同事', '群组', '应用', '定时任务'])
     wrapper.unmount()
   })
 
@@ -148,6 +148,9 @@ describe('CollabShell', () => {
     await router.push('/c/groups/ws-1')
     await flushPromises()
     expect(current()).toEqual(['群组'])
+    await router.push('/apps')
+    await flushPromises()
+    expect(current()).toEqual(['应用'])
     await router.push('/automations')
     await flushPromises()
     expect(current()).toEqual(['定时任务'])
@@ -182,13 +185,13 @@ describe('CollabShell', () => {
     wrapper.unmount()
   })
 
-  it('shows the Apps nav entry on wide screens only when shortcuts exist and keeps /apps under Me on narrow screens', async () => {
+  it('always shows the Apps nav entry on wide screens and keeps /apps under Me on narrow screens', async () => {
     stubScreen(false)
     vi.mocked(workbenchApi.listAppShortcuts).mockResolvedValueOnce({ items: [] })
     const wide = await setup('employee')
-    expect(tabs(wide.wrapper).map(b => b.text())).toEqual(['对话', 'AI 同事', '群组', '定时任务'])
+    expect(tabs(wide.wrapper).map(b => b.text())).toEqual(['对话', 'AI 同事', '群组', '应用', '定时任务'])
 
-    // 0 -> 有：刷新后自动出现在「群组/知识库」之后、「定时任务」之前。
+    // 无论有无记录，宽屏导航始终显示「应用」（位于「群组/知识库」之后、「定时任务」之前）。
     vi.mocked(workbenchApi.listAppShortcuts).mockResolvedValueOnce({
       items: [{
         id: 's1', appKey: 'team-signup', name: '团建报名', url: 'https://ferry.example.com/apps/team-signup',
@@ -200,20 +203,15 @@ describe('CollabShell', () => {
     await flushPromises()
     expect(tabs(wide.wrapper).map(b => b.text())).toEqual(['对话', 'AI 同事', '群组', '应用', '定时任务'])
 
-    // 删光后隐藏。
+    // 删光后仍保留。
     appShortcuts.items = []
     await flushPromises()
-    expect(tabs(wide.wrapper).map(b => b.text())).toEqual(['对话', 'AI 同事', '群组', '定时任务'])
+    expect(tabs(wide.wrapper).map(b => b.text())).toEqual(['对话', 'AI 同事', '群组', '应用', '定时任务'])
     wide.wrapper.unmount()
 
-    // 窄屏底部标签栏不变，/apps 高亮「我的」。
+    // 窄屏底部标签栏不变，/apps 无论有无记录均高亮「我的」。
     stubScreen(true)
-    vi.mocked(workbenchApi.listAppShortcuts).mockResolvedValueOnce({
-      items: [{
-        id: 's1', appKey: 'team-signup', name: '团建报名', url: 'https://ferry.example.com/apps/team-signup',
-        description: '', sourceSessionId: null, sourceRunId: null, createdAt: '', updatedAt: '',
-      }],
-    })
+    vi.mocked(workbenchApi.listAppShortcuts).mockResolvedValueOnce({ items: [] })
     const narrow = await setup('employee', '/apps')
     expect(tabs(narrow.wrapper).map(b => b.text())).toEqual(['对话', '通讯录', '我的'])
     expect(narrow.wrapper.findAll('nav button[aria-current="page"]').map(b => b.text())).toEqual(['我的'])

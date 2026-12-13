@@ -42,7 +42,7 @@ describe('CollabMeView', () => {
   it('lists the avatar-menu entries, the app download and, for admins, the admin console', async () => {
     const wrapper = await setup('platform_admin')
     const labels = wrapper.findAll('.collab-me__label').map(label => label.text())
-    expect(labels).toEqual(['通知', '定时任务', 'Skill 广场', '我的文件', '历史对话', '用户中心', '下载手机 App', '打开管理后台'])
+    expect(labels).toEqual(['通知', '定时任务', '应用', 'Skill 广场', '我的文件', '历史对话', '用户中心', '下载手机 App', '打开管理后台'])
     expect(wrapper.text()).toContain('退出登录')
     wrapper.unmount()
   })
@@ -56,13 +56,8 @@ describe('CollabMeView', () => {
     wrapper.unmount()
   })
 
-  it('shows the Apps row above Skill Plaza only when shortcuts exist', async () => {
-    vi.mocked(workbenchApi.listAppShortcuts).mockResolvedValueOnce({
-      items: [{
-        id: 's1', appKey: 'team-signup', name: '团建报名', url: 'https://ferry.example.com/apps/team-signup',
-        description: '', sourceSessionId: null, sourceRunId: null, createdAt: '', updatedAt: '',
-      }],
-    })
+  it('always shows the Apps row above Skill Plaza even when there are no shortcuts', async () => {
+    vi.mocked(workbenchApi.listAppShortcuts).mockResolvedValueOnce({ items: [] })
     const wrapper = await setup('employee')
     const labels = wrapper.findAll('.collab-me__label').map(label => label.text())
     expect(labels.indexOf('应用')).toBe(labels.indexOf('Skill 广场') - 1)
