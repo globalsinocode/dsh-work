@@ -185,11 +185,13 @@ describe('CollabShell', () => {
     wrapper.unmount()
   })
 
-  it('always shows the Apps nav entry on wide screens and keeps /apps under Me on narrow screens', async () => {
+  it('always shows the Apps nav entry without preloading app shortcuts on shell mount, and resets them on account switch', async () => {
+    vi.mocked(workbenchApi.listAppShortcuts).mockClear()
     stubScreen(false)
-    vi.mocked(workbenchApi.listAppShortcuts).mockResolvedValueOnce({ items: [] })
     const wide = await setup('employee')
     expect(tabs(wide.wrapper).map(b => b.text())).toEqual(['对话', 'AI 同事', '群组', '应用', '定时任务'])
+    // 导航入口已常驻，壳层挂载不应额外预加载 /app-shortcuts。
+    expect(workbenchApi.listAppShortcuts).not.toHaveBeenCalled()
 
     // 无论有无记录，宽屏导航始终显示「应用」（位于「群组/知识库」之后、「定时任务」之前）。
     vi.mocked(workbenchApi.listAppShortcuts).mockResolvedValueOnce({
@@ -201,20 +203,32 @@ describe('CollabShell', () => {
     const appShortcuts = useAppShortcutsStore()
     await appShortcuts.refresh()
     await flushPromises()
+    expect(appShortcuts.hasItems).toBe(true)
     expect(tabs(wide.wrapper).map(b => b.text())).toEqual(['对话', 'AI 同事', '群组', '应用', '定时任务'])
 
-    // 删光后仍保留。
-    appShortcuts.items = []
+    // 切换账号时必须清空上一账号的 appShortcuts 缓存，且不主动预加载。
+    vi.mocked(workbenchApi.getSession).mockResolvedValueOnce({
+      user: { id: 'U00002', name: '周航', title: '', department: '', avatarText: '周', role: 'employee' },
+      identityProvider: 'prototype-sso',
+      apiAudience: 'workbench',
+    } as never)
+    const authStore = useAuthStore()
+    authStore.initialized = false
+    await authStore.load()
     await flushPromises()
+    expect(appShortcuts.items).toEqual([])
+    expect(appShortcuts.loaded).toBe(false)
+    expect(workbenchApi.listAppShortcuts).toHaveBeenCalledTimes(1)
     expect(tabs(wide.wrapper).map(b => b.text())).toEqual(['对话', 'AI 同事', '群组', '应用', '定时任务'])
     wide.wrapper.unmount()
 
     // 窄屏底部标签栏不变，/apps 无论有无记录均高亮「我的」。
+    vi.mocked(workbenchApi.listAppShortcuts).mockClear()
     stubScreen(true)
-    vi.mocked(workbenchApi.listAppShortcuts).mockResolvedValueOnce({ items: [] })
     const narrow = await setup('employee', '/apps')
     expect(tabs(narrow.wrapper).map(b => b.text())).toEqual(['对话', '通讯录', '我的'])
     expect(narrow.wrapper.findAll('nav button[aria-current="page"]').map(b => b.text())).toEqual(['我的'])
+    expect(workbenchApi.listAppShortcuts).not.toHaveBeenCalled()
     narrow.wrapper.unmount()
   })
 })

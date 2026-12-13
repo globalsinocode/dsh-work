@@ -1,8 +1,13 @@
 import ElementPlus from 'element-plus'
 import { mount } from '@vue/test-utils'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import TaskComposer from '@/components/TaskComposer.vue'
+
+afterEach(() => {
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+})
 
 function mountComposer(props: Record<string, unknown> = {}) {
   return mount(TaskComposer, {
@@ -124,16 +129,44 @@ describe('TaskComposer', () => {
     expect(wrapper.text()).toContain('库存计划.xlsx')
   })
 
-  it('shows server-enforced permission context without unsupported selectors', () => {
+  it('shows server-enforced permission context without unsupported selectors or prototype leftovers', () => {
     const wrapper = mountComposer()
     expect(wrapper.find('[aria-label="选择执行模式"]').exists()).toBe(false)
     expect(wrapper.find('[aria-label="选择数据权限范围"]').exists()).toBe(false)
+    expect(wrapper.find('[aria-label="语音输入"]').exists()).toBe(false)
+    expect(wrapper.find('[aria-label="添加内容"]').exists()).toBe(false)
+    expect(wrapper.get('[aria-label="对话输入"]').attributes('placeholder')).not.toContain('引用企业数据')
     expect(wrapper.text()).toContain('按企业身份和工作空间权限执行')
+    expect(wrapper.text()).not.toContain('引用企业数据')
+    expect(wrapper.text()).not.toContain('引用团队文件')
 
     const compact = mountComposer({ compact: true })
     expect(compact.find('[aria-label="选择执行模式"]').exists()).toBe(false)
     expect(compact.find('[aria-label="选择数据权限范围"]').exists()).toBe(false)
-    expect(compact.text()).toContain('按企业权限执行')
+    expect(compact.find('[aria-label="语音输入"]').exists()).toBe(false)
+    expect(compact.find('.composer__compact-trust').exists()).toBe(false)
+    expect(compact.text()).not.toContain('按企业权限执行')
+  })
+
+  it('triggers local file upload directly from the + button and expands when a file is chosen in pill mode', async () => {
+    vi.stubGlobal('matchMedia', vi.fn().mockReturnValue({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }))
+    const wrapper = mountComposer({ compact: true })
+    expect(wrapper.classes()).toContain('composer--pill')
+
+    const uploadButton = wrapper.get('button[aria-label="上传本地文件"]')
+    const fileInput = wrapper.get<HTMLInputElement>('input[type="file"]')
+    const clickSpy = vi.spyOn(fileInput.element, 'click').mockImplementation(() => undefined)
+    await uploadButton.trigger('click')
+    expect(clickSpy).toHaveBeenCalledTimes(1)
+
+    const file = new File(['库存'], '库存计划.xlsx', {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    })
+    Object.defineProperty(fileInput.element, 'files', { configurable: true, value: [file] })
+    await fileInput.trigger('change')
+
+    expect(wrapper.classes()).not.toContain('composer--pill')
+    expect(wrapper.text()).toContain('库存计划.xlsx')
   })
 
   it('shows the selected Skill as an @ reference without its version and can remove it', async () => {

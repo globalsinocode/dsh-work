@@ -27,7 +27,6 @@ export function useWorkbenchBootstrap() {
     }
     if (id === '—') return
     void Promise.all([taskStore.load(), contentStore.load()]).catch(cause => notifyActionFailure('加载工作台', '工作内容', cause))
-    void appShortcuts.ensureLoaded()
   }, { immediate: true })
   onMounted(() => { void authStore.load().catch(cause => notifyActionFailure('加载身份', '当前账号', cause)) })
 }

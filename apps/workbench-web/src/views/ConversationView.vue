@@ -1238,7 +1238,6 @@ watch(
             :mention-options="isTeamSession ? mentionOptions : []"
             :files-require-mention="isTeamSession && !taskThreadAgentId"
             :pin-expanded="showKnowledge && sessionKnowledge.length > 0"
-            @open-files="router.push('/files')"
             @remove-reference="removeReferencedArtifact"
             @submit="submitFollowUp"
             @stop="stopCurrentRun"

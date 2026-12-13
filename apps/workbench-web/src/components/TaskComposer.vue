@@ -10,10 +10,8 @@ import {
   FolderOpened,
   Loading,
   Lock,
-  Microphone,
   Paperclip,
   Plus,
-  Search,
   User,
   VideoPause,
 } from '@element-plus/icons-vue'
@@ -91,7 +89,6 @@ const emit = defineEmits<{
   stop: []
   'clear-skill': []
   'clear-agent': []
-  'open-files': []
 }>()
 
 const prompt = ref(props.initialPrompt)
@@ -328,29 +325,8 @@ function removeFile(file: File) {
   files.value = files.value.filter((selected) => selected !== file)
 }
 
-function insertReference(reference: string) {
-  const spacer = prompt.value && !prompt.value.endsWith(' ') ? ' ' : ''
-  prompt.value = `${prompt.value}${spacer}${reference} `
-  void nextTick(() => inputRef.value?.focus())
-}
-
-function onAddCommand(command: string | number | object) {
-  const value = String(command)
-  if (value !== 'upload' && collapsed.value) expandComposer()
-  if (value === 'upload') openFilePicker()
-  if (value === 'workspace-file') {
-    if (props.showWorkspaceContext) insertReference('@工作空间文件')
-    else emit('open-files')
-  }
-  if (value === 'enterprise-data') insertReference('@企业数据')
-}
-
 function onWorkspaceCommand(command: string | number | object) {
   workspaceId.value = String(command)
-}
-
-function showVoiceMessage() {
-  ElMessage.info('语音输入不在当前版本范围内，可继续使用文字或文件输入')
 }
 
 function submit() {
@@ -477,7 +453,7 @@ defineExpose({ setDraft })
           placeholder
             || (compact
               ? '继续提问，可 @ 提及 Agent 或引用对话文件…'
-              : '今天想完成什么？可 @ 提及 Agent、引用企业数据，或从左下角添加文件')
+              : '今天想完成什么？可 @ 提及 Agent，或从左下角上传本地文件')
         "
         @keydown="onKeydown"
         @input="refreshMentionState"
@@ -495,27 +471,15 @@ defineExpose({ setDraft })
             accept=".pdf,.docx,.xlsx,.csv,.txt,.md"
             @change="onFileChange"
           />
-          <el-dropdown class="composer__add-menu" trigger="click" placement="top-start" @command="onAddCommand">
-            <button class="composer__icon-action" type="button" aria-label="添加内容">
-              <el-icon><Plus /></el-icon>
-            </button>
-            <template #dropdown>
-              <el-dropdown-menu>
-                <el-dropdown-item command="upload">
-                  <el-icon><Paperclip /></el-icon>
-                  上传本地文件
-                </el-dropdown-item>
-                <el-dropdown-item command="workspace-file">
-                  <el-icon><FolderOpened /></el-icon>
-                  {{ showWorkspaceContext ? '引用团队文件' : '我的文件' }}
-                </el-dropdown-item>
-                <el-dropdown-item command="enterprise-data">
-                  <el-icon><Search /></el-icon>
-                  引用企业数据
-                </el-dropdown-item>
-              </el-dropdown-menu>
-            </template>
-          </el-dropdown>
+          <button
+            class="composer__icon-action composer__upload"
+            type="button"
+            aria-label="上传本地文件"
+            title="上传本地文件"
+            @click="openFilePicker"
+          >
+            <el-icon><Plus /></el-icon>
+          </button>
           <!-- 调用方附加的左侧操作（如“添加知识库”）。 -->
           <slot name="leading-actions" />
           <span v-if="selectedAgentName" class="composer__agent-reference" aria-label="已选择 AI 同事">
@@ -524,14 +488,6 @@ defineExpose({ setDraft })
             <button type="button" aria-label="移除已选择 AI 同事" @click="emit('clear-agent')">
               <el-icon><Close /></el-icon>
             </button>
-          </span>
-          <span
-            v-if="compact"
-            class="composer__compact-trust"
-            :aria-label="showWorkspaceContext ? '按企业身份和工作空间权限执行' : '按当前企业身份与资源权限执行'"
-          >
-            <el-icon><Lock /></el-icon>
-            <span>按企业权限执行</span>
           </span>
           <span v-if="files.length" class="composer__file-count">{{ files.length }} 个文件</span>
         </div>
@@ -549,15 +505,6 @@ defineExpose({ setDraft })
             @click="collapseComposer"
           >
             <el-icon><ArrowDown /></el-icon>
-          </button>
-          <button
-            v-else-if="!pillCapable"
-            class="composer__icon-action composer__voice"
-            type="button"
-            aria-label="语音输入"
-            @click="showVoiceMessage"
-          >
-            <el-icon><Microphone /></el-icon>
           </button>
           <button
             class="composer__send"
@@ -1009,21 +956,8 @@ defineExpose({ setDraft })
   font-size: var(--dsh-font-size-badge);
 }
 
-.composer__compact-trust {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  margin-left: 4px;
-  color: #858a85;
-  font-size: var(--dsh-font-size-badge);
-}
-
 .composer__chevron {
   font-size: var(--dsh-font-size-badge);
-}
-
-.composer__voice {
-  color: #696e69;
 }
 
 .composer__send {
@@ -1145,11 +1079,6 @@ defineExpose({ setDraft })
     margin-left: 7px;
   }
 
-  .composer__compact-trust span {
-    display: none;
-  }
-
-
   .composer__shortcut-hint {
     display: none;
   }
@@ -1168,11 +1097,7 @@ defineExpose({ setDraft })
     box-shadow: 0 6px 24px rgb(0 0 0 / 9%), 0 1px 3px rgb(0 0 0 / 6%);
   }
 
-  .composer--compact .composer__compact-trust {
-    display: none;
-  }
-
-  /* 收起：一行胶囊，只留草稿 /“发消息…”与添加；执行中再留停止按钮。 */
+  /* 收起：一行胶囊，只留草稿 /“发消息…”与上传本地文件；执行中再留停止按钮。 */
   .composer--pill .composer__surface {
     display: flex;
     align-items: center;
@@ -1182,7 +1107,7 @@ defineExpose({ setDraft })
   }
 
   .composer--pill .composer__input,
-  .composer--pill .composer__leading-actions > :not(.composer__add-menu),
+  .composer--pill .composer__leading-actions > :not(.composer__upload),
   .composer--pill .composer__blocked,
   .composer--pill .composer__collapse {
     display: none;
