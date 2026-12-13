@@ -45,6 +45,8 @@ pnpm test:e2e
 
 使用 Bearer 认证的 MCP Connector 前，开发和生产都必须配置 `DSH_CREDENTIAL_MASTER_KEY`。执行 `openssl rand -base64 32` 生成 32 字节 Base64 密钥，并设置 `DSH_CREDENTIAL_MASTER_KEY_ID`（默认 `v1`）。密钥不进入 PostgreSQL 或 Git；数据库只保存 AES-256-GCM 密文、随机 nonce、认证标签和密钥版本。备份或恢复数据库时必须同时通过独立安全渠道备份或恢复对应主密钥，否则已有 Token 无法解密。
 
+本地联调 HTTP 版 Ferry（个人应用目录）时，可在根目录 `.env` 中显式设置 `DSH_WORK_APP_SHORTCUT_ALLOW_LOCALHOST_HTTP=true`，额外放行 `http://localhost`、`http://*.localhost` 与 `http://127.0.0.1` 的应用入口地址；该开关默认关闭，生产部署（`runtime.env`）不启用。
+
 本地完整模式与生产部署使用两套环境文件，且允许 DSH Runtime 目标不同：
 
 - 本地开发使用仓库根目录 `.env`，默认对应 [`.env.example`](../../.env.example) 中的开发兼容 Runtime，可显式设置 `DSH_RUNTIME_COMPATIBILITY=legacy-0.1.1-rc.2`。

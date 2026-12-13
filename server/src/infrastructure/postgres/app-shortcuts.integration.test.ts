@@ -241,6 +241,32 @@ test('仅预置应用开发专家在个人对话装配个人应用目录工具�
   assert.equal(teamTools.includes('app_shortcut_save'), false)
   assert.equal(teamTools.includes('app_shortcut_remove'), false)
 
+  // 服务层纵深防线：即使绕过装配阶段直接以团队空间会话或不存在会话调用工具，也必须被拒绝
+  await assert.rejects(
+    () => shortcuts.saveFromTool(teamAttempt!.manifest, {
+      appKey: 'team-forbidden',
+      name: '团队空间禁止写入',
+      url: 'https://team-forbidden.ferry.example.com/',
+    }),
+    /员工个人对话/,
+  )
+  await assert.rejects(
+    () => shortcuts.removeFromTool(teamAttempt!.manifest, { appKey: 'team-forbidden' }),
+    /员工个人对话/,
+  )
+  await assert.rejects(
+    () => shortcuts.saveFromTool({ ...personalAppDev.manifest, session_id: 'session-does-not-exist' }, {
+      appKey: 'missing-session',
+      name: '无效会话',
+      url: 'https://missing-session.ferry.example.com/',
+    }),
+    /员工个人对话/,
+  )
+  await assert.rejects(
+    () => shortcuts.removeFromTool({ ...personalAppDev.manifest, session_id: 'session-does-not-exist' }, { appKey: 'missing-session' }),
+    /员工个人对话/,
+  )
+
   // 发布试运行不装配
   const trialSessionId = `admin-session-${randomUUID()}`
   await database`
@@ -358,16 +384,28 @@ test('saveFromTool 去重更新、安全校验、跨用户 404 隔离、removeFr
     assert.deepEqual((await ownDelete.json() as { data: unknown }).data, { removed: true, id: saved2.shortcut.id })
   })
 
-  // 工具 removeFromTool 只删本人记录，不影响同事乙同名 appKey
-  const removed = await shortcuts.removeFromTool(secondRun.manifest, { appKey: 'team-signup' })
-  assert.equal(removed.removed, true)
-  assert.equal(removed.id, saved1.shortcut.id)
-  assert.equal((await shortcuts.listByOwner(EMPLOYEE_A)).items.length, 0)
-  assert.equal((await shortcuts.listByOwner(EMPLOYEE_B)).items.length, 1)
+  // 跨用户同 appKey 移除隔离：甲乙均持有 team-signup 时，乙调用 removeFromTool 只删乙自己（再删返 false），甲的记录完好无损
+  const removedB = await shortcuts.removeFromTool(userBRun.manifest, { appKey: 'team-signup' })
+  assert.deepEqual(removedB, { removed: true, appKey: 'team-signup', id: savedB.shortcut.id })
+  assert.equal((await shortcuts.listByOwner(EMPLOYEE_B)).items.length, 0)
+  const removedBAgain = await shortcuts.removeFromTool(userBRun.manifest, { appKey: 'team-signup' })
+  assert.deepEqual(removedBAgain, { removed: false, appKey: 'team-signup', id: null })
+  const remainingA = (await shortcuts.listByOwner(EMPLOYEE_A)).items
+  assert.equal(remainingA.length, 1)
+  assert.equal(remainingA[0]?.id, saved1.shortcut.id)
+  assert.equal(remainingA[0]?.name, '部门团建报名表 v2')
 
-  // 验证审计日志写入（save / delete / remove）
-  const audits = await database<{ action: string; actorId: string; objectType: string }[]>`
-    select action, actor_id as "actorId", object_type as "objectType"
+  // 工具 removeFromTool 再删甲本人的记录
+  const removedA = await shortcuts.removeFromTool(secondRun.manifest, { appKey: 'team-signup' })
+  assert.equal(removedA.removed, true)
+  assert.equal(removedA.id, saved1.shortcut.id)
+  assert.equal((await shortcuts.listByOwner(EMPLOYEE_A)).items.length, 0)
+
+  // 验证审计日志写入（save / delete / remove）：全仓统一 actor_type = 'user' + 发起员工 actor_id，
+  // 工具写入同时通过 executor_principal_id 记录执行 Agent 主体，员工直接 HTTP 删除无 executor_principal_id
+  const audits = await database<{ action: string; actorType: string; actorId: string; objectType: string; executorPrincipalId: string | null }[]>`
+    select action, actor_type as "actorType", actor_id as "actorId",
+           object_type as "objectType", executor_principal_id as "executorPrincipalId"
       from audit_events
      where tenant_id = ${tenantId} and object_type = 'app_shortcut'
      order by occurred_at asc
@@ -376,6 +414,15 @@ test('saveFromTool 去重更新、安全校验、跨用户 404 隔离、removeFr
   assert.ok(actions.includes('app_shortcut.save'))
   assert.ok(actions.includes('app_shortcut.delete'))
   assert.ok(actions.includes('app_shortcut.remove'))
+  for (const row of audits) {
+    assert.equal(row.actorType, 'user')
+  }
+  const saveAudit = audits.find(row => row.action === 'app_shortcut.save')
+  const removeAudit = audits.find(row => row.action === 'app_shortcut.remove')
+  const deleteAudit = audits.find(row => row.action === 'app_shortcut.delete')
+  assert.equal(saveAudit?.executorPrincipalId, 'principal-agent-agent-app-developer')
+  assert.equal(removeAudit?.executorPrincipalId, 'principal-agent-agent-app-developer')
+  assert.equal(deleteAudit?.executorPrincipalId, null)
 })
 
 test('复合外键列级置空：删除来源 Run 与 Session 仅置空对应列，保留目录记录与 tenant_id；删除用户级联清理', async () => {

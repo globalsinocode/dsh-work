@@ -24,7 +24,6 @@ interface MeEntry {
   to: string
   icon: unknown
   badge: string
-  count?: string
 }
 
 const groups = computed<MeEntry[][]>(() => [
@@ -33,7 +32,7 @@ const groups = computed<MeEntry[][]>(() => [
     { label: '定时任务', to: '/automations', icon: AlarmClock, badge: '' },
   ],
   [
-    ...(appShortcuts.hasItems ? [{ label: '应用', to: '/apps', icon: MenuIcon, badge: '', count: String(appShortcuts.items.length) }] : []),
+    ...(appShortcuts.hasItems ? [{ label: '应用', to: '/apps', icon: MenuIcon, badge: '' }] : []),
     { label: 'Skill 广场', to: '/skills', icon: Grid, badge: '' },
     { label: '我的文件', to: '/files', icon: Document, badge: '' },
     { label: '历史对话', to: '/history', icon: Clock, badge: '' },
@@ -71,7 +70,6 @@ onMounted(() => {
         <el-icon class="collab-me__icon" aria-hidden="true"><component :is="entry.icon" /></el-icon>
         <span class="collab-me__label">{{ entry.label }}</span>
         <span v-if="entry.badge" class="collab-me__badge" aria-hidden="true">{{ entry.badge }}</span>
-        <span v-else-if="entry.count" class="collab-me__count" aria-hidden="true">{{ entry.count }}</span>
         <el-icon class="collab-me__chevron" aria-hidden="true"><ArrowRight /></el-icon>
       </RouterLink>
       <button v-if="index === groups.length - 1 && authStore.canAccessAdmin" type="button" class="collab-me__row collab-me__row--button" @click="openAdminConsole()">
@@ -178,11 +176,6 @@ onMounted(() => {
   font-weight: 700;
   line-height: 20px;
   text-align: center;
-}
-
-.collab-me__count {
-  color: var(--dsh-color-muted);
-  font-size: var(--dsh-font-size-caption);
 }
 
 .collab-me__chevron { color: #8a8e8a; font-size: var(--dsh-font-size-body); }

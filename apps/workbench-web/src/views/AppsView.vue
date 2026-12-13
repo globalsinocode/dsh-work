@@ -11,7 +11,6 @@ import { NARROW_SCREEN_QUERY } from '@/container/host'
 import { APP_DEVELOPER_AGENT_ID, useAppShortcutsStore } from '@/stores/app-shortcuts'
 import { useContentStore } from '@/stores/content'
 import type { AppShortcutItem } from '@/types/domain'
-import { formatActivityTime } from '@/utils/activity-time'
 import { notifyActionFailure } from '@/utils/feedback'
 
 const router = useRouter()
@@ -127,7 +126,6 @@ onMounted(() => {
           <p v-if="item.description" class="app-card__description">{{ item.description }}</p>
         </div>
         <div class="app-card__footer">
-          <time class="app-card__time" :datetime="item.updatedAt">{{ formatActivityTime(item.updatedAt) }}</time>
           <div class="app-card__actions">
             <a
               v-if="safeExternalUrl(item.url)"
@@ -223,17 +221,11 @@ onMounted(() => {
 .app-card__footer {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: 8px;
   margin-top: 18px;
   padding-top: 14px;
   border-top: 1px solid #eef0f2;
-}
-
-.app-card__time {
-  flex: 0 0 auto;
-  color: var(--dsh-color-muted);
-  font-size: var(--dsh-font-size-badge);
 }
 
 .app-card__actions {

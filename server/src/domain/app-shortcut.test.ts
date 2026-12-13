@@ -84,6 +84,7 @@ test('normalizeAppShortcutUrl rejects non-HTTPS schemes and IP literals by defau
   for (const bad of [
     'http://example.com/',
     'http://localhost:3000/',
+    'http://team-signup.localhost:3000/',
     'http://127.0.0.1:8080/',
     'javascript:alert(1)',
     'data:text/html,<script>alert(1)</script>',
@@ -101,11 +102,29 @@ test('normalizeAppShortcutUrl rejects non-HTTPS schemes and IP literals by defau
     assert.throws(() => normalizeAppShortcutUrl(bad), { status: 422 }, `expected rejection by default: ${bad}`)
   }
 
-  // 开发开关启用后仅放行明确的 http://localhost 与 http://127.0.0.1
+  // 开发开关启用后仅放行明确的 http://localhost、http://*.localhost 与 http://127.0.0.1
   assert.equal(normalizeAppShortcutUrl('http://localhost:3000/app', { allowLocalhostHttp: true }), 'http://localhost:3000/app')
+  assert.equal(
+    normalizeAppShortcutUrl('http://team-signup.localhost:3000/', { allowLocalhostHttp: true }),
+    'http://team-signup.localhost:3000/',
+  )
+  assert.equal(
+    normalizeAppShortcutUrl('http://Sub.Team-Signup.LOCALHOST:3000/v1', { allowLocalhostHttp: true }),
+    'http://sub.team-signup.localhost:3000/v1',
+  )
   assert.equal(normalizeAppShortcutUrl('http://127.0.0.1:8080/app', { allowLocalhostHttp: true }), 'http://127.0.0.1:8080/app')
   for (const badEvenInDev of [
     'http://example.com/',
+    'http://evil-localhost.com/',
+    'http://localhost.evil.com/',
+    'http://.localhost:3000/',
+    'http://..localhost:3000/',
+    'http://a..localhost:3000/',
+    'http://-bad.localhost:3000/',
+    'http://bad-.localhost:3000/',
+    'http://bad_host.localhost:3000/',
+    'http://team-signup.localhost.:3000/',
+    'http://user@team-signup.localhost:3000/',
     'http://10.0.0.1/',
     'http://192.168.1.10/',
     'http://169.254.169.254/',

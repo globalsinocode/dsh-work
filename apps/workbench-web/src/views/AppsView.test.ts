@@ -56,12 +56,17 @@ const appDeveloperAgent: WorkbenchAgent = {
 }
 
 async function setup(options: {
-  items: AppShortcutItem[]
+  items?: AppShortcutItem[]
   agents?: WorkbenchAgent[]
   narrow?: boolean
+  initialError?: Error
 }) {
   stubScreen(options.narrow ?? false)
-  vi.mocked(workbenchApi.listAppShortcuts).mockResolvedValue({ items: options.items })
+  if (options.initialError) {
+    vi.mocked(workbenchApi.listAppShortcuts).mockRejectedValueOnce(options.initialError)
+  } else {
+    vi.mocked(workbenchApi.listAppShortcuts).mockResolvedValue({ items: options.items ?? [] })
+  }
   vi.mocked(workbenchApi.getAgents).mockResolvedValue(options.agents ?? [])
 
   const pinia = createPinia()
@@ -114,6 +119,7 @@ describe('AppsView', () => {
     expect(link.attributes('target')).toBe('_blank')
     expect(link.attributes('rel')).toBe('noopener noreferrer')
     expect(wrapper.find('a[aria-label="打开 异常链接"]').exists()).toBe(false)
+    expect(wrapper.find('time').exists()).toBe(false)
     wrapper.unmount()
   })
 
@@ -194,6 +200,31 @@ describe('AppsView', () => {
     })
 
     expect(router.currentRoute.value.path).toBe('/c/me')
+    wrapper.unmount()
+  })
+
+  it('stays on /apps showing error and retry when initial load fails with empty list, and renders items after retry', async () => {
+    const { wrapper, router } = await setup({
+      initialError: new Error('应用目录服务暂不可用'),
+      agents: [appDeveloperAgent],
+      narrow: false,
+    })
+
+    expect(router.currentRoute.value.path).toBe('/apps')
+    expect(wrapper.text()).toContain('应用目录服务暂不可用')
+    const retryButton = wrapper.findAll('button').find(button => button.text().trim() === '重试')
+    expect(retryButton).toBeTruthy()
+
+    vi.mocked(workbenchApi.listAppShortcuts).mockResolvedValueOnce({
+      items: [shortcut('s1', 'team-signup', '团建报名')],
+    })
+    await retryButton!.trigger('click')
+    await flushPromises()
+
+    expect(workbenchApi.listAppShortcuts).toHaveBeenCalledTimes(2)
+    expect(router.currentRoute.value.path).toBe('/apps')
+    expect(wrapper.text()).not.toContain('应用目录服务暂不可用')
+    expect(wrapper.get('article[data-app-key="team-signup"]').text()).toContain('团建报名')
     wrapper.unmount()
   })
 })

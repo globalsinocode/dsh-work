@@ -105,6 +105,7 @@ export class PostgresAppShortcutService {
       throw error
     }
     const ownerUserId = await this.resolveInitiatorUserId(manifest)
+    await this.assertPersonalSession(manifest.session_id!)
     assertAlive(signal)
     const candidateId = `app-shortcut-${randomUUID()}`
     const traceId = manifest.trace_id ?? `trace-${manifest.run_id}`
@@ -134,6 +135,8 @@ export class PostgresAppShortcutService {
       const created = saved.id === candidateId
       await writeAudit(tx, {
         actorUserId: ownerUserId,
+        executorPrincipalId: manifest.principal_context?.executed_as ?? null,
+        agentVersionId: manifest.agent_version_id ?? null,
         action: 'app_shortcut.save',
         objectId: saved.id,
         traceId,
@@ -165,6 +168,7 @@ export class PostgresAppShortcutService {
       throw error
     }
     const ownerUserId = await this.resolveInitiatorUserId(manifest)
+    await this.assertPersonalSession(manifest.session_id!)
     assertAlive(signal)
     const traceId = manifest.trace_id ?? `trace-${manifest.run_id}`
 
@@ -177,6 +181,8 @@ export class PostgresAppShortcutService {
       assertAlive(signal)
       await writeAudit(tx, {
         actorUserId: ownerUserId,
+        executorPrincipalId: manifest.principal_context?.executed_as ?? null,
+        agentVersionId: manifest.agent_version_id ?? null,
         action: 'app_shortcut.remove',
         objectId: deleted?.id ?? appKey,
         traceId,
@@ -192,6 +198,19 @@ export class PostgresAppShortcutService {
       })
       return { removed: Boolean(deleted), appKey, id: deleted?.id ?? null }
     })
+  }
+
+  /** 服务层二次核对会话归属个人空间，避免仅依赖装配阶段拦截团队空间或无效会话。 */
+  private async assertPersonalSession(sessionId: string): Promise<void> {
+    const [session] = await this.database<Array<{ workspaceType: string | null }>>`
+      select w.workspace_type as "workspaceType"
+        from sessions s
+        left join workspaces w on w.tenant_id = s.tenant_id and w.id = s.workspace_id
+       where s.tenant_id = ${tenantId} and s.id = ${sessionId}
+    `
+    if (!session || session.workspaceType !== 'personal') {
+      throw toolPreconditionFailed('个人应用目录工具只用于员工个人对话')
+    }
   }
 
   /**
@@ -246,10 +265,17 @@ function toItem(row: AppShortcutRow): AppShortcutItem {
   }
 }
 
+/**
+ * 写入审计事件：与全仓 `audit_events` 口径一致（`0001_m2_platform.sql` 约束 `actor_type` 仅允许
+ * `'user' | 'super_admin' | 'system'`，`0069_authorization_audit_principal.sql` 保留人类发起人为 `actor`，
+ * 并在工具调用场景通过 `executor_principal_id` 记录执行 Agent 的独立身份）。
+ */
 async function writeAudit(
   transaction: DatabaseTransaction,
   input: {
     actorUserId: string
+    executorPrincipalId?: string | null
+    agentVersionId?: string | null
     action: 'app_shortcut.save' | 'app_shortcut.remove' | 'app_shortcut.delete'
     objectId: string
     traceId: string
@@ -260,11 +286,19 @@ async function writeAudit(
   await transaction`
     insert into audit_events (
       id, tenant_id, actor_type, actor_id, action, object_type, object_id,
-      result, trace_id, safe_context
+      result, trace_id, safe_context, executor_principal_id
     ) values (
       ${`audit-${randomUUID()}`}, ${tenantId}, 'user', ${input.actorUserId}, ${input.action},
       'app_shortcut', ${input.objectId}, 'success', ${input.traceId},
-      ${transaction.json({ detail: redactSensitiveText(input.detail), ...(input.extra ?? {}) })}
+      ${transaction.json({ detail: redactSensitiveText(input.detail), ...(input.extra ?? {}) })},
+      coalesce(
+        (select ep.id from execution_principals ep
+          where ep.tenant_id = ${tenantId} and ep.id = ${input.executorPrincipalId ?? null}),
+        (select ep.id from agent_versions av
+           join execution_principals ep
+             on ep.tenant_id = av.tenant_id and ep.agent_id = av.agent_id and ep.kind = 'agent'
+          where av.tenant_id = ${tenantId} and av.id = ${input.agentVersionId ?? null})
+      )
     )
   `
 }

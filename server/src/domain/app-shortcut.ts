@@ -61,12 +61,19 @@ function rawHostWithoutPort(authority: string): string {
   return (colon >= 0 ? authority.slice(0, colon) : authority).toLowerCase()
 }
 
+function isAllowedLocalhostSubdomain(host: string): boolean {
+  if (!host.endsWith('.localhost') || host.length > 253) return false
+  const prefix = host.slice(0, -'.localhost'.length)
+  if (!prefix) return false
+  return prefix.split('.').every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))
+}
+
 /**
  * 规范化并严格校验个人应用入口 URL：
  * - 用 `new URL()` 解析并存储规范化 `href`；
  * - 拒绝空白与控制字符、超过 2048 字符、`#` 片段过长、带 username/password（含空 `@`）；
  * - 仅允许 `https:` 且拒绝所有 IP 字面量（IPv4/IPv6 及十进制/十六进制变形）；
- * - 仅在显式开启开发环境开关时放行 `http://localhost` 与 `http://127.0.0.1`；
+ * - 仅在显式开启开发环境开关时放行 `http://localhost`、`http://*.localhost` 与 `http://127.0.0.1`；
  * - 纯本地解析，绝不发起任何网络请求。
  */
 export function normalizeAppShortcutUrl(
@@ -119,7 +126,8 @@ export function normalizeAppShortcutUrl(
     if (options.allowLocalhostHttp === true) {
       const rawHost = rawHostWithoutPort(authority)
       if ((normalizedHost === 'localhost' && rawHost === 'localhost')
-        || (normalizedHost === '127.0.0.1' && rawHost === '127.0.0.1')) {
+        || (normalizedHost === '127.0.0.1' && rawHost === '127.0.0.1')
+        || (normalizedHost === rawHost && isAllowedLocalhostSubdomain(normalizedHost))) {
         return parsed.href
       }
       if (isIP(bareHost) !== 0) {

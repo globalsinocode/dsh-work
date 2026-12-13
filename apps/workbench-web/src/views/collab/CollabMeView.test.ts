@@ -66,7 +66,7 @@ describe('CollabMeView', () => {
     const wrapper = await setup('employee')
     const labels = wrapper.findAll('.collab-me__label').map(label => label.text())
     expect(labels.indexOf('应用')).toBe(labels.indexOf('Skill 广场') - 1)
-    expect(wrapper.get('.collab-me__count').text()).toBe('1')
+    expect(wrapper.find('.collab-me__count').exists()).toBe(false)
     wrapper.unmount()
   })
 })
