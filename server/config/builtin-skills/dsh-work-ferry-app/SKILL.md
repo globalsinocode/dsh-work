@@ -1,7 +1,7 @@
 ---
 name: 应用开发（平台内置）
 description: 员工要求新建、修改或发布网页小应用（报名表、登记表、审批单、台账、看板等）时，先激活本方法再动手：从 Ferry 模板开始改，按约定处理访问者身份、数据库和密钥，打包上传并跟踪发布结果。
-version: 1.0.0
+version: 1.0.1
 allowed-tools: [read, glob, grep]
 ---
 
@@ -22,7 +22,7 @@ allowed-tools: [read, glob, grep]
 
 ## 发布
 
-1. 调用 `prepare_app`，取得 `version` 和 `uploadUrl`。`uploadUrl` 只能用一次，15 分钟内有效，过期就重新调用。
+1. 调用 `prepare_app`，取得 `version` 和 `uploadUrl`。`uploadUrl` 只能用一次，到 `uploadExpiresAt` 失效，过期就重新调用。
 2. 在应用目录里打包，`app.yaml` 要在压缩包根目录。先删掉 `node_modules`、`dist`、`.git` 和 `.env`：
    `python3 -c "import shutil; shutil.make_archive('../app', 'zip', '.')"`
 3. 上传：`curl -sS -T ../app.zip "<uploadUrl>"`。返回里有 `version` 才算成功；返回错误就按提示改好，重新打包上传。

@@ -113,6 +113,7 @@ test('administrator views built-in Skills read-only, sets a covered scenario and
   await expect(builtin.getByText('文件分析（平台内置）', { exact: true })).toBeVisible()
   await expect(builtin.getByText('HTML 页面（平台内置）', { exact: true })).toBeVisible()
   await expect(builtin.getByText('Office 文档（平台内置）', { exact: true })).toBeVisible()
+  await expect(builtin.getByText('应用开发（平台内置）', { exact: true })).toBeVisible()
 
   await builtin.getByRole('row', { name: /HTML 页面（平台内置）/ }).getByRole('button', { name: '查看' }).click()
   const builtinDetail = page.getByRole('dialog', { name: 'HTML 页面（平台内置）' })

@@ -351,10 +351,10 @@
 
 2026-12-13 确认内置。“应用开发专家”帮员工制作网页小应用并发布到 Ferry。SOUL.md、AGENTS.md 与验证问题在 `server/config/agent-presets/app-developer/`，开发与发布方法是平台内置 Skill `dsh-work-ferry-app`（5.5），都随代码发布。它是普通 Agent，执行、授权与出站都走已有机制，平台代码不含 Ferry 的接口调用。
 
-- **默认预置：** 服务启动时建成未发布草稿（`APD-01`），已存在则不改动；新版本的 SOUL.md、AGENTS.md 不更新已建成的 Agent，内置 Skill 随代码更新。
+- **默认预置：** 服务启动时建成未发布草稿（`APD-01`），已存在则不改动，唯一例外是未发布草稿没有任何测试问题时补写预置问题（包括被管理员清空的；Skill 创建专家相同）；新版本的 SOUL.md、AGENTS.md 不更新已建成的 Agent，内置 Skill 随代码更新。
 - **启用：** 管理员登记 Ferry 的 MCP Connector（员工 OAuth 或个人 Token；共享 Token 会让所有人的应用归到同一个 Ferry 账号），在该 Agent 的“能力”中选择它，再按普通 Agent 设置可见范围、批准能力、验证并发布。验证不调用 MCP，发布后应由一名员工实际制作并发布一个应用。
 - **专用 Skill：** `dsh-work-ferry-app` 只为这个 Agent 装配，不提供给其他 Agent，也不出现在 `list_available_skills`；可覆盖、可紧急停用，与其他内置 Skill 相同。DSH 不把 MCP 服务自带的使用说明交给模型，所以发布步骤写在 Skill 中；Ferry 的发布流程变化时要同步修改。
-- **前提：** Ferry 的上传地址加入出站白名单；非本机部署在 Ferry 的“Agent 接入”页填写回调地址 `<员工工作台地址>/oauth/mcp/callback`；默认模型足够快——一次制作并发布约 25 次工具调用，DeepSeek V4 Pro 用时约 3 分半，超过 Runtime“单次执行超时”会中断。
+- **前提：** Ferry 的上传地址加入出站白名单；非本机部署在 Ferry 的“Agent 接入”页填写回调地址 `<员工工作台地址>/oauth/mcp/callback`；默认模型足够快——一次制作并发布约 25 次工具调用，DeepSeek V4 Pro 用时约 3 分半，超过“平台配置”中的“单次执行超时”会中断。预置的 600 秒受该值限制，默认 5 分钟（300 秒）时发布失败再重试容易超时，启用前建议调到 10 分钟（600 秒，对所有 Agent 生效）。
 
 ## 6. Skill Python 执行
 

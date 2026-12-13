@@ -23,7 +23,7 @@
 | [个人工作台](catalog/workbench.md) | 对话、成果、结果核验、Skill 广场与 AI 同事目录、列表页统一页头、跨轮成果延续、推荐 AI 同事。 |
 | [项目空间](catalog/project-space.md) | 团队空间导航与共享讨论、项目空间 S0–S4、Agent 维护项目任务（S6）。 |
 | [员工端协作模式（S5）](catalog/collab-mode.md) | 协作模式（2026-12 工作模式下线）：壳层、旧地址跳转、对话列表、单聊、群聊、群组任务详情、群组与成员选择、@ 同事提醒、从 Skill 广场选用 Skill。 |
-| [Agent](catalog/agents.md) | Agent 定义与能力、详情与发布、岗位权限、轻量自动任务、经验迭代与主动记忆。 |
+| [Agent](catalog/agents.md) | Agent 定义与能力、详情与发布、岗位权限、轻量自动任务、经验迭代与主动记忆、应用开发专家。 |
 | [管理端与平台](catalog/admin-platform.md) | 冒烟环境、登录与身份、管理端、内置工具与操作计划、MCP、持久化等待与审批、平台内置 Skill、错误记录与使用情况、错误记录定位优化、平台配置。 |
 | [Skill 创建专家与可见范围](catalog/skill-creator.md) | Skill 可见范围、员工经 Skill 创建专家生成草稿并提交、管理员审核发布、Skill 广场“创建 Skill”入口、专家草稿预置。 |
 | [站内通知](catalog/notifications.md) | 与本人相关事件的通知记录、读取时权限解析、未读、已读与静音；员工端通知入口与面板。 |
