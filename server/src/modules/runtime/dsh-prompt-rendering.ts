@@ -161,7 +161,7 @@ export function renderSystemPrompt(manifest: RuntimeManifest, options: {
   if (manifest.tools.some(tool => tool.id === 'app_shortcut_save' || tool.id === 'app_shortcut_remove')) {
     sections.push([
       '# 个人应用目录',
-      '在 Ferry 侧通过 get_publish_status 确认应用发布成功并拿到访问地址后，调用 app_shortcut_save 把该应用收录到发起员工本人的“应用”目录：`appKey` 填 Ferry 应用名（同一应用重新发布时覆盖更新），`name` 填给员工看的应用名称，`url` 填 Ferry 返回的 HTTPS 访问地址，`description` 可选填简短说明。发布失败、未完成或未获得有效地址时不要调用。',
+      '在 Ferry 侧通过 get_publish_status 确认应用发布成功并拿到访问地址后，调用 app_shortcut_save 把该应用收录到发起员工本人的“应用”目录：`appKey` 填 Ferry 应用名（同一应用重新发布时覆盖更新），`name` 填给员工看的应用名称，`url` 填 Ferry 返回的 HTTP/HTTPS 访问地址，`description` 可选填简短说明。发布失败、未完成或未获得有效地址时不要调用。',
       '员工要求下线应用并在 Ferry 下线成功后，调用 app_shortcut_remove（`appKey` 填 Ferry 应用名）从其个人应用目录中移除对应入口。',
       '个人应用目录只是发起员工本人的快捷书签，不代表 Ferry 上的实际线上状态；员工问“我发布过哪些应用”时，仍调用 Ferry 工具查询，不要以个人应用目录为准。',
     ].join('\n'))

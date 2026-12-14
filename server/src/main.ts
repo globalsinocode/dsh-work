@@ -1,5 +1,4 @@
 import { tenantId } from './domain/tenant.ts'
-import { isLocalhostHttpAllowed } from './domain/app-shortcut.ts'
 import { resolvePlatformTimezone } from './domain/execution-time.ts'
 import { readFileSync } from 'node:fs'
 import { createServer } from 'node:http'
@@ -868,9 +867,7 @@ async function start() {
   registerConversationTargetRoutes(router, new PostgresConversationTargetService(database, agents), authorization)
   const userNotifications = new PostgresUserNotificationService(database, { settings: platformSettings })
   registerUserNotificationRoutes(router, userNotifications, authorization)
-  const appShortcuts = runtimePorts.provide('appShortcuts', new PostgresAppShortcutService(database, {
-    allowLocalhostHttp: isLocalhostHttpAllowed(process.env),
-  }))
+  const appShortcuts = runtimePorts.provide('appShortcuts', new PostgresAppShortcutService(database))
   registerAppShortcutRoutes(router, appShortcuts, authorization)
   registerKnowledgeRoutes(router, knowledgeBases, authorization)
   registerKnowledgeAdminRoutes(router, knowledgeAdmin)

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { createServer, type Server } from 'node:http'
+import http, { createServer, type Server } from 'node:http'
+import https from 'node:https'
 import { after, before, test } from 'node:test'
 
 import { Router } from '../../http/router.ts'
@@ -293,14 +294,34 @@ test('saveFromTool 去重更新、安全校验、跨用户 404 隔离、removeFr
   const secondRun = await createSessionAndRun(EMPLOYEE_A, appDevVersionId)
   const userBRun = await createSessionAndRun(EMPLOYEE_B, appDevVersionId)
 
-  // 拒绝非 HTTPS / IP / 非个人运行 / 非人类发起主体
+  // 拒绝危险协议 / userinfo / 空白与控制字符 / 超长地址与片段 / 非个人运行 / 非人类发起主体
   await assert.rejects(
-    () => shortcuts.saveFromTool(firstRun.manifest, { appKey: 'bad-url', name: '非法', url: 'http://example.com/' }),
-    /HTTPS/,
+    () => shortcuts.saveFromTool(firstRun.manifest, { appKey: 'bad-js', name: '非法协议', url: 'javascript:alert(1)' }),
+    /HTTP 或 HTTPS/,
   )
   await assert.rejects(
-    () => shortcuts.saveFromTool(firstRun.manifest, { appKey: 'bad-ip', name: 'IP', url: 'https://10.0.0.1/' }),
-    /IP/,
+    () => shortcuts.saveFromTool(firstRun.manifest, { appKey: 'bad-data', name: '非法数据协议', url: 'data:text/html,hi' }),
+    /HTTP 或 HTTPS/,
+  )
+  await assert.rejects(
+    () => shortcuts.saveFromTool(firstRun.manifest, { appKey: 'bad-userinfo', name: '带账号', url: 'http://user:pass@192.168.31.46:18081/app' }),
+    /用户名或密码/,
+  )
+  await assert.rejects(
+    () => shortcuts.saveFromTool(firstRun.manifest, { appKey: 'bad-empty-at', name: '空账号', url: 'http://@time-show.apps.localhost/' }),
+    /用户名或密码/,
+  )
+  await assert.rejects(
+    () => shortcuts.saveFromTool(firstRun.manifest, { appKey: 'bad-ctrl', name: '控制字符', url: 'http://time-show.apps.localhost/\n' }),
+    /空白或控制字符/,
+  )
+  await assert.rejects(
+    () => shortcuts.saveFromTool(firstRun.manifest, { appKey: 'bad-long', name: '超长地址', url: `https://example.com/${'a'.repeat(2050)}` }),
+    /超过 2048/,
+  )
+  await assert.rejects(
+    () => shortcuts.saveFromTool(firstRun.manifest, { appKey: 'bad-hash', name: '超长片段', url: `https://example.com/#${'x'.repeat(256)}` }),
+    /片段/,
   )
   await assert.rejects(
     () => shortcuts.saveFromTool({ ...firstRun.manifest, purpose: 'automation' }, { appKey: 'a', name: 'a', url: 'https://a.example.com/' }),
@@ -400,6 +421,47 @@ test('saveFromTool 去重更新、安全校验、跨用户 404 隔离、removeFr
   assert.equal(removedA.removed, true)
   assert.equal(removedA.id, saved1.shortcut.id)
   assert.equal((await shortcuts.listByOwner(EMPLOYEE_A)).items.length, 0)
+
+  // 验证默认放行合法 HTTP 本地/内网地址（含 .apps.localhost、内网 IP 与 localhost），且全程零 SSRF 网络请求
+  const httpSamples = [
+    { appKey: 'time-show', name: '时钟展示', url: 'http://time-show.apps.localhost', expected: 'http://time-show.apps.localhost/' },
+    { appKey: 'lan-app', name: '内网工单', url: 'http://192.168.31.46:18081/app', expected: 'http://192.168.31.46:18081/app' },
+    { appKey: 'local-app', name: '本地调试', url: 'http://localhost:3000', expected: 'http://localhost:3000/' },
+  ] as const
+  const originalFetch = globalThis.fetch
+  const originalHttpRequest = http.request
+  const originalHttpsRequest = https.request
+  let networkCalls = 0
+  globalThis.fetch = (async () => {
+    networkCalls += 1
+    throw new Error('fetch must never be called during app shortcut save')
+  }) as typeof fetch
+  http.request = (() => {
+    networkCalls += 1
+    throw new Error('http.request must never be called during app shortcut save')
+  }) as typeof http.request
+  https.request = (() => {
+    networkCalls += 1
+    throw new Error('https.request must never be called during app shortcut save')
+  }) as typeof https.request
+  try {
+    for (const sample of httpSamples) {
+      const saved = await shortcuts.saveFromTool(firstRun.manifest, {
+        appKey: sample.appKey,
+        name: sample.name,
+        url: sample.url,
+      })
+      assert.equal(saved.created, true)
+      assert.equal(saved.shortcut.url, sample.expected)
+      const removed = await shortcuts.removeFromTool(firstRun.manifest, { appKey: sample.appKey })
+      assert.equal(removed.removed, true)
+    }
+    assert.equal(networkCalls, 0, '零 SSRF：saveFromTool 绝不向应用地址发起网络请求')
+  } finally {
+    globalThis.fetch = originalFetch
+    http.request = originalHttpRequest
+    https.request = originalHttpsRequest
+  }
 
   // 验证审计日志写入（save / delete / remove）：全仓统一 actor_type = 'user' + 发起员工 actor_id，
   // 工具写入同时通过 executor_principal_id 记录执行 Agent 主体，员工直接 HTTP 删除无 executor_principal_id

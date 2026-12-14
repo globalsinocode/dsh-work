@@ -9,14 +9,13 @@ import {
   APP_SHORTCUT_KEY_MAX_LENGTH,
   APP_SHORTCUT_NAME_MAX_LENGTH,
   APP_SHORTCUT_URL_MAX_LENGTH,
-  isLocalhostHttpAllowed,
   normalizeAppShortcutDescription,
   normalizeAppShortcutKey,
   normalizeAppShortcutName,
   normalizeAppShortcutUrl,
 } from './app-shortcut.ts'
 
-test('normalizeAppShortcutUrl accepts valid HTTPS URLs and returns canonical href without network calls', () => {
+test('normalizeAppShortcutUrl accepts valid HTTP/HTTPS URLs and returns canonical href without network calls', () => {
   const originalFetch = globalThis.fetch
   const originalHttpRequest = http.request
   const originalHttpsRequest = https.request
@@ -47,6 +46,38 @@ test('normalizeAppShortcutUrl accepts valid HTTPS URLs and returns canonical hre
       normalizeAppShortcutUrl('https://apps.example.com/path/with/中文'),
       'https://apps.example.com/path/with/%E4%B8%AD%E6%96%87',
     )
+    assert.equal(
+      normalizeAppShortcutUrl('http://time-show.apps.localhost'),
+      'http://time-show.apps.localhost/',
+    )
+    assert.equal(
+      normalizeAppShortcutUrl('HTTP://Time-Show.Apps.Localhost:80/v1?lang=zh'),
+      'http://time-show.apps.localhost/v1?lang=zh',
+    )
+    assert.equal(
+      normalizeAppShortcutUrl('http://localhost:3000'),
+      'http://localhost:3000/',
+    )
+    assert.equal(
+      normalizeAppShortcutUrl('http://127.0.0.1:8081/app'),
+      'http://127.0.0.1:8081/app',
+    )
+    assert.equal(
+      normalizeAppShortcutUrl('http://192.168.31.46:18081/app'),
+      'http://192.168.31.46:18081/app',
+    )
+    assert.equal(
+      normalizeAppShortcutUrl('https://192.168.31.46:18443/app'),
+      'https://192.168.31.46:18443/app',
+    )
+    assert.equal(
+      normalizeAppShortcutUrl('http://[::1]:8080/dashboard'),
+      'http://[::1]:8080/dashboard',
+    )
+    assert.equal(
+      normalizeAppShortcutUrl('http://apps.example.com/path/@ok'),
+      'http://apps.example.com/path/@ok',
+    )
     assert.equal(networkCalls, 0, '零 SSRF：URL 校验绝不发起任何网络请求')
   } finally {
     globalThis.fetch = originalFetch
@@ -55,17 +86,31 @@ test('normalizeAppShortcutUrl accepts valid HTTPS URLs and returns canonical hre
   }
 })
 
-test('normalizeAppShortcutUrl rejects userinfo, whitespace/control chars, excessive length, and long hash fragments', () => {
+test('normalizeAppShortcutUrl rejects non-HTTP(S) schemes, missing host, userinfo, whitespace/control chars, excessive length, and long hash fragments', () => {
   for (const bad of [
     '',
     '   ',
     'not-a-url',
+    'javascript:alert(1)',
+    'JAVASCRIPT:alert(1)',
+    'data:text/html,<script>alert(1)</script>',
+    'file:///etc/passwd',
+    'ftp://example.com/file',
+    'mailto:user@example.com',
+    'ws://example.com/socket',
+    'http://',
+    'https://',
+    'http://:8080/',
+    'http:time-show.apps.localhost',
+    'https:/example.com/',
     'https://user:pass@example.com/',
+    'http://user:pass@192.168.31.46:18081/app',
     'https://user@example.com/',
+    'http://@time-show.apps.localhost/',
     'https://@example.com/',
     'https://example.com/a b',
     ' https://example.com/',
-    'https://example.com/\tpath',
+    'http://time-show.apps.localhost/\tpath',
     'https://exa\nmple.com/',
     'https://example.com/\r\n',
     'https://example.com/\u0000',
@@ -78,73 +123,6 @@ test('normalizeAppShortcutUrl rejects userinfo, whitespace/control chars, excess
     assert.throws(() => normalizeAppShortcutUrl(bad), { status: 422 }, `expected rejection for: ${JSON.stringify(bad)}`)
   }
   assert.doesNotThrow(() => normalizeAppShortcutUrl(`https://example.com/#${'x'.repeat(APP_SHORTCUT_HASH_MAX_LENGTH - 1)}`))
-})
-
-test('normalizeAppShortcutUrl rejects non-HTTPS schemes and IP literals by default, allowing localhost HTTP only with dev switch', () => {
-  for (const bad of [
-    'http://example.com/',
-    'http://localhost:3000/',
-    'http://team-signup.localhost:3000/',
-    'http://127.0.0.1:8080/',
-    'javascript:alert(1)',
-    'data:text/html,<script>alert(1)</script>',
-    'file:///etc/passwd',
-    'ftp://example.com/file',
-    'https://127.0.0.1/',
-    'https://10.0.0.1/',
-    'https://169.254.169.254/latest/meta-data/',
-    'https://192.168.1.10/',
-    'https://[::1]/',
-    'https://[fe80::1]/',
-    'https://2130706433/',
-    'https://0x7f000001/',
-  ]) {
-    assert.throws(() => normalizeAppShortcutUrl(bad), { status: 422 }, `expected rejection by default: ${bad}`)
-  }
-
-  // 开发开关启用后仅放行明确的 http://localhost、http://*.localhost 与 http://127.0.0.1
-  assert.equal(normalizeAppShortcutUrl('http://localhost:3000/app', { allowLocalhostHttp: true }), 'http://localhost:3000/app')
-  assert.equal(
-    normalizeAppShortcutUrl('http://team-signup.localhost:3000/', { allowLocalhostHttp: true }),
-    'http://team-signup.localhost:3000/',
-  )
-  assert.equal(
-    normalizeAppShortcutUrl('http://Sub.Team-Signup.LOCALHOST:3000/v1', { allowLocalhostHttp: true }),
-    'http://sub.team-signup.localhost:3000/v1',
-  )
-  assert.equal(normalizeAppShortcutUrl('http://127.0.0.1:8080/app', { allowLocalhostHttp: true }), 'http://127.0.0.1:8080/app')
-  for (const badEvenInDev of [
-    'http://example.com/',
-    'http://evil-localhost.com/',
-    'http://localhost.evil.com/',
-    'http://.localhost:3000/',
-    'http://..localhost:3000/',
-    'http://a..localhost:3000/',
-    'http://-bad.localhost:3000/',
-    'http://bad-.localhost:3000/',
-    'http://bad_host.localhost:3000/',
-    'http://team-signup.localhost.:3000/',
-    'http://user@team-signup.localhost:3000/',
-    'http://10.0.0.1/',
-    'http://192.168.1.10/',
-    'http://169.254.169.254/',
-    'http://[::1]:3000/',
-    'http://2130706433/',
-    'http://0x7f000001/',
-    'http://127.1/',
-    'https://127.0.0.1/',
-    'https://10.0.0.1/',
-  ]) {
-    assert.throws(
-      () => normalizeAppShortcutUrl(badEvenInDev, { allowLocalhostHttp: true }),
-      { status: 422 },
-      `expected rejection even with dev switch: ${badEvenInDev}`,
-    )
-  }
-
-  assert.equal(isLocalhostHttpAllowed({}), false)
-  assert.equal(isLocalhostHttpAllowed({ DSH_WORK_APP_SHORTCUT_ALLOW_LOCALHOST_HTTP: 'false' }), false)
-  assert.equal(isLocalhostHttpAllowed({ DSH_WORK_APP_SHORTCUT_ALLOW_LOCALHOST_HTTP: 'true' }), true)
 })
 
 test('appKey, name, and description validators enforce trimming, control-char rejection, and length bounds', () => {

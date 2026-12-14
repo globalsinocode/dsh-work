@@ -90,7 +90,7 @@ export const builtinTools: readonly BuiltinTool[] = [
   { name: 'skill_draft_save', label: '保存 Skill 草稿', source: 'platform', effect: 'write', risk: 'low', assembly: 'personal-conversation', constraints: [skillCreationOnly, '只保存草稿，提交审核由员工决定', '按 Skill 包规则校验，不覆盖已有 Skill'] },
   { name: 'propose_plan', label: '提出执行计划', source: 'platform', effect: 'write', risk: 'low', assembly: 'personal-conversation', constraints: [planningOnly, '2～10 步，提出后结束本轮', '员工确认或修改意见作为下一条消息发出'] },
   { name: 'ask_user', label: '向员工提问', source: 'platform', effect: 'write', risk: 'low', assembly: 'personal-conversation', constraints: [askUserOnly, '每次 1～3 个问题，提问后结束本轮', '员工的回答作为下一条消息发出'] },
-  { name: 'app_shortcut_save', label: '收录个人应用入口', source: 'platform', effect: 'write', risk: 'low', assembly: 'personal-conversation', constraints: [appDeveloperOnly, '仅个人对话，只写入发起员工本人的应用目录', '按应用名去重更新，仅接受合法 HTTPS 网址'] },
+  { name: 'app_shortcut_save', label: '收录个人应用入口', source: 'platform', effect: 'write', risk: 'low', assembly: 'personal-conversation', constraints: [appDeveloperOnly, '仅个人对话，只写入发起员工本人的应用目录', '按应用名去重更新，仅接受合法 HTTP/HTTPS 网址'] },
   { name: 'app_shortcut_remove', label: '移除个人应用入口', source: 'platform', effect: 'write', risk: 'low', assembly: 'personal-conversation', constraints: [appDeveloperOnly, '仅个人对话，只移除发起员工本人的应用目录入口'] },
 ]
 

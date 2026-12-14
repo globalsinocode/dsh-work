@@ -303,13 +303,13 @@ export const platformToolContracts = {
     effect: 'write', retryPolicy: 'never', concurrencyPolicy: 'serialized', timeoutMs: 60_000,
   }),
   app_shortcut_save: contract({
-    description: 'Save or update a personal app shortcut in the employee\'s own App directory after the app is successfully published on Ferry. Only the employee who started this conversation can see it. Use the Ferry app name as appKey so republishing updates the existing shortcut instead of creating duplicates. url must be the valid HTTPS address returned by Ferry (no userinfo, no IP literals).',
+    description: 'Save or update a personal app shortcut in the employee\'s own App directory after the app is successfully published on Ferry. Only the employee who started this conversation can see it. Use the Ferry app name as appKey so republishing updates the existing shortcut instead of creating duplicates. url must be the valid HTTP or HTTPS address returned by Ferry (no userinfo).',
     inputSchema: {
       type: 'object', additionalProperties: false,
       properties: {
         appKey: { type: 'string', minLength: 1, maxLength: 128, description: 'Ferry app name used as the unique key within the employee\'s personal App directory.' },
         name: { type: 'string', minLength: 1, maxLength: 120, description: 'Display name of the app.' },
-        url: { type: 'string', minLength: 1, maxLength: 2048, description: 'Published HTTPS access URL of the app.' },
+        url: { type: 'string', minLength: 1, maxLength: 2048, description: 'Published HTTP or HTTPS access URL of the app.' },
         description: { type: 'string', maxLength: 500, description: 'Optional short description of the app.' },
       },
       required: ['appKey', 'name', 'url'],

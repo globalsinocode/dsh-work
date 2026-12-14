@@ -28,10 +28,6 @@ interface AppShortcutRow {
   updatedAt: Date
 }
 
-export interface AppShortcutServiceOptions {
-  allowLocalhostHttp?: boolean
-}
-
 /**
  * 个人应用目录服务（功能规则 5.7）。
  *
@@ -42,11 +38,9 @@ export interface AppShortcutServiceOptions {
  */
 export class PostgresAppShortcutService {
   private readonly database: DatabaseClient
-  private readonly allowLocalhostHttp: boolean
 
-  constructor(database: DatabaseClient, options: AppShortcutServiceOptions = {}) {
+  constructor(database: DatabaseClient) {
     this.database = database
-    this.allowLocalhostHttp = options.allowLocalhostHttp === true
   }
 
   async listByOwner(userId: string): Promise<{ items: AppShortcutItem[] }> {
@@ -98,7 +92,7 @@ export class PostgresAppShortcutService {
     try {
       appKey = normalizeAppShortcutKey(input['appKey'])
       name = normalizeAppShortcutName(input['name'])
-      url = normalizeAppShortcutUrl(input['url'], { allowLocalhostHttp: this.allowLocalhostHttp })
+      url = normalizeAppShortcutUrl(input['url'])
       description = normalizeAppShortcutDescription(input['description'])
     } catch (error) {
       if (error instanceof RequestError) throw toolPreconditionFailed(error.message)

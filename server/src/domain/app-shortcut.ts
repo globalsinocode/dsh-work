@@ -1,5 +1,3 @@
-import { isIP } from 'node:net'
-
 import { invalidRequest } from './request-errors.ts'
 
 /**
@@ -26,11 +24,6 @@ export const APP_SHORTCUT_DESCRIPTION_MAX_LENGTH = 500
 export const APP_SHORTCUT_URL_MAX_LENGTH = 2048
 export const APP_SHORTCUT_HASH_MAX_LENGTH = 256
 
-/** 仅用于显式开启的本地开发开关，生产环境默认关闭。 */
-export function isLocalhostHttpAllowed(env: Record<string, string | undefined> = process.env): boolean {
-  return env['DSH_WORK_APP_SHORTCUT_ALLOW_LOCALHOST_HTTP'] === 'true'
-}
-
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/
 // eslint-disable-next-line no-control-regex
@@ -38,7 +31,7 @@ const WHITESPACE_OR_CONTROL = /[\s\u0000-\u001f\u007f]/
 
 /**
  * 提取原始 URL authority（`://` 之后到首个 `/`, `?`, `#` 之前），用于拦截
- * WHATWG URL 解析器静默容忍的空 userinfo（如 `https://@example.com`）和混淆 IP 形式。
+ * WHATWG URL 解析器静默容忍的空 userinfo（如 `https://@example.com`）与缺失 `://` 的畸形地址。
  */
 function rawAuthority(raw: string): string | null {
   const schemeEnd = raw.indexOf('://')
@@ -52,34 +45,14 @@ function rawAuthority(raw: string): string | null {
   return raw.slice(start, end)
 }
 
-function rawHostWithoutPort(authority: string): string {
-  if (authority.startsWith('[')) {
-    const closing = authority.indexOf(']')
-    return closing > 0 ? authority.slice(0, closing + 1).toLowerCase() : authority.toLowerCase()
-  }
-  const colon = authority.indexOf(':')
-  return (colon >= 0 ? authority.slice(0, colon) : authority).toLowerCase()
-}
-
-function isAllowedLocalhostSubdomain(host: string): boolean {
-  if (!host.endsWith('.localhost') || host.length > 253) return false
-  const prefix = host.slice(0, -'.localhost'.length)
-  if (!prefix) return false
-  return prefix.split('.').every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))
-}
-
 /**
  * 规范化并严格校验个人应用入口 URL：
  * - 用 `new URL()` 解析并存储规范化 `href`；
- * - 拒绝空白与控制字符、超过 2048 字符、`#` 片段过长、带 username/password（含空 `@`）；
- * - 仅允许 `https:` 且拒绝所有 IP 字面量（IPv4/IPv6 及十进制/十六进制变形）；
- * - 仅在显式开启开发环境开关时放行 `http://localhost`、`http://*.localhost` 与 `http://127.0.0.1`；
- * - 纯本地解析，绝不发起任何网络请求。
+ * - 允许所有合法的 `https:` 与 `http:` 地址（含本地与企业内网地址）；
+ * - 拒绝非 `http:`/`https:` 协议、空主机名、空白与控制字符、规范化超过 2048 字符、`#` 片段过长、带 username/password（含空 `@`）；
+ * - 纯本地解析，绝不发起任何网络请求（零 SSRF）。
  */
-export function normalizeAppShortcutUrl(
-  raw: unknown,
-  options: { allowLocalhostHttp?: boolean } = {},
-): string {
+export function normalizeAppShortcutUrl(raw: unknown): string {
   if (typeof raw !== 'string' || raw.length === 0) {
     throw invalidRequest('应用地址不能为空')
   }
@@ -98,6 +71,9 @@ export function normalizeAppShortcutUrl(
   if (parsed.href.length > APP_SHORTCUT_URL_MAX_LENGTH) {
     throw invalidRequest(`应用地址不能超过 ${APP_SHORTCUT_URL_MAX_LENGTH} 个字符`)
   }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw invalidRequest('应用地址仅支持 HTTP 或 HTTPS 协议')
+  }
   const authority = rawAuthority(raw)
   if (!authority) {
     throw invalidRequest('应用地址缺少有效主机名')
@@ -109,35 +85,12 @@ export function normalizeAppShortcutUrl(
     throw invalidRequest(`应用地址片段（#）不能超过 ${APP_SHORTCUT_HASH_MAX_LENGTH} 个字符`)
   }
 
-  const normalizedHost = parsed.hostname.toLowerCase()
-  const bareHost = normalizedHost.replace(/^\[|\]$/g, '')
+  const bareHost = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '')
   if (!bareHost) {
     throw invalidRequest('应用地址缺少有效主机名')
   }
 
-  if (parsed.protocol === 'https:') {
-    if (isIP(bareHost) !== 0) {
-      throw invalidRequest('应用地址不允许使用 IP 地址')
-    }
-    return parsed.href
-  }
-
-  if (parsed.protocol === 'http:') {
-    if (options.allowLocalhostHttp === true) {
-      const rawHost = rawHostWithoutPort(authority)
-      if ((normalizedHost === 'localhost' && rawHost === 'localhost')
-        || (normalizedHost === '127.0.0.1' && rawHost === '127.0.0.1')
-        || (normalizedHost === rawHost && isAllowedLocalhostSubdomain(normalizedHost))) {
-        return parsed.href
-      }
-      if (isIP(bareHost) !== 0) {
-        throw invalidRequest('应用地址不允许使用该 IP 地址')
-      }
-    }
-    throw invalidRequest('应用地址仅支持 HTTPS 协议')
-  }
-
-  throw invalidRequest('应用地址仅支持 HTTPS 协议')
+  return parsed.href
 }
 
 export function normalizeAppShortcutKey(raw: unknown): string {
