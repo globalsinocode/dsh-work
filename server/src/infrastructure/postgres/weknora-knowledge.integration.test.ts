@@ -237,7 +237,11 @@ test('检索成功但没有相关内容时，回答末尾注明没有找到（�
 
 test('记录检索响应中的重排序结果，供管理端健康状态显示（功能规则第 11 节）', async () => {
   double.rerankOutcome = 'model_unavailable'
-  await ask(await session(['kb-supply']), '安全库存？')
+  const result = await ask(await session(['kb-supply']), '安全库存？')
+  assert.equal(result.manifest.knowledge_status, 'unavailable')
+  assert.deepEqual(result.manifest.knowledge_context, [])
+  assert.match(result.answer, /企业知识库暂不可用/)
+  assert.equal(double.requests.filter(request => request.path.startsWith('/api/v1/knowledge/batch')).length, 0)
   const [connection] = await database<{ outcome: string | null; at: Date | null }[]>`
     select last_rerank_outcome as outcome, last_rerank_at as at from external_knowledge_connections where tenant_id = ${tenantId}
   `
@@ -1008,4 +1012,39 @@ test('检索诊断固定候选数/最高分/零结果原因，低分仍不注入
   assert.equal(empty.manifest.knowledge_hits, 0)
   assert.equal(empty.manifest.knowledge_top_score, null)
   assert.equal(empty.manifest.knowledge_degraded_reason, 'no_results')
+})
+
+
+test('检索与元数据共享一轮预算，不能叠加为两次完整超时（R07）', async () => {
+  double.delayMs = 300 // 每个请求小于 500 ms，但检索和元数据之和超过该轮预算。
+  const result = await ask(await session(['kb-supply']), '安全库存？')
+  assert.equal(result.manifest.knowledge_status, 'unavailable')
+  assert.deepEqual(result.manifest.knowledge_context, [])
+  const [connection] = await database<{ reason: string }[]>`
+    select last_failure_reason as reason from external_knowledge_connections where tenant_id=${tenantId}
+  `
+  assert.equal(connection?.reason, 'timeout')
+})
+
+test('工具遇到 HTTP 200 的 model_error 不注入、不写引用，恢复后自动可用（R07）', async () => {
+  const result = await ask(await session(['kb-supply']), '安全库存？')
+  double.rerankOutcome = 'model_error'
+  await assert.rejects(provider.searchForTool(toolInput(result, '盘点')), toolError('TOOL_UNAVAILABLE'))
+  const [citations] = await database<{ count: number }[]>`
+    select count(*)::int as count from run_knowledge_citations where tenant_id=${tenantId} and attempt_id=${result.attemptId} and source='tool'
+  `
+  assert.equal(citations?.count, 0)
+  const [failed] = await database<{ outcome: string }[]>`
+    select last_rerank_outcome as outcome from external_knowledge_connections where tenant_id=${tenantId}
+  `
+  assert.equal(failed?.outcome, 'model_error')
+  double.rerankOutcome = 'ok'
+  const recovered = await provider.searchForTool(toolInput(result, '安全库存'))
+  assert.ok(recovered.documents.length)
+})
+
+test('工具未显式给 deadline 时仍将检索和元数据限制在一轮预算（R07）', async () => {
+  const result = await ask(await session(['kb-supply']), '安全库存？')
+  double.delayMs = 300
+  await assert.rejects(provider.searchForTool(toolInput(result, '安全库存')), toolError('TOOL_UNAVAILABLE'))
 })

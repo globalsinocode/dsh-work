@@ -18,14 +18,14 @@ beforeEach(() => {
 const client = (timeoutMs?: number) => new WeKnoraClient({ baseUrl, apiKey: double.apiKey, timeoutMs })
 
 test('检索只调用 knowledge-search，带 API Key，不传 rerank（4.3）', async () => {
-  double.rerankOutcome = 'model_unavailable'
+  double.rerankOutcome = 'ok'
   const { results, rerankOutcome } = await client().search({ query: '安全库存', knowledgeBaseIds: ['kb-1'], matchCount: 10 })
   assert.deepEqual(results, [{
     id: 'chunk-1', content: '安全库存不低于七天用量。', knowledge_id: 'doc-1', knowledge_base_id: 'kb-1',
     knowledge_title: '库存规范', knowledge_filename: '库存规范.pdf', score: 0.82,
   }])
   // 功能规则第 11 节：带回 meta.rerank.outcome；格式不符的值不记录。
-  assert.equal(rerankOutcome, 'model_unavailable')
+  assert.equal(rerankOutcome, 'ok')
   double.rerankOutcome = 'Bad Value!'
   assert.equal((await client().search({ query: 'q', knowledgeBaseIds: ['kb-1'], matchCount: 1 })).rerankOutcome, null)
   const [request] = double.requests
@@ -112,4 +112,47 @@ test('只读分块接口携带分页，校验文档归属与总数', async () =>
   assert.match(double.requests.at(-1)?.path ?? '', /chunks\/doc-1/)
   const malformed = new WeKnoraClient({ baseUrl, apiKey: double.apiKey, fetch: async () => Response.json({ total: 1, data: [{ content: 'text', knowledge_id: 'other' }] }) })
   await assert.rejects(malformed.listChunks('doc-1', { page: 1, pageSize: 10 }), WeKnoraUnavailableError)
+})
+
+
+test('HTTP 200 的重排序错误不暴露召回分数，保留安全诊断且不重试', async () => {
+  for (const outcome of ['model_error', 'model_unavailable']) {
+    double.rerankOutcome = outcome
+    double.requests.length = 0
+    await assert.rejects(client().search({ query: 'q', knowledgeBaseIds: ['kb-1'], matchCount: 20 }),
+      (error: unknown) => error instanceof WeKnoraUnavailableError && error.reason === 'server'
+        && error.rerankOutcome === outcome && !error.message.includes(double.apiKey))
+    assert.equal(double.requests.length, 1)
+  }
+})
+
+test('检索和元数据的取消信号在发送前阻止请求', async () => {
+  const controller = new AbortController()
+  controller.abort()
+  double.requests.length = 0
+  await assert.rejects(client().search({ query: 'q', knowledgeBaseIds: ['kb-1'], matchCount: 1, signal: controller.signal }), controller.signal.reason)
+  await assert.rejects(client().knowledgeBatch(['doc-1'], { signal: controller.signal }), controller.signal.reason)
+  assert.equal(double.requests.length, 0)
+})
+
+test('检索读取正文期间取消会中断读取，保留取消语义', async () => {
+  const controller = new AbortController()
+  let reading!: () => void
+  const started = new Promise<void>(resolve => { reading = resolve })
+  let sends = 0
+  const configured = new WeKnoraClient({ baseUrl, apiKey: double.apiKey, fetch: async (_url, init) => {
+    sends++
+    return new Response(new ReadableStream({
+      start(stream) {
+        init!.signal!.addEventListener('abort', () => stream.error(init!.signal!.reason), { once: true })
+        stream.enqueue(new TextEncoder().encode('{"data":'))
+        reading()
+      },
+    }), { headers: { 'content-type': 'application/json' } })
+  } })
+  const pending = configured.search({ query: 'q', knowledgeBaseIds: ['kb-1'], matchCount: 1, signal: controller.signal })
+  await started
+  controller.abort()
+  await assert.rejects(pending, controller.signal.reason)
+  assert.equal(sends, 1)
 })

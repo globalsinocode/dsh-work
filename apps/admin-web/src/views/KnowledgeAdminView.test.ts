@@ -140,3 +140,16 @@ describe('KnowledgeAdminView 部门库树（D1）', () => {
     wrapper.unmount()
   })
 })
+
+
+it.each(['model_error', 'model_unavailable'] as const)('重排序 %s 提示本次不使用检索结果', async outcome => {
+  const overview = await adminApi.getKnowledgeOverview()
+  vi.mocked(adminApi.getKnowledgeOverview).mockResolvedValue({
+    ...overview, connection: { ...overview.connection, lastRerankOutcome: outcome },
+  })
+  const wrapper = render()
+  await flushPromises()
+  expect(wrapper.text()).toContain('本次不使用检索结果')
+  expect(wrapper.text()).not.toContain('已降级为不重排')
+  wrapper.unmount()
+})

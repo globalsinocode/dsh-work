@@ -35,11 +35,11 @@ const failureLabels: Record<string, string> = {
   parse_failed: '测试文本解析失败', parse_timeout: '等待解析超时',
 }
 
-/** WeKnora 重排序结果（meta.rerank.outcome，功能规则第 11 节）；模型不可用与调用失败表示检索已降级为不重排。 */
+/** WeKnora 重排序结果（meta.rerank.outcome，功能规则第 11 节）；模型不可用与调用失败时平台不使用未重排结果。 */
 const rerankLabels: Record<string, string> = {
   ok: '正常', threshold_degraded: '正常（已放宽门槛）', fallback_top1: '正常（只保留首条）', all_below_threshold: '正常（全部低于门槛）',
   no_candidates: '正常（没有候选）', no_model: '未配置重排序模型', disabled: '未启用',
-  model_unavailable: '模型不可用，已降级为不重排', model_error: '调用失败，已降级为不重排',
+  model_unavailable: '模型不可用，本次不使用检索结果', model_error: '调用失败，本次不使用检索结果',
 }
 const rerankDegraded = (outcome: string | null | undefined) => outcome === 'model_unavailable' || outcome === 'model_error'
 /** WeKnora 的模型 ID 是 UUID；不是这个形状时多半填成了模型名称（功能规则第 11 节）。 */
