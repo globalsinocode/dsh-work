@@ -404,6 +404,8 @@ export const adminApi = {
     tokenInstructions?: string
     scopeDescription: string
   }) => request<ConnectorDefinition>('/connectors/mcp', { method: 'POST', body: JSON.stringify(input) }),
+  updateMcpConnector: (connectorId: string, input: { name: string; scopeDescription: string }) =>
+    request<ConnectorDefinition>(`/connectors/mcp/${encodeURIComponent(connectorId)}`, { method: 'PATCH', body: JSON.stringify(input) }),
   deleteMcpConnector: (connectorId: string) =>
     request<McpConnectorDeletionResult>(`/connectors/mcp/${encodeURIComponent(connectorId)}`, { method: 'DELETE' }),
   rotateMcpCredential: (input: { connectorId: string; bearerToken: string }) =>

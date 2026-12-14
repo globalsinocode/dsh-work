@@ -1095,3 +1095,25 @@ test('UA-S2c 平台入口改变：详情给出新的回调地址；手工填写�
     ;({ service, clients } = original)
   }
 })
+
+test('UA-S3 员工 OAuth 的 Connector 改名称与说明后，OAuth 客户端与员工授权不变，员工照常调用', async () => {
+  const { id, pin, userId, grant } = await setup(HOUR)
+  const editor = new PostgresMcpConnectorService(throwaway.client, undefined, audit, credentialSecrets, { timeoutMs: 2_000 }, oauth, callbackUrl)
+  const snapshot = async () => {
+    const [client] = await throwaway.client`select * from mcp_oauth_clients where tenant_id = ${tenantId} and connector_id = ${id}`
+    const [profile] = await throwaway.client`select * from mcp_connector_profiles where tenant_id = ${tenantId} and connector_id = ${id}`
+    const [connector] = await throwaway.client<{ status: string; endpoint: string; authType: string }[]>`
+      select status, endpoint, auth_type as "authType" from connectors where tenant_id = ${tenantId} and id = ${id}
+    `
+    return { client, profile, connector, authorization: await authorizationOf(id, userId) }
+  }
+  const before = await snapshot()
+  const auditCount = audits.length
+  const updated = await editor.updateMcpConnector({ connectorId: id, changes: { name: 'Notion 知识库', scopeDescription: '按员工本人 Notion 权限' }, actor: adminId })
+  assert.equal(updated.name, 'Notion 知识库')
+  assert.equal(updated.scopeDescription, '按员工本人 Notion 权限')
+  assert.deepEqual(await snapshot(), before)
+  assert.deepEqual(audits.slice(auditCount), [{ action: 'connector.mcp.update', objectId: id, result: 'success' }])
+  assert.equal(auditDetails.at(-1), '编辑 MCP Connector；名称：Notion → Notion 知识库；上游权限说明已修改')
+  assert.equal(await start(userId, pin), `Bearer ${grant.access}`)
+})

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox, ElNotification } from 'element-plus'
-import { ArrowDown, Connection, Delete, DocumentCopy, Key, Plus, Refresh, Search, SwitchButton, View } from '@element-plus/icons-vue'
+import { ArrowDown, Connection, Delete, DocumentCopy, EditPen, Key, Plus, Refresh, Search, SwitchButton, View } from '@element-plus/icons-vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import { StatusTag } from '@dsh-work/ui-core'
@@ -63,6 +63,9 @@ const testedMcpSignature = ref('')
 const mcpToolsDialogOpen = ref(false)
 const selectedMcpToolsConnectorId = ref('')
 const mcpCredentialDialogOpen = ref(false)
+const mcpEditDialogOpen = ref(false)
+const mcpEditSaving = ref(false)
+const mcpEditForm = reactive({ connectorId: '', title: '', name: '', endpoint: '', authLabel: '', scopeDescription: '' })
 const selectedMcpCredentialConnectorId = ref('')
 const mcpCredentialToken = ref('')
 const mcpCredentialRotating = ref(false)
@@ -659,8 +662,40 @@ async function deleteMcpConnector(connector: ConnectorDefinition) {
   }
 }
 
+const mcpEditReady = computed(() => !!mcpEditForm.name.trim() && !!mcpEditForm.scopeDescription.trim())
+
+function openMcpEdit(connector: ConnectorDefinition) {
+  Object.assign(mcpEditForm, {
+    connectorId: connector.id,
+    title: connector.name,
+    name: connector.name,
+    endpoint: connector.endpoint,
+    authLabel: mcpAuthLabel(connector),
+    scopeDescription: connector.scopeDescription ?? '',
+  })
+  mcpEditDialogOpen.value = true
+}
+
+async function saveMcpEdit() {
+  if (!mcpEditReady.value || mcpEditSaving.value) return
+  mcpEditSaving.value = true
+  try {
+    await contentStore.updateMcpConnector(mcpEditForm.connectorId, {
+      name: mcpEditForm.name.trim(),
+      scopeDescription: mcpEditForm.scopeDescription.trim(),
+    })
+    mcpEditDialogOpen.value = false
+    ElMessage.success('已保存')
+  } catch (cause) {
+    ElMessage.error(cause instanceof Error ? cause.message : '保存失败')
+  } finally {
+    mcpEditSaving.value = false
+  }
+}
+
 function handleMcpMoreCommand(command: string, connector: ConnectorDefinition) {
-  if (command === 'credential') openMcpCredentialRotation(connector)
+  if (command === 'edit') openMcpEdit(connector)
+  else if (command === 'credential') openMcpCredentialRotation(connector)
   else if (command === 'status') void toggleMcpConnector(connector)
   else if (command === 'delete') void deleteMcpConnector(connector)
 }
@@ -854,6 +889,7 @@ onMounted(() => {
                 <el-button link type="primary" data-action="mcp-more"><span>更多</span><el-icon><ArrowDown /></el-icon></el-button>
                 <template #dropdown>
                   <el-dropdown-menu>
+                    <el-dropdown-item command="edit" :icon="EditPen" data-action="edit-mcp-connector">编辑</el-dropdown-item>
                     <el-dropdown-item v-if="scope.row.authType === 'bearer'" command="credential" :icon="Key" data-action="rotate-mcp-credential">{{ mcpCredentialActionLabel(scope.row) }}</el-dropdown-item>
                     <el-dropdown-item command="status" :icon="SwitchButton" :disabled="actionLoading === `mcp-status:${scope.row.id}`">{{ scope.row.status === 'disabled' ? '启用' : '停用' }}</el-dropdown-item>
                     <el-dropdown-item command="delete" :icon="Delete" divided :disabled="actionLoading === `mcp-delete:${scope.row.id}`" class="mcp-more-dropdown__danger" data-action="delete-mcp-connector">删除</el-dropdown-item>
@@ -922,6 +958,16 @@ onMounted(() => {
       <el-alert v-else-if="mcpTestError" type="error" :closable="false" show-icon :title="mcpTestError.title" :description="mcpTestError.description" />
       <el-alert v-else type="info" :closable="false" show-icon title="先通过 DSH 测试 Streamable HTTP 连通性并发现 Tool；登记复核成功后连接器与 Tool 清单立即生效，可在 Agent 中选择使用；之后远端新增或变更的 Tool 需在工具清单中确认后才生效。" />
       <template #footer><el-button @click="mcpCreateDialogOpen = false">取消</el-button><el-button v-if="mcpCreateOAuth" :loading="oauthInspecting" :disabled="!mcpCreateForm.endpoint.trim() || mcpCreating" data-action="inspect-mcp-oauth" @click="inspectOAuth">检查授权方式</el-button><el-button v-else-if="!mcpCreatePersonal" :loading="mcpTesting" :disabled="!mcpConnectionInputReady || mcpCreating" data-action="test-mcp-connection" @click="testMcpConnection">测试连接</el-button><el-button type="primary" :loading="mcpCreating" :disabled="!mcpCanRegister || mcpTesting" data-action="confirm-add-mcp-connector" @click="registerMcpConnector">添加 MCP</el-button></template>
+    </el-dialog>
+
+    <el-dialog v-model="mcpEditDialogOpen" :title="`编辑 MCP Connector · ${mcpEditForm.title}`" width="min(640px, calc(100vw - 32px))" destroy-on-close>
+      <el-form label-position="top" @submit.prevent>
+        <el-form-item label="连接器名称" required><el-input v-model="mcpEditForm.name" data-field="mcp-edit-name" /></el-form-item>
+        <el-form-item label="Streamable HTTP 地址"><el-input :model-value="mcpEditForm.endpoint" class="mono" disabled /></el-form-item>
+        <el-form-item label="认证方式"><el-input :model-value="mcpEditForm.authLabel" disabled /></el-form-item>
+        <el-form-item label="上游权限说明" required><el-input v-model="mcpEditForm.scopeDescription" type="textarea" :rows="3" data-field="mcp-edit-scope" /></el-form-item>
+      </el-form>
+      <template #footer><el-button @click="mcpEditDialogOpen = false">取消</el-button><el-button type="primary" :loading="mcpEditSaving" :disabled="!mcpEditReady" data-action="confirm-edit-mcp-connector" @click="saveMcpEdit">保存</el-button></template>
     </el-dialog>
 
     <el-dialog v-model="mcpCredentialDialogOpen" :title="`轮换 Bearer Token · ${selectedMcpCredentialConnector?.name ?? ''}`" width="min(520px, calc(100vw - 32px))" destroy-on-close @closed="mcpCredentialToken = ''">

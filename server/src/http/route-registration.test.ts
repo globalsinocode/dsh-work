@@ -17,7 +17,7 @@ const stub: unknown = new Proxy(function () {}, {
   apply: () => stub,
 })
 
-async function applicationRoutes() {
+async function applicationRouter() {
   const router = new Router()
   const registrations = [...mainSource.matchAll(/import \{([^}]*)\} from '\.\/http\/([^']+)'/g)]
   for (const [, names, file] of registrations) {
@@ -26,8 +26,21 @@ async function applicationRoutes() {
       module[name]!(router, ...Array.from({ length: 12 }, () => stub))
     }
   }
-  return router.listRoutes()
+  return router
 }
+
+async function applicationRoutes() {
+  return (await applicationRouter()).listRoutes()
+}
+
+test('no static route is shadowed by a dynamic route registered before it', async () => {
+  const router = await applicationRouter()
+  const shadowed = router.listRoutes()
+    .filter(route => !route.path.includes(':'))
+    .map(route => ({ ...route, matched: router.matchTemplate(route.method, route.path) }))
+    .filter(route => route.matched !== route.path)
+  assert.deepEqual(shadowed, [])
+})
 
 test('main.ts registers routes only through register*Routes functions, apart from health probes', () => {
   const inline = [...mainSource.matchAll(/router\.(?:get|post|put|patch|delete)\(\s*['`]([^'`]+)/g)].map(match => match[1]!)

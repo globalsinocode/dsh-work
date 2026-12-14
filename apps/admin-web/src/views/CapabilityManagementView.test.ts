@@ -313,6 +313,42 @@ describe('Skill installation sibling tab', () => {
     expect(wrapper.text()).toContain('list（success，执行者 历史记录未归因，2026')
   })
 
+  it('edits only the name and upstream scope; endpoint and auth type stay read-only (UA-S3)', async () => {
+    const { wrapper, content } = await render(true, '/connectors')
+    content.connectors.push(personalMcp())
+    vi.spyOn(content, 'getMcpInvocationAudits').mockResolvedValue([])
+    const update = vi.spyOn(content, 'updateMcpConnector').mockImplementation(async (id, input) => {
+      const next = { ...personalMcp(), ...input }
+      content.connectors.splice(content.connectors.findIndex(item => item.id === id), 1, next)
+      return next
+    })
+    await flushPromises()
+
+    const items = wrapper.get('.el-dropdown-menu-stub').findAll('button')
+    expect(items[0]?.text()).toBe('编辑')
+    const dropdown = wrapper.getComponent('.el-dropdown-stub') as VueWrapper
+    ;(dropdown.vm.$attrs['onCommand'] as (value: string) => void)('edit')
+    await flushPromises()
+    const dialog = wrapper.findAll('.el-dialog').find(item => item.text().includes('编辑 MCP Connector'))!
+    expect(dialog.text()).toContain('编辑 MCP Connector · Jira')
+    const name = dialog.get('input[data-field="mcp-edit-name"]')
+    const scope = dialog.get('textarea[data-field="mcp-edit-scope"]')
+    expect((name.element as HTMLInputElement).value).toBe('Jira')
+    const readOnly = dialog.findAll('input[disabled]').map(input => (input.element as HTMLInputElement).value)
+    expect(readOnly).toEqual([personalMcp().endpoint, '员工个人 Token'])
+    const save = dialog.get('[data-action="confirm-edit-mcp-connector"]')
+
+    await name.setValue('  ')
+    expect(save.attributes('disabled')).toBeDefined()
+    await name.setValue('Jira 云')
+    await scope.setValue('按员工本人 Jira 权限')
+    expect(save.attributes('disabled')).toBeUndefined()
+    await save.trigger('click')
+    await flushPromises()
+    expect(update).toHaveBeenCalledWith('connector-mcp-jira', { name: 'Jira 云', scopeDescription: '按员工本人 Jira 权限' })
+    expect(wrapper.get('.el-table__row').text()).toContain('Jira 云')
+  })
+
   it('lists a personal-token connector without tools, check or token rotation (UA-S1b)', async () => {
     const { wrapper, content } = await render(true, '/connectors')
     const shared = offlinePendingMcp()

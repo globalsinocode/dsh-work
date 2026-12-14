@@ -255,6 +255,46 @@ export class PostgresMcpConnectorService implements McpScopePort {
   }
 
   /**
+   * 编辑名称与上游权限说明（方案 5.6，UA19～UA21）。四种认证方式相同；服务名、凭据、员工授权、清单、
+   * 健康与启停状态都不变，运行快照不含名称与说明，因此不影响运行。服务地址与认证方式不能改（UA20）。
+   */
+  async updateMcpConnector(input: { connectorId: string; changes: Record<string, unknown>; actor: string }): Promise<ConnectorDefinition> {
+    const actor = await requireAdminModuleActor(this.database, input.actor, 'connector', 'write')
+    const changes = input.changes && typeof input.changes === 'object' && !Array.isArray(input.changes) ? input.changes : {}
+    const unsupported = Object.keys(changes).filter(key => key !== 'name' && key !== 'scopeDescription')
+    if (unsupported.length) throw invalidMcpConnectionInput('只能修改名称与上游权限说明；服务地址或认证方式变了请新增连接器')
+    const name = typeof changes['name'] === 'string' ? changes['name'].trim() : ''
+    if (!name) throw invalidMcpConnectionInput('连接器名称不能为空')
+    const scopeDescription = typeof changes['scopeDescription'] === 'string' ? changes['scopeDescription'].trim() : ''
+    if (!scopeDescription) throw invalidMcpConnectionInput('上游权限说明不能为空')
+    const result = await this.database.begin(async transaction => {
+      const [current] = await transaction<{ name: string; scopeDescription: string }[]>`
+        select name, scope_description as "scopeDescription" from connectors
+         where tenant_id = ${tenantId} and id = ${input.connectorId} and protocol = 'mcp' and deleted_at is null
+         for update
+      `
+      if (!current) throw notFound('MCP Connector 不存在或已删除')
+      const nameChanged = current.name !== name
+      const descriptionChanged = current.scopeDescription !== scopeDescription
+      if (nameChanged || descriptionChanged) {
+        await transaction`
+          update connectors set name = ${name}, scope_description = ${scopeDescription}, updated_at = now()
+           where tenant_id = ${tenantId} and id = ${input.connectorId}
+        `
+      }
+      return { previousName: current.name, nameChanged, descriptionChanged }
+    })
+    if (result.nameChanged || result.descriptionChanged) {
+      const parts = [
+        ...(result.nameChanged ? [`名称：${result.previousName} → ${name}`] : []),
+        ...(result.descriptionChanged ? ['上游权限说明已修改'] : []),
+      ]
+      await this.audit(actor.id, 'connector.mcp.update', input.connectorId, 'success', `编辑 MCP Connector；${parts.join('；')}`)
+    }
+    return this.requireConnector(input.connectorId)
+  }
+
+  /**
    * 重新发现能力。名称与输入 Schema 未变的 Tool 继续生效（描述随之更新），远端删除的
    * Tool 立即下线；新增或 Schema 变化的 Tool 进入待确认，须管理员确认后才生效。
    */

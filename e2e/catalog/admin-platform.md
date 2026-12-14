@@ -220,6 +220,17 @@
 
 **验收：** 检查时不注册客户端；登记被拒不留下连接器；重新注册成功后才作废原授权；更换密钥与手工更新回调地址不影响已有授权；接口不返回密钥。P0 通过不代表真实提供方通过。
 
+### UA-ADMIN-EDIT-P0 管理员编辑连接器的名称与说明
+
+**优先级：** P0 · **角色：** 连接器管理员 · **运行层级：** P0 浏览器冒烟（内存数据）；隔离 PostgreSQL 集成<br>
+**前置数据：** 一个 Bearer Token 的 MCP Connector<br>
+**spec：** `e2e/mvp-smoke.spec.ts`、`server/src/infrastructure/postgres/mcp-connector-governance.integration.test.ts`、`server/src/infrastructure/postgres/mcp-oauth.integration.test.ts`、`apps/admin-web/src/views/CapabilityManagementView.test.ts`
+
+1. 连接器列表“更多”首项为“编辑”，编辑框可改名称与上游权限说明，服务地址与认证方式只读。
+2. 名称或说明为空时“保存”不可用；保存后列表与详情显示新内容。
+
+**验收：** 四种认证方式改名称与说明后，服务名、凭据、员工授权、能力清单、健康与启停状态都不变，已固定的运行不受影响；接口不接受地址与认证方式；没有连接器修改权限被拒；有改动才写审计 `connector.mcp.update`。
+
 ### UA-EMP-P0 员工授权自己的个人 Token 与回答下方入口
 
 **优先级：** P0 · **角色：** 普通员工 · **运行层级：** P0 浏览器冒烟（内存授权、会话详情用接口替身）；隔离 PostgreSQL 集成<br>

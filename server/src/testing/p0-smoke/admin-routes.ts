@@ -180,6 +180,11 @@ export function registerAdminRoutes(router: Router, service: AdminQueryService) 
   })
   router.get(`${basePath}/connectors`, async () => envelope('admin', await service.getMcpConnectors()))
   router.get(`${basePath}/runtimes/builtin-tools`, async () => envelope('admin', await service.getBuiltinToolStatus()))
+  router.patch(`${basePath}/connectors/mcp/:connectorId`, async (request, context) => envelope('admin', await service.updateMcpConnector({
+    connectorId: context.params['connectorId'] ?? '',
+    changes: await readJsonBody<Record<string, unknown>>(request),
+    actor: requireRequestIdentity(context, 'admin').userId,
+  })))
   router.post(`${basePath}/connectors/check`, async (request, context) => {
     const input = await readJsonBody<{ connectorId: string }>(request)
     return envelope('admin', await service.checkMcpConnector({ ...input, actor: requireRequestIdentity(context, 'admin').userId }))

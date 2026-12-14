@@ -338,6 +338,34 @@ test('administrator registers OAuth MCP connectors and maintains their clients (
   await expect(github.getByRole('status').filter({ hasText: '已更换' })).toBeVisible()
 })
 
+test('administrator edits an MCP connector name and upstream scope only (UA-S3)', async ({ page }) => {
+  await page.goto(`${adminUrl}/connectors`)
+  const edit = async (from: string, to: string, scope: string) => {
+    await page.getByRole('row').filter({ hasText: from }).getByRole('button', { name: '更多' }).click()
+    await page.getByRole('menuitem', { name: '编辑' }).click()
+    const dialog = page.getByRole('dialog', { name: `编辑 MCP Connector · ${from}` })
+    await expect(dialog.getByLabel('Streamable HTTP 地址')).toHaveValue('https://knowledge.internal.example/mcp')
+    await expect(dialog.getByLabel('Streamable HTTP 地址')).toBeDisabled()
+    await expect(dialog.getByLabel('认证方式')).toHaveValue('Bearer Token')
+    await expect(dialog.getByLabel('认证方式')).toBeDisabled()
+    await dialog.getByLabel('连接器名称').fill('')
+    await expect(dialog.getByRole('button', { name: '保存' })).toBeDisabled()
+    await dialog.getByLabel('连接器名称').fill(to)
+    await dialog.getByLabel('上游权限说明').fill(scope)
+    await dialog.getByRole('button', { name: '保存' }).click()
+    await expect(dialog).toBeHidden()
+  }
+  await edit('企业知识 MCP', '企业知识库', '读取已授权的企业知识空间与公告。')
+  const row = page.getByRole('row').filter({ hasText: '企业知识库' })
+  await expect(row).toContainText('https://knowledge.internal.example/mcp')
+  await expect(row).toContainText('Bearer Token')
+  await row.getByRole('button', { name: '查看' }).click()
+  await expect(page.getByRole('dialog', { name: '企业知识库' })).toContainText('读取已授权的企业知识空间与公告。')
+  await page.keyboard.press('Escape')
+  await edit('企业知识库', '企业知识 MCP', '读取已授权的企业知识空间。')
+  await expect(page.getByRole('row').filter({ hasText: '企业知识 MCP' })).toBeVisible()
+})
+
 test('platform administrator can review one Agent experience iteration application', async ({ page }) => {
   const application = {
     id: 'memory-proposal-e2e', agentId: 'agent-quality', agentName: '质量分析 Agent',
