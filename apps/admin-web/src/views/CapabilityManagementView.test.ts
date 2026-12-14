@@ -579,6 +579,29 @@ describe('Skill installation sibling tab', () => {
     expect(register.mock.calls[1]![0]).toMatchObject({ registration: 'manual', scopes: ['read'], clientId: 'client-1', clientSecret: 'secret-1' })
   })
 
+  it('marks OAuth over HTTP and explains the switch when it is off, also to read-only admins (UA-S4)', async () => {
+    for (const [canWrite, httpAuthorization] of [[true, 'allowed'], [true, 'blocked'], [false, 'blocked']] as const) {
+      const { wrapper, content } = await render(canWrite, '/connectors')
+      const connector = oauthMcp('dynamic')
+      connector.mcp!.oauth!.httpAuthorization = httpAuthorization
+      content.connectors.push(connector, oauthMcp('manual'))
+      content.connectors[1] = { ...content.connectors[1]!, id: 'connector-mcp-https', name: 'Linear' }
+      vi.spyOn(content, 'getMcpInvocationAudits').mockResolvedValue([])
+      await flushPromises()
+      const rows = wrapper.findAll('.el-table__row')
+      const tag = rows.find(row => row.text().includes('Notion'))!.get('[data-tag="oauth-http"]')
+      expect(tag.text()).toBe('HTTP 授权')
+      expect(tag.get('.el-tag').classes()).toContain(httpAuthorization === 'blocked' ? 'el-tag--danger' : 'el-tag--warning')
+      expect(rows.find(row => row.text().includes('Linear'))!.find('[data-tag="oauth-http"]').exists()).toBe(false)
+      await rows.find(row => row.text().includes('Notion'))!.get('[data-action="view-connector"]').trigger('click')
+      await flushPromises()
+      const notice = wrapper.find('[data-notice="oauth-http-blocked"]')
+      expect(notice.exists()).toBe(httpAuthorization === 'blocked')
+      if (notice.exists()) expect(notice.text()).toContain('DSH_WORK_MCP_OAUTH_ALLOW_INTERNAL_HTTP')
+      wrapper.unmount()
+    }
+  })
+
   it('forgets an unsaved Client Secret when the detail is closed (UA-S2c)', async () => {
     const { wrapper, content } = await render(true, '/connectors')
     content.connectors.push(oauthMcp('manual'))

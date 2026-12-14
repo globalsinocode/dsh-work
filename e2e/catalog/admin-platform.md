@@ -231,6 +231,17 @@
 
 **验收：** 四种认证方式改名称与说明后，服务名、凭据、员工授权、能力清单、健康与启停状态都不变，已固定的运行不受影响；接口不接受地址与认证方式；没有连接器修改权限被拒；有改动才写审计 `connector.mcp.update`。
 
+### UA-OAUTH-HTTP-P1 内网 OAuth 允许 HTTP 的部署开关
+
+**优先级：** P1 · **角色：** 连接器管理员、普通员工 · **运行层级：** 隔离 PostgreSQL 集成（假授权服务器，主机名注入为内网）；单元<br>
+**前置数据：** 只提供 HTTP、位于内网的员工 OAuth 服务<br>
+**spec：** `server/src/infrastructure/postgres/mcp-oauth.integration.test.ts`、`server/src/modules/tool/mcp-oauth-protocol.test.ts`、`apps/admin-web/src/views/CapabilityManagementView.test.ts`
+
+1. 开关开启：检查授权方式、登记、员工授权、换取与断开撤销都走通；列表认证方式旁标注“HTTP 授权”。
+2. 开关关闭：检查与登记返回 `MCP_OAUTH_HTTP_BLOCKED` 并说明开关，不留下连接器；已登记的重新注册同样报错且不向提供方注册；员工发起授权不跳转、结果为连不上；刷新按连不上跳过、不标需要重新授权；列表标注变为红色，详情说明原因。
+
+**验收：** 解析到公网或保留地址的 HTTP 请求在开关开启时仍被拒绝；授权页只接受内网 IP 或与登记地址同主机的 HTTP；被开关拦下的可选撤销地址报错而不是当作没有。本机 Ferry 实测见方案第 8 节。
+
 ### UA-EMP-P0 员工授权自己的个人 Token 与回答下方入口
 
 **优先级：** P0 · **角色：** 普通员工 · **运行层级：** P0 浏览器冒烟（内存授权、会话详情用接口替身）；隔离 PostgreSQL 集成<br>

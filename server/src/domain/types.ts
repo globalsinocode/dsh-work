@@ -672,6 +672,11 @@ export interface ConnectorDefinition {
       redirectUri: string
       /** 平台的回调地址已改变：更新之前员工不能授权。 */
       nextRedirectUri?: string
+      /**
+       * 保存的 OAuth 地址（issuer、授权、令牌、注册、撤销）含非回环 HTTP 时才有（UA22）：`allowed` 内网 HTTP 开关已开启；
+       * `blocked` 开关未开启，员工暂时不能授权与使用。
+       */
+      httpAuthorization?: 'allowed' | 'blocked'
     }
   }
 }

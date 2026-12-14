@@ -7,7 +7,10 @@ import { test } from 'node:test'
 import { addressScope } from '../../infrastructure/network-address.ts'
 import { probeMcpAuthentication } from './mcp-authentication-probe.ts'
 import { McpOAuthDiscoveryError, McpOAuthProtocol, bearerChallenge, buildAuthorizationUrl, createPkce, parseTokenResponse, requestedScope, type McpOAuthClient, type McpOAuthTransport } from './mcp-oauth-protocol.ts'
-import { McpOAuthTransportError, detectOAuthNetworkScope, isAllowedOAuthUrl, oauthNetworkPolicy, sendMcpOAuthRequest, type McpOAuthRequest } from './mcp-oauth-transport.ts'
+import {
+  MCP_OAUTH_HTTP_BLOCKED_MESSAGE, McpOAuthTransportError, checkAuthorizationPageUrl, checkOAuthRequestUrl, detectOAuthNetworkScope,
+  isMcpOAuthInternalHttpAllowed, oauthNetworkPolicy, sendMcpOAuthRequest, type McpOAuthRequest,
+} from './mcp-oauth-transport.ts'
 
 // 公网 IP 字面量作主机名：不发出真实的域名解析；请求由假传输接管。
 const endpoint = 'https://8.8.8.8/api/mcp'
@@ -204,12 +207,75 @@ test('地址范围：公网、内网、回环与保留地址；登记地址在�
 
   const publicOnly = oauthNetworkPolicy('public')
   const withLoopback = oauthNetworkPolicy('loopback')
-  assert.equal(isAllowedOAuthUrl('https://auth.example/token', publicOnly), true)
-  for (const url of ['http://auth.example/token', 'https://u:p@auth.example', 'https://10.0.0.1', 'http://127.0.0.1:1', 'file:///etc', 7]) {
-    assert.equal(isAllowedOAuthUrl(url, publicOnly), false, String(url))
+  for (const check of [checkOAuthRequestUrl, (url: unknown, policy: typeof publicOnly) => checkAuthorizationPageUrl(url, policy, 'auth.example')]) {
+    assert.equal(check('https://auth.example/token', publicOnly), 'ok')
+    for (const url of ['http://auth.example/token', 'https://u:p@auth.example', 'https://10.0.0.1', 'http://127.0.0.1:1', 'file:///etc', 7]) {
+      assert.equal(check(url, publicOnly), 'blocked', String(url))
+    }
+    assert.equal(check('http://127.0.0.1:1/token', withLoopback), 'ok')
+    assert.equal(check('http://auth.example/token', withLoopback), 'blocked')
   }
-  assert.equal(isAllowedOAuthUrl('http://127.0.0.1:1/token', withLoopback), true)
-  assert.equal(isAllowedOAuthUrl('http://auth.example/token', withLoopback), false)
+})
+
+test('内网 HTTP 开关（UA22）：只对登记地址在内网的放行 HTTP；未开启时单独报出，不当作不支持', () => {
+  assert.equal(isMcpOAuthInternalHttpAllowed({ DSH_WORK_MCP_OAUTH_ALLOW_INTERNAL_HTTP: 'true' }), true)
+  for (const value of [undefined, 'false', '1', 'TRUE']) {
+    assert.equal(isMcpOAuthInternalHttpAllowed({ DSH_WORK_MCP_OAUTH_ALLOW_INTERNAL_HTTP: value }), false, String(value))
+  }
+  const off = oauthNetworkPolicy('internal')
+  const on = oauthNetworkPolicy('internal', true)
+  // 服务端请求：解析之前只看开关；地址是否全在内网在发出前判断。
+  assert.equal(checkOAuthRequestUrl('http://ferry.lan:18081/token', off), 'blocked_http')
+  assert.equal(checkOAuthRequestUrl('http://192.168.31.46:18081/token', off), 'blocked_http')
+  assert.equal(checkOAuthRequestUrl('http://ferry.lan:18081/token', on), 'ok')
+  assert.equal(checkOAuthRequestUrl('http://192.168.31.46:18081/token', on), 'ok')
+  assert.equal(checkOAuthRequestUrl('https://ferry.lan/token', off), 'ok')
+  for (const url of ['http://8.8.8.8/token', 'http://169.254.169.254/', 'http://127.0.0.1:1/token']) {
+    assert.equal(checkOAuthRequestUrl(url, on), 'blocked', url)
+    assert.equal(checkOAuthRequestUrl(url, off), 'blocked', url)
+  }
+  // 公网与回环登记不受开关影响。
+  for (const scope of ['public', 'loopback'] as const) {
+    assert.equal(checkOAuthRequestUrl('http://10.0.0.5/token', oauthNetworkPolicy(scope, true)), 'blocked', scope)
+    assert.equal(checkOAuthRequestUrl('http://ferry.lan/token', oauthNetworkPolicy(scope, true)), 'blocked', scope)
+  }
+  // 浏览器打开的授权页：只认内网 IP 或与登记地址相同的主机。
+  assert.equal(checkAuthorizationPageUrl('http://ferry.lan:18081/authorize', on, 'ferry.lan'), 'ok')
+  assert.equal(checkAuthorizationPageUrl('http://FERRY.lan/authorize', on, 'ferry.lan'), 'ok')
+  assert.equal(checkAuthorizationPageUrl('http://10.0.0.9/authorize', on, 'ferry.lan'), 'ok')
+  assert.equal(checkAuthorizationPageUrl('http://login.example/authorize', on, 'ferry.lan'), 'blocked')
+  assert.equal(checkAuthorizationPageUrl('http://8.8.8.8/authorize', on, 'ferry.lan'), 'blocked')
+  assert.equal(checkAuthorizationPageUrl('http://ferry.lan/authorize', off, 'ferry.lan'), 'blocked_http')
+  assert.equal(checkAuthorizationPageUrl('http://login.example/authorize', off, 'ferry.lan'), 'blocked')
+})
+
+test('内网 HTTP 开关（UA22）：发现时授权页、令牌与可选地址按开关报错，不清空成没有', async () => {
+  const lan = 'http://10.0.0.5:18081'
+  const table = (server: object = {}): Record<string, Reply> => ({
+    [`POST ${lan}/mcp`]: { status: 401, headers: { 'www-authenticate': `Bearer resource_metadata="${lan}/meta"` } },
+    [`GET ${lan}/meta`]: { status: 200, body: { resource: `${lan}/mcp`, authorization_servers: [lan] } },
+    [`GET ${lan}/.well-known/oauth-authorization-server`]: { status: 200, body: {
+      issuer: lan, authorization_endpoint: `${lan}/authorize`, token_endpoint: `${lan}/token`, revocation_endpoint: `${lan}/revoke`,
+      code_challenge_methods_supported: ['S256'], ...server,
+    } },
+  })
+  const discoverLan = (replies: Record<string, Reply>, allowInternalHttp: boolean) =>
+    McpOAuthProtocol.discover(`${lan}/mcp`, { transport: fakeTransport(replies).transport, allowInternalHttp })
+  const blockedHttp = (error: unknown) => error instanceof McpOAuthDiscoveryError && error.kind === 'blocked_http' && error.message === MCP_OAUTH_HTTP_BLOCKED_MESSAGE
+
+  const allowed = await discoverLan(table(), true)
+  assert.equal(allowed.networkScope, 'internal')
+  assert.equal(allowed.revocationEndpoint, `${lan}/revoke`)
+  await assert.rejects(discoverLan(table(), false), blockedHttp)
+  // 授权与令牌地址是 HTTPS，只有撤销地址是 HTTP：报开关未开启，而不是当作没有撤销地址。
+  const https = 'https://10.0.0.5'
+  await assert.rejects(discoverLan(table({ issuer: lan, authorization_endpoint: `${https}/authorize`, token_endpoint: `${https}/token` }), false), blockedHttp)
+  // 其余无效的可选地址仍按没有处理。
+  const withoutRevoke = await discoverLan(table({ revocation_endpoint: 'http://8.8.8.8/revoke' }), true)
+  assert.equal(withoutRevoke.revocationEndpoint, null)
+  // 传输层拦下的同样单独报出。
+  const refusing: McpOAuthTransport = async () => { throw new McpOAuthTransportError('blocked_http', MCP_OAUTH_HTTP_BLOCKED_MESSAGE) }
+  await assert.rejects(McpOAuthProtocol.discover(`${lan}/mcp`, { transport: refusing }), blockedHttp)
 })
 
 async function withServer(handler: Parameters<typeof createServer>[1], run: (base: string) => Promise<void>) {
@@ -221,8 +287,44 @@ async function withServer(handler: Parameters<typeof createServer>[1], run: (bas
   }
 }
 
+test('内网 HTTP 开关（UA22）：发现时写成主机名的 HTTP 地址按解析结果判断；多个授权服务器时优先报开关未开启', async () => {
+  const lan = 'http://10.0.0.5:18081'
+  const corp = 'http://auth.corp'
+  const table = (server: object = {}, issuers = [lan]): Record<string, Reply> => ({
+    [`POST ${lan}/mcp`]: { status: 401, headers: { 'www-authenticate': `Bearer resource_metadata="${lan}/meta"` } },
+    [`GET ${lan}/meta`]: { status: 200, body: { resource: `${lan}/mcp`, authorization_servers: issuers } },
+    [`GET ${lan}/.well-known/oauth-authorization-server`]: { status: 200, body: {
+      issuer: lan, authorization_endpoint: `${lan}/authorize`, token_endpoint: `${lan}/token`,
+      code_challenge_methods_supported: ['S256'], ...server,
+    } },
+  })
+  // auth.corp 解析到哪里由各用例给出。
+  const discoverWith = (replies: Record<string, Reply>, addresses: string[], allowInternalHttp = true) => McpOAuthProtocol.discover(`${lan}/mcp`, {
+    transport: fakeTransport(replies).transport, allowInternalHttp,
+    network: { resolve: async () => addresses.map(address => ({ address, family: 4 })) },
+  })
+  const internal = await discoverWith(table({ token_endpoint: `${corp}/token`, revocation_endpoint: `${corp}/revoke` }), ['10.0.0.7'])
+  assert.deepEqual([internal.tokenEndpoint, internal.revocationEndpoint], [`${corp}/token`, `${corp}/revoke`])
+  // 解析到公网、混有公网或解析不到：必填的令牌地址报不支持，可选的撤销地址按没有。
+  for (const addresses of [['8.8.8.8'], ['10.0.0.7', '8.8.8.8'], []]) {
+    await assert.rejects(discoverWith(table({ token_endpoint: `${corp}/token` }), addresses), rejectsAs('unsupported'), addresses.join(','))
+    const withoutRevoke = await discoverWith(table({ revocation_endpoint: `${corp}/revoke` }), addresses)
+    assert.equal(withoutRevoke.revocationEndpoint, null, addresses.join(','))
+  }
+
+  // 第一个授权服务器不支持 PKCE，第二个只因开关未开启：报开关。
+  const other = 'https://10.0.0.6'
+  const twoServers = {
+    ...table({}, [other, lan]),
+    [`GET ${other}/.well-known/oauth-authorization-server`]: { status: 200, body: {
+      issuer: other, authorization_endpoint: `${other}/authorize`, token_endpoint: `${other}/token`, code_challenge_methods_supported: ['plain'],
+    } },
+  }
+  await assert.rejects(discoverWith(twoServers, [], false), (error: unknown) => error instanceof McpOAuthDiscoveryError && error.kind === 'blocked_http')
+})
+
 test('OAuth 传输：不跟随重定向；域名解析到不允许的地址时不发请求；超时与响应过大视为连不上', async () => {
-  const policy = new Set(['public', 'loopback'] as const)
+  const policy = oauthNetworkPolicy('loopback')
   const kind = (expected: string) => (error: unknown) => error instanceof McpOAuthTransportError && error.kind === expected
   let hits = 0
   await withServer((request, response) => {
@@ -240,7 +342,7 @@ test('OAuth 传输：不跟随重定向；域名解析到不允许的地址时�
     // 域名任一地址不允许即拒绝：不挑其中的公网地址。
     for (const address of ['127.0.0.1', '10.0.0.1', '169.254.169.254', '::ffff:127.0.0.1']) {
       await assert.rejects(sendMcpOAuthRequest({ url: `https://auth.example:${port}/token`, method: 'GET' }, {
-        policy: new Set(['public'] as const), timeoutMs: 2_000,
+        policy: oauthNetworkPolicy('public'), timeoutMs: 2_000,
         resolve: async () => [{ address: '8.8.8.8', family: 4 }, { address, family: address.includes(':') ? 6 : 4 }],
       }), kind('blocked'), address)
     }
@@ -249,6 +351,32 @@ test('OAuth 传输：不跟随重定向；域名解析到不允许的地址时�
   await assert.rejects(sendMcpOAuthRequest({ url: 'https://auth.example/', method: 'GET' }, {
     policy, timeoutMs: 100, resolve: () => new Promise(() => undefined),
   }), kind('unreachable'), '解析卡住同样受时限约束')
+})
+
+test('内网 HTTP 开关（UA22）：开启后解析到的地址须全在内网才发出 HTTP 请求；未开启时不解析也不发出', async () => {
+  const kind = (expected: string) => (error: unknown) => error instanceof McpOAuthTransportError && error.kind === expected
+  let hits = 0
+  await withServer((_request, response) => { hits += 1; response.end('ok') }, async base => {
+    const port = new URL(base).port
+    const url = `http://ferry.lan:${port}/token`
+    // 本机的假服务器当作内网：解析到 127.0.0.1，并把它分类为内网。
+    const asInternal = { resolve: async () => [{ address: '127.0.0.1', family: 4 }], classify: () => 'internal' as const }
+    const on = oauthNetworkPolicy('internal', true)
+    const response = await sendMcpOAuthRequest({ url, method: 'GET' }, { policy: on, timeoutMs: 2_000, ...asInternal })
+    assert.deepEqual([response.status, response.body, hits], [200, 'ok', 1])
+    let resolved = 0
+    await assert.rejects(sendMcpOAuthRequest({ url, method: 'GET' }, {
+      policy: oauthNetworkPolicy('internal'), timeoutMs: 2_000, resolve: async () => { resolved += 1; return [] },
+    }), (error: unknown) => kind('blocked_http')(error) && (error as Error).message === MCP_OAUTH_HTTP_BLOCKED_MESSAGE)
+    assert.equal(resolved, 0)
+    // 开启后也不能借 HTTP 访问公网：任一地址在公网或保留地址即拒绝。
+    for (const addresses of [['8.8.8.8'], ['10.0.0.1', '8.8.8.8'], ['169.254.169.254']]) {
+      await assert.rejects(sendMcpOAuthRequest({ url, method: 'GET' }, {
+        policy: on, timeoutMs: 2_000, resolve: async () => addresses.map(address => ({ address, family: 4 })),
+      }), kind('blocked'), addresses.join(','))
+    }
+    assert.equal(hits, 1)
+  })
 })
 
 test('认证判定：只有 OAuth 区分 403 的 insufficient_scope', async () => {

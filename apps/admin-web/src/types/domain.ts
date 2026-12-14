@@ -804,6 +804,8 @@ export interface ConnectorDefinition {
       redirectUri: string
       /** 平台的回调地址已改变：更新之前员工不能授权。 */
       nextRedirectUri?: string
+      /** OAuth 地址含 HTTP（UA22）：`blocked` 表示内网 HTTP 开关未开启。 */
+      httpAuthorization?: 'allowed' | 'blocked'
     }
   }
 }

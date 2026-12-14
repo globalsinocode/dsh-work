@@ -125,6 +125,7 @@ import { builtinToolsWithParameters, missingDshBuiltinTools, type BuiltinToolSta
 import { PostgresMcpOAuthAuthorizationService, mcpOAuthCallbackUrl } from './modules/tool/mcp-oauth-authorization-service.ts'
 import { PostgresMcpOAuthClientService } from './modules/tool/mcp-oauth-client-service.ts'
 import { PostgresMcpOAuthService } from './modules/tool/mcp-oauth-service.ts'
+import { isMcpOAuthInternalHttpAllowed } from './modules/tool/mcp-oauth-transport.ts'
 import { PostgresMcpConnectorService } from './modules/tool/postgres-mcp-connector-service.ts'
 import { PostgresEncryptedCredentialStore } from './modules/tool/postgres-encrypted-credential-store.ts'
 import { ModelGateway } from './modules/model-gateway/model-gateway.ts'
@@ -221,7 +222,13 @@ async function start() {
   await dingtalkSettings.ensureBootstrap()
   // MCP 员工 OAuth（MCP 员工个人授权方案 5.3）：停用员工时也要在提供方撤销令牌，因此先于登录服务构造；
   // 审计与错误记录在其后装配，只在开始监听之后调用。
+  // UA22：内网 OAuth 允许 HTTP 的部署开关，按启动配置；生产也可开启，开启时给出警告。
+  const mcpOAuthAllowInternalHttp = isMcpOAuthInternalHttpAllowed(process.env)
+  if (mcpOAuthAllowInternalHttp) {
+    console.warn('DSH_WORK_MCP_OAUTH_ALLOW_INTERNAL_HTTP=true：登记地址在内网的员工 OAuth 连接器可用 HTTP，登录信息与令牌在内网明文传输；建议改为 HTTPS 后关闭')
+  }
   const mcpOAuth = credentialSecrets ? new PostgresMcpOAuthService(database, credentialSecrets, {
+    allowInternalHttp: mcpOAuthAllowInternalHttp,
     audit: { appendAudit: (...entry) => operations.appendAudit(...entry) },
     reportFailure: failure => {
       void errorRecords.record(mcpOAuthFailureRecord(failure, releaseVersion))
@@ -644,10 +651,10 @@ async function start() {
   await runtime.configureScheduling(runtimePolicy.schedulingStatus)
   const mcpOAuthCallback = mcpOAuthCallbackUrl(identityConfiguration.audiences.workbench.defaultOrigin)
   const mcpService = runtimePorts.provide('mcp', new PostgresMcpConnectorService(
-    database, runtime, operations, credentialSecrets, {}, mcpOAuth, mcpOAuthCallback,
+    database, runtime, operations, credentialSecrets, {}, mcpOAuth, mcpOAuthCallback, mcpOAuthAllowInternalHttp,
   ))
   const mcpOAuthClients = new PostgresMcpOAuthClientService(database, mcpService, {
-    callbackUrl: mcpOAuthCallback, audit: operations,
+    callbackUrl: mcpOAuthCallback, audit: operations, allowInternalHttp: mcpOAuthAllowInternalHttp,
     ...(credentialSecrets ? { credentialSecrets } : {}), ...(mcpOAuth ? { oauth: mcpOAuth } : {}),
   })
   // 内置工具由代码注册表管理；启动时尽力比对 DSH 当前工具目录，结果只用于 Runtime 详情展示，
@@ -724,7 +731,7 @@ async function start() {
   // MCP 员工个人授权：用户中心“已连接的应用”与回答下方的跳过列表。
   const mcpUserConnections = new PostgresMcpUserConnectionService(database, userId => listAgentMcpUsage(database, userId), credentialSecrets, operations, {}, mcpOAuth)
   const mcpAuthorizations = new PostgresMcpOAuthAuthorizationService(database, mcpUserConnections, {
-    workbenchOrigin: identityConfiguration.audiences.workbench.defaultOrigin, operations,
+    workbenchOrigin: identityConfiguration.audiences.workbench.defaultOrigin, operations, allowInternalHttp: mcpOAuthAllowInternalHttp,
     ...(credentialSecrets ? { credentialSecrets } : {}), ...(mcpOAuth ? { oauth: mcpOAuth } : {}),
   })
   conversations.setMcpSkipReader(mcpUserConnections)

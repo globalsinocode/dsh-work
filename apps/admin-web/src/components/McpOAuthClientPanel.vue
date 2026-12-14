@@ -74,7 +74,10 @@ async function updateRedirect() {
 </script>
 
 <template>
-  <div v-if="canWrite || oauth.nextRedirectUri" class="oauth-client">
+  <div v-if="canWrite || oauth.nextRedirectUri || oauth.httpAuthorization === 'blocked'" class="oauth-client">
+    <div v-if="oauth.httpAuthorization === 'blocked'" class="oauth-client__notice" role="alert" data-notice="oauth-http-blocked">
+      <p>OAuth 地址是 HTTP，员工暂时不能授权与使用。需开启 <code>DSH_WORK_MCP_OAUTH_ALLOW_INTERNAL_HTTP</code> 或改用 HTTPS。</p>
+    </div>
     <div v-if="oauth.nextRedirectUri" class="oauth-client__notice" role="alert">
       <p>平台地址已改变，更新之前员工不能授权。新的回调地址：</p>
       <div class="oauth-client__row">

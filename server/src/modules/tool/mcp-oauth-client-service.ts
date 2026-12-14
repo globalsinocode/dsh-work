@@ -11,7 +11,7 @@ import {
   type McpOAuthClientCredentials, type McpOAuthDiscovery, type McpOAuthTokenAuthMethod, type McpOAuthTransport,
 } from './mcp-oauth-protocol.ts'
 import type { McpOAuthGrantToRevoke, PostgresMcpOAuthService } from './mcp-oauth-service.ts'
-import type { McpOAuthNetworkScope } from './mcp-oauth-transport.ts'
+import type { McpOAuthNetworkOverrides, McpOAuthNetworkScope } from './mcp-oauth-transport.ts'
 import { insertPersonalMcpConnector, invalidMcpConnectionInput, requireMcpEndpoint, requirePersonalMcpConnector } from './mcp-personal-connector.ts'
 import { normalizeBearerToken, type PostgresEncryptedCredentialStore } from './postgres-encrypted-credential-store.ts'
 import { mcpCredentialStoreUnavailable, type PostgresMcpConnectorService } from './postgres-mcp-connector-service.ts'
@@ -22,9 +22,12 @@ export interface McpOAuthClientServiceOptions {
   credentialSecrets?: PostgresEncryptedCredentialStore
   oauth?: PostgresMcpOAuthService
   audit?: Pick<AuditTrail, 'appendAudit'>
+  /** 内网 HTTP 开关（UA22），按启动配置。 */
+  allowInternalHttp?: boolean
   /** 以下只有测试替换。 */
   transport?: McpOAuthTransport
   timeoutMs?: number
+  network?: McpOAuthNetworkOverrides
 }
 
 interface RegisteredClientRow {
@@ -221,8 +224,11 @@ export class PostgresMcpOAuthClientService {
   }
 
   private protocolOptions() {
-    const { transport, timeoutMs } = this.options
-    return { ...(transport ? { transport } : {}), ...(timeoutMs ? { timeoutMs } : {}) }
+    const { transport, timeoutMs, network, allowInternalHttp } = this.options
+    return {
+      ...(transport ? { transport } : {}), ...(timeoutMs ? { timeoutMs } : {}), ...(network ? { network } : {}),
+      allowInternalHttp: allowInternalHttp === true,
+    }
   }
 
   private async insertSecret(
@@ -307,6 +313,8 @@ function isStorableSecret(value: string) {
 
 function discoveryFailure(cause: unknown): unknown {
   if (!(cause instanceof McpOAuthDiscoveryError)) return cause
+  // UA22：只因内网 HTTP 开关未开启，单独的错误码，不提示改选个人 Token 或手工填写客户端。
+  if (cause.kind === 'blocked_http') return new RequestError(422, 'MCP_OAUTH_HTTP_BLOCKED', cause.message)
   return cause.kind === 'unreachable'
     ? new RequestError(503, 'MCP_OAUTH_UNREACHABLE', cause.message)
     : new RequestError(422, 'MCP_OAUTH_UNSUPPORTED', cause.message)

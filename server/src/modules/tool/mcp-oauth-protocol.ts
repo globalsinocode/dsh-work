@@ -2,8 +2,11 @@ import { createHash, randomBytes } from 'node:crypto'
 
 import type { McpOAuthTokens } from './postgres-encrypted-credential-store.ts'
 import {
-  McpOAuthTransportError, detectOAuthNetworkScope, isAllowedOAuthUrl, oauthNetworkPolicy, sendMcpOAuthRequest,
-  type McpOAuthNetworkPolicy, type McpOAuthNetworkScope, type McpOAuthRequest, type McpOAuthResponse,
+  MCP_OAUTH_HTTP_BLOCKED_MESSAGE, McpOAuthTransportError, checkAuthorizationPageUrl, checkOAuthRequestAddresses, checkOAuthRequestUrl,
+  detectOAuthNetworkScope,
+  oauthNetworkPolicy, sendMcpOAuthRequest,
+  type McpOAuthNetworkOverrides, type McpOAuthNetworkPolicy, type McpOAuthNetworkScope, type McpOAuthRequest, type McpOAuthResponse,
+  type McpOAuthUrlVerdict,
 } from './mcp-oauth-transport.ts'
 
 /**
@@ -58,11 +61,11 @@ export type McpOAuthTokenResult =
   | { status: 'ok'; grant: McpOAuthTokenGrant }
   | { status: 'invalid_grant' | 'invalid_client' | 'unreachable' | 'token_too_large' | 'rejected'; error: string; unsaved?: McpOAuthTokens }
 
-/** `unsupported`：服务没有可用的 OAuth；`unreachable`：暂时连不上，可以重试。 */
+/** `unsupported`：服务没有可用的 OAuth；`unreachable`：暂时连不上，可以重试；`blocked_http`：OAuth 地址是 HTTP，内网 HTTP 开关未开启。 */
 export class McpOAuthDiscoveryError extends Error {
-  readonly kind: 'unsupported' | 'unreachable'
+  readonly kind: 'unsupported' | 'unreachable' | 'blocked_http'
 
-  constructor(kind: 'unsupported' | 'unreachable', message: string) {
+  constructor(kind: 'unsupported' | 'unreachable' | 'blocked_http', message: string) {
     super(message)
     this.kind = kind
   }
@@ -74,6 +77,10 @@ export interface McpOAuthProtocolOptions {
   transport?: McpOAuthTransport
   /** 单次请求的时限。 */
   timeoutMs?: number
+  /** 内网 HTTP 开关（UA22），按启动配置。 */
+  allowInternalHttp?: boolean
+  /** 只有测试替换。 */
+  network?: McpOAuthNetworkOverrides
 }
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 10_000
@@ -85,17 +92,21 @@ export class McpOAuthProtocol {
   private readonly timeoutMs: number
   private readonly policy: McpOAuthNetworkPolicy
   private readonly networkScope: McpOAuthNetworkScope
+  private readonly network: McpOAuthNetworkOverrides
 
   constructor(networkScope: McpOAuthNetworkScope, options: McpOAuthProtocolOptions = {}) {
     this.networkScope = networkScope
-    this.policy = oauthNetworkPolicy(networkScope)
+    this.policy = oauthNetworkPolicy(networkScope, options.allowInternalHttp === true)
     this.transport = options.transport ?? sendMcpOAuthRequest
     this.timeoutMs = options.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS
+    this.network = options.network ?? {}
   }
 
   /** 检查授权方式与登记时：按登记地址确定范围并读取授权信息。 */
   static async discover(endpoint: string, options: McpOAuthProtocolOptions = {}): Promise<McpOAuthDiscovery> {
-    const networkScope = await detectOAuthNetworkScope(endpoint, { timeoutMs: options.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS })
+    const networkScope = await detectOAuthNetworkScope(endpoint, {
+      timeoutMs: options.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS, ...options.network,
+    })
     return new McpOAuthProtocol(networkScope, options).discover(endpoint)
   }
 
@@ -110,7 +121,7 @@ export class McpOAuthProtocol {
     let failure: unknown
     for (const issuer of issuers) {
       try {
-        const server = await this.discoverAuthorizationServer(issuer)
+        const server = await this.discoverAuthorizationServer(issuer, new URL(endpoint).hostname)
         // 授权服务器的 scopes_supported 是提供方全部服务共用的，不用来列权限，只用来判断是否支持 offline_access。
         const listed = challengeScope.length ? challengeScope : stringList(resourceMetadata['scopes_supported'])
         return {
@@ -121,7 +132,10 @@ export class McpOAuthProtocol {
           offlineAccess: server.offlineAccess || listed.includes('offline_access'),
         }
       } catch (cause) {
-        failure ??= cause
+        // 只因开关未开启的优先报出：否则管理员只看到“不支持”，不知道开启开关即可。
+        const blockedHttp = cause instanceof McpOAuthDiscoveryError && cause.kind === 'blocked_http'
+        if (blockedHttp && !(failure instanceof McpOAuthDiscoveryError && failure.kind === 'blocked_http')) failure = cause
+        else failure ??= cause
       }
     }
     throw failure
@@ -216,8 +230,9 @@ export class McpOAuthProtocol {
     return { metadata, challengeScope: (header['scope'] ?? '').split(/\s+/).filter(Boolean) }
   }
 
-  private async discoverAuthorizationServer(issuer: string) {
-    if (!isAllowedOAuthUrl(issuer, this.policy)) throw new McpOAuthDiscoveryError('unsupported', '授权服务器的地址不允许访问')
+  /** `registeredHost`：登记地址的主机，用于检查浏览器打开的授权页（UA22）。 */
+  private async discoverAuthorizationServer(issuer: string, registeredHost: string) {
+    requireAllowed(checkOAuthRequestUrl(issuer, this.policy), '授权服务器的地址不允许访问')
     const url = new URL(issuer)
     const path = url.pathname.replace(/\/+$/, '')
     const metadata = await this.firstMetadata([...new Set([
@@ -236,12 +251,16 @@ export class McpOAuthProtocol {
     }
     const authorizationEndpoint = metadata['authorization_endpoint']
     const tokenEndpoint = metadata['token_endpoint']
-    if (!isAllowedOAuthUrl(authorizationEndpoint, this.policy) || !isAllowedOAuthUrl(tokenEndpoint, this.policy)) {
-      throw new McpOAuthDiscoveryError('unsupported', '授权服务器的授权或令牌地址无效')
-    }
-    const optional = (name: string) => {
+    const invalidEndpoint = '授权服务器的授权或令牌地址无效'
+    requireAllowed(checkAuthorizationPageUrl(authorizationEndpoint, this.policy, registeredHost), invalidEndpoint)
+    const addressOptions = { timeoutMs: this.timeoutMs, ...this.network }
+    requireAllowed(await checkOAuthRequestAddresses(tokenEndpoint, this.policy, addressOptions), invalidEndpoint)
+    // 无效的可选地址按没有处理；只因开关未开启的照实报错，否则断开时会误显示提供方没有撤销地址。
+    const optional = async (name: string) => {
       const value = metadata[name]
-      return isAllowedOAuthUrl(value, this.policy) ? value : null
+      const verdict = await checkOAuthRequestAddresses(value, this.policy, addressOptions)
+      if (verdict === 'blocked_http') throw new McpOAuthDiscoveryError('blocked_http', MCP_OAUTH_HTTP_BLOCKED_MESSAGE)
+      return verdict === 'ok' ? value as string : null
     }
     const declaredMethods = metadata['token_endpoint_auth_methods_supported']
     // RFC 8414：没有声明时默认 client_secret_basic。
@@ -252,10 +271,10 @@ export class McpOAuthProtocol {
       offlineAccess: stringList(metadata['scopes_supported']).includes('offline_access'),
       discovery: {
         issuer: declared,
-        authorizationEndpoint,
-        tokenEndpoint,
-        registrationEndpoint: optional('registration_endpoint'),
-        revocationEndpoint: optional('revocation_endpoint'),
+        authorizationEndpoint: authorizationEndpoint as string,
+        tokenEndpoint: tokenEndpoint as string,
+        registrationEndpoint: await optional('registration_endpoint'),
+        revocationEndpoint: await optional('revocation_endpoint'),
         issParameterSupported: metadata['authorization_response_iss_parameter_supported'] === true,
         tokenAuthMethods,
       },
@@ -278,10 +297,10 @@ export class McpOAuthProtocol {
 
   private async discoveryRequest(input: McpOAuthRequest): Promise<McpOAuthResponse> {
     try {
-      return await this.transport(input, { policy: this.policy, timeoutMs: this.timeoutMs })
+      return await this.transport(input, { policy: this.policy, timeoutMs: this.timeoutMs, ...this.network })
     } catch (cause) {
       if (!(cause instanceof McpOAuthTransportError)) throw cause
-      throw new McpOAuthDiscoveryError(cause.kind === 'blocked' ? 'unsupported' : 'unreachable', cause.message)
+      throw new McpOAuthDiscoveryError(cause.kind === 'blocked' ? 'unsupported' : cause.kind, cause.message)
     }
   }
 
@@ -312,8 +331,13 @@ export class McpOAuthProtocol {
       form.set('client_id', client.clientId)
       if (client.tokenAuthMethod === 'client_secret_post') form.set('client_secret', client.clientSecret ?? '')
     }
-    return this.transport({ url, method: 'POST', headers, body: form.toString() }, { policy: this.policy, timeoutMs: this.timeoutMs })
+    return this.transport({ url, method: 'POST', headers, body: form.toString() }, { policy: this.policy, timeoutMs: this.timeoutMs, ...this.network })
   }
+}
+
+function requireAllowed(verdict: McpOAuthUrlVerdict, message: string) {
+  if (verdict === 'blocked_http') throw new McpOAuthDiscoveryError('blocked_http', MCP_OAUTH_HTTP_BLOCKED_MESSAGE)
+  if (verdict !== 'ok') throw new McpOAuthDiscoveryError('unsupported', message)
 }
 
 /** 发起授权与注册时的 `scope`；服务没有列出权限时不指定（只在支持时带 `offline_access`）。 */

@@ -6,7 +6,7 @@ import type { McpSkipReason } from '../../domain/types.ts'
 import type { DatabaseClient, DatabaseTransaction } from '../../infrastructure/postgres/database.ts'
 import { probeMcpAuthentication, type McpProbeFetch } from './mcp-authentication-probe.ts'
 import { McpOAuthProtocol, type McpOAuthClient, type McpOAuthTokenAuthMethod, type McpOAuthTokenGrant, type McpOAuthTransport } from './mcp-oauth-protocol.ts'
-import type { McpOAuthNetworkScope } from './mcp-oauth-transport.ts'
+import type { McpOAuthNetworkOverrides, McpOAuthNetworkScope } from './mcp-oauth-transport.ts'
 import type { McpOAuthTokens, PostgresEncryptedCredentialStore } from './postgres-encrypted-credential-store.ts'
 
 /** 剩余有效期不足时在运行启动前刷新（UA8）。 */
@@ -40,10 +40,13 @@ export interface McpOAuthServiceOptions {
   audit?: Pick<AuditTrail, 'appendAudit'>
   /** 需要管理员处理的失败写入错误记录（5.3“刷新”、5.4）。 */
   reportFailure?: (failure: McpOAuthFailure) => void
+  /** 内网 HTTP 开关（UA22），按启动配置；关闭后已保存的 HTTP 地址按连不上处理。 */
+  allowInternalHttp?: boolean
   /** 以下只有测试替换。 */
   probe?: { fetch?: McpProbeFetch; timeoutMs?: number }
   transport?: McpOAuthTransport
   refreshWaitMs?: number
+  network?: McpOAuthNetworkOverrides
 }
 
 export interface McpOAuthAuthorization {
@@ -444,7 +447,11 @@ export class PostgresMcpOAuthService {
   }
 
   private protocol(networkScope: McpOAuthNetworkScope, timeoutMs: number) {
-    return new McpOAuthProtocol(networkScope, { timeoutMs, ...(this.options.transport ? { transport: this.options.transport } : {}) })
+    return new McpOAuthProtocol(networkScope, {
+      timeoutMs, allowInternalHttp: this.options.allowInternalHttp === true,
+      ...(this.options.transport ? { transport: this.options.transport } : {}),
+      ...(this.options.network ? { network: this.options.network } : {}),
+    })
   }
 
   private report(context: CheckContext, code: McpOAuthFailure['code'], message: string) {

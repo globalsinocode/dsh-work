@@ -6,6 +6,7 @@ import { tenantId } from '../../domain/tenant.ts'
 import type { McpAuthorizationFailure, McpAuthorizationOutcome, McpAuthorizationStatus } from '../../domain/types.ts'
 import type { DatabaseClient, DatabaseTransaction } from '../../infrastructure/postgres/database.ts'
 import { buildAuthorizationUrl, createPkce, requestedScope } from './mcp-oauth-protocol.ts'
+import { checkAuthorizationPageUrl, oauthNetworkPolicy, type McpOAuthNetworkScope } from './mcp-oauth-transport.ts'
 import type { PostgresMcpOAuthService } from './mcp-oauth-service.ts'
 import type { PostgresMcpUserConnectionService } from './mcp-user-connection-service.ts'
 import { writeMcpUserAuthorization } from './mcp-user-authorization-writer.ts'
@@ -65,6 +66,7 @@ interface RequestRow {
   issParameterSupported: boolean | null
   scopes: string[] | null
   offlineAccess: boolean | null
+  networkScope: McpOAuthNetworkScope | null
 }
 
 /** 员工自己看不到停用后的结果：对外同 `connector_changed`，只在审计中区分。 */
@@ -90,6 +92,7 @@ export class PostgresMcpOAuthAuthorizationService implements McpAuthorizationSto
   private readonly credentialSecrets?: PostgresEncryptedCredentialStore
   private readonly oauth?: PostgresMcpOAuthService
   private readonly operations?: Pick<AuditTrail, 'appendAudit'>
+  private readonly allowInternalHttp: boolean
 
   constructor(
     database: DatabaseClient,
@@ -100,6 +103,8 @@ export class PostgresMcpOAuthAuthorizationService implements McpAuthorizationSto
       credentialSecrets?: PostgresEncryptedCredentialStore
       oauth?: PostgresMcpOAuthService
       operations?: Pick<AuditTrail, 'appendAudit'>
+      /** 内网 HTTP 开关（UA22），按启动配置。 */
+      allowInternalHttp?: boolean
     },
   ) {
     this.database = database
@@ -108,6 +113,7 @@ export class PostgresMcpOAuthAuthorizationService implements McpAuthorizationSto
     this.credentialSecrets = options.credentialSecrets
     this.oauth = options.oauth
     this.operations = options.operations
+    this.allowInternalHttp = options.allowInternalHttp === true
   }
 
   async create(userId: string, connectorId: string): Promise<McpAuthorizationRequest> {
@@ -154,9 +160,15 @@ export class PostgresMcpOAuthAuthorizationService implements McpAuthorizationSto
       }
       if (row.result || row.consumed) return { status: 'invalid', name: row.name }
       if (row.expired) return { status: 'expired', name: row.name }
-      if (!row.current || !row.authorizationEndpoint || !row.resource) {
+      if (!row.current || !row.authorizationEndpoint || !row.resource || !row.networkScope) {
         await this.finish(transaction, row.id, 'connector_changed')
         return { status: 'connector_changed', name: row.name }
+      }
+      // UA22：跳转前按当前开关复查授权页地址。开关关闭后，员工不会再在 HTTP 登录页输入账号密码。
+      const policy = oauthNetworkPolicy(row.networkScope, this.allowInternalHttp)
+      if (checkAuthorizationPageUrl(row.authorizationEndpoint, policy, new URL(row.endpoint).hostname) !== 'ok') {
+        await this.finish(transaction, row.id, 'unreachable')
+        return { status: 'unreachable', name: row.name }
       }
       const state = randomBytes(32).toString('base64url')
       const { verifier, challenge } = createPkce()
@@ -272,7 +284,8 @@ export class PostgresMcpOAuthAuthorizationService implements McpAuthorizationSto
              coalesce(c.deleted_at is null and c.status <> 'disabled' and c.auth_type = 'user_oauth'
                and o.client_id = q.client_id and o.redirect_uri = ${mcpOAuthCallbackUrl(this.workbenchOrigin)}, false) as current,
              o.authorization_endpoint as "authorizationEndpoint", o.resource, o.issuer,
-             o.iss_parameter_supported as "issParameterSupported", o.scopes, o.offline_access as "offlineAccess"
+             o.iss_parameter_supported as "issParameterSupported", o.scopes, o.offline_access as "offlineAccess",
+             o.network_scope as "networkScope"
         from mcp_oauth_authorization_requests q
         join connectors c on c.tenant_id = q.tenant_id and c.id = q.connector_id
         left join mcp_oauth_clients o on o.tenant_id = q.tenant_id and o.connector_id = q.connector_id

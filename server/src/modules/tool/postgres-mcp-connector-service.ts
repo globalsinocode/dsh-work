@@ -1,5 +1,8 @@
 import { tenantId } from '../../domain/tenant.ts'
 import { createHash, randomUUID } from 'node:crypto'
+import { isIP } from 'node:net'
+
+import { addressScope } from '../../infrastructure/network-address.ts'
 
 import type { AgentMcpScope, ConnectorDefinition, McpConnectionTestResult, McpConnectorDeletionResult, McpInvocationAudit, McpReconciliationItem, McpReconciliationPage, McpSkipReason, RegisterMcpConnectorInput, TestMcpConnectionInput } from '../../domain/types.ts'
 import type { DatabaseClient, DatabaseTransaction } from '../../infrastructure/postgres/database.ts'
@@ -54,7 +57,11 @@ interface McpConnectorRow {
   reviewedBy: string | null
   tokenInstructions: string
   authorizedUserCount: number
-  oauth: { registration: 'dynamic' | 'manual'; clientId: string; scopes: string[]; redirectUri: string } | null
+  oauth: {
+    registration: 'dynamic' | 'manual'; clientId: string; scopes: string[]; redirectUri: string
+    /** issuer、授权、令牌、注册、撤销地址，只用于判断是否含 HTTP。 */
+    addresses: Array<string | null>
+  } | null
 }
 
 interface CredentialRevision {
@@ -90,6 +97,7 @@ export class PostgresMcpConnectorService implements McpScopePort {
   private readonly probeOptions: { fetch?: McpProbeFetch; timeoutMs?: number }
   private readonly oauth?: PostgresMcpOAuthService
   private readonly oauthCallbackUrl?: string
+  private readonly oauthAllowInternalHttp: boolean
 
   constructor(
     database: DatabaseClient,
@@ -102,6 +110,8 @@ export class PostgresMcpConnectorService implements McpScopePort {
     oauth?: PostgresMcpOAuthService,
     /** 当前的 OAuth 回调地址（UA18）；与登记时不同的，提示管理员更新。 */
     oauthCallbackUrl?: string,
+    /** 内网 HTTP 开关（UA22），只用于管理端“HTTP 授权”标注。 */
+    oauthAllowInternalHttp = false,
   ) {
     this.database = database
     this.runtime = runtime
@@ -110,6 +120,7 @@ export class PostgresMcpConnectorService implements McpScopePort {
     this.probeOptions = probeOptions
     this.oauth = oauth
     this.oauthCallbackUrl = oauthCallbackUrl
+    this.oauthAllowInternalHttp = oauthAllowInternalHttp
   }
 
   /* ---------- 管理端 ---------- */
@@ -128,7 +139,8 @@ export class PostgresMcpConnectorService implements McpScopePort {
              (select count(*)::int from mcp_user_authorizations ua
                where ua.tenant_id = c.tenant_id and ua.connector_id = c.id) as "authorizedUserCount",
              case when o.connector_id is not null then jsonb_build_object(
-               'registration', o.registration, 'clientId', o.client_id, 'scopes', to_jsonb(o.scopes), 'redirectUri', o.redirect_uri
+               'registration', o.registration, 'clientId', o.client_id, 'scopes', to_jsonb(o.scopes), 'redirectUri', o.redirect_uri,
+               'addresses', jsonb_build_array(o.issuer, o.authorization_endpoint, o.token_endpoint, o.registration_endpoint, o.revocation_endpoint)
              ) end as oauth
         from connectors c
         join mcp_connector_profiles p on p.tenant_id = c.tenant_id and p.connector_id = c.id
@@ -144,7 +156,7 @@ export class PostgresMcpConnectorService implements McpScopePort {
        where c.tenant_id = ${tenantId} and c.protocol = 'mcp' and c.deleted_at is null
        order by c.name
     `
-    return rows.map(row => toConnectorDefinition(row, this.oauthCallbackUrl))
+    return rows.map(row => toConnectorDefinition(row, this.oauthCallbackUrl, this.oauthAllowInternalHttp))
   }
 
   async testMcpConnection(input: TestMcpConnectionInput): Promise<McpConnectionTestResult> {
@@ -980,7 +992,7 @@ function sameCredentialRevision(left: CredentialRevision, right: CredentialRevis
     && left.credentialVersion === right.credentialVersion
 }
 
-function toConnectorDefinition(row: McpConnectorRow, oauthCallbackUrl: string | undefined): ConnectorDefinition {
+function toConnectorDefinition(row: McpConnectorRow, oauthCallbackUrl: string | undefined, oauthAllowInternalHttp: boolean): ConnectorDefinition {
   return {
     id: row.id,
     name: row.name,
@@ -1018,11 +1030,25 @@ function toConnectorDefinition(row: McpConnectorRow, oauthCallbackUrl: string | 
       ...(row.authType === 'user_token' ? { tokenInstructions: row.tokenInstructions } : {}),
       ...(row.oauth ? {
         oauth: {
-          ...row.oauth,
+          registration: row.oauth.registration, clientId: row.oauth.clientId, scopes: row.oauth.scopes, redirectUri: row.oauth.redirectUri,
           ...(oauthCallbackUrl && oauthCallbackUrl !== row.oauth.redirectUri ? { nextRedirectUri: oauthCallbackUrl } : {}),
+          ...(row.oauth.addresses.some(isNonLoopbackHttp) ? { httpAuthorization: oauthAllowInternalHttp ? 'allowed' as const : 'blocked' as const } : {}),
         },
       } : {}),
     },
+  }
+}
+
+/** 回环 HTTP 原本就允许，不标注。 */
+function isNonLoopbackHttp(value: string | null): boolean {
+  if (!value) return false
+  try {
+    const url = new URL(value)
+    if (url.protocol !== 'http:') return false
+    const host = url.hostname.replace(/^\[|\]$/g, '')
+    return !(host === 'localhost' || (isIP(host) > 0 && addressScope(host) === 'loopback'))
+  } catch {
+    return false
   }
 }
 

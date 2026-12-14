@@ -6,6 +6,8 @@ import assert from 'node:assert/strict'
 import { createHash, randomUUID } from 'node:crypto'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
+
+import { addressScope } from '../network-address.ts'
 import { after, before, beforeEach, test } from 'node:test'
 
 import { loadIdentityConfiguration } from '../../modules/identity/config.ts'
@@ -17,6 +19,7 @@ import { PostgresMcpOAuthService, type McpOAuthFailure } from '../../modules/too
 import { PostgresMcpUserConnectionService } from '../../modules/tool/mcp-user-connection-service.ts'
 import { PostgresEncryptedCredentialStore } from '../../modules/tool/postgres-encrypted-credential-store.ts'
 import { PostgresMcpConnectorService } from '../../modules/tool/postgres-mcp-connector-service.ts'
+import type { McpOAuthNetworkOverrides } from '../../modules/tool/mcp-oauth-transport.ts'
 import type { DatabaseTransaction } from './database.ts'
 import { createThrowawayDatabase, type ThrowawayDatabase } from './test-database.ts'
 
@@ -106,6 +109,8 @@ before(async () => {
       const send = (status: number, value: unknown, headers: Record<string, string> = {}) =>
         response.writeHead(status, { 'Content-Type': 'application/json', ...headers }).end(JSON.stringify(value))
       const form = new URLSearchParams(body)
+      // 按请求到达的主机给出地址：内网 HTTP 开关的用例用另一个主机名访问同一个假服务器。
+      const origin = `http://${request.headers.host}`
       if (request.url === '/mcp') {
         const token = request.headers.authorization?.replace(/^Bearer /, '') ?? ''
         provider.probes.push(token)
@@ -116,14 +121,14 @@ before(async () => {
         if (provider.metadata === 'down') return send(503, {})
         if (provider.metadata === 'missing') return send(404, {})
         if (request.url === '/.well-known/oauth-protected-resource/mcp') {
-          return send(200, { resource: `${base}/mcp`, authorization_servers: [base], scopes_supported: provider.scopes })
+          return send(200, { resource: `${origin}/mcp`, authorization_servers: [origin], scopes_supported: provider.scopes })
         }
         if (request.url === '/.well-known/oauth-authorization-server') {
           return send(200, {
-            issuer: base, authorization_endpoint: `${base}/authorize`, token_endpoint: `${base}/token`, revocation_endpoint: `${base}/revoke`,
+            issuer: origin, authorization_endpoint: `${origin}/authorize`, token_endpoint: `${origin}/token`, revocation_endpoint: `${origin}/revoke`,
             code_challenge_methods_supported: ['S256'], token_endpoint_auth_methods_supported: provider.authMethods,
             scopes_supported: ['read', 'offline_access'],
-            ...(provider.metadata === 'dynamic' ? { registration_endpoint: `${base}/register` } : {}),
+            ...(provider.metadata === 'dynamic' ? { registration_endpoint: `${origin}/register` } : {}),
           })
         }
         return send(404, {})
@@ -1116,4 +1121,143 @@ test('UA-S3 员工 OAuth 的 Connector 改名称与说明后，OAuth 客户端�
   assert.deepEqual(audits.slice(auditCount), [{ action: 'connector.mcp.update', objectId: id, result: 'success' }])
   assert.equal(auditDetails.at(-1), '编辑 MCP Connector；名称：Notion → Notion 知识库；上游权限说明已修改')
   assert.equal(await start(userId, pin), `Bearer ${grant.access}`)
+})
+
+
+/**
+ * UA22：假服务器在本机，内网 HTTP 开关的用例用主机名 `ferry.lan` 访问它，解析到 127.0.0.1 并把该地址当作内网；
+ * 否则回环登记不受开关影响，测不到开关。
+ */
+const lanNetwork: McpOAuthNetworkOverrides = {
+  resolve: async hostname => hostname === 'ferry.lan' ? [{ address: '127.0.0.1', family: 4 }] : [],
+  classify: address => address === '127.0.0.1' ? 'internal' : addressScope(address),
+}
+
+function lanServices(allowInternalHttp: boolean) {
+  const lanOAuth = new PostgresMcpOAuthService(throwaway.client, credentialSecrets, {
+    audit, reportFailure: failure => failures.push(failure), allowInternalHttp, network: lanNetwork,
+    // 认证判定直接访问 MCP 服务地址（不经 OAuth 传输）：同样把 ferry.lan 指向假服务器。
+    probe: { timeoutMs: 2_000, fetch: (input, init) => fetch(String(input).replace('//ferry.lan:', '//127.0.0.1:'), init) },
+  })
+  const connectors = new PostgresMcpConnectorService(throwaway.client, undefined, audit, credentialSecrets, { timeoutMs: 2_000 }, lanOAuth, callbackUrl, allowInternalHttp)
+  const lanConnections = new PostgresMcpUserConnectionService(throwaway.client, async () => [{ name: '知识助手', connectorIds: usedConnectors }], credentialSecrets, audit, {}, lanOAuth)
+  return {
+    oauth: lanOAuth,
+    connectors,
+    connections: lanConnections,
+    clients: new PostgresMcpOAuthClientService(throwaway.client, connectors, {
+      callbackUrl, credentialSecrets, oauth: lanOAuth, audit, timeoutMs: 2_000, allowInternalHttp, network: lanNetwork,
+    }),
+    authorizations: new PostgresMcpOAuthAuthorizationService(throwaway.client, lanConnections, {
+      workbenchOrigin, credentialSecrets, oauth: lanOAuth, operations: audit, allowInternalHttp,
+    }),
+  }
+}
+
+test('UA-S4 内网 HTTP 开关开启：内网的 HTTP 服务可以登记、授权、换取与撤销；管理端标注“HTTP 授权”', async () => {
+  const on = lanServices(true)
+  const lan = `http://ferry.lan:${new URL(base).port}`
+  provider.metadata = 'dynamic'
+  assert.equal((await on.clients.inspect({ endpoint: `${lan}/mcp`, actor: adminId })).registration, 'dynamic')
+  const connector = await on.clients.register({
+    name: 'Ferry', endpoint: `${lan}/mcp`, scopeDescription: '按员工本人', registration: 'dynamic', scopes: ['read'], actor: adminId,
+  })
+  usedConnectors.push(connector.id)
+  const [client] = await throwaway.client<{ networkScope: string; authorizationEndpoint: string; revocationEndpoint: string | null }[]>`
+    select network_scope as "networkScope", authorization_endpoint as "authorizationEndpoint", revocation_endpoint as "revocationEndpoint"
+      from mcp_oauth_clients where connector_id = ${connector.id}
+  `
+  assert.deepEqual(client, { networkScope: 'internal', authorizationEndpoint: `${lan}/authorize`, revocationEndpoint: `${lan}/revoke` })
+  assert.equal(connector.mcp?.oauth?.httpAuthorization, 'allowed')
+  // 回环地址的 HTTP 原本就允许，不标注。
+  assert.ok((await on.connectors.getMcpConnectors()).filter(item => item.endpoint.startsWith(base)).every(item => !item.mcp?.oauth?.httpAuthorization))
+
+  const userId = await createEmployee()
+  const request = await on.authorizations.create(userId, connector.id)
+  const started = await on.authorizations.start(userId, request.id)
+  assert.equal(started.status, 'redirect')
+  const url = new URL(started.url!)
+  assert.equal(`${url.origin}${url.pathname}`, `${lan}/authorize`)
+  const code = `code-${randomUUID()}`
+  provider.codes.set(code, url.searchParams.get('code_challenge')!)
+  assert.deepEqual(await on.authorizations.callback(userId, { state: url.searchParams.get('state')!, code }), { status: 'authorized', name: 'Ferry' })
+  const grant = provider.grants.at(-1)!
+
+  await on.connections.disconnect(userId, connector.id)
+  await until(() => provider.revoked.includes(grant.refresh!), '断开后在提供方撤销')
+})
+
+test('UA-S4 内网 HTTP 开关关闭：不跳转到 HTTP 登录页，管理端单独报错，刷新按连不上且不要求重新授权', async () => {
+  const on = lanServices(true)
+  const off = lanServices(false)
+  const lan = `http://ferry.lan:${new URL(base).port}`
+  provider.metadata = 'dynamic'
+  const isBlocked = (error: unknown) => (error as { code?: string }).code === 'MCP_OAUTH_HTTP_BLOCKED'
+    && /DSH_WORK_MCP_OAUTH_ALLOW_INTERNAL_HTTP/.test((error as Error).message)
+  await assert.rejects(off.clients.inspect({ endpoint: `${lan}/mcp`, actor: adminId }), isBlocked)
+  const countBefore = await connectorCount()
+  await assert.rejects(off.clients.register({
+    name: 'Ferry', endpoint: `${lan}/mcp`, scopeDescription: '按员工本人', registration: 'dynamic', scopes: ['read'], actor: adminId,
+  }), isBlocked)
+  assert.equal(await connectorCount(), countBefore)
+
+  // 开关开启时登记、员工已授权，之后关闭开关重启。
+  const connector = await on.clients.register({
+    name: 'Ferry', endpoint: `${lan}/mcp`, scopeDescription: '按员工本人', registration: 'dynamic', scopes: ['read'], actor: adminId,
+  })
+  usedConnectors.push(connector.id)
+  const userId = await createEmployee()
+  const ref = await authorize(connector.id, userId, issue(), -1)
+  const registrations = provider.registrations.length
+
+  assert.equal((await off.connectors.requireConnector(connector.id)).mcp?.oauth?.httpAuthorization, 'blocked')
+  await assert.rejects(off.clients.reregister({ connectorId: connector.id, actor: adminId }), isBlocked)
+  assert.equal(provider.registrations.length, registrations)
+
+  const request = await off.authorizations.create(userId, connector.id)
+  assert.deepEqual(await off.authorizations.start(userId, request.id), { status: 'unreachable', name: 'Ferry' })
+  assert.deepEqual(await off.authorizations.status(userId, request.id), { status: 'unreachable' })
+
+  const context = { connectorId: connector.id, endpoint: `${lan}/mcp`, userId, runId: 'run-http-off' }
+  assert.deepEqual(await off.oauth.checkAuthorization(context, { credentialRefId: ref, tokenExpiresAt: new Date(0) }), { skip: 'unavailable' })
+  assert.equal(provider.refreshes.length, 0)
+  assert.equal((await authorizationOf(connector.id, userId))?.status, 'active')
+  assert.deepEqual(failures, [])
+})
+
+test('UA-S4 开关在授权途中关闭：回调不换取令牌、按连不上；断开时不向提供方撤销但照常删除；开启时其他主机的 HTTP 授权页不跳转', async () => {
+  const on = lanServices(true)
+  const off = lanServices(false)
+  const lan = `http://ferry.lan:${new URL(base).port}`
+  provider.metadata = 'dynamic'
+  const connector = await on.clients.register({
+    name: 'Ferry', endpoint: `${lan}/mcp`, scopeDescription: '按员工本人', registration: 'dynamic', scopes: ['read'], actor: adminId,
+  })
+  usedConnectors.push(connector.id)
+  const userId = await createEmployee()
+
+  // 开启时打开了授权页，回调到达前开关被关闭并重启。
+  const request = await on.authorizations.create(userId, connector.id)
+  const started = await on.authorizations.start(userId, request.id)
+  assert.equal(started.status, 'redirect')
+  const url = new URL(started.url!)
+  const code = `code-${randomUUID()}`
+  provider.codes.set(code, url.searchParams.get('code_challenge')!)
+  assert.deepEqual(await off.authorizations.callback(userId, { state: url.searchParams.get('state')!, code }), { status: 'unreachable', name: 'Ferry' })
+  assert.equal(provider.exchanges.length, 0)
+  assert.equal(await authorizationOf(connector.id, userId), undefined)
+
+  // 已授权的员工在开关关闭后断开：撤销请求被拦下，授权照常删除。
+  const grant = issue()
+  await authorize(connector.id, userId, grant, HOUR)
+  await off.connections.disconnect(userId, connector.id)
+  assert.equal(await authorizationOf(connector.id, userId), undefined)
+  await until(() => audits.some(entry => entry.action === 'connector.mcp.oauth_revoke' && entry.objectId === connector.id), '撤销结果写入审计')
+  assert.deepEqual(audits.filter(entry => entry.action === 'connector.mcp.oauth_revoke'), [{ action: 'connector.mcp.oauth_revoke', objectId: connector.id, result: 'failed' }])
+  assert.deepEqual(provider.revoked, [])
+
+  // 开关开启，但授权页换成了与登记地址不同、又不是内网 IP 的 HTTP 主机：不跳转。
+  await throwaway.client`update mcp_oauth_clients set authorization_endpoint = 'http://login.example/authorize' where connector_id = ${connector.id}`
+  const foreign = await on.authorizations.create(userId, connector.id)
+  assert.deepEqual(await on.authorizations.start(userId, foreign.id), { status: 'unreachable', name: 'Ferry' })
 })
