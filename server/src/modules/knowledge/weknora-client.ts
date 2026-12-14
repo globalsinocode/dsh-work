@@ -9,11 +9,13 @@ export type WeKnoraFailureReason = 'timeout' | 'network' | 'auth' | 'rate_limite
 
 export class WeKnoraUnavailableError extends Error {
   readonly reason: WeKnoraFailureReason
+  readonly rerankOutcome: string | null
 
-  constructor(reason: WeKnoraFailureReason, message: string) {
+  constructor(reason: WeKnoraFailureReason, message: string, rerankOutcome: string | null = null) {
     super(message)
     this.name = 'WeKnoraUnavailableError'
     this.reason = reason
+    this.rerankOutcome = rerankOutcome
   }
 }
 
@@ -135,16 +137,20 @@ export class WeKnoraClient {
     return this.timeoutMs
   }
 
-  async search(input: { query: string; knowledgeBaseIds: string[]; matchCount: number; deadline?: number }): Promise<WeKnoraSearchResponse> {
+  async search(input: { query: string; knowledgeBaseIds: string[]; matchCount: number; deadline?: number; signal?: AbortSignal }): Promise<WeKnoraSearchResponse> {
     // rerank 不传：沿用 WeKnora 工作空间默认的重排序配置（4.3）。
     const body = await this.request('POST', '/api/v1/knowledge-search', {
       query: input.query,
       knowledge_base_ids: input.knowledgeBaseIds,
       match_count: input.matchCount,
-    }, this.boundedTimeout(input.deadline))
+    }, this.boundedTimeout(input.deadline), input.signal)
     const data = arrayData(body)
     const outcome = ((body as { meta?: { rerank?: { outcome?: unknown } } }).meta?.rerank?.outcome)
     const rerankOutcome = typeof outcome === 'string' && /^[a-z0-9_]{1,40}$/.test(outcome) ? outcome : null
+    // 上游失败时保留召回顺序，分数已不再是重排序分数，不能沿用平台门槛注入。
+    if (rerankOutcome === 'model_error' || rerankOutcome === 'model_unavailable') {
+      throw new WeKnoraUnavailableError('server', 'WeKnora 重排序暂不可用，本次未使用检索结果', rerankOutcome)
+    }
     const results = data.map(item => {
       const row = item as Record<string, unknown>
       if (typeof row.id !== 'string' || typeof row.content !== 'string' || typeof row.knowledge_id !== 'string'
@@ -182,11 +188,11 @@ export class WeKnoraClient {
     return { contents, total: body.total as number }
   }
 
-  async knowledgeBatch(ids: string[], options: { deadline?: number } = {}): Promise<WeKnoraKnowledge[]> {
+  async knowledgeBatch(ids: string[], options: { deadline?: number; signal?: AbortSignal } = {}): Promise<WeKnoraKnowledge[]> {
     if (!ids.length) return []
     const query = new URLSearchParams()
     for (const id of ids) query.append('ids', id)
-    const body = await this.request('GET', `/api/v1/knowledge/batch?${query.toString()}`, undefined, this.boundedTimeout(options.deadline))
+    const body = await this.request('GET', `/api/v1/knowledge/batch?${query.toString()}`, undefined, this.boundedTimeout(options.deadline), options.signal)
     return arrayData(body).map(item => {
       const row = item as Record<string, unknown>
       if (typeof row.id !== 'string' || typeof row.knowledge_base_id !== 'string' || typeof row.updated_at !== 'string'
@@ -304,7 +310,7 @@ export class WeKnoraClient {
     return this.timeouts?.().uploadMs ?? uploadTimeoutMs
   }
 
-  private async request(method: string, path: string, payload?: unknown, timeoutMs = this.timeoutMs): Promise<unknown> {
+  private async request(method: string, path: string, payload?: unknown, timeoutMs = this.timeoutMs, signal?: AbortSignal): Promise<unknown> {
     return this.send(method, path, payload, timeoutMs, async response => {
       const body: unknown = await response.json().catch(() => {
         throw new WeKnoraUnavailableError('protocol', 'WeKnora 响应不是 JSON')
@@ -313,10 +319,11 @@ export class WeKnoraClient {
         throw new WeKnoraUnavailableError('protocol', 'WeKnora 响应格式不符合约定')
       }
       return body
-    })
+    }, signal)
   }
 
-  private async send<T>(method: string, path: string, payload: unknown, timeoutMs: number, read: (response: Response) => Promise<T>): Promise<T> {
+  private async send<T>(method: string, path: string, payload: unknown, timeoutMs: number, read: (response: Response) => Promise<T>, signal?: AbortSignal): Promise<T> {
+    signal?.throwIfAborted()
     const controller = new AbortController()
     // 超时覆盖连接与读取响应正文，避免慢响应拖住执行。
     const timer = setTimeout(() => controller.abort(), timeoutMs)
@@ -332,9 +339,10 @@ export class WeKnoraClient {
             ...(payload === undefined || form ? {} : { 'content-type': 'application/json' }),
           },
           ...(payload === undefined ? {} : { body: form ? payload : JSON.stringify(payload) }),
-          signal: controller.signal,
+          signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal,
         })
       } catch (error) {
+        signal?.throwIfAborted()
         if (controller.signal.aborted) throw new WeKnoraUnavailableError('timeout', 'WeKnora 请求超时')
         throw new WeKnoraUnavailableError('network', `WeKnora 连接失败：${error instanceof Error ? error.name : 'unknown'}`)
       }
@@ -345,6 +353,7 @@ export class WeKnoraClient {
       try {
         return await read(response)
       } catch (error) {
+        signal?.throwIfAborted()
         if (controller.signal.aborted) throw new WeKnoraUnavailableError('timeout', 'WeKnora 请求超时')
         throw error
       }

@@ -196,11 +196,11 @@ export class WeKnoraKnowledgeProvider implements KnowledgeProvider {
     const fallbackDeadline = Date.now() + client.searchTimeoutMs
     let retrieved: Awaited<ReturnType<WeKnoraKnowledgeProvider['retrieve']>>
     try {
-      retrieved = await this.retrieve(client, input.query, scope)
+      retrieved = await this.retrieve(client, input.query, scope, fallbackDeadline)
     } catch (error) {
       if (!(error instanceof WeKnoraUnavailableError || error instanceof WeKnoraRequestError)) throw error
       const failureReason = error instanceof WeKnoraUnavailableError ? error.reason : 'protocol'
-      await this.recordFailure(failureReason)
+      await this.recordFailure(failureReason, error instanceof WeKnoraUnavailableError ? error.rerankOutcome : null)
       return { status: 'unavailable', documents: [], citations: [], ...skips, failureReason, ...(truncated ? { truncated: true } : {}) }
     }
     // 功能规则第 11 节：本次提问没有结果时，再用“上一条提问 + 本次提问”检索一次，追问也能命中；两次结果不合并。
@@ -337,11 +337,11 @@ export class WeKnoraKnowledgeProvider implements KnowledgeProvider {
 
     let retrieved: Awaited<ReturnType<WeKnoraKnowledgeProvider['retrieve']>>
     try {
-      retrieved = await this.retrieve(client, query, scope)
+      retrieved = await this.retrieve(client, query, scope, Date.now() + client.searchTimeoutMs, input.signal)
     } catch (error) {
       if (!(error instanceof WeKnoraUnavailableError || error instanceof WeKnoraRequestError)) throw error
       const reason = error instanceof WeKnoraUnavailableError ? error.reason : 'protocol'
-      await this.recordFailure(reason)
+      await this.recordFailure(reason, error instanceof WeKnoraUnavailableError ? error.rerankOutcome : null)
       await this.audit?.appendAudit(input.userId, 'knowledge.search.tool', input.runId, 'failed', input.traceId,
         `${auditTarget}：知识检索工具调用失败（${reason}），检索词 ${query.length} 字`, 'run')
       throw toolUnavailable('企业知识库暂不可用，本次检索未完成')
@@ -507,7 +507,7 @@ export class WeKnoraKnowledgeProvider implements KnowledgeProvider {
     return answer.trim() ? `${answer.trim()}\n\n${sections.join('\n\n')}` : sections.join('\n\n')
   }
 
-  private async retrieve(client: WeKnoraClient, query: string, scope: SearchBase[], deadline?: number): Promise<{
+  private async retrieve(client: WeKnoraClient, query: string, scope: SearchBase[], deadline?: number, signal?: AbortSignal): Promise<{
     documents: RuntimeKnowledgeDocument[]
     citations: KnowledgeCitation[]
     rerankOutcome: string | null
@@ -520,6 +520,7 @@ export class WeKnoraKnowledgeProvider implements KnowledgeProvider {
       knowledgeBaseIds: scope.map(base => base.externalId),
       matchCount: searchMatchCount,
       ...(deadline === undefined ? {} : { deadline }),
+      ...(signal === undefined ? {} : { signal }),
     })
     const eligible = results.filter(result => Number.isFinite(result.score) && (result.knowledge_base_id === undefined || byExternalId.has(result.knowledge_base_id)))
     const diagnostics = { rawHits: eligible.length, topScore: eligible.length ? Math.max(...eligible.map(result => result.score)) : null }
@@ -534,7 +535,7 @@ export class WeKnoraKnowledgeProvider implements KnowledgeProvider {
       best.set(result.knowledge_id, result)
     }
     if (!best.size) return { documents: [], citations: [], rerankOutcome, ...diagnostics }
-    const metadata = new Map((await client.knowledgeBatch([...best.keys()], deadline === undefined ? {} : { deadline })).map(item => [item.id, item]))
+    const metadata = new Map((await client.knowledgeBatch([...best.keys()], { ...(deadline === undefined ? {} : { deadline }), ...(signal === undefined ? {} : { signal }) })).map(item => [item.id, item]))
     const documents: RuntimeKnowledgeDocument[] = []
     const citations: KnowledgeCitation[] = []
     for (const result of best.values()) {
@@ -609,11 +610,14 @@ export class WeKnoraKnowledgeProvider implements KnowledgeProvider {
     }
   }
 
-  private async recordFailure(reason: WeKnoraFailureReason) {
+  private async recordFailure(reason: WeKnoraFailureReason, rerankOutcome: string | null = null) {
     console.warn(`WeKnora unavailable: ${reason}`)
     this.lastRecordedSuccess = null
     await this.database`
-      update external_knowledge_connections set last_failure_at = now(), last_failure_reason = ${reason}
+      update external_knowledge_connections
+         set last_failure_at = now(), last_failure_reason = ${reason},
+             last_rerank_outcome = coalesce(${rerankOutcome}, last_rerank_outcome),
+             last_rerank_at = case when ${rerankOutcome}::text is null then last_rerank_at else now() end
        where tenant_id = ${tenantId} and id = ${this.connectionId}
     `
   }
