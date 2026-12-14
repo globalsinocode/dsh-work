@@ -30,8 +30,8 @@ test('KB-ADM-P0: 企业知识库在独立分组中，列出部门库并标出需
   await expect(page.getByRole('row', { name: /销售话术库/ })).toContainText('需重建')
   // 功能规则第 11 节：WeKnora 中被配置了摘要模型的知识库标出。
   await expect(page.getByRole('row', { name: /销售话术库/ })).toContainText('已配置摘要模型')
-  // 功能规则第 11 节：最近一次检索的重排序降级时页头提示。
-  await expect(page.getByText(/重排序模型不可用，已降级为不重排/).first()).toBeVisible()
+  // 功能规则第 11 节：最近一次检索的重排序失败时，明确本次不使用检索结果。
+  await expect(page.getByText(/重排序模型不可用，本次不使用检索结果/).first()).toBeVisible()
 
   // 个人库只出现在平台管理员的“个人库（治理）”视图。
   await page.getByRole('tab', { name: '个人库（治理）' }).click()
