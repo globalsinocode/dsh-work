@@ -150,3 +150,9 @@ PF-07 使用 `pnpm test:pf07:matrix` 校验版本化能力矩阵，`pnpm test:pf
 ### 个人工作闭环增量
 
 规则见[功能规则第 2 节](feature-rules.md#2-个人工作区与内容)。运行 `pnpm test:integration src/infrastructure/postgres`（`review-b3`～`review-b5`、`review-d12` 与 `review-batch3-closure` 几个文件）；浏览器分别运行 `pnpm test:e2e` 与带专用测试库的 `pnpm exec playwright test --project=personal`。项目空间 P1 旅程运行 `pnpm exec playwright test --project=project-space`（专用可丢弃 PostgreSQL + 合成 Runtime）。浏览器受策略阻塞时必须记录失败，不得换成 Mock 页面后声称通过。个人库 P1 运行 `pnpm test:e2e:knowledge-personal`（一次性 PostgreSQL + WeKnora 测试替身）。提示词增强 P1 运行 `pnpm test:e2e:conversation-input`（一次性 PostgreSQL + 合成 Runtime）。
+
+### 本地重排序 sidecar 候选（R07）
+
+`pnpm test:reranker` 使用 Python 3 标准库和可终止的合成子进程验证忙拒绝、超时、断开、崩溃、连接上限与冷启动失败，纳入 `pnpm ci:unit`；不加载模型或访问业务库。真实 Qwen3 模型与生产切换仍为 opt-in，见 [候选说明](../../scripts/knowledge/reranker/README.md)。发布只交付候选脚本，不自动启用 sidecar。
+
+本机 Node 26.8.1 的默认宿主 `localStorage` getter 在未提供存储文件时返回 undefined，会遮蔽 happy-dom 的浏览器实现，导致既有 UI 模式测试失败。本轮独立复现并验证：仅在运行测试时使用 `NODE_OPTIONS=--no-experimental-webstorage pnpm ci:unit` 可让 happy-dom 正常提供 Storage；不修改业务实现、断言或生产环境。CI 仍使用工作流固定的 Node 22.19。

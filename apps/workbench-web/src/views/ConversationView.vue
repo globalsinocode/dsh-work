@@ -235,8 +235,14 @@ const taskThreadAgentId = computed(() =>
   projectTask.value?.assignee.type === 'agent' ? projectTask.value.assignee.agentMemberId : undefined)
 const taskThreadAgentName = computed(() =>
   projectTask.value?.assignee.type === 'agent' ? projectTask.value.assignee.name : '')
-const projectTaskLoading = ref(false)
+const projectTaskLoading = ref(true)
 const projectTaskError = ref('')
+// 任务归属未就绪前，发送函数会拒绝写入；按钮必须使用相同条件并保留输入。
+const contextBlockedReason = computed(() => {
+  if (!isTeamSession.value) return ''
+  if (projectTaskError.value) return '任务信息读取失败，请先重试读取'
+  return projectTaskLoading.value ? '正在读取任务信息，请稍候再发送' : ''
+})
 
 async function loadProjectTask(workspaceId: string | undefined) {
   const sessionId = currentSessionId.value
@@ -725,6 +731,7 @@ async function loadEarlierMessages() {
 }
 
 async function initializeConversation() {
+  projectTaskLoading.value = true
   // 对话列表只是缓存来源：服务整体不可用时它会先失败，仍要继续解析目标，才能给出“暂时无法加载”。
   await taskStore.load().catch(() => undefined)
   const thread = await loadConversationTarget(routeTargetId.value)
@@ -814,6 +821,7 @@ onMounted(initializeConversation)
 watch(
   () => routeTargetId.value,
   async id => {
+    projectTaskLoading.value = true
     sessionThread.value = null
     threadMissing.value = false
     targetUnavailable.value = false
@@ -1112,6 +1120,7 @@ watch(
             :referenced-artifacts="inTaskConversation ? referencedArtifacts : []"
             :mention-options="isTeamSession && !inTaskConversation ? mentionOptions : []"
             :files-require-mention="isTeamSession && !taskThreadAgentId && !inTaskConversation"
+            :blocked-reason="contextBlockedReason"
             :prompt-enhancement-enabled="!isTeamSession && !inTaskConversation"
             :placeholder="taskComposerPlaceholder"
             @remove-reference="removeReferencedArtifact"
@@ -1259,6 +1268,7 @@ watch(
             :stopping="stopping"
             :mention-options="isTeamSession ? mentionOptions : []"
             :files-require-mention="isTeamSession && !taskThreadAgentId"
+            :blocked-reason="contextBlockedReason"
             :prompt-enhancement-enabled="!isTeamSession && !inTaskConversation"
             :pin-expanded="showKnowledge && sessionKnowledge.length > 0"
             @open-files="router.push('/files')"

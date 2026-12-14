@@ -286,6 +286,41 @@ test.describe('PS-E2E-07 任务对话（项目空间 S3）', () => {
     expect(await runCount(page, seed.workspaceId, title)).toBe(0)
   })
 
+  test('任务归属读取完成前保留输入并禁用发送，完成后只写入一次', async ({ page }) => {
+    const seed = await loadSeed(page)
+    let releaseLookup!: () => void
+    const lookupGate = new Promise<void>(resolve => { releaseLookup = resolve })
+    await page.route('**/project-tasks?**', async route => {
+      if (new URL(route.request().url()).searchParams.has('sessionId')) await lookupGate
+      await route.continue()
+    })
+    let writes = 0
+    page.on('request', request => {
+      if (request.method() === 'POST' && /\/sessions\/[^/]+\/messages$/.test(new URL(request.url()).pathname)) writes++
+    })
+    const title = uniqueTitle('PS-E2E-07a 员工任务')
+    try {
+      await createTask(page, seed.workspaceId, title, '周衡')
+      const input = page.getByPlaceholder('更新进度或写评论…')
+      await input.fill('任务信息读完再发送')
+      const send = page.getByRole('button', { name: '发送消息', exact: true })
+      await expect(send).toBeDisabled()
+      await expect(page.getByTestId('composer-blocked')).toContainText('正在读取任务信息')
+      expect(writes).toBe(0)
+      releaseLookup()
+      await expect(send).toBeEnabled()
+      await expect(input).toHaveValue('任务信息读完再发送')
+      await send.click()
+      await expect(page.getByTestId('task-conversation-message').filter({ hasText: '任务信息读完再发送' })
+        .getByTestId('task-conversation-tag')).toHaveText('负责人')
+      await expect(page.getByTestId('project-task-detail-status')).toHaveText('进行中')
+      expect(writes).toBe(1)
+      expect(await runCount(page, seed.workspaceId, title)).toBe(0)
+    } finally {
+      releaseLookup()
+    }
+  })
+
   test('Agent 任务先评论不执行，再交给 Agent 开始，执行详情只能返回任务对话', async ({ page }) => {
     const seed = await loadSeed(page)
     const title = uniqueTitle('PS-E2E-07 Agent 任务')
@@ -401,10 +436,19 @@ test.describe('MODE-E2E-09/10 协作模式群聊（S5d）', () => {
     const discussion = uniqueTitle('MODE-09 讨论')
     const entriesBefore = await chat.getByTestId('group-run-entry').count()
     const preset = page.getByRole('button', { name: '改为讨论' })
-    if (await preset.isVisible()) await preset.click()
+    // 名单异步到达后才会预选唯一 Agent；不能对尚未出现的控件做一次性 isVisible 判断。
+    await expect(preset).toBeVisible()
+    await preset.click()
+    await expect(page.getByRole('button', { name: /^交给 @/ })).toBeVisible()
     await page.getByLabel('对话输入').fill(discussion)
     await page.getByRole('button', { name: '发送消息', exact: true }).click()
     await expect(chat.locator('.user-message', { hasText: discussion })).toBeVisible()
+    const discussionTimeline = await page.request.get(`/api/workbench/v1/workspaces/${seed.workspaceId}/timeline`)
+    expect(discussionTimeline.ok()).toBeTruthy()
+    const sentDiscussion = ((await discussionTimeline.json()).data.items as Array<{ kind: string; content?: string; runId?: string | null }>)
+      .filter(item => item.kind === 'message' && item.content === discussion)
+    expect(sentDiscussion).toHaveLength(1)
+    expect(sentDiscussion[0]!.runId).toBeNull()
     await expect(chat.getByTestId('group-run-entry')).toHaveCount(entriesBefore)
 
     // @Agent：回复进入时间线并标注发起人，问题与回复之间不再单独显示执行记录（D36）；续写最近一段讨论（不新增话题）。
@@ -801,12 +845,18 @@ test.describe('MODE-E2E-17 @ 同事站内提醒（P1）', () => {
 
       // 第 2 步：同一条消息同时 @ 同事与 Agent：交给 Agent 执行，同时提醒同事。
       await page.request.put('/api/workbench/v1/me/preferences', { data: { uiMode: 'collab' } })
+      const historyResponse = page.waitForResponse(response =>
+        response.request().method() === 'GET' && new URL(response.url()).pathname === `/api/workbench/v1/workspaces/${seed.workspaceId}/timeline`)
       await page.goto(`/c/chats/group/${seed.workspaceId}`)
+      const history = await (await historyResponse).json()
+      const historicalReplies = (history.data.items as Array<{ kind: string; role?: string; content?: string }>)
+        .filter(item => item.kind === 'message' && item.role === 'assistant' && item.content?.includes('受控测试运行已完成')).length
       const chat = page.getByRole('region', { name: '群聊' })
       await expect(page.getByLabel('对话输入')).toBeVisible()
-      // 群聊里已有其他用例留下的同文案回复：按回复条数加 1 判断这次确实执行了。
+      // 输入框会先于历史消息出现；先等待本次历史响应渲染，再保留精确 +1 断言。
       const replies = chat.locator('.conversation-message--assistant', { hasText: '受控测试运行已完成' })
-      const repliesBefore = await replies.count()
+      await expect(replies).toHaveCount(historicalReplies)
+      const repliesBefore = historicalReplies
       await mention(page, '陈默')
       await mention(page, '项目空间助手')
       const ask = uniqueTitle('MODE-17 请一起看')

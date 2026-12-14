@@ -12,6 +12,7 @@ withDefaults(defineProps<{
   referencedArtifacts?: ReferencedArtifact[]
   running?: boolean
   stopping?: boolean
+  blockedReason?: string
   mentionOptions?: Array<{ id: string; name: string; kind?: 'agent' | 'member' }>
   filesRequireMention?: boolean
   showWorkspaceContext?: boolean
@@ -28,6 +29,7 @@ withDefaults(defineProps<{
   referencedArtifacts: () => [],
   running: false,
   stopping: false,
+  blockedReason: '',
   mentionOptions: () => [],
   filesRequireMention: false,
   showWorkspaceContext: false,
@@ -70,6 +72,7 @@ const emit = defineEmits<{
     :show-workspace-context="showWorkspaceContext"
     :running="running"
     :stopping="stopping"
+    :blocked-reason="blockedReason"
     :mention-options="mentionOptions"
     :files-require-mention="filesRequireMention"
     :placeholder="placeholder"
