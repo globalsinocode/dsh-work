@@ -5,6 +5,8 @@
  */
 import { registerAssistantRoutes } from '../../http/admin/assistant-routes.ts'
 import { registerModelGovernanceRoutes } from '../../http/admin/model-routes.ts'
+import { registerSpeechAdminRoutes } from '../../http/admin/speech-admin-routes.ts'
+import { registerSpeechRoutes } from '../../http/workbench/speech-routes.ts'
 import { registerOrganizationRoutes } from '../../http/admin/organization-routes.ts'
 import { registerVisibilityRoutes } from '../../http/admin/visibility-routes.ts'
 import { registerKnowledgeAdminRoutes } from '../../http/admin/knowledge-admin-routes.ts'
@@ -28,6 +30,7 @@ import { MemoryOrganizationStore } from './memory-organization.ts'
 import { MemoryUserNotificationStore } from './memory-user-notifications.ts'
 import { MemoryAppShortcutStore } from './memory-app-shortcuts.ts'
 import { MemoryKnowledgeBaseStore } from './memory-knowledge.ts'
+import { MemorySpeechSettings } from './memory-speech.ts'
 import { MemoryKnowledgeAdminStore } from './memory-knowledge-admin.ts'
 import { MemoryWorkspaceTimeline } from './memory-workspace-timeline.ts'
 import { MemoryMcpOAuthClientStore } from './memory-mcp-oauth-clients.ts'
@@ -109,6 +112,10 @@ export function createSmokeRouter() {
   })
   registerDataProtectionRoutes(router, new SmokeDataProtectionService(), 'prototype-memory')
   registerModelGovernanceRoutes(router, new ModelGovernanceService(new MemoryModelGovernanceRepository()))
+  // 语音输入（语音输入方案 3.1、4.2）：管理端开关与员工端能力接口共用一份内存设置；语音流由 E2E 在浏览器里模拟。
+  const speech = new MemorySpeechSettings()
+  registerSpeechAdminRoutes(router, speech, 'prototype-memory')
+  registerSpeechRoutes(router, { available: async () => speech.available(), maxDurationSeconds: () => speech.maxDuration() }, undefined, 'prototype-memory')
   const organization = new MemoryOrganizationStore()
   registerOrganizationRoutes(router, organization, 'prototype-memory')
   registerVisibilityRoutes(router, { list: async () => {

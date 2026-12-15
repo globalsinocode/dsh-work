@@ -157,6 +157,7 @@
 
 - **真实联调**：配置真实阿里云百炼 API Key，验证桌面 Chrome/Edge/Safari + Android/iOS 钉钉全链路（长句、短句、尾字、60s 上限、上滑取消、管理端开关即时生效、用量与错误记录入库）。
 - **Playwright E2E**：在 `e2e/` 新增冒烟用例，浏览器侧模拟 WebSocket（不依赖外网百炼 API），只覆盖前端旅程：桌面与窄屏核心流程及管理端配置联动。服务端的来源校验、鉴权与会话管理由 PR 2 的 `speech-ws.test.ts`（配 `FakeAsrProvider`）覆盖，E2E 不重复。
+  > 实施记录（2026-12-15）：`e2e/speech-input.spec.ts`（SPEECH-E2E-01～05，登记在 `e2e/catalog/workbench.md`）；P0 冒烟服务新增内存语音设置（`server/src/testing/p0-smoke/memory-speech.ts`），管理端开关与员工端能力接口共用；浏览器内换掉麦克风并用 `page.routeWebSocket` 模拟语音流。真机与真实百炼见 SPEECH-P2，待做。
 - **全量发布门禁**：
   ```bash
   pnpm ci:static

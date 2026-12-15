@@ -672,12 +672,13 @@ test('MODE-E2E-03: inside DingTalk on a phone, chats fill the screen and inputs 
 
     await page.getByRole('list', { name: '对话' }).getByRole('button', { name: /^dsh-work Assistant/ }).click()
     await expect(navigation).toBeHidden()
-    // 输入框平时收起为一行胶囊（保留上传本地文件，无语音输入），点按展开为输入卡片并聚焦。
+    // 输入框平时收起为一行胶囊（保留上传本地文件；冒烟语音设置开启，右侧有文字/语音切换、没有桌面麦克风），点按展开为输入卡片并聚焦。
     const pill = page.getByRole('button', { name: '展开对话输入' })
     await expect(pill).toHaveText('发消息…')
     expect((await pill.boundingBox())?.height ?? 999).toBeLessThanOrEqual(56)
     await expect(page.getByRole('button', { name: '上传本地文件' })).toBeVisible()
-    await expect(page.getByRole('button', { name: '语音输入' })).toHaveCount(0)
+    await expect(page.getByRole('button', { name: '切换到语音输入' })).toBeVisible()
+    await expect(page.getByRole('button', { name: '语音输入', exact: true })).toHaveCount(0)
     await pill.click()
     const input = page.getByLabel('对话输入', { exact: true })
     await expect(input).toBeFocused()
