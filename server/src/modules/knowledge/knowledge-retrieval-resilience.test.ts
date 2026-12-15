@@ -113,3 +113,29 @@ test('management writes are never retried and do not alter retrieval circuit', a
   assert.equal(calls, 1)
   assert.equal(client.retrievalHealth.snapshot().requests, 0)
 })
+
+test('successful search cannot reset repeated metadata failures; half-open covers the whole delivery', async t => {
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  const c = new WeKnoraClient({ baseUrl: 'http://test', apiKey: 'secret', fetch: async input => {
+    if (String(input).includes('knowledge-search')) return valid()
+    return new Response('', { status: 503 })
+  } })
+  const retrieve = () => {
+    const shared = { ...budget(), retried: true }
+    return c.withRetrieval(shared, undefined, async () => {
+      await c.search({ ...input, budget: shared })
+      return c.knowledgeBatch(['d'], { budget: shared })
+    })
+  }
+  for (let i = 0; i < 3; i++) await assert.rejects(retrieve(), { reason: 'server' })
+  assert.equal(c.retrievalHealth.snapshot().state, 'open')
+  const requests = c.retrievalHealth.snapshot().requests
+  await assert.rejects(retrieve(), { reason: 'circuit_open' })
+  assert.equal(c.retrievalHealth.snapshot().requests, requests)
+  now += 30_001
+  await assert.rejects(retrieve(), { reason: 'server' })
+  assert.equal(c.retrievalHealth.snapshot().state, 'open')
+  assert.equal(c.retrievalHealth.snapshot().consecutiveFailures, 4)
+  assert.equal(c.retrievalHealth.snapshot().requests, requests + 2)
+})

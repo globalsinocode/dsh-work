@@ -33,57 +33,63 @@ export class KnowledgeRetrievalResilience {
     }
   }
 
-  async run<T>(budget: RetrievalBudget, signal: AbortSignal | undefined, operation: () => Promise<T>): Promise<T> {
-    signal?.throwIfAborted()
-    if (Date.now() >= budget.deadline) throw new WeKnoraUnavailableError('timeout', 'WeKnora 检索已超出本次时限')
+  private readonly active = new WeakMap<RetrievalBudget, { generation: number; halfOpen: boolean }>()
+
+  /** The success boundary includes both search and required document metadata. */
+  async round<T>(budget: RetrievalBudget, signal: AbortSignal | undefined, operation: () => Promise<T>): Promise<T> {
+    if (this.active.has(budget)) return operation()
+    this.checkBudget(budget, signal)
     const halfOpen = this.openUntil > 0 && Date.now() >= this.openUntil && !this.probing
-    if ((this.openUntil > Date.now()) || this.probing) {
-      this.rejected++
-      throw new WeKnoraUnavailableError('circuit_open', 'WeKnora 检索熔断中，请稍后重试')
-    }
+    if (this.openUntil > Date.now() || this.probing) throw this.rejectOpen()
     if (halfOpen) this.probing = true
     const generation = this.generation
+    this.active.set(budget, { generation, halfOpen })
     try {
-      let value: T
-      try {
-        this.requests++
-        value = await operation()
-      } catch (error) {
+      const value = await operation()
+      if (generation === this.generation) { this.failures = 0; this.openUntil = 0 }
+      return value
+    } catch (error) {
+      signal?.throwIfAborted()
+      if (error instanceof WeKnoraUnavailableError && ['network', 'server', 'timeout'].includes(error.reason)
+        && generation === this.generation) {
+        this.failures++
+        if (halfOpen || this.failures >= 3) { this.openUntil = Date.now() + 30_000; this.generation++ }
+      }
+      throw error
+    } finally {
+      this.active.delete(budget)
+      if (halfOpen) this.probing = false
+    }
+  }
+
+  async run<T>(budget: RetrievalBudget, signal: AbortSignal | undefined, operation: () => Promise<T>): Promise<T> {
+    return this.round(budget, signal, async () => {
+      this.checkBudget(budget, signal)
+      const ticket = this.active.get(budget)!
+      if (ticket.generation !== this.generation) throw this.rejectOpen()
+      try { this.requests++; return await operation() }
+      catch (error) {
         signal?.throwIfAborted()
-        if (!(error instanceof WeKnoraUnavailableError) || !error.retryable || budget.retried || halfOpen) throw error
+        if (!(error instanceof WeKnoraUnavailableError) || !error.retryable || budget.retried || ticket.halfOpen) throw error
         const waitMs = 250 + Math.floor(Math.random() * 251)
         if (budget.deadline - Date.now() <= waitMs) throw error
         budget.retried = true
         await delay(waitMs, undefined, { signal })
-        signal?.throwIfAborted()
-        if (Date.now() >= budget.deadline) throw new WeKnoraUnavailableError('timeout', 'WeKnora 检索已超出本次时限')
-        // Another in-flight failure may have opened the circuit during backoff.
-        if (this.generation !== generation) {
-          this.rejected++
-          throw new WeKnoraUnavailableError('circuit_open', 'WeKnora 检索熔断中，请稍后重试')
-        }
-        this.retries++
-        this.requests++
-        value = await operation()
+        this.checkBudget(budget, signal)
+        if (ticket.generation !== this.generation) throw this.rejectOpen()
+        this.retries++; this.requests++
+        return operation()
       }
-      if (generation === this.generation) {
-        this.failures = 0
-        this.openUntil = 0
-      }
-      return value
-    } catch (error) {
-      signal?.throwIfAborted()
-      if (!signal?.aborted && error instanceof WeKnoraUnavailableError
-        && ['network', 'server', 'timeout'].includes(error.reason) && generation === this.generation) {
-        this.failures++
-        if (halfOpen || this.failures >= 3) {
-          this.openUntil = Date.now() + 30_000
-          this.generation++
-        }
-      }
-      throw error
-    } finally {
-      if (halfOpen) this.probing = false
-    }
+    })
+  }
+
+  private checkBudget(budget: RetrievalBudget, signal: AbortSignal | undefined) {
+    signal?.throwIfAborted()
+    if (Date.now() >= budget.deadline) throw new WeKnoraUnavailableError('timeout', 'WeKnora 检索已超出本次时限')
+  }
+
+  private rejectOpen() {
+    this.rejected++
+    return new WeKnoraUnavailableError('circuit_open', 'WeKnora 检索熔断中，请稍后重试')
   }
 }

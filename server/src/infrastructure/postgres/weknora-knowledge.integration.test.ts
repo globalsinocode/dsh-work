@@ -1,3 +1,4 @@
+import { KnowledgeRetrievalResilience } from '../../modules/knowledge/knowledge-retrieval-resilience.ts'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { after, before, beforeEach, test } from 'node:test'
@@ -396,6 +397,34 @@ test('R07 transient 503 retries once and commits one context and citation', asyn
   assert.equal(citations.length, 1)
 })
 
+test('R07 persistent metadata outage opens the circuit despite successful searches and never injects partial context', async t => {
+  t.mock.method(Math, 'random', () => 0)
+  // Test-only connection revision isolates this fault sequence from preceding cases.
+  await database`update external_knowledge_connections set configuration_revision = configuration_revision + 1, updated_at = now() where tenant_id = ${tenantId}`
+  const sessionId = await session(['kb-supply'])
+  double.failBatchWith = 503
+  try {
+    for (let i = 0; i < 3; i++) {
+      const result = await ask(sessionId, '安全库存？')
+      assert.equal(result.manifest.knowledge_status, 'unavailable')
+      assert.deepEqual(result.manifest.knowledge_context, [])
+    }
+    const calls = double.requests.length
+    const blocked = await ask(sessionId, '安全库存？')
+    assert.equal(blocked.manifest.knowledge_status, 'unavailable')
+    assert.equal(double.requests.length, calls)
+    const health = (await knowledgeAdmin.overview()).health.resilience
+    assert.equal(health?.state, 'open')
+    assert.equal(health?.consecutiveFailures, 3)
+    const citations = await database`select 1 from run_knowledge_citations c join runs r on r.tenant_id = c.tenant_id and r.id = c.run_id where r.session_id = ${sessionId}`
+    assert.equal(citations.length, 0)
+  } finally {
+    double.failBatchWith = null
+    await database`update external_knowledge_connections set configuration_revision = configuration_revision + 1, updated_at = now() where tenant_id = ${tenantId}`
+  }
+  assert.equal((await ask(sessionId, '安全库存？')).manifest.knowledge_context?.length, 1)
+})
+
 test('R07 manual new turn preserves outage answer and has exactly one context/citation after recovery', async () => {
   const sessionId = await session(['kb-supply'])
   double.failWith = 503
@@ -739,6 +768,8 @@ async function expandedKnowledgeBase(
 }
 
 function fakeWeKnoraConnection(client: unknown) {
+  const guard = new KnowledgeRetrievalResilience()
+  Object.assign(client as object, { withRetrieval: guard.round.bind(guard) })
   return {
     connectionId: provider.connectionId,
     client: async () => client,

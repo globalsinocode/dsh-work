@@ -507,7 +507,11 @@ export class WeKnoraKnowledgeProvider implements KnowledgeProvider {
     return answer.trim() ? `${answer.trim()}\n\n${sections.join('\n\n')}` : sections.join('\n\n')
   }
 
-  private async retrieve(client: WeKnoraClient, query: string, scope: SearchBase[], budget: RetrievalBudget, signal?: AbortSignal): Promise<{
+  private retrieve(client: WeKnoraClient, query: string, scope: SearchBase[], budget: RetrievalBudget, signal?: AbortSignal): ReturnType<WeKnoraKnowledgeProvider['retrieveDocuments']> {
+    return client.withRetrieval(budget, signal, () => this.retrieveDocuments(client, query, scope, budget, signal))
+  }
+
+  private async retrieveDocuments(client: WeKnoraClient, query: string, scope: SearchBase[], budget: RetrievalBudget, signal?: AbortSignal): Promise<{
     documents: RuntimeKnowledgeDocument[]
     citations: KnowledgeCitation[]
     rerankOutcome: string | null

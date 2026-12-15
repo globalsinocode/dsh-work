@@ -117,6 +117,11 @@ export class WeKnoraClient {
     return this.timeoutMs
   }
 
+  /** Commit circuit success only after all required retrieval reads have completed. */
+  withRetrieval<T>(budget: RetrievalBudget, signal: AbortSignal | undefined, operation: () => Promise<T>): Promise<T> {
+    return this.retrievalHealth.round(budget, signal, operation)
+  }
+
   async search(input: { query: string; knowledgeBaseIds: string[]; matchCount: number; deadline?: number; signal?: AbortSignal; budget?: RetrievalBudget }): Promise<WeKnoraSearchResponse> {
     const budget = input.budget ?? { deadline: input.deadline ?? Date.now() + this.searchTimeoutMs, retried: false }
     return this.retrievalHealth.run(budget, input.signal, async () => {
@@ -148,8 +153,8 @@ export class WeKnoraClient {
           knowledge_filename: typeof row.knowledge_filename === 'string' ? row.knowledge_filename : '',
           score: row.score,
         }
-    })
-    return { results, rerankOutcome }
+      })
+      return { results, rerankOutcome }
     })
   }
 
