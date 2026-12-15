@@ -295,7 +295,7 @@ test('0150 迁移在一次性库：新增父子/删除快照列、连接配置�
   }
 })
 
-test('完整升级链：旧账本重命名并应用上游 0136～0142（199）→ 0149（200）→ 0150（201），校验和无 NULL', async () => {
+test('完整升级链：旧账本重命名后逐步升级到 0153（204 条），校验和无 NULL', async () => {
   const legacyDirectory = await mkdtemp(join(tmpdir(), 'dsh-migrations-upgrade-20261201-'))
   const release1202Directory = await mkdtemp(join(tmpdir(), 'dsh-migrations-upgrade-20261202-'))
   const release1203Directory = await mkdtemp(join(tmpdir(), 'dsh-migrations-upgrade-20261203-'))
@@ -366,13 +366,18 @@ test('完整升级链：旧账本重命名并应用上游 0136～0142（199）�
     ])
     assert.equal(await nullChecksumCount(client), 0)
 
-    // D1 + Skill 分类 + 激活来源：应用 0150～0152，账本 203，全部迁移都有校验和。
+    // 自 12-03-01 向前应用 0150～0153，账本 204，全部迁移都有校验和。
     const fullResults = await runMigrations(client)
     assert.deepEqual(
       fullResults.filter(result => result.applied).map(result => result.version),
-      ['0150_knowledge_base_hierarchy.sql', '0151_skill_category_business_taxonomy.sql', '0152_skill_activation_sources.sql'],
+      [
+        '0150_knowledge_base_hierarchy.sql',
+        '0151_skill_category_business_taxonomy.sql',
+        '0152_skill_activation_sources.sql',
+        '0153_knowledge_retrieval_observability.sql',
+      ],
     )
-    assert.equal(await migrationCount(client), 203)
+    assert.equal(await migrationCount(client), 204)
     assert.equal(await nullChecksumCount(client), 0)
     const [parentColumn] = await client<{ columnName: string }[]>`
       select column_name as "columnName" from information_schema.columns
