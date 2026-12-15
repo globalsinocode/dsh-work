@@ -197,6 +197,50 @@ describe('AppsView', () => {
     wrapper.unmount()
   })
 
+  it('marks removal in progress without moving focus and blocks other actions until it settles', async () => {
+    vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as never)
+    let settle!: (value: { removed: true; id: string }) => void
+    vi.mocked(workbenchApi.deleteAppShortcut).mockReturnValue(new Promise(resolve => { settle = resolve }))
+
+    const { wrapper, router } = await setup({
+      items: [shortcut('s1', 'team-signup', '团建报名'), shortcut('s2', 'device-ledger', '借还台账')],
+      agents: [appDeveloperAgent],
+    })
+    const push = vi.spyOn(router, 'push')
+
+    const removeButton = wrapper.get('button[aria-label="移除 团建报名"]')
+    await removeButton.trigger('click')
+    await flushPromises()
+
+    // 不用原生 disabled，焦点保留在按钮上；读屏可感知进行中。
+    expect(removeButton.attributes('disabled')).toBeUndefined()
+    expect(removeButton.attributes('aria-busy')).toBe('true')
+    expect(removeButton.attributes('aria-disabled')).toBe('true')
+    expect(removeButton.find('.is-loading').exists()).toBe(true)
+
+    const otherRemove = wrapper.get('button[aria-label="移除 借还台账"]')
+    expect(otherRemove.attributes('aria-disabled')).toBe('true')
+    expect(otherRemove.attributes('aria-busy')).toBeUndefined()
+    await otherRemove.trigger('click')
+    expect(ElMessageBox.confirm).toHaveBeenCalledTimes(1)
+
+    // 移除中的应用不可再修改，其他应用仍可修改。
+    const modifyRemoving = wrapper.get('button[aria-label="修改 团建报名"]')
+    expect(modifyRemoving.attributes('aria-disabled')).toBe('true')
+    await modifyRemoving.trigger('click')
+    await flushPromises()
+    expect(push).not.toHaveBeenCalled()
+    expect(wrapper.get('button[aria-label="修改 借还台账"]').attributes('aria-disabled')).toBeUndefined()
+
+    settle({ removed: true, id: 's1' })
+    await flushPromises()
+    expect(wrapper.find('article[data-app-key="team-signup"]').exists()).toBe(false)
+    const remaining = wrapper.get('button[aria-label="移除 借还台账"]')
+    expect(remaining.attributes('aria-disabled')).toBeUndefined()
+    expect(remaining.attributes('aria-busy')).toBeUndefined()
+    wrapper.unmount()
+  })
+
   it('shows empty state with a single create button when app-developer agent is visible', async () => {
     const { wrapper, router } = await setup({
       items: [],
