@@ -69,7 +69,7 @@ import type {
   SessionKnowledgeBase,
 } from '../types/knowledge'
 
-const baseUrl = import.meta.env.VITE_WORKBENCH_API_BASE_URL ?? '/api/workbench/v1'
+export const baseUrl = import.meta.env.VITE_WORKBENCH_API_BASE_URL ?? '/api/workbench/v1'
 
 export class WorkbenchApiError extends ApiError {
   constructor(payload: ApiErrorPayload, status: number, fallback: string) {
@@ -92,6 +92,8 @@ const { request, requestBlob: requestFile } = createApiClient({
 const requestBlob = (path: string) => requestFile(path, status => `文件下载失败（${status}）`)
 
 export const workbenchApi = {
+  /** 语音输入能力（语音输入方案 3.1）：不含服务商、地址或密钥。 */
+  getSpeechConfig: () => request<{ enabled: boolean; maxDurationSeconds: number; sampleRate: number }>('/speech/config'),
   getContentPolicy: () => request<{ version: string; physicalDeletion: false; retentionDays: null; notice: string }>('/content-policy'),
   listPersonalFiles: (query: PersonalFileQuery = {}) => {
     const params = searchParams(query)

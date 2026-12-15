@@ -1,17 +1,72 @@
-import ElementPlus from 'element-plus'
+import ElementPlus, { ElMessage } from 'element-plus'
 import { mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { Ref } from 'vue'
 
 import TaskComposer from '@/components/TaskComposer.vue'
+
+// 语音能力与语音会话由各自的测试覆盖（useVoiceInput.test.ts）；这里只验证输入框如何使用它们。
+interface FakeVoice {
+  state: Ref<string>
+  press: ReturnType<typeof vi.fn>
+  connect: ReturnType<typeof vi.fn>
+  release: ReturnType<typeof vi.fn>
+  cancel: ReturnType<typeof vi.fn>
+  held: number
+  options: { onResult: (result: { text: string; complete: boolean }) => void }
+}
+const voiceHarness = vi.hoisted(() => ({ available: null as unknown as Ref<boolean>, voice: null as unknown as FakeVoice }))
+
+vi.mock('@/composables/useSpeechConfig', async () => {
+  const { computed, ref } = await import('vue')
+  voiceHarness.available = ref(false)
+  return {
+    useSpeechConfig: () => ({
+      available: computed(() => voiceHarness.available.value),
+      maxDurationSeconds: computed(() => 60),
+      refresh: () => Promise.resolve(),
+    }),
+  }
+})
+
+vi.mock('@/composables/useVoiceInput', async () => {
+  const { computed, ref } = await import('vue')
+  const { vi: mocker } = await import('vitest')
+  return {
+    useVoiceInput: (options: FakeVoice['options']) => {
+      const state = ref('idle')
+      const voice = {
+        state,
+        active: computed(() => state.value !== 'idle' && state.value !== 'requesting_mic'),
+        committedText: ref(''),
+        partialText: ref(''),
+        elapsedMs: ref(0),
+        held: 0,
+        heldMs: () => voice.held,
+        prepare: mocker.fn(async () => undefined),
+        press: mocker.fn(() => { state.value = 'capturing'; return true }),
+        connect: mocker.fn(() => { state.value = 'connecting' }),
+        release: mocker.fn(() => { state.value = 'finalizing' }),
+        cancel: mocker.fn(() => { state.value = 'idle' }),
+        options,
+      }
+      voiceHarness.voice = voice as unknown as FakeVoice
+      return voice
+    },
+  }
+})
 
 afterEach(() => {
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
+  voiceHarness.available.value = false
 })
 
 function mountComposer(props: Record<string, unknown> = {}) {
+  const { voiceAvailable, ...rest } = props
+  if (voiceAvailable) voiceHarness.available.value = true
   return mount(TaskComposer, {
-    props,
+    props: rest,
     global: { plugins: [ElementPlus] },
   })
 }
@@ -456,5 +511,231 @@ describe('TaskComposer', () => {
 
     expect(wrapper.text()).toContain('我的空间')
     expect(wrapper.text()).not.toContain('未加入工作空间')
+  })
+
+  describe('voice input', () => {
+    const narrowScreen = () => vi.stubGlobal('matchMedia', vi.fn().mockReturnValue({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }))
+
+    it('desktop: the microphone sits beside send only when voice is available and nothing is running', async () => {
+      expect(mountComposer().find('[aria-label="语音输入"]').exists()).toBe(false)
+      const wrapper = mountComposer({ voiceAvailable: true })
+      expect(wrapper.find('[aria-label="语音输入"]').exists()).toBe(true)
+      await wrapper.setProps({ running: true })
+      expect(wrapper.find('[aria-label="语音输入"]').exists()).toBe(false)
+    })
+
+    it('desktop: click starts and connects at once; a second click after 500 ms finishes, before 500 ms cancels', async () => {
+      const wrapper = mountComposer({ voiceAvailable: true })
+      await wrapper.get('[aria-label="语音输入"]').trigger('click')
+      const voice = voiceHarness.voice
+      expect(voice.press).toHaveBeenCalledTimes(1)
+      expect(voice.connect).toHaveBeenCalledTimes(1)
+      expect(wrapper.find('[data-testid="voice-overlay"]').exists()).toBe(true)
+      voice.held = 300
+      await wrapper.get('[aria-label="结束语音输入"]').trigger('click')
+      expect(voice.cancel).toHaveBeenCalledTimes(1)
+      expect(voice.release).not.toHaveBeenCalled()
+
+      await wrapper.get('[aria-label="语音输入"]').trigger('click')
+      voice.held = 1_200
+      await wrapper.get('[aria-label="结束语音输入"]').trigger('click')
+      expect(voice.release).toHaveBeenCalledTimes(1)
+    })
+
+    it('desktop: Esc cancels a recording', async () => {
+      const wrapper = mountComposer({ voiceAvailable: true })
+      await wrapper.get('[aria-label="语音输入"]').trigger('click')
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+      expect(voiceHarness.voice.cancel).toHaveBeenCalledTimes(1)
+      wrapper.unmount()
+    })
+
+    it('a run starting mid-recording cancels it', async () => {
+      const wrapper = mountComposer({ voiceAvailable: true })
+      await wrapper.get('[aria-label="语音输入"]').trigger('click')
+      await wrapper.setProps({ running: true })
+      expect(voiceHarness.voice.cancel).toHaveBeenCalledTimes(1)
+    })
+
+    it('text typed during a desktop recording is kept: the result is appended, not sent over it', async () => {
+      vi.spyOn(ElMessage, 'success').mockImplementation(() => ({ close: vi.fn() }) as never)
+      const wrapper = mountComposer({ voiceAvailable: true })
+      await wrapper.get('[aria-label="语音输入"]').trigger('click')
+      await wrapper.get('[aria-label="对话输入"]').setValue('另外')
+      voiceHarness.voice.options.onResult({ text: '查订单', complete: true })
+      await wrapper.vm.$nextTick()
+      expect(wrapper.emitted('submit')).toBeUndefined()
+      expect(wrapper.get<HTMLTextAreaElement>('[aria-label="对话输入"]').element.value).toBe('另外 查订单')
+    })
+
+    it('voice switched off by the administrator mid-recording cancels it; the entry stays while recording', async () => {
+      const wrapper = mountComposer({ voiceAvailable: true })
+      await wrapper.get('[aria-label="语音输入"]').trigger('click')
+      voiceHarness.voice.state.value = 'recording'
+      voiceHarness.available.value = false
+      await wrapper.vm.$nextTick()
+      expect(voiceHarness.voice.cancel).toHaveBeenCalledTimes(1)
+      expect(wrapper.find('[aria-label="语音输入"]').exists()).toBe(false)
+    })
+
+    it('completed with an empty composer sends automatically through submit', async () => {
+      const wrapper = mountComposer({ voiceAvailable: true })
+      await wrapper.get('[aria-label="语音输入"]').trigger('click')
+      voiceHarness.voice.options.onResult({ text: '帮我查一下上周的订单。', complete: true })
+      expect(submitPayload(wrapper).prompt).toBe('帮我查一下上周的订单。')
+    })
+
+    it('a draft present at the start: the text is appended and not sent', async () => {
+      const success = vi.spyOn(ElMessage, 'success').mockImplementation(() => ({ close: vi.fn() }) as never)
+      const wrapper = mountComposer({ voiceAvailable: true, initialPrompt: '先看库存' })
+      await wrapper.get('[aria-label="语音输入"]').trigger('click')
+      voiceHarness.voice.options.onResult({ text: '再查订单', complete: true })
+      await wrapper.vm.$nextTick()
+      expect(wrapper.emitted('submit')).toBeUndefined()
+      expect(wrapper.get<HTMLTextAreaElement>('[aria-label="对话输入"]').element.value).toBe('先看库存 再查订单')
+      expect(success).toHaveBeenCalledWith('已追加到输入框')
+    })
+
+    it('a file chosen at the start: the text is filled and not sent', async () => {
+      vi.spyOn(ElMessage, 'success').mockImplementation(() => ({ close: vi.fn() }) as never)
+      const wrapper = mountComposer({ voiceAvailable: true })
+      const input = wrapper.get<HTMLInputElement>('input[type="file"]')
+      Object.defineProperty(input.element, 'files', { value: [new File(['a'], '库存.xlsx')] })
+      await input.trigger('change')
+      await wrapper.get('[aria-label="语音输入"]').trigger('click')
+      voiceHarness.voice.options.onResult({ text: '分析一下', complete: true })
+      await wrapper.vm.$nextTick()
+      expect(wrapper.emitted('submit')).toBeUndefined()
+      expect(wrapper.get<HTMLTextAreaElement>('[aria-label="对话输入"]').element.value).toBe('分析一下')
+    })
+
+    it('a fallback (not completed) result or a blocked composer only fills the box', async () => {
+      const success = vi.spyOn(ElMessage, 'success').mockImplementation(() => ({ close: vi.fn() }) as never)
+      const timedOut = mountComposer({ voiceAvailable: true })
+      await timedOut.get('[aria-label="语音输入"]').trigger('click')
+      voiceHarness.voice.options.onResult({ text: '查订单', complete: false })
+      expect(timedOut.emitted('submit')).toBeUndefined()
+      expect(success).toHaveBeenCalledWith('已填入输入框')
+
+      const blocked = mountComposer({ voiceAvailable: true, blockedReason: '请先选择 Agent' })
+      await blocked.get('[aria-label="语音输入"]').trigger('click')
+      voiceHarness.voice.options.onResult({ text: '查订单', complete: true })
+      await blocked.vm.$nextTick()
+      expect(blocked.emitted('submit')).toBeUndefined()
+      expect(blocked.get<HTMLTextAreaElement>('[aria-label="对话输入"]').element.value).toBe('查订单')
+    })
+
+    describe('mobile hold to talk', () => {
+      const storage = new Map<string, string>()
+      const original = Object.getOwnPropertyDescriptor(window, 'localStorage')
+      beforeEach(() => {
+        vi.useFakeTimers()
+        narrowScreen()
+        storage.clear()
+        storage.set('dsh-work.composer.input-mode', 'voice')
+        Object.defineProperty(window, 'localStorage', {
+          configurable: true,
+          value: { getItem: (key: string) => storage.get(key) ?? null, setItem: (key: string, value: string) => void storage.set(key, value) },
+        })
+      })
+      afterEach(() => {
+        vi.useRealTimers()
+        if (original) Object.defineProperty(window, 'localStorage', original)
+        else Reflect.deleteProperty(window, 'localStorage')
+      })
+
+      const pointer = (type: string, clientY = 400, pointerId = 1) => Object.assign(new Event(type, { bubbles: true }), { pointerType: 'touch', button: 0, pointerId, clientY })
+
+      it('press captures at once; the connection opens only after 500 ms; release finishes', async () => {
+        const wrapper = mountComposer({ compact: true, voiceAvailable: true })
+        const hold = wrapper.get('[aria-label="按住说话"]')
+        hold.element.dispatchEvent(pointer('pointerdown'))
+        const voice = voiceHarness.voice
+        expect(voice.press).toHaveBeenCalledTimes(1)
+        expect(voice.connect).not.toHaveBeenCalled()
+        vi.advanceTimersByTime(500)
+        expect(voice.connect).toHaveBeenCalledTimes(1)
+        voice.held = 900
+        hold.element.dispatchEvent(pointer('pointerup'))
+        expect(voice.release).toHaveBeenCalledTimes(1)
+        expect(voice.cancel).not.toHaveBeenCalled()
+      })
+
+      it('shorter than 500 ms: cancelled without connecting, with the too-short hint', async () => {
+        const warning = vi.spyOn(ElMessage, 'warning').mockImplementation(() => ({ close: vi.fn() }) as never)
+        const wrapper = mountComposer({ compact: true, voiceAvailable: true })
+        const hold = wrapper.get('[aria-label="按住说话"]')
+        hold.element.dispatchEvent(pointer('pointerdown'))
+        voiceHarness.voice.held = 300
+        hold.element.dispatchEvent(pointer('pointerup'))
+        vi.advanceTimersByTime(1_000)
+        expect(voiceHarness.voice.connect).not.toHaveBeenCalled()
+        expect(voiceHarness.voice.cancel).toHaveBeenCalledTimes(1)
+        expect(warning).toHaveBeenCalledWith('说话时间太短')
+      })
+
+      it('sliding up more than 56 px turns to cancel; releasing there cancels', async () => {
+        const wrapper = mountComposer({ compact: true, voiceAvailable: true })
+        const hold = wrapper.get('[aria-label="按住说话"]')
+        hold.element.dispatchEvent(pointer('pointerdown', 400))
+        vi.advanceTimersByTime(600)
+        voiceHarness.voice.state.value = 'recording'
+        hold.element.dispatchEvent(pointer('pointermove', 330))
+        await wrapper.vm.$nextTick()
+        expect(wrapper.get('[data-testid="voice-overlay"]').classes()).toContain('composer__voice-overlay--canceling')
+        expect(hold.text()).toBe('松开取消')
+        voiceHarness.voice.held = 1_500
+        hold.element.dispatchEvent(pointer('pointerup', 330))
+        expect(voiceHarness.voice.cancel).toHaveBeenCalledTimes(1)
+        expect(voiceHarness.voice.release).not.toHaveBeenCalled()
+      })
+
+      it('only the first finger counts: a second finger can neither start, finish nor cancel', async () => {
+        const wrapper = mountComposer({ compact: true, voiceAvailable: true })
+        const hold = wrapper.get('[aria-label="按住说话"]')
+        hold.element.dispatchEvent(pointer('pointerdown', 400, 1))
+        hold.element.dispatchEvent(pointer('pointerdown', 400, 2))
+        expect(voiceHarness.voice.press).toHaveBeenCalledTimes(1)
+        vi.advanceTimersByTime(600)
+        voiceHarness.voice.state.value = 'recording'
+        hold.element.dispatchEvent(pointer('pointermove', 300, 1))
+        voiceHarness.voice.held = 1_200
+        hold.element.dispatchEvent(pointer('pointerup', 300, 2))
+        hold.element.dispatchEvent(pointer('pointercancel', 300, 2))
+        expect(voiceHarness.voice.release).not.toHaveBeenCalled()
+        expect(voiceHarness.voice.cancel).not.toHaveBeenCalled()
+        hold.element.dispatchEvent(pointer('pointerup', 300, 1))
+        expect(voiceHarness.voice.cancel).toHaveBeenCalledTimes(1)
+        expect(voiceHarness.voice.release).not.toHaveBeenCalled()
+      })
+
+      it('pointercancel (system gesture) and the page going to the background cancel the recording', async () => {
+        const wrapper = mountComposer({ compact: true, voiceAvailable: true })
+        const hold = wrapper.get('[aria-label="按住说话"]')
+        hold.element.dispatchEvent(pointer('pointerdown'))
+        vi.advanceTimersByTime(600)
+        hold.element.dispatchEvent(pointer('pointercancel'))
+        expect(voiceHarness.voice.cancel).toHaveBeenCalledTimes(1)
+
+        hold.element.dispatchEvent(pointer('pointerdown'))
+        vi.advanceTimersByTime(600)
+        Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' })
+        document.dispatchEvent(new Event('visibilitychange'))
+        Reflect.deleteProperty(document, 'visibilityState')
+        expect(voiceHarness.voice.cancel).toHaveBeenCalledTimes(2)
+        wrapper.unmount()
+      })
+
+      it('a result that is only filled in shows the text box for now', async () => {
+        vi.spyOn(ElMessage, 'success').mockImplementation(() => ({ close: vi.fn() }) as never)
+        const wrapper = mountComposer({ compact: true, voiceAvailable: true })
+        expect(wrapper.classes()).toContain('composer--voice')
+        voiceHarness.voice.options.onResult({ text: '查订单', complete: false })
+        await wrapper.vm.$nextTick()
+        expect(wrapper.classes()).not.toContain('composer--voice')
+        expect(wrapper.find('[aria-label="发送消息"]').attributes('disabled')).toBeUndefined()
+        expect(storage.get('dsh-work.composer.input-mode')).toBe('voice')
+      })
+    })
   })
 })

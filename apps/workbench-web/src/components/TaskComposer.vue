@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
   ArrowDown,
@@ -17,6 +17,8 @@ import {
 } from '@element-plus/icons-vue'
 
 import { useMediaQuery } from '@/composables/useMediaQuery'
+import { useSpeechConfig } from '@/composables/useSpeechConfig'
+import { useVoiceInput } from '@/composables/useVoiceInput'
 
 const props = withDefaults(
   defineProps<{
@@ -53,8 +55,6 @@ const props = withDefaults(
     placeholder?: string
     /** 窄屏胶囊保持展开（如已添加知识库：收起后看不到，但每次提问仍会检索）。 */
     pinExpanded?: boolean
-    /** 语音输入可用（管理端已开启且浏览器能录音）；可用时窄屏胶囊提供文字/语音模式切换。 */
-    voiceAvailable?: boolean
   }>(),
   {
     initialPrompt: '',
@@ -73,7 +73,6 @@ const props = withDefaults(
     mentionOptions: () => [],
     filesRequireMention: false,
     pinExpanded: false,
-    voiceAvailable: false,
   },
 )
 
@@ -123,7 +122,18 @@ const mustStayOpen = computed(() => files.value.length > 0 || !!props.selectedSk
  */
 const INPUT_MODE_KEY = 'dsh-work.composer.input-mode'
 const inputMode = ref<'text' | 'voice'>(readInputMode())
-const modeSwitchable = computed(() => pillCapable.value && props.voiceAvailable && !props.running)
+/** 语音输入：管理端已开启且浏览器能录音（安全上下文、有 getUserMedia）才出现入口；执行中不显示。 */
+const speech = useSpeechConfig()
+const voiceAvailable = computed(() => speech.available.value)
+const voice = useVoiceInput({
+  maxDurationSeconds: () => speech.maxDurationSeconds.value,
+  onResult: applyVoiceResult,
+  onError: message => { ElMessage.error(message) },
+  onUnavailable: () => { void speech.refresh() },
+})
+const { state: voiceState, active: voiceActive, committedText: voiceCommitted, partialText: voicePartial, elapsedMs: voiceElapsed } = voice
+// 录音进行中入口不消失（否则按住的按钮收不到松手）；管理员关掉语音时由下方 watch 取消。
+const modeSwitchable = computed(() => pillCapable.value && !props.running && (voiceAvailable.value || voiceActive.value))
 // 页面预填草稿（setDraft）时本次改用文字，让员工看得到、发得出；不改记住的选择，发送或收起后恢复。
 const textForNow = ref(false)
 const voiceMode = computed(() => modeSwitchable.value && inputMode.value === 'voice' && !textForNow.value)
@@ -396,6 +406,139 @@ function clearComposer() {
   appliedMentions.value = []
 }
 
+/**
+ * 语音输入（语音输入方案 5.3）：桌面点按开始、再点结束，Esc 取消；窄屏胶囊按住说话，上滑取消。
+ * 两端短按都从按下起算 500ms。只有正常 completed、开始时没有草稿和文件、没有拦截时才自动发送，
+ * 其余只把文字填进输入框。
+ */
+const SHORT_PRESS_MS = 500
+const CANCEL_SWIPE_PX = 56
+const desktopVoice = computed(() => !pillCapable.value && (voiceActive.value || (voiceAvailable.value && !props.running)))
+const startedWithContent = ref(false)
+const holdCanceling = ref(false)
+let holdStartY = 0
+// 只认第一根按下的手指：第二根手指的抬起不能结束或改变这次录音。
+let holdPointer: number | null = null
+let holdTimer: ReturnType<typeof setTimeout> | undefined
+const voiceTimer = computed(() => {
+  const elapsed = formatVoiceTime(voiceElapsed.value)
+  return pillCapable.value ? elapsed : `${elapsed} / ${formatVoiceTime(speech.maxDurationSeconds.value * 1000)}`
+})
+const holdLabel = computed(() => {
+  if (voiceState.value === 'finalizing') return '识别中…'
+  if (!voiceActive.value) return '按住说话'
+  return holdCanceling.value ? '松开取消' : '正在说话'
+})
+
+function formatVoiceTime(ms: number) {
+  const seconds = Math.max(0, Math.floor(ms / 1000))
+  return `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`
+}
+
+function beginVoice(): boolean {
+  startedWithContent.value = prompt.value.trim().length > 0 || files.value.length > 0
+  return voice.press()
+}
+
+function toggleDesktopVoice() {
+  if (voiceState.value === 'idle') {
+    if (beginVoice()) voice.connect()
+    return
+  }
+  if (voiceState.value === 'finalizing' || voiceState.value === 'requesting_mic') return
+  if (voice.heldMs() < SHORT_PRESS_MS) voice.cancel()
+  else voice.release()
+}
+
+function onHoldDown(event: PointerEvent) {
+  if (event.pointerType === 'mouse' && event.button !== 0) return
+  if (holdPointer !== null) return
+  holdCanceling.value = false
+  const target = event.currentTarget as HTMLElement | null
+  if (!beginVoice()) return
+  // 手指移出按钮仍算按住；拿不到指针捕获（已抬起等）时照常继续。
+  holdPointer = event.pointerId
+  try { target?.setPointerCapture?.(event.pointerId) } catch { /* 无需捕获 */ }
+  holdStartY = event.clientY
+  holdTimer = setTimeout(() => voice.connect(), SHORT_PRESS_MS)
+}
+
+function onHoldMove(event: PointerEvent) {
+  if (event.pointerId !== holdPointer) return
+  if (voiceActive.value && voiceState.value !== 'finalizing') holdCanceling.value = holdStartY - event.clientY > CANCEL_SWIPE_PX
+}
+
+function onHoldUp(event: PointerEvent) {
+  if (event.pointerId !== holdPointer) return
+  holdPointer = null
+  if (holdTimer) clearTimeout(holdTimer)
+  holdTimer = undefined
+  if (!voiceActive.value || voiceState.value === 'finalizing') return
+  const canceling = holdCanceling.value
+  holdCanceling.value = false
+  if (voice.heldMs() < SHORT_PRESS_MS) {
+    voice.cancel()
+    ElMessage.warning('说话时间太短')
+  } else if (canceling) {
+    voice.cancel()
+  } else {
+    voice.release()
+  }
+}
+
+function onHoldCancel(event?: PointerEvent) {
+  if (event && event.pointerId !== holdPointer) return
+  holdPointer = null
+  if (holdTimer) clearTimeout(holdTimer)
+  holdTimer = undefined
+  holdCanceling.value = false
+  if (voiceState.value !== 'finalizing') voice.cancel()
+}
+
+function applyVoiceResult(result: { text: string; complete: boolean }) {
+  // 开始时与此刻都没有草稿和文件（桌面录音中仍可打字、加文件）才自动发送，不覆盖员工后来写的内容。
+  const untouched = !startedWithContent.value && !prompt.value.trim() && files.value.length === 0
+  const automatic = result.complete && untouched && !props.blockedReason && !props.running && !props.submitting
+  if (automatic) {
+    prompt.value = result.text
+    submit()
+    return
+  }
+  const draft = prompt.value.trimEnd()
+  prompt.value = draft ? `${draft} ${result.text}` : result.text
+  // 窄屏语音模式看不到输入框：本次改用文字并展开，让员工确认后发送。
+  if (voiceMode.value) textForNow.value = true
+  expanded.value = true
+  void nextTick(autosize)
+  ElMessage.success(draft ? '已追加到输入框' : '已填入输入框')
+}
+
+function onVoiceKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape' && voiceActive.value && voiceState.value !== 'finalizing') {
+    event.preventDefault()
+    voice.cancel()
+  }
+}
+
+function onVisibilityChange() {
+  if (document.visibilityState === 'hidden') onHoldCancel()
+}
+
+watch(() => props.running, running => { if (running && voiceActive.value) voice.cancel() })
+// 管理员关掉语音（配置刷新为不可用）时取消正在进行的录音。
+watch(voiceAvailable, available => { if (!available && voiceActive.value) onHoldCancel() })
+watch(voiceAvailable, available => { if (available) void voice.prepare() }, { immediate: true })
+onMounted(() => {
+  void speech.refresh()
+  window.addEventListener('keydown', onVoiceKeydown)
+  document.addEventListener('visibilitychange', onVisibilityChange)
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onVoiceKeydown)
+  document.removeEventListener('visibilitychange', onVisibilityChange)
+  if (holdTimer) clearTimeout(holdTimer)
+})
+
 function onKeydown(event: KeyboardEvent) {
   // Esc 关闭整个浮层（含「没有匹配的 Agent」空态），不只挂在有候选的分支。
   if (mentionPanelOpen.value && event.key === 'Escape') {
@@ -457,6 +600,15 @@ defineExpose({ setDraft })
     <div v-if="isDragging" class="composer__drop-hint">
       <el-icon><Files /></el-icon>
       松开即可添加文件
+    </div>
+
+    <!-- 录音浮层：只有声波、时长和实时文字。 -->
+    <div v-if="voiceActive" class="composer__voice-overlay" :class="{ 'composer__voice-overlay--canceling': holdCanceling }" data-testid="voice-overlay">
+      <div class="composer__voice-meter">
+        <span class="composer__voice-wave" aria-hidden="true"><span v-for="bar in 5" :key="bar" /></span>
+        <span class="composer__voice-timer">{{ voiceTimer }}</span>
+      </div>
+      <p class="composer__voice-transcript" aria-live="polite">{{ voiceCommitted }}<span class="composer__voice-partial">{{ voicePartial }}</span></p>
     </div>
 
     <div class="composer__surface">
@@ -546,7 +698,18 @@ defineExpose({ setDraft })
         </div>
 
         <!-- 语音模式：整条胶囊按住说话（录音在 PR 4 接入）。 -->
-        <button v-if="voiceMode" class="composer__hold" type="button" aria-label="按住说话">按住说话</button>
+        <button
+          v-if="voiceMode"
+          class="composer__hold"
+          :class="{ 'composer__hold--active': voiceActive && voiceState !== 'finalizing', 'composer__hold--canceling': holdCanceling }"
+          type="button"
+          aria-label="按住说话"
+          @pointerdown="onHoldDown"
+          @pointermove="onHoldMove"
+          @pointerup="onHoldUp"
+          @pointercancel="onHoldCancel"
+          @contextmenu.prevent
+        >{{ holdLabel }}</button>
 
         <p v-if="blockedReason && !voiceMode" data-testid="composer-blocked" class="composer__blocked">
           {{ blockedReason }}
@@ -572,6 +735,20 @@ defineExpose({ setDraft })
             @click="collapseComposer"
           >
             <el-icon><ArrowDown /></el-icon>
+          </button>
+          <button
+            v-if="desktopVoice"
+            class="composer__icon-action composer__mic"
+            :class="{ 'composer__mic--active': voiceActive }"
+            type="button"
+            :aria-label="voiceActive ? '结束语音输入' : '语音输入'"
+            :title="voiceActive ? '结束语音输入' : '语音输入'"
+            :disabled="voiceState === 'finalizing' || voiceState === 'requesting_mic'"
+            @click="toggleDesktopVoice"
+          >
+            <el-icon v-if="voiceState === 'finalizing'" class="is-loading"><Loading /></el-icon>
+            <svg v-else-if="voiceActive" width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="3" /></svg>
+            <svg v-else width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3" /><path d="M5 10a7 7 0 0 0 14 0" /><path d="M12 19v3" /></svg>
           </button>
           <button
             v-if="!voiceMode"
@@ -1039,6 +1216,100 @@ defineExpose({ setDraft })
   transition: transform 140ms ease, background 140ms ease;
 }
 
+.composer__mic--active {
+  color: #fff;
+  background: #176750;
+}
+
+.composer__mic--active:hover {
+  color: #fff;
+  background: #12543f;
+}
+
+.composer__voice-overlay {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 8px);
+  left: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  border: 1px solid #c9e6d9;
+  border-radius: 14px;
+  background: #fff;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 10%);
+}
+
+.composer__voice-overlay--canceling {
+  border-color: #f5c2c7;
+  background: #fff5f6;
+}
+
+.composer__voice-meter {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.composer__voice-wave {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 18px;
+}
+
+.composer__voice-wave > span {
+  width: 3px;
+  height: 6px;
+  border-radius: 99px;
+  background: #176750;
+  animation: composer-voice-wave 0.9s ease-in-out infinite;
+}
+
+.composer__voice-wave > span:nth-child(2) { animation-delay: 0.12s; }
+.composer__voice-wave > span:nth-child(3) { animation-delay: 0.24s; }
+.composer__voice-wave > span:nth-child(4) { animation-delay: 0.36s; }
+.composer__voice-wave > span:nth-child(5) { animation-delay: 0.48s; }
+
+.composer__voice-overlay--canceling .composer__voice-wave > span {
+  height: 5px;
+  background: #b42318;
+  animation-play-state: paused;
+}
+
+@keyframes composer-voice-wave {
+  0%, 100% { height: 5px; }
+  50% { height: 17px; }
+}
+
+.composer__voice-timer {
+  color: #176750;
+  font-size: var(--dsh-font-size-badge);
+  font-variant-numeric: tabular-nums;
+  font-weight: 650;
+}
+
+.composer__voice-overlay--canceling .composer__voice-timer {
+  color: #b42318;
+}
+
+.composer__voice-transcript {
+  min-height: 22px;
+  margin: 0;
+  color: #222522;
+  line-height: 1.55;
+}
+
+.composer__voice-partial {
+  color: #6c736d;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .composer__voice-wave > span { animation: none; }
+}
+
 .composer__blocked {
   margin: 6px 0 0;
   color: var(--dsh-color-warning, #b88230);
@@ -1246,8 +1517,19 @@ defineExpose({ setDraft })
     -webkit-user-select: none;
   }
 
-  .composer__hold:active {
-    background: rgb(0 0 0 / 5%);
+  .composer__hold {
+    touch-action: none;
+    transition: background 120ms ease, color 120ms ease;
+  }
+
+  .composer__hold--active {
+    color: #fff;
+    background: #176750;
+  }
+
+  .composer__hold--canceling {
+    color: #fff;
+    background: #b42318;
   }
 
   .composer--pill .composer__action-row {

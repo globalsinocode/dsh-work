@@ -144,6 +144,13 @@
 - `docs/development/feature-rules.md`：补语音输入规则（可用条件、自动发送边界、谁能改哪些设置、音频不经数据防护）。
 - 执行：`pnpm test:m5:frontend && pnpm validate:ui && pnpm lint && pnpm typecheck`。
 
+> 实施记录（2026-12-15）：
+> - 真实百炼就绪约 2 秒，加上移动端按住 500ms，就绪前的音频超过 2 秒；而服务端就绪前最多收 3 秒。因此浏览器把就绪前的音频全部留在本地（上限为单次最长时长），就绪后按 3200 字节一帧发出；松手早于就绪时等就绪、发完再发 `stop`，4.5 秒兜底从发出 `stop` 起算。
+> - 权限预查在进入语音入口时完成并记住，按下时不 await 任何东西，AudioContext 与 getUserMedia 都在手势的同步阶段发起；AudioContext 用硬件默认采样率，在主线程线性重采样到 16kHz。
+> - AudioWorklet 从内联 Blob 加载（构建后仍是 JS），不支持时退回 ScriptProcessorNode。
+> - 握手被拒时浏览器只能看到 1006，所以就绪前断开一律提示“语音识别服务暂时不可用”，并重新获取语音能力。
+> - 语音能力由 `TaskComposer` 自己获取（`useSpeechConfig`，全页共用），PR 3 的 `voiceAvailable` 属性随之去掉；宽屏与窄屏首页（非对话胶囊）都用桌面式麦克风。
+
 ---
 
 ### PR 5（M3）：真实联调、真机回归、E2E 与发布门禁（1 天）
