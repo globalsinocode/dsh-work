@@ -442,7 +442,7 @@ test('session lifetime: the environment value is the initial value until the pag
 test('knowledge and model timeouts are read from the snapshot after each save (RP-S3)', async () => {
   const settings = new PostgresPlatformSettingsService(database)
   await settings.load()
-  assert.deepEqual(['knowledge.search_timeout_seconds', 'knowledge.upload_timeout_seconds', 'model.headers_timeout_seconds'].map(key => settings.get(key as never)), [10, 120, 120])
+  assert.deepEqual(['knowledge.search_timeout_seconds', 'knowledge.upload_timeout_seconds', 'model.headers_timeout_seconds'].map(key => settings.get(key as never)), [20, 120, 120])
   const actorId = await configAdmin()
   await settings.save([
     { key: 'knowledge.search_timeout_seconds', value: 5, revision: 0 },
@@ -451,10 +451,10 @@ test('knowledge and model timeouts are read from the snapshot after each save (R
   assert.equal(settings.get('knowledge.search_timeout_seconds'), 5)
   assert.equal(settings.get('model.headers_timeout_seconds'), 60)
   const chains = new Map((await settings.overview({ canEdit: () => true })).timeoutChains.map(chain => [chain.id, chain]))
-  assert.equal(chains.get('knowledge')!.actual, '10 秒')
+  assert.equal(chains.get('knowledge')!.actual, '5 秒')
   assert.equal(chains.get('model')!.actual, '1 分钟')
   await settings.save([
-    { key: 'knowledge.search_timeout_seconds', value: 10, revision: 1 },
+    { key: 'knowledge.search_timeout_seconds', value: 20, revision: 1 },
     { key: 'model.headers_timeout_seconds', value: 120, revision: 1 },
   ], actorId)
 })

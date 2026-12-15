@@ -29,7 +29,7 @@ test('reader: the session lifetime starts from the environment value until the p
   assert.equal(platformSettingsFromValues(new Map([['session.ttl_hours', 24]]), { 'session.ttl_hours': 12 }).get('session.ttl_hours'), 24)
   // 恢复默认（值为 null）回到 8 小时，而不是环境变量。
   assert.equal(platformSettingsFromValues(new Map([['session.ttl_hours', null]]), { 'session.ttl_hours': 12 }).get('session.ttl_hours'), 8)
-  assert.equal(platformSettingsFromValues(new Map()).get('knowledge.search_timeout_seconds'), 10)
+  assert.equal(platformSettingsFromValues(new Map()).get('knowledge.search_timeout_seconds'), 20)
 })
 
 test('registry: DingTalk lifetimes and the daily bind limit are platform-admin only; the API timeout is config (RP16)', () => {
@@ -97,4 +97,11 @@ test('changes: a non-empty list without duplicate keys', () => {
   assert.throws(() => parsePlatformSettingChanges({
     changes: [{ key: 'disk.min_free_gb', value: 12, revision: 0 }, { key: 'disk.min_free_gb', value: 13, revision: 0 }],
   }), /重复/)
+})
+
+
+test('R07: 20秒整轮预算可保存，超限拒绝，已存较小预算保持', () => {
+  assert.equal(validatePlatformSettingValue('knowledge.search_timeout_seconds', 20), 20)
+  assert.throws(() => validatePlatformSettingValue('knowledge.search_timeout_seconds', 21), /3～20/)
+  assert.equal(platformSettingsFromValues(new Map([['knowledge.search_timeout_seconds', 10]])).get('knowledge.search_timeout_seconds'), 10)
 })

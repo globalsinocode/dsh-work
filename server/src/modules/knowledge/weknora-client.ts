@@ -90,14 +90,14 @@ export interface WeKnoraDocument {
 export interface WeKnoraClientConfig {
   baseUrl: string
   apiKey: string
-  /** 检索超时（4.3）：10 秒，不重试（2026-11-12 由 5 秒放宽，在线嵌入模型时约 3% 的检索超过 5 秒）。 */
+  /** 检索及元数据共享整轮20秒期限，不重试（R07，2026-12-15用户确认）。 */
   timeoutMs?: number
   /** 平台配置“知识库检索超时 / 知识库上传下载超时”（毫秒），每次请求时读取；`timeoutMs` 显式给出时检索以它为准（测试用）。 */
   timeouts?: () => { searchMs: number; uploadMs: number }
   fetch?: typeof fetch
 }
 
-export const weknoraSearchTimeoutMs = 10000
+export const weknoraSearchTimeoutMs = 20000
 /** 员工端管理操作不在执行链路上，可以多等一会儿；上传与下载按文件大小再放宽。 */
 const managementTimeoutMs = 15000
 export const uploadTimeoutMs = 120000
