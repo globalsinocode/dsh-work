@@ -44,6 +44,10 @@ import { registerAppShortcutRoutes } from './http/workbench/app-shortcut-routes.
 import { PostgresAppShortcutService } from './modules/workbench/application/postgres-app-shortcut-service.ts'
 import { registerKnowledgeRoutes } from './http/workbench/knowledge-routes.ts'
 import { registerKnowledgeAdminRoutes } from './http/admin/knowledge-admin-routes.ts'
+import { registerSpeechAdminRoutes } from './http/admin/speech-admin-routes.ts'
+import { PostgresSpeechSettings } from './modules/speech/speech-settings.ts'
+import { PostgresSpeechUsageStore } from './modules/speech/postgres-speech-usage-store.ts'
+import { PostgresSpeechAdminService } from './modules/speech/speech-admin-service.ts'
 import { registerWorkspaceTimelineRoutes } from './http/workbench/workspace-timeline-routes.ts'
 import { registerLocalAuthRoutes } from './http/local-auth-routes.ts'
 import { registerLocalSetupRoutes } from './http/local-setup-routes.ts'
@@ -871,6 +875,21 @@ async function start() {
   registerAppShortcutRoutes(router, appShortcuts, authorization)
   registerKnowledgeRoutes(router, knowledgeBases, authorization)
   registerKnowledgeAdminRoutes(router, knowledgeAdmin)
+  // 员工端语音输入（语音输入方案 4.2）：连接设置在「模型治理 → 语音识别」，API Key 以 DSH_CREDENTIAL_MASTER_KEY 加密入库；
+  // DSH_WORK_SPEECH_* 只在管理员保存 API Key 之前提供初始连接（总开关默认开启，填了 Key 即生效）。
+  const speechSettings = new PostgresSpeechSettings(database, {
+    credentials: credentialSecrets,
+    bootstrap: process.env.DSH_WORK_SPEECH_API_KEY
+      ? {
+          apiKey: process.env.DSH_WORK_SPEECH_API_KEY,
+          model: process.env.DSH_WORK_SPEECH_MODEL || undefined,
+          wsUrl: process.env.DSH_WORK_SPEECH_WS_URL || undefined,
+        }
+      : undefined,
+  })
+  await speechSettings.ensureBootstrap()
+  const speechUsage = new PostgresSpeechUsageStore(database)
+  registerSpeechAdminRoutes(router, new PostgresSpeechAdminService(database, operations, speechSettings, speechUsage, platformSettings, credentialSecrets))
   // 站内通知 NC-S4：启动后与每天按运行参数的保留天数（默认 90 天）清扫一次更早的通知，不阻塞启动；清扫可重复执行。
   const purgeNotifications = () => {
     // 上一轮还没结束时不重叠；关闭服务时等进行中的一轮结束再关数据库。

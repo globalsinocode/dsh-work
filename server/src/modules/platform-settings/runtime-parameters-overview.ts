@@ -15,7 +15,7 @@ import { ARTIFACT_LIMITS } from '../workbench/application/artifact-file-policy.t
 export type RuntimeParameterSource = 'page' | 'default' | 'env' | 'builtin' | 'deploy'
 
 /** 谁能修改：平台管理员，或某个模块的修改权限；`null` 为不可修改。 */
-export type RuntimeParameterOwner = { kind: 'platform-admin' } | { kind: 'module'; module: 'agent' | 'config' | 'dingtalk' | 'knowledge' } | null
+export type RuntimeParameterOwner = { kind: 'platform-admin' } | { kind: 'module'; module: 'agent' | 'config' | 'dingtalk' | 'knowledge' | 'model' } | null
 
 export interface RuntimeParameterEntry {
   id: string
@@ -129,6 +129,10 @@ export function buildRuntimeParametersOverview(input: RuntimeParametersOverviewI
   add({
     id: 'knowledge.connection', group: 'other', name: '知识库连接地址 / 密钥 / 嵌入模型', value: '在企业知识库页查看',
     source: 'page', timing: '立即', where: '企业知识库 · 连接配置', link: '/knowledge', owner: { kind: 'module', module: 'knowledge' },
+  })
+  add({
+    id: 'speech.connection', group: 'other', name: '语音识别开关 / 模型 / 上游地址 / 密钥', value: '在模型治理页查看',
+    source: 'page', timing: '下一次语音输入', where: '模型治理 · 语音识别', link: '/model-governance', owner: { kind: 'module', module: 'model' },
   })
 
   const toolTimeouts = Object.values(platformToolContracts).map(contract => contract.timeoutMs / 1000)

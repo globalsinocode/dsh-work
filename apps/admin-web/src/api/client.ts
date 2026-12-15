@@ -105,6 +105,9 @@ import type {
   UsagePerson,
   UsagePersonDetail,
   UsageRange,
+  SpeechAdminSettings,
+  SpeechAdminUpdate,
+  SpeechUsageSummary,
 } from '../types/domain'
 
 const baseUrl = import.meta.env.VITE_ADMIN_API_BASE_URL ?? '/api/admin/v1'
@@ -522,6 +525,10 @@ export const adminApi = {
   setProviderModelStatus: (input: { modelId: string; status: 'active' | 'disabled' }) =>
     request<ModelProvider>('/provider-models/status', { method: 'PATCH', body: JSON.stringify(input) }),
   getModelRoutes: () => request<ModelRoute[]>('/model-routes'),
+  getSpeechSettings: () => request<SpeechAdminSettings>('/speech/settings'),
+  updateSpeechSettings: (input: SpeechAdminUpdate) =>
+    request<SpeechAdminSettings>('/speech/settings', { method: 'PUT', body: JSON.stringify(input) }),
+  getSpeechUsage: () => request<SpeechUsageSummary>('/speech/usage'),
   createModelRoute: (input: {
     key: string
     name: string

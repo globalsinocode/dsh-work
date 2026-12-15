@@ -68,6 +68,13 @@ async function audit(id: string, action: string, daysAgo: number) {
   `
 }
 
+async function speechSession(id: string, daysAgo: number) {
+  await database`
+    insert into speech_sessions (id, tenant_id, user_id, provider, model, audio_seconds, outcome, created_at)
+    values (${id}, ${tenantId}, ${userId}, 'dashscope', 'paraformer-realtime-v2', 3.2, 'completed', now() - make_interval(days => ${daysAgo}))
+  `
+}
+
 const ids = async (query: Promise<{ id: string }[]>) => (await query).map(row => row.id).sort()
 
 test('default retention removes only rows past their period and never touches other audit actions', async () => {
@@ -84,6 +91,8 @@ test('default retention removes only rows past their period and never touches ot
   await audit('a-runtime-old', 'authorization.runtime', 200)
   await audit('a-upload-old', 'knowledge.document.upload', 400)
   await audit('a-workbench-old', 'authorization.workbench', 400)
+  await speechSession('sp-new', 10)
+  await speechSession('sp-old', 200)
 
   await database`
     insert into connectors (id, tenant_id, key, name, connector_type, status, created_by, system, protocol, auth_type)
@@ -96,7 +105,8 @@ test('default retention removes only rows past their period and never touches ot
   `
 
   const result = await new PostgresDataRetentionService(database).purgeExpired()
-  assert.deepEqual(result, { loginSessions: 3, modelRequests: 1, dataProtectionEvents: 1, runtimeAudit: 1, mcpAuthorizationRequests: 1 })
+  assert.deepEqual(result, { loginSessions: 3, modelRequests: 1, dataProtectionEvents: 1, runtimeAudit: 1, mcpAuthorizationRequests: 1, speechSessions: 1 })
+  assert.deepEqual(await ids(database`select id from speech_sessions`), ['sp-new'])
   assert.deepEqual(await ids(database`select id from mcp_oauth_authorization_requests`), ['ar-recent'])
   assert.deepEqual(await ids(database`select session_hash as id from authentication_sessions`), ['s-active', 's-expired-recent'])
   assert.deepEqual(await ids(database`select id from model_gateway_requests`), ['mr-new'])
@@ -107,12 +117,14 @@ test('default retention removes only rows past their period and never touches ot
 test('saved retention days take effect on the next sweep', async () => {
   await modelRequest('mr-60', 60)
   await audit('a-runtime-60', 'authorization.runtime', 60)
+  await speechSession('sp-60', 60)
   const service = (days: number) => new PostgresDataRetentionService(database, {
-    settings: platformSettingsFromValues(new Map([['model_requests.retention_days', days], ['runtime_audit.retention_days', days]])),
+    settings: platformSettingsFromValues(new Map([['model_requests.retention_days', days], ['runtime_audit.retention_days', days], ['speech_sessions.retention_days', days]])),
   })
   await service(90).purgeExpired()
   assert.ok((await ids(database`select id from model_gateway_requests`)).includes('mr-60'))
   await service(30).purgeExpired()
   assert.ok(!(await ids(database`select id from model_gateway_requests`)).includes('mr-60'))
   assert.ok(!(await ids(database`select id from audit_events`)).includes('a-runtime-60'))
+  assert.ok(!(await ids(database`select id from speech_sessions`)).includes('sp-60'))
 })

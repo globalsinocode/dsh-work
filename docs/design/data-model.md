@@ -90,6 +90,8 @@ Task 创建时由触发器写入发起 Principal：员工请求为本人，系�
 | `message_mentions` | 群聊与共享讨论中 @ 同事的站内提醒（项目空间方案 D38，迁移 0103） | 按消息 + 接收人唯一，与消息同一事务写入；只登记发送时的现任成员且不含发送者；读取时重查成员身份；`read_at` 为本人已读时间，与对话对象已读位置和按空间静音分开 |
 | `user_notifications` | 员工端站内通知：与本人相关的事件（@ 我、任务指派、我创建的任务完成、被加入项目，迁移 0110；定时执行暂停或停止、定时任务没成功、Skill 审核结论，迁移 0111） | 按接收人 + 业务发生唯一，与业务变更同一事务写入，触发人本人不登记；只存对象 ID 与代码值，名称与可见性在读取时按接收人当前权限解析；打开群组标记 @ 提醒已读时同步 `mention` 通知；钉钉等推送渠道以本表为来源；每天清扫删除 90 天前的记录（迁移 0112 按时间建索引） |
 | `user_app_shortcuts` | 员工个人应用目录：经应用开发专家发布的小应用快捷入口（迁移 0181） | 按 `(tenant_id, owner_user_id, app_key)` 唯一，仅发起员工本人可见可删，是平台自有书签不代表 Ferry 线上状态；删除用户级联删除；删除来源会话或 Run 时使用列级 `ON DELETE SET NULL (source_session_id)` / `(source_run_id)` 保留目录记录；数据库层校验字段长度，应用层经 `new URL()` 规范化并默认允许合法 `http:` / `https:` 地址，严格拒绝危险协议、userinfo（含空 `@`）、空主机名、空白/控制字符、超长地址与超长片段，服务端零 SSRF |
+| `speech_settings` | 员工端语音输入的识别连接（迁移 0182，[语音输入方案](voice-input-plan.md) 4.2） | 每个租户一行：总开关（默认开启）、服务商（只有 `dashscope`）、识别模型（应用层按固定列表校验）、上游地址（只接受 `wss://` 且主机为 `dashscope.aliyuncs.com` 或 `*.aliyuncs.com`）、API Key 的凭据引用与末四位；`credential_ref_id` 为空表示使用部署配置 `DSH_WORK_SPEECH_*` 的 Key，此时地址跟随部署配置（开关与模型以管理端为准），部署配置的 Key 不入库；更换地址须同时填写 Key |
+| `speech_sessions` | 语音用量（迁移 0182） | 每次语音会话一行，只记服务商、模型、音频秒数与结束原因（完成、取消、出错），不存音频或识别文字；删除用户级联删除；按平台配置 `speech_sessions.retention_days`（默认 180 天）每天清理 |
 
 ## 4. 会话、Task 与运行
 
@@ -275,6 +277,7 @@ Run 和 Attempt 的普通状态转换不能从终态回退。只有失败或取�
 - [MCP 员工个人授权](../../server/migrations/0177_mcp_user_authorizations.sql)（UA-S1a）：新增 `mcp_user_authorizations`、`mcp_attempt_skips`、`mcp_connector_profiles.token_instructions` 与 `mcp_invocation_audits.auth_type`；只加表与列，可与上一版本同时运行；回退到上一版本前不能存在个人 Token 的 Connector（上一版本不认识该认证方式）。
 - [MCP 员工 OAuth](../../server/migrations/0180_mcp_oauth.sql)（UA-S2a）：新增 `mcp_oauth_clients`、`mcp_oauth_authorization_requests` 与 `mcp_user_authorizations` 的令牌有效期、刷新占用，调用审计的认证方式增加 `user_oauth`；只加表与列、放宽取值，可与上一版本同时运行；登记过员工 OAuth 的 Connector 后，回退前须先删除它们。
 - [个人应用目录](../../server/migrations/0181_user_app_shortcuts.sql)：新增 `user_app_shortcuts` 表与按 `(tenant_id, owner_user_id, updated_at desc)` 的查询索引，带租户复合外键（用户级联删除、来源会话与 Run 列级置空）及长度 `CHECK` 约束；只加表与索引，可与上一版本同时运行。
+- [语音输入](../../server/migrations/0182_speech_input.sql)（语音输入 PR 1）：新增 `speech_settings`、`speech_sessions` 与按 `(tenant_id, created_at)` 的清理索引；只加表与索引，可与上一版本同时运行。
 - [读取网页开关](../../server/migrations/0132_agent_web_fetch.sql)：`agent_versions.web_fetch_enabled`（默认关闭；迁移 `0154` 起改为 `agent_spec.capabilities.webFetch`），见读取网页方案。
 
 新增变更使用新的顺序迁移，保留已应用迁移；迁移运行器以咨询锁串行执行并校验已执行迁移的 SHA-256，修改已执行迁移会拒绝启动。应用回滚不会自动降低 Schema，至少保持上一版本兼容；破坏性清理需独立安排。操作流程见 [部署手册](../release/mac-mini-deployment-runbook.md)。

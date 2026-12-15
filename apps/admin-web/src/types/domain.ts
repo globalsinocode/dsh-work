@@ -1557,7 +1557,7 @@ export interface RuntimeParameterEntry {
   timing: string
   where: string
   link?: string
-  owner: { kind: 'platform-admin' } | { kind: 'module'; module: 'agent' | 'config' | 'dingtalk' | 'knowledge' } | null
+  owner: { kind: 'platform-admin' } | { kind: 'module'; module: 'agent' | 'config' | 'dingtalk' | 'knowledge' | 'model' } | null
   canEdit: boolean
 }
 
@@ -1638,4 +1638,33 @@ export interface RunEgressAttempt {
     uploadedBytes: number
     connections: EgressConnection[]
   } | null
+}
+
+/** 模型治理 → 语音识别（语音输入方案 4.2）。API Key 只写不读，只返回末四位。 */
+export interface SpeechAdminSettings {
+  enabled: boolean
+  provider: 'dashscope'
+  model: string
+  models: string[]
+  wsUrl: string
+  credentialHint: string | null
+  credentialSource: 'admin' | 'deployment' | null
+  available: boolean
+  maxDuration: { value: number; revision: number; min: number; max: number }
+}
+
+export interface SpeechAdminUpdate {
+  enabled?: boolean
+  provider?: string
+  model?: string
+  wsUrl?: string
+  apiKey?: string
+  maxDuration?: { value: number; revision: number }
+}
+
+export interface SpeechUsageSummary {
+  calls: number
+  audioSeconds: number
+  failures: number
+  failureRate: number
 }

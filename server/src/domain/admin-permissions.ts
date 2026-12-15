@@ -215,6 +215,9 @@ const ROUTE_SEGMENT_RULES: Record<string, AdminRouteRule> = {
   'provider-models': { kind: 'module', module: 'model' },
   'model-routes': { kind: 'module', module: 'model' },
   'model-usage': { kind: 'module', module: 'model' },
+  // 语音识别（语音输入方案 4.2）：查看与开关、模型按“模型”模块；服务商、上游地址与 API Key 由服务层要求平台管理员，
+  // 单次最长时长由平台配置服务复核“平台配置”修改权限。
+  speech: { kind: 'module', module: 'model' },
   'data-protection': { kind: 'module', module: 'dlp' },
   knowledge: { kind: 'module', module: 'knowledge' },
   organization: { kind: 'module', module: 'org' },

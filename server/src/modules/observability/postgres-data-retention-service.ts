@@ -10,6 +10,7 @@ export interface DataRetentionResult {
   dataProtectionEvents: number
   runtimeAudit: number
   mcpAuthorizationRequests: number
+  speechSessions: number
 }
 
 /**
@@ -68,7 +69,15 @@ export class PostgresDataRetentionService {
          limit ${PURGE_BATCH}
       )
     `)
-    return { loginSessions, modelRequests, dataProtectionEvents, runtimeAudit, mcpAuthorizationRequests }
+    // 语音用量记录（语音输入方案 4.3）：只有时长与结束原因，按运行参数清理。
+    const speechSessions = await this.purge(() => sql`
+      delete from speech_sessions where id in (
+        select id from speech_sessions
+         where tenant_id = ${tenantId} and created_at < ${cutoff('speech_sessions.retention_days')}
+         limit ${PURGE_BATCH}
+      )
+    `)
+    return { loginSessions, modelRequests, dataProtectionEvents, runtimeAudit, mcpAuthorizationRequests, speechSessions }
   }
 
   private async purge(batch: () => Promise<{ count: number }>): Promise<number> {

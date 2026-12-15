@@ -21,10 +21,12 @@ export type PlatformSettingKey =
   | 'model_requests.retention_days'
   | 'data_protection_events.retention_days'
   | 'runtime_audit.retention_days'
+  | 'speech_sessions.retention_days'
   | 'session.ttl_hours'
   | 'knowledge.search_timeout_seconds'
   | 'knowledge.upload_timeout_seconds'
   | 'model.headers_timeout_seconds'
+  | 'speech.max_duration_seconds'
 
 /** 存在 `dingtalk_app_configurations` 的四项（RP11）。 */
 export type DingTalkParameterKey =
@@ -73,7 +75,7 @@ export const PLATFORM_SETTING_GROUPS: ReadonlyArray<{ id: PlatformSettingGroup; 
   { id: 'retention', title: '数据保留', description: '到期数据在每天的清理任务中删除。' },
   { id: 'runtime', title: 'Runtime', description: '每个 Runtime 一行；调度状态与停用工具仍在 Runtimes 页操作。' },
   { id: 'login', title: '登录与钉钉', description: '钉钉 CorpId、AppKey、AppSecret 仍在钉钉集成页配置。' },
-  { id: 'external', title: '外部服务', description: '知识库连接地址、密钥与嵌入模型仍在企业知识库页配置。' },
+  { id: 'external', title: '外部服务', description: '知识库连接在企业知识库页配置，语音识别连接在模型治理页配置。' },
 ]
 
 export const PLATFORM_SETTING_DEFINITIONS: readonly PlatformSettingDefinition[] = [
@@ -156,6 +158,12 @@ export const PLATFORM_SETTING_DEFINITIONS: readonly PlatformSettingDefinition[] 
     lowerRisk: '缩短后，下次清理将删除早于新天数的运行期复权审计。',
   },
   {
+    key: 'speech_sessions.retention_days', storage: 'platform', savePermission: 'config', group: 'retention',
+    label: '语音用量记录保留天数', description: '员工端语音输入每次会话的时长与结束原因，模型治理页的语音用量据此统计。不含音频或识别文字。',
+    unit: '天', defaultValue: 180, min: 30, max: 730, timing: '下次清理（每天）',
+    lowerRisk: '缩短后，下次清理将删除早于新天数的语音用量记录，语音用量统计的历史会变短。',
+  },
+  {
     key: 'session.ttl_hours', storage: 'platform', savePermission: 'platform-admin', group: 'login',
     label: '登录会话有效期', description: '员工端与管理端账号密码登录的会话有效期，平台管理员的会话同样受影响。页面从未保存过时沿用环境变量 DSH_WORK_SESSION_TTL_SECONDS。',
     unit: '小时', defaultValue: 8, min: 1, max: 168, timing: '之后签发的会话', scale: 3600,
@@ -177,6 +185,11 @@ export const PLATFORM_SETTING_DEFINITIONS: readonly PlatformSettingDefinition[] 
     label: '模型首个响应超时', description: '全平台一个值：模型在这段时间内没有开始返回即判超时，最多重试 2 次；整次运行仍受运行超时限制。',
     unit: '秒', defaultValue: 120, min: 30, max: 300, timing: '下一次模型请求',
     lowerRisk: '调低后推理较慢的模型更容易判超时并重试，可能导致运行失败。',
+  },
+  {
+    key: 'speech.max_duration_seconds', storage: 'platform', savePermission: 'config', group: 'external',
+    label: '语音输入单次最长时长', description: '员工端一次语音输入的最长录音时间，到达后自动结束并按正常结束处理。也可在模型治理 · 语音识别中修改。',
+    unit: '秒', defaultValue: 60, min: 10, max: 120, timing: '下一次语音输入',
   },
 ]
 
