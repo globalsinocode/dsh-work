@@ -30,6 +30,8 @@ const props = withDefaults(defineProps<{
   isOwn: (message: ChatMessage) => boolean
   canFollowUp?: boolean
   canRetry?: boolean
+  canRetryKnowledge?: boolean
+  retryingKnowledge?: boolean
   /** 已在输入区引用的成果文件，对应卡片显示“已引用”。 */
   referencedFileIds?: string[]
   /** 右栏正在预览的成果版本（`id@version`），对应卡片标为选中。 */
@@ -42,6 +44,7 @@ const emit = defineEmits<{
   preview: [artifact: Artifact]
   download: [artifact: Artifact]
   'continue-editing': [artifact: Artifact]
+  'retry-knowledge': []
   'copy-answer': [content: string]
   'copy-link': []
   'open-details': []
@@ -226,6 +229,10 @@ function messageBadge(message: ChatMessage) {
         </ul>
       </div>
 
+      <div v-if="canRetryKnowledge && task.knowledgeUnavailable && task.status === 'succeeded' && belongsToCurrentRun(message) && message.id === lastAssistantIdByRun.get(task.id)" role="note" aria-label="企业知识库重试">
+        <p>可重新检索知识库并生成一轮新回答。</p>
+        <el-button :loading="retryingKnowledge" :disabled="retryingKnowledge" @click="emit('retry-knowledge')">重试知识库</el-button>
+      </div>
       <div class="assistant-actions">
         <button type="button" aria-label="复制回答" @click="emit('copy-answer', message.content)">
           <el-icon><CopyDocument /></el-icon>

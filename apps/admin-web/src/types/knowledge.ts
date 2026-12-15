@@ -17,7 +17,7 @@ export interface KnowledgeAdminConnection {
 
 export interface KnowledgeAdminOverview {
   connection: KnowledgeAdminConnection & { credentialReadable: boolean }
-  health: { retrievals24h: number; unavailable24h: number }
+  health: { retrievals24h: number; unavailable24h: number; resilience?: { state: 'closed' | 'open' | 'half_open'; consecutiveFailures: number; nextProbeAt: string | null; requests: number; retries: number; rejected: number; startedAt: string } | null }
 }
 
 export interface KnowledgeAdminGrant {

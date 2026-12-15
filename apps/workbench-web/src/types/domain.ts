@@ -291,6 +291,8 @@ export interface SessionThread {
 }
 
 export interface TaskRun {
+  /** Current Attempt manifest; never inferred from assistant text. */
+  knowledgeUnavailable?: boolean
   id: string
   attemptId: string | null
   title: string

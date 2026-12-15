@@ -53,6 +53,7 @@ export class WeKnoraDouble {
   /** 检索响应 meta.rerank.outcome（功能规则第 11 节）。 */
   rerankOutcome = 'disabled'
   /** 只让第 N 次检索请求失败（从 1 开始，返回 503）。 */
+  failSearchNumbers: number[] = []
   failSearchNumber: number | null = null
   /** 已收到的检索请求数。 */
   searchCount = 0
@@ -109,6 +110,7 @@ export class WeKnoraDouble {
     this.ignoreKnowledgeBaseScope = false
     this.hiddenMetadataIds = []
     this.rerankOutcome = 'disabled'
+    this.failSearchNumbers = []
     this.failSearchNumber = null
     this.searchCount = 0
     this.summaryModels.clear()
@@ -137,7 +139,7 @@ export class WeKnoraDouble {
     }
     if (request.method === 'POST' && url.pathname === '/api/v1/knowledge-search') {
       this.searchCount += 1
-      if (this.failSearchNumber === this.searchCount) return { status: 503, body: { success: false, error: { code: 1007, message: 'failure' } } }
+      if (this.failSearchNumber === this.searchCount || this.failSearchNumbers.includes(this.searchCount)) return { status: 503, body: { success: false, error: { code: 1007, message: 'failure' } } }
       const query = String(body?.query ?? '')
       const bases = new Set((body?.knowledge_base_ids as string[] | undefined) ?? [])
       const documents = new Map(this.documents.filter(document => this.ignoreKnowledgeBaseScope || bases.has(document.knowledgeBaseId)).map(document => [document.id, document]))

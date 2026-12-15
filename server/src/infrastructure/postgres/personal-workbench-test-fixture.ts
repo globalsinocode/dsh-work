@@ -1,3 +1,5 @@
+import type { KnowledgeProvider } from '../../modules/knowledge/knowledge-provider.ts'
+import type { DatabaseClient } from './database.ts'
 /** Isolated test harness only. Never imported by the application bootstrap. */
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
@@ -63,6 +65,7 @@ export const testTenant = 'tenant-dsh-work'
 export async function personalWorkbenchFixture(prefix: string, options: {
   port?: number
   runtime?: AgentRuntimePort
+  knowledge?: (database: DatabaseClient) => Promise<KnowledgeProvider>
   browser?: boolean
   automationMaxConcurrent?: number
   /** P1 项目空间浏览器夹具：额外注册成员、Agent 成员、项目、生命周期、动态与用量路由。 */
@@ -107,7 +110,7 @@ export async function personalWorkbenchFixture(prefix: string, options: {
     : undefined
   const orchestration = new RunOrchestrationService(runs, conversations,
     new ModelGovernanceService(new PostgresModelGovernanceRepository(db.client)), runtime,
-    content, undefined, agents, undefined, auth, {
+    content, undefined, agents, await options.knowledge?.(db.client), auth, {
       automationMaxConcurrent: options.automationMaxConcurrent,
       automationStatusLookup: runId => automationRepository.automationStatusForRun(runId),
       agentMembers: workspaceAgentMembers,

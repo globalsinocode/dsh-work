@@ -1,3 +1,4 @@
+import { KnowledgeRetrievalResilience } from '../../modules/knowledge/knowledge-retrieval-resilience.ts'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { after, before, beforeEach, test } from 'node:test'
@@ -218,9 +219,9 @@ test('补充检索失败时保留第一次“没有找到”的结果，不算�
   double.chunks = double.chunks.map(chunk => ({ ...chunk, matchQuery: '库存' }))
   const sessionId = await session(['kb-supply'])
   await ask(sessionId, '库存相关的制度有哪些？')
-  double.failSearchNumber = double.searchCount + 2
+  double.failSearchNumbers = [double.searchCount + 2, double.searchCount + 3]
   const followUp = await ask(sessionId, '那第二条呢？')
-  assert.equal(searches().length, 3)
+  assert.equal(searches().length, 4)
   assert.equal(followUp.manifest.knowledge_status, 'ok')
   assert.deepEqual(followUp.manifest.knowledge_context, [])
   assert.match(followUp.answer, /已查询所添加的知识库，没有找到相关内容/)
@@ -385,6 +386,65 @@ test('WeKnora 不可用时执行继续，回答注明不可用并记录原因（
   assert.equal(metadata.manifest.knowledge_status, 'unavailable')
 })
 
+test('R07 transient 503 retries once and commits one context and citation', async t => {
+  t.mock.method(Math, 'random', () => 0)
+  double.failSearchNumber = double.searchCount + 1
+  const result = await ask(await session(['kb-supply']), '安全库存制度？')
+  assert.equal(result.manifest.knowledge_status, 'ok')
+  assert.equal(result.manifest.knowledge_context?.length, 1)
+  assert.equal(searches().length, 2)
+  const citations = await database`select external_document_id from run_knowledge_citations where tenant_id = ${tenantId} and attempt_id = ${result.attemptId}`
+  assert.equal(citations.length, 1)
+})
+
+test('R07 persistent metadata outage opens the circuit despite successful searches and never injects partial context', async t => {
+  t.mock.method(Math, 'random', () => 0)
+  // Test-only connection revision isolates this fault sequence from preceding cases.
+  await database`update external_knowledge_connections set configuration_revision = configuration_revision + 1, updated_at = now() where tenant_id = ${tenantId}`
+  const sessionId = await session(['kb-supply'])
+  double.failBatchWith = 503
+  try {
+    for (let i = 0; i < 3; i++) {
+      const result = await ask(sessionId, '安全库存？')
+      assert.equal(result.manifest.knowledge_status, 'unavailable')
+      assert.deepEqual(result.manifest.knowledge_context, [])
+    }
+    const calls = double.requests.length
+    const blocked = await ask(sessionId, '安全库存？')
+    assert.equal(blocked.manifest.knowledge_status, 'unavailable')
+    assert.equal(double.requests.length, calls)
+    const health = (await knowledgeAdmin.overview()).health.resilience
+    assert.equal(health?.state, 'open')
+    assert.equal(health?.consecutiveFailures, 3)
+    const citations = await database`select 1 from run_knowledge_citations c join runs r on r.tenant_id = c.tenant_id and r.id = c.run_id where r.session_id = ${sessionId}`
+    assert.equal(citations.length, 0)
+  } finally {
+    double.failBatchWith = null
+    await database`update external_knowledge_connections set configuration_revision = configuration_revision + 1, updated_at = now() where tenant_id = ${tenantId}`
+  }
+  assert.equal((await ask(sessionId, '安全库存？')).manifest.knowledge_context?.length, 1)
+})
+
+test('R07 manual new turn preserves outage answer and has exactly one context/citation after recovery', async () => {
+  const sessionId = await session(['kb-supply'])
+  double.failWith = 503
+  const failed = await ask(sessionId, '安全库存？')
+  assert.equal(failed.task.knowledgeUnavailable, true)
+  assert.deepEqual(failed.manifest.knowledge_context, [])
+  const oldAttempt = failed.attemptId
+  double.failWith = null
+  const recovered = await ask(sessionId, '请仅重新检索企业知识库并回答：安全库存？不要重复执行其他业务操作。')
+  assert.notEqual(recovered.runId, failed.runId)
+  assert.equal(recovered.task.knowledgeUnavailable, false)
+  assert.equal(recovered.manifest.knowledge_context?.length, 1)
+  const citations = await database`select attempt_id, external_document_id from run_knowledge_citations where tenant_id = ${tenantId} and attempt_id in (${oldAttempt}, ${recovered.attemptId})`
+  assert.equal(citations.length, 1)
+  assert.equal(citations[0]?.attempt_id, recovered.attemptId)
+  const preserved = await conversations.getTask(failed.runId, EMPLOYEE)
+  assert.ok(preserved?.messages.some(message => message.content.includes('企业知识库暂不可用')))
+  await assert.rejects(orchestration.retry(failed.runId, EMPLOYEE), /只有失败或已取消/)
+})
+
 test('Agent 岗位角色不具备查看级别时不检索，会话添加了知识库时提示 AI 同事未开通（WK14，功能规则第 11 节）', async () => {
   await database`
     insert into roles (id, tenant_id, code, name, permissions)
@@ -527,7 +587,10 @@ test('知识检索工具调用时 WeKnora 不可用：工具报错、记连接�
   double.failWith = 503
   await assert.rejects(provider.searchForTool(toolInput(result, '安全库存')), toolError('TOOL_UNAVAILABLE'))
   double.failWith = null
-  assert.deepEqual((await knowledgeAdmin.overview()).health, before, '工具失败不计入健康状态的检索与不可用次数')
+  const after = (await knowledgeAdmin.overview()).health
+  assert.equal(after.retrievals24h, before.retrievals24h)
+  assert.equal(after.unavailable24h, before.unavailable24h)
+  assert.ok((after.resilience?.requests ?? 0) > (before.resilience?.requests ?? 0))
   const [connection] = await database<{ reason: string | null }[]>`
     select last_failure_reason as reason from external_knowledge_connections where tenant_id = ${tenantId}
   `
@@ -705,6 +768,8 @@ async function expandedKnowledgeBase(
 }
 
 function fakeWeKnoraConnection(client: unknown) {
+  const guard = new KnowledgeRetrievalResilience()
+  Object.assign(client as object, { withRetrieval: guard.round.bind(guard) })
   return {
     connectionId: provider.connectionId,
     client: async () => client,

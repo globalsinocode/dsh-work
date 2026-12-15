@@ -69,7 +69,7 @@ export class MemoryKnowledgeAdminStore {
   ]
 
   async overview(): Promise<KnowledgeAdminOverview> {
-    return { connection: { ...this.connection }, health: { retrievals24h: 128, unavailable24h: 2 } }
+    return { connection: { ...this.connection }, health: { retrievals24h: 128, unavailable24h: 2, resilience: { state: 'open', consecutiveFailures: 3, nextProbeAt: new Date(Date.now() + 30_000).toISOString(), requests: 6, retries: 3, rejected: 2, startedAt: new Date().toISOString() } } }
   }
 
   async updateConnection(_actorId: string, input: { baseUrl: string; apiKey?: string; credentialExpiresAt?: string | null; embeddingModelId?: string | null; enabled: boolean }) {

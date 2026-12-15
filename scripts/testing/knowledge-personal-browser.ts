@@ -1,3 +1,4 @@
+import { WeKnoraKnowledgeProvider } from '../../server/src/modules/knowledge/weknora-knowledge-provider.ts'
 /**
  * KB-09 / KB-ADM-07 P1 浏览器夹具：个人库创建、他人不可见、平台管理员转为部门库后目标部门可见；
  * D1 另提供管理端部门父子库树、个人库治理与删除占位/对账的固定夹具（前缀 `D1 `）。
@@ -26,9 +27,17 @@ const port = Number(process.env.DSH_WORK_SERVER_PORT ?? 4395)
 
 const double = new WeKnoraDouble()
 const doubleUrl = await double.start()
+let connection!: PostgresKnowledgeConnection
+let credentials!: PostgresEncryptedCredentialStore
 const fixture = await personalWorkbenchFixture('dsh_kb_personal_browser', {
   port,
   runtime: new PersonalBrowserRuntime(),
+  knowledge: async database => {
+    credentials = new PostgresEncryptedCredentialStore(database, { masterKeyBase64: randomBytes(32).toString('base64') })
+    connection = new PostgresKnowledgeConnection(database, { credentials, bootstrap: { baseUrl: doubleUrl, apiKey: double.apiKey, embeddingModelId: 'embed-p1' } })
+    await connection.ensureBootstrap()
+    return new WeKnoraKnowledgeProvider(database, connection, new PostgresOperationsService(database))
+  },
   browser: true,
 })
 double.embeddingModels = new Set(['embed-p1'])
@@ -58,14 +67,8 @@ await sql`
 await sql`insert into org_department_members (tenant_id, department_id, user_id, is_primary) values (${tenantId}, 'dept-plan', ${EMPLOYEE}, true) on conflict do nothing`
 await sql`insert into org_department_members (tenant_id, department_id, user_id, is_primary) values (${tenantId}, 'dept-finance', ${COLLEAGUE}, true) on conflict do nothing`
 
-const credentials = new PostgresEncryptedCredentialStore(sql, { masterKeyBase64: randomBytes(32).toString('base64') })
-const connection = new PostgresKnowledgeConnection(sql, {
-  credentials,
-  bootstrap: { baseUrl: doubleUrl, apiKey: double.apiKey, embeddingModelId: 'embed-p1' },
-})
-await connection.ensureBootstrap()
 const operations = new PostgresOperationsService(sql)
-const knowledge = new PostgresKnowledgeBaseService(sql, operations, connection)
+const knowledge = new PostgresKnowledgeBaseService(sql, operations, connection, credentials)
 const admin = new PostgresKnowledgeAdminService(sql, operations, connection, credentials)
 
 /**
@@ -167,3 +170,11 @@ fixture.router.post('/api/testing/knowledge-reset', async () => {
   }
   return envelope('admin', { removed: ids.length })
 })
+
+// R07 test-only outage controls, fixture database and fake HTTP service only.
+fixture.router.post('/api/testing/knowledge-recovery', async request => {
+  const input = await readJsonBody<{ outage?: boolean }>(request)
+  double.failWith = input.outage ? 503 : null
+  return { ok: true }
+})
+fixture.router.get('/api/testing/knowledge-recovery', () => ({ searches: double.requests.filter(row => row.path === '/api/v1/knowledge-search').length }))

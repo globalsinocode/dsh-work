@@ -4,31 +4,10 @@
  * 错误信息不带 Key、请求正文或响应正文。
  */
 
-/** not_configured：连接已停用、未配置或 API Key 读不出（功能规则第 11 节），不是 WeKnora 自身故障。 */
-export type WeKnoraFailureReason = 'timeout' | 'network' | 'auth' | 'rate_limited' | 'server' | 'protocol' | 'not_configured'
-
-export class WeKnoraUnavailableError extends Error {
-  readonly reason: WeKnoraFailureReason
-  readonly rerankOutcome: string | null
-
-  constructor(reason: WeKnoraFailureReason, message: string, rerankOutcome: string | null = null) {
-    super(message)
-    this.name = 'WeKnoraUnavailableError'
-    this.reason = reason
-    this.rerankOutcome = rerankOutcome
-  }
-}
-
-/** Request-level rejections (400/404/409) that are not an outage. */
-export class WeKnoraRequestError extends Error {
-  readonly status: number
-
-  constructor(status: number, message: string) {
-    super(message)
-    this.name = 'WeKnoraRequestError'
-    this.status = status
-  }
-}
+import { WeKnoraUnavailableError, WeKnoraRequestError } from './weknora-errors.ts'
+import { KnowledgeRetrievalResilience, type RetrievalBudget } from './knowledge-retrieval-resilience.ts'
+export { WeKnoraUnavailableError, WeKnoraRequestError, type WeKnoraFailureReason } from './weknora-errors.ts'
+export type { RetrievalBudget } from './knowledge-retrieval-resilience.ts'
 
 export interface WeKnoraSearchResult {
   id: string
@@ -90,7 +69,7 @@ export interface WeKnoraDocument {
 export interface WeKnoraClientConfig {
   baseUrl: string
   apiKey: string
-  /** 检索及元数据共享整轮20秒期限，不重试（R07，2026-12-15用户确认）。 */
+  /** 检索及元数据共享整轮20秒期限，整轮最多一次网络/5xx退避重试（R07，2026-12-15用户确认）。 */
   timeoutMs?: number
   /** 平台配置“知识库检索超时 / 知识库上传下载超时”（毫秒），每次请求时读取；`timeoutMs` 显式给出时检索以它为准（测试用）。 */
   timeouts?: () => { searchMs: number; uploadMs: number }
@@ -123,6 +102,7 @@ export class WeKnoraClient {
   private readonly fixedSearchTimeoutMs: number | undefined
   private readonly timeouts: (() => { searchMs: number; uploadMs: number }) | undefined
   private readonly fetchImpl: typeof fetch
+  readonly retrievalHealth = new KnowledgeRetrievalResilience()
 
   constructor(config: WeKnoraClientConfig) {
     this.baseUrl = weknoraServiceRoot(config.baseUrl)
@@ -137,37 +117,45 @@ export class WeKnoraClient {
     return this.timeoutMs
   }
 
-  async search(input: { query: string; knowledgeBaseIds: string[]; matchCount: number; deadline?: number; signal?: AbortSignal }): Promise<WeKnoraSearchResponse> {
-    // rerank 不传：沿用 WeKnora 工作空间默认的重排序配置（4.3）。
-    const body = await this.request('POST', '/api/v1/knowledge-search', {
-      query: input.query,
-      knowledge_base_ids: input.knowledgeBaseIds,
-      match_count: input.matchCount,
-    }, this.boundedTimeout(input.deadline), input.signal)
-    const data = arrayData(body)
-    const outcome = ((body as { meta?: { rerank?: { outcome?: unknown } } }).meta?.rerank?.outcome)
-    const rerankOutcome = typeof outcome === 'string' && /^[a-z0-9_]{1,40}$/.test(outcome) ? outcome : null
-    // 上游失败时保留召回顺序，分数已不再是重排序分数，不能沿用平台门槛注入。
-    if (rerankOutcome === 'model_error' || rerankOutcome === 'model_unavailable') {
-      throw new WeKnoraUnavailableError('server', 'WeKnora 重排序暂不可用，本次未使用检索结果', rerankOutcome)
-    }
-    const results = data.map(item => {
-      const row = item as Record<string, unknown>
-      if (typeof row.id !== 'string' || typeof row.content !== 'string' || typeof row.knowledge_id !== 'string'
-        || typeof row.score !== 'number') {
-        throw new WeKnoraUnavailableError('protocol', 'WeKnora 检索结果缺少必要字段')
+  /** Commit circuit success only after all required retrieval reads have completed. */
+  withRetrieval<T>(budget: RetrievalBudget, signal: AbortSignal | undefined, operation: () => Promise<T>): Promise<T> {
+    return this.retrievalHealth.round(budget, signal, operation)
+  }
+
+  async search(input: { query: string; knowledgeBaseIds: string[]; matchCount: number; deadline?: number; signal?: AbortSignal; budget?: RetrievalBudget }): Promise<WeKnoraSearchResponse> {
+    const budget = input.budget ?? { deadline: input.deadline ?? Date.now() + this.searchTimeoutMs, retried: false }
+    return this.retrievalHealth.run(budget, input.signal, async () => {
+      // rerank 不传：沿用 WeKnora 工作空间默认的重排序配置（4.3）。
+      const body = await this.request('POST', '/api/v1/knowledge-search', {
+        query: input.query,
+        knowledge_base_ids: input.knowledgeBaseIds,
+        match_count: input.matchCount,
+      }, this.boundedTimeout(budget.deadline), input.signal)
+      const data = arrayData(body)
+      const outcome = ((body as { meta?: { rerank?: { outcome?: unknown } } }).meta?.rerank?.outcome)
+      const rerankOutcome = typeof outcome === 'string' && /^[a-z0-9_]{1,40}$/.test(outcome) ? outcome : null
+      // 上游失败时保留召回顺序，分数已不再是重排序分数，不能沿用平台门槛注入。
+      if (rerankOutcome === 'model_error' || rerankOutcome === 'model_unavailable') {
+        throw new WeKnoraUnavailableError('server', 'WeKnora 重排序暂不可用，本次未使用检索结果', rerankOutcome)
       }
-      return {
-        id: row.id,
-        content: row.content,
-        knowledge_id: row.knowledge_id,
-        ...(typeof row.knowledge_base_id === 'string' ? { knowledge_base_id: row.knowledge_base_id } : {}),
-        knowledge_title: typeof row.knowledge_title === 'string' ? row.knowledge_title : '',
-        knowledge_filename: typeof row.knowledge_filename === 'string' ? row.knowledge_filename : '',
-        score: row.score,
-      }
+      const results = data.map(item => {
+        const row = item as Record<string, unknown>
+        if (typeof row.id !== 'string' || typeof row.content !== 'string' || typeof row.knowledge_id !== 'string'
+          || typeof row.score !== 'number') {
+          throw new WeKnoraUnavailableError('protocol', 'WeKnora 检索结果缺少必要字段')
+        }
+        return {
+          id: row.id,
+          content: row.content,
+          knowledge_id: row.knowledge_id,
+          ...(typeof row.knowledge_base_id === 'string' ? { knowledge_base_id: row.knowledge_base_id } : {}),
+          knowledge_title: typeof row.knowledge_title === 'string' ? row.knowledge_title : '',
+          knowledge_filename: typeof row.knowledge_filename === 'string' ? row.knowledge_filename : '',
+          score: row.score,
+        }
+      })
+      return { results, rerankOutcome }
     })
-    return { results, rerankOutcome }
   }
 
   /** Read-only bounded text-chunk sample. No chunk contents leave the server. */
@@ -188,25 +176,28 @@ export class WeKnoraClient {
     return { contents, total: body.total as number }
   }
 
-  async knowledgeBatch(ids: string[], options: { deadline?: number; signal?: AbortSignal } = {}): Promise<WeKnoraKnowledge[]> {
+  async knowledgeBatch(ids: string[], options: { deadline?: number; signal?: AbortSignal; budget?: RetrievalBudget } = {}): Promise<WeKnoraKnowledge[]> {
     if (!ids.length) return []
-    const query = new URLSearchParams()
-    for (const id of ids) query.append('ids', id)
-    const body = await this.request('GET', `/api/v1/knowledge/batch?${query.toString()}`, undefined, this.boundedTimeout(options.deadline), options.signal)
-    return arrayData(body).map(item => {
-      const row = item as Record<string, unknown>
-      if (typeof row.id !== 'string' || typeof row.knowledge_base_id !== 'string' || typeof row.updated_at !== 'string'
-        || Number.isNaN(Date.parse(row.updated_at))) {
-        throw new WeKnoraUnavailableError('protocol', 'WeKnora 文档元数据缺少必要字段')
-      }
-      return {
-        id: row.id,
-        knowledge_base_id: row.knowledge_base_id,
-        title: typeof row.title === 'string' ? row.title : '',
-        file_name: typeof row.file_name === 'string' ? row.file_name : '',
-        updated_at: row.updated_at,
-        ...(typeof row.parse_status === 'string' ? { parse_status: row.parse_status } : {}),
-      }
+    const budget = options.budget ?? { deadline: options.deadline ?? Date.now() + this.searchTimeoutMs, retried: false }
+    return this.retrievalHealth.run(budget, options.signal, async () => {
+      const query = new URLSearchParams()
+      for (const id of ids) query.append('ids', id)
+      const body = await this.request('GET', `/api/v1/knowledge/batch?${query.toString()}`, undefined, this.boundedTimeout(budget.deadline), options.signal)
+      return arrayData(body).map(item => {
+        const row = item as Record<string, unknown>
+        if (typeof row.id !== 'string' || typeof row.knowledge_base_id !== 'string' || typeof row.updated_at !== 'string'
+          || Number.isNaN(Date.parse(row.updated_at))) {
+          throw new WeKnoraUnavailableError('protocol', 'WeKnora 文档元数据缺少必要字段')
+        }
+        return {
+          id: row.id,
+          knowledge_base_id: row.knowledge_base_id,
+          title: typeof row.title === 'string' ? row.title : '',
+          file_name: typeof row.file_name === 'string' ? row.file_name : '',
+          updated_at: row.updated_at,
+          ...(typeof row.parse_status === 'string' ? { parse_status: row.parse_status } : {}),
+        }
+    })
     })
   }
 
@@ -344,11 +335,12 @@ export class WeKnoraClient {
       } catch (error) {
         signal?.throwIfAborted()
         if (controller.signal.aborted) throw new WeKnoraUnavailableError('timeout', 'WeKnora 请求超时')
-        throw new WeKnoraUnavailableError('network', `WeKnora 连接失败：${error instanceof Error ? error.name : 'unknown'}`)
+        throw new WeKnoraUnavailableError('network', `WeKnora 连接失败：${error instanceof Error ? error.name : 'unknown'}`, null, true)
       }
+      if (response.status >= 400) await response.body?.cancel().catch(() => undefined)
       if (response.status === 401 || response.status === 403) throw new WeKnoraUnavailableError('auth', `WeKnora 认证失败（${response.status}）`)
       if (response.status === 429) throw new WeKnoraUnavailableError('rate_limited', 'WeKnora 限流（429）')
-      if (response.status >= 500) throw new WeKnoraUnavailableError('server', `WeKnora 服务错误（${response.status}）`)
+      if (response.status >= 500) throw new WeKnoraUnavailableError('server', `WeKnora 服务错误（${response.status}）`, null, true)
       if (response.status >= 400) throw new WeKnoraRequestError(response.status, `WeKnora 拒绝请求（${response.status}）`)
       try {
         return await read(response)

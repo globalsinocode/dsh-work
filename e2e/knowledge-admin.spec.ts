@@ -54,6 +54,15 @@ test('KB-ADM-P0: 企业知识库在独立分组中，列出部门库并标出需
   await expect(baseRows).toHaveCount(2)
 })
 
+test('KB-14-P0: health dashboard shows circuit state and scoped process counters', async ({ page }) => {
+  await page.goto(`${adminUrl}/knowledge`)
+  const dashboard = page.getByRole('region', { name: '检索健康看板' })
+  await expect(dashboard).toContainText('熔断中，等待探测')
+  await expect(dashboard).toContainText('6 / 3 / 2')
+  await dashboard.getByRole('button', { name: '刷新健康状态' }).click()
+  await expect(dashboard).toContainText('当前进程连接统计')
+})
+
 test('KB-ADM-P0: 可见部门授给全公司、撤销，修改归属部门，新建与删除', async ({ page }) => {
   await page.goto(`${adminUrl}/knowledge`)
   // 用行首名称锚定父库：子库行的“上级”列也会出现“计划组工作手册”，不能用子串匹配。

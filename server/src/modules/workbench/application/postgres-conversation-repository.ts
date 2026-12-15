@@ -54,6 +54,7 @@ interface AdminSession {
 }
 
 interface TaskRow {
+  knowledgeUnavailable: boolean
   id: string
   sessionId: string
   status: RunState
@@ -956,6 +957,7 @@ export class PostgresConversationRepository {
              w.status as "workspaceStatus",
              av.version as "agentVersion", ag.name as "agentName",
              u.display_name as owner, r.requested_by as "requestedBy",
+             (ra.manifest->>'knowledge_status' = 'unavailable') as "knowledgeUnavailable",
              ra.error_code as "errorCode", selected_skill.skill_id as "selectedSkillId",
              selected_skill.name as "selectedSkillName", selected_skill.version as "selectedSkillVersion",
              case when r.status = 'cancelled' then stopper.display_name end as "stoppedByName"
@@ -991,6 +993,7 @@ export class PostgresConversationRepository {
              w.status as "workspaceStatus",
              av.version as "agentVersion", ag.name as "agentName",
              u.display_name as owner, r.requested_by as "requestedBy",
+             (ra.manifest->>'knowledge_status' = 'unavailable') as "knowledgeUnavailable",
              ra.error_code as "errorCode", selected_skill.skill_id as "selectedSkillId",
              selected_skill.name as "selectedSkillName", selected_skill.version as "selectedSkillVersion",
              case when r.status = 'cancelled' then stopper.display_name end as "stoppedByName"
@@ -1750,6 +1753,7 @@ export class PostgresConversationRepository {
       attemptId: row.currentAttemptId,
       title: row.title,
       prompt,
+      knowledgeUnavailable: row.knowledgeUnavailable === true,
       status: mapStatus(row.status),
       workspaceId: row.workspaceId,
       workspaceName: row.workspaceName,

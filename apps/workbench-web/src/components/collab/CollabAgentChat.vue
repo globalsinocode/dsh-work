@@ -124,6 +124,8 @@ const {
   stopping,
   stopRun,
   retryRun,
+  retryKnowledge,
+  retryingKnowledge,
   copyAnswer,
   copyConversationLink,
   download,
@@ -436,6 +438,8 @@ watch(() => latestTask.value?.messages.at(-1)?.content.length, (length, previous
                 :is-own="isOwn"
                 :can-follow-up="canFollowUp(segment)"
                 :can-retry="canRetry(segment)"
+                :can-retry-knowledge="canFollowUp(segment) && canOperate && segment === newestSegment"
+                :retrying-knowledge="retryingKnowledge"
                 :referenced-file-ids="referencedArtifactFileIds"
                 :preview-key="previewKey"
                 @preview="previewArtifact = $event"
@@ -444,6 +448,7 @@ watch(() => latestTask.value?.messages.at(-1)?.content.length, (length, previous
                 @copy-answer="copyAnswer"
                 @copy-link="copyConversationLink(segmentLink(segment))"
                 @retry="retryRun"
+            @retry-knowledge="retryKnowledge"
                 @open-recommended-agent="openRecommendedAgent"
               />
               <p v-else-if="segmentErrors[segment.sessionId]" class="collab-segment__empty" role="alert">
