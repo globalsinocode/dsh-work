@@ -1,3 +1,4 @@
+import type { RetrievalHealth } from './knowledge-retrieval-resilience.ts'
 import { randomUUID } from 'node:crypto'
 
 import type { DatabaseClient, DatabaseTransaction } from '../../infrastructure/postgres/database.ts'
@@ -50,7 +51,7 @@ export interface KnowledgeAdminOverview {
     credentialReadable: boolean
   }
   /** 最近 24 小时调用了 WeKnora 的执行数与其中不可用的次数（按 Manifest 的 knowledge_status 统计）。 */
-  health: { retrievals24h: number; unavailable24h: number }
+  health: { retrievals24h: number; unavailable24h: number; resilience: RetrievalHealth | null }
 }
 
 export interface KnowledgeAdminGrant {
@@ -199,6 +200,7 @@ export class PostgresKnowledgeAdminService {
                  and manifest->>'knowledge_status' = 'ok') + (select count from unavailable) as retrievals,
              (select count from unavailable) as unavailable
     `
+    const client = row?.status === 'active' ? await this.connection.client() : null
     return {
       connection: {
         configured: Boolean(row),
@@ -213,9 +215,9 @@ export class PostgresKnowledgeAdminService {
         lastFailureReason: row?.lastFailureReason ?? null,
         lastRerankOutcome: row?.lastRerankOutcome ?? null,
         lastRerankAt: row?.lastRerankAt?.toISOString() ?? null,
-        credentialReadable: row?.status === 'active' ? (await this.connection.client()) !== null : false,
+        credentialReadable: client !== null,
       },
-      health: { retrievals24h: health?.retrievals ?? 0, unavailable24h: health?.unavailable ?? 0 },
+      health: { retrievals24h: health?.retrievals ?? 0, unavailable24h: health?.unavailable ?? 0, resilience: client?.retrievalHealth.snapshot() ?? null },
     }
   }
 

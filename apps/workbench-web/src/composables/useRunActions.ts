@@ -21,6 +21,7 @@ const maxReferencedFiles = 5
 export function useRunActions(task: Ref<TaskRun | undefined>, options: {
   canOperate: Ref<boolean>
   /** 重新执行产生了新的 Run 时由调用方决定如何导航。 */
+  knowledgeRetryMember?: () => string | undefined
   onRetried?: (next: TaskRun) => void | Promise<void>
 }) {
   const taskStore = useTaskStore()
@@ -59,6 +60,36 @@ export function useRunActions(task: Ref<TaskRun | undefined>, options: {
       notifyActionFailure('重新执行', `运行 ${task.value.id}`, error, '刷新对话状态；确认本轮仍为失败或已停止后再重试。')
       return false
     }
+  }
+
+  const retryingKnowledge = ref(false)
+  async function retryKnowledge(): Promise<boolean> {
+    const original = task.value
+    if (!original || retryingKnowledge.value || !options.canOperate.value
+      || original.workspaceStatus === 'archived' || !original.knowledgeUnavailable
+      || original.status !== 'succeeded') return false
+    retryingKnowledge.value = true
+    try {
+      try {
+        await ElMessageBox.confirm('将在当前会话发送一条新的检索提问，保留原回答。请核对新回答后再处理业务操作。', '重试知识库', {
+          confirmButtonText: '重新检索并回答', cancelButtonText: '取消', type: 'info',
+        })
+      } catch { return false }
+      if (task.value?.id !== original.id || task.value.status !== 'succeeded' || !options.canOperate.value) return false
+      const member = options.knowledgeRetryMember?.()
+      if (original.workspaceType === 'team' && !member) {
+        ElMessage.warning('请在输入框 @ 原 AI 同事，重新检索知识库')
+        return false
+      }
+      const next = await taskStore.sendMessage(original.id,
+        `请仅重新检索企业知识库并回答以下问题，不要重复执行其他业务操作。\n\n${original.prompt}`, [], member)
+      if (!next) return false
+      await options.onRetried?.(next)
+      return true
+    } catch (error) {
+      notifyActionFailure('重试知识库', '当前对话', error, '检查服务与会话权限后再试。')
+      return false
+    } finally { retryingKnowledge.value = false }
   }
 
   function copyAnswer(content: string) {
@@ -102,6 +133,8 @@ export function useRunActions(task: Ref<TaskRun | undefined>, options: {
   })
 
   return {
+    retryingKnowledge,
+    retryKnowledge,
     stopping,
     stopRun,
     retryRun,

@@ -10,7 +10,7 @@ import { maxSessionKnowledgeBases } from './knowledge-base-service.ts'
 import type { KnowledgeRunEventPort } from './knowledge-run-event-port.ts'
 import { expandKnowledgeScope, type ExpandedKnowledgeBase } from './knowledge-scope.ts'
 import type { PostgresKnowledgeConnection } from './knowledge-connection.ts'
-import { WeKnoraRequestError, WeKnoraUnavailableError, type WeKnoraClient, type WeKnoraFailureReason } from './weknora-client.ts'
+import { WeKnoraRequestError, WeKnoraUnavailableError, type WeKnoraClient, type WeKnoraFailureReason, type RetrievalBudget } from './weknora-client.ts'
 import { knowledgeFooterHeading, knowledgeFooterNotes } from '../../domain/citation-footer.ts'
 
 const tenantId = 'tenant-dsh-work'
@@ -193,7 +193,7 @@ export class WeKnoraKnowledgeProvider implements KnowledgeProvider {
 
     // 补充检索（带上一条提问）共用一次检索超时的整体时限：首次检索照旧，补充检索只用剩余时间，
     // 发消息前最坏的同步等待不再叠加成两轮完整超时。
-    const fallbackDeadline = Date.now() + client.searchTimeoutMs
+    const fallbackDeadline: RetrievalBudget = { deadline: Date.now() + client.searchTimeoutMs, retried: false }
     let retrieved: Awaited<ReturnType<WeKnoraKnowledgeProvider['retrieve']>>
     try {
       retrieved = await this.retrieve(client, input.query, scope, fallbackDeadline)
@@ -337,7 +337,7 @@ export class WeKnoraKnowledgeProvider implements KnowledgeProvider {
 
     let retrieved: Awaited<ReturnType<WeKnoraKnowledgeProvider['retrieve']>>
     try {
-      retrieved = await this.retrieve(client, query, scope, Date.now() + client.searchTimeoutMs, input.signal)
+      retrieved = await this.retrieve(client, query, scope, { deadline: Date.now() + client.searchTimeoutMs, retried: false }, input.signal)
     } catch (error) {
       if (!(error instanceof WeKnoraUnavailableError || error instanceof WeKnoraRequestError)) throw error
       const reason = error instanceof WeKnoraUnavailableError ? error.reason : 'protocol'
@@ -507,7 +507,7 @@ export class WeKnoraKnowledgeProvider implements KnowledgeProvider {
     return answer.trim() ? `${answer.trim()}\n\n${sections.join('\n\n')}` : sections.join('\n\n')
   }
 
-  private async retrieve(client: WeKnoraClient, query: string, scope: SearchBase[], deadline?: number, signal?: AbortSignal): Promise<{
+  private async retrieve(client: WeKnoraClient, query: string, scope: SearchBase[], budget: RetrievalBudget, signal?: AbortSignal): Promise<{
     documents: RuntimeKnowledgeDocument[]
     citations: KnowledgeCitation[]
     rerankOutcome: string | null
@@ -519,7 +519,7 @@ export class WeKnoraKnowledgeProvider implements KnowledgeProvider {
       query,
       knowledgeBaseIds: scope.map(base => base.externalId),
       matchCount: searchMatchCount,
-      ...(deadline === undefined ? {} : { deadline }),
+      budget, deadline: budget.deadline,
       ...(signal === undefined ? {} : { signal }),
     })
     const eligible = results.filter(result => Number.isFinite(result.score) && (result.knowledge_base_id === undefined || byExternalId.has(result.knowledge_base_id)))
@@ -535,7 +535,7 @@ export class WeKnoraKnowledgeProvider implements KnowledgeProvider {
       best.set(result.knowledge_id, result)
     }
     if (!best.size) return { documents: [], citations: [], rerankOutcome, ...diagnostics }
-    const metadata = new Map((await client.knowledgeBatch([...best.keys()], { ...(deadline === undefined ? {} : { deadline }), ...(signal === undefined ? {} : { signal }) })).map(item => [item.id, item]))
+    const metadata = new Map((await client.knowledgeBatch([...best.keys()], { budget, deadline: budget.deadline, ...(signal === undefined ? {} : { signal }) })).map(item => [item.id, item]))
     const documents: RuntimeKnowledgeDocument[] = []
     const citations: KnowledgeCitation[] = []
     for (const result of best.values()) {

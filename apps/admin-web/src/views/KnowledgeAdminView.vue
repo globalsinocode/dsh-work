@@ -29,7 +29,7 @@ const specialLoading = ref(false)
 const specialError = ref('')
 
 const failureLabels: Record<string, string> = {
-  timeout: '超时', network: '连接失败', auth: '认证失败', rate_limited: '限流', server: '服务错误',
+  circuit_open: '检索熔断', timeout: '超时', network: '连接失败', auth: '认证失败', rate_limited: '限流', server: '服务错误',
   protocol: '响应格式不符', request_rejected: '请求被拒绝', not_configured: '尚未配置',
   api_key_required: '更换地址须重新填写 API Key',
   parse_failed: '测试文本解析失败', parse_timeout: '等待解析超时',
@@ -138,6 +138,15 @@ async function loadSpecial(tab: 'personal' | 'reconcile') {
 watch(activeTab, tab => {
   if (tab === 'personal' || tab === 'reconcile') void loadSpecial(tab)
 })
+
+const healthRefreshing = ref(false)
+async function refreshHealth() {
+  if (healthRefreshing.value) return
+  healthRefreshing.value = true
+  try { overview.value = await adminApi.getKnowledgeOverview() }
+  catch (cause) { ElMessage.error(cause instanceof Error ? cause.message : '健康状态刷新失败') }
+  finally { healthRefreshing.value = false }
+}
 
 const unavailableBanner = computed(() => {
   const value = connection.value
@@ -487,7 +496,7 @@ onMounted(load)
       description="请检查服务的凭据主密钥 DSH_CREDENTIAL_MASTER_KEY 是否更换或缺失，然后在连接配置中重新填写 API Key。"
     />
     <el-alert v-if="connection?.enabled && rerankDegraded(connection.lastRerankOutcome)" type="warning" :closable="false" show-icon
-      :title="`重排序${rerankLabels[connection.lastRerankOutcome ?? '']}（${formatDateTime(connection.lastRerankAt)}）。检索照常进行，但结果没有经过重排序，最低相关度门槛可能不再合适。`"
+      :title="`重排序${rerankLabels[connection.lastRerankOutcome ?? '']}（${formatDateTime(connection.lastRerankAt)}）。本次不使用检索结果，请检查模型恢复状态。`"
       description="请检查 WeKnora 中重排序模型的地址与网络访问（包括 SSRF 白名单）。" />
     <el-alert v-if="unavailableBanner" type="error" :closable="false" show-icon :title="unavailableBanner">
       <template #default>请检查连接配置；知识库与授权仍可查看和调整。</template>
@@ -512,6 +521,21 @@ onMounted(load)
           <dd><strong class="overview-stat__value">{{ overview?.health.retrievals24h ?? 0 }} 次</strong><small>不可用 {{ overview?.health.unavailable24h ?? 0 }} 次<template v-if="connection?.lastFailureAt"> · 最近失败 {{ formatDateTime(connection.lastFailureAt) }}（{{ failureLabels[connection.lastFailureReason ?? ''] ?? '未知' }}）</template></small></dd>
         </div>
       </dl>
+    </section>
+
+    <section class="content-panel" aria-label="检索健康看板">
+      <h2>检索健康看板</h2>
+      <el-button :loading="healthRefreshing" @click="refreshHealth">刷新健康状态</el-button>
+      <p v-if="!overview?.health.resilience">连接未就绪，暂无检索保护状态。</p>
+      <dl v-else class="overview-strip__stats">
+        <div class="overview-stat"><dt>检索保护</dt><dd>{{ { closed: '正常放行', open: '熔断中，等待探测', half_open: '恢复探测中' }[overview.health.resilience.state] }}</dd></div>
+        <div class="overview-stat"><dt>连续失败</dt><dd>{{ overview.health.resilience.consecutiveFailures }} 次</dd></div>
+        <div class="overview-stat"><dt>下次探测</dt><dd>{{ formatDateTime(overview.health.resilience.nextProbeAt) }}</dd></div>
+        <div class="overview-stat"><dt>请求 / 重试 / 熔断拒绝</dt><dd>{{ overview.health.resilience.requests }} / {{ overview.health.resilience.retries }} / {{ overview.health.resilience.rejected }}</dd></div>
+      </dl>
+      <p v-if="overview?.health.resilience?.requests === 0">尚无检索请求样本；正常放行仅表示当前未触发熔断。</p>
+      <p>连续 3 次检索可用性故障后暂停 30 秒，到期由下一次检索探测恢复。每轮仅网络或服务错误退避重试一次，所有请求共用最多 20 秒；限流和超时不重试。</p>
+      <p v-if="overview?.health.resilience">当前进程连接统计，起始于 {{ formatDateTime(overview.health.resilience.startedAt) }}；配置更新或进程重启后重置。刷新只读取状态；上方 24 小时数据独立保留。</p>
     </section>
 
     <section class="content-panel">

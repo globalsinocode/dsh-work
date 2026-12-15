@@ -357,6 +357,8 @@ const {
   stopping,
   stopRun: stopCurrentRun,
   retryRun,
+  retryKnowledge,
+  retryingKnowledge,
   copyAnswer,
   copyConversationLink,
   download,
@@ -365,6 +367,13 @@ const {
   removeReferencedArtifact,
 } = useRunActions(task, {
   canOperate: canOperateRun,
+  knowledgeRetryMember: () => {
+    if (taskThreadAgentId.value) return taskThreadAgentId.value
+    const matching = agentMembers.value.filter(member => member.status === 'available'
+      && member.allowedActions.includes('start_conversation')
+      && `${member.name}@${member.version}` === task.value?.agentVersion)
+    return matching.length === 1 ? matching[0]?.id : undefined
+  },
   onRetried: async next => { await router.replace(conversationPath(next.id)) },
 })
 // 模板里内联 .map 每次渲染都会给成果卡片一个新数组；缓存成 computed。
@@ -1225,6 +1234,8 @@ watch(
             :is-own="isOwnMessage"
             :can-follow-up="canFollowUp"
             :can-retry="canRetry"
+            :can-retry-knowledge="canOperateRun && canFollowUp"
+            :retrying-knowledge="retryingKnowledge"
             :referenced-file-ids="referencedArtifactFileIds"
             :preview-key="previewKey"
             @preview="openPreview"
@@ -1234,6 +1245,7 @@ watch(
             @copy-link="copyConversationLink()"
             @open-details="detailsOpen = true"
             @retry="retryRun"
+            @retry-knowledge="retryKnowledge"
             @open-recommended-agent="openRecommendedAgent"
           />
 

@@ -1,3 +1,4 @@
+import { ElMessageBox } from 'element-plus'
 import { createPinia, setActivePinia } from 'pinia'
 import { effectScope, nextTick, ref } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -59,6 +60,47 @@ describe('useRunActions', () => {
     await expect(actions.retryRun()).resolves.toBe(false)
     expect(onRetried).not.toHaveBeenCalled()
     expect(feedback.notifyActionFailure).toHaveBeenCalled()
+  })
+
+  it('knowledge retry sends one explicit new turn, preserving the successful Run and preventing double clicks', async () => {
+    const { task, actions, store, onRetried } = setup()
+    task.value = run({ status: 'succeeded', knowledgeUnavailable: true, prompt: '库存制度是什么？' })
+    let confirm!: () => void
+    vi.mocked(ElMessageBox.confirm).mockImplementationOnce(() => new Promise(resolve => { confirm = () => resolve('confirm' as never) }))
+    const send = vi.spyOn(store, 'sendMessage').mockResolvedValue(run({ id: 'run-new' }))
+    const replay = vi.spyOn(store, 'retryTask')
+    const pending = actions.retryKnowledge()
+    await expect(actions.retryKnowledge()).resolves.toBe(false)
+    confirm()
+    await expect(pending).resolves.toBe(true)
+    expect(send).toHaveBeenCalledExactlyOnceWith('run-1', expect.stringContaining('库存制度是什么？'), [], undefined)
+    expect(replay).not.toHaveBeenCalled()
+    expect(task.value.id).toBe('run-1')
+    expect(onRetried).toHaveBeenCalledWith(expect.objectContaining({ id: 'run-new' }))
+  })
+
+  it('knowledge retry refuses read-only, archived, active, wrong status, cancelled confirmation and changed Run', async () => {
+    for (const overrides of [{ status: 'running' as const }, { workspaceStatus: 'archived' as const }, { knowledgeUnavailable: false }]) {
+      const { task, actions, store } = setup()
+      task.value = run({ status: 'succeeded', knowledgeUnavailable: true, ...overrides })
+      const send = vi.spyOn(store, 'sendMessage')
+      await expect(actions.retryKnowledge()).resolves.toBe(false)
+      expect(send).not.toHaveBeenCalled()
+    }
+    const { task, actions, store } = setup(false)
+    task.value = run({ status: 'succeeded', knowledgeUnavailable: true })
+    const send = vi.spyOn(store, 'sendMessage')
+    await expect(actions.retryKnowledge()).resolves.toBe(false)
+    expect(send).not.toHaveBeenCalled()
+    const writable = setup()
+    writable.task.value = run({ status: 'succeeded', knowledgeUnavailable: true })
+    vi.mocked(ElMessageBox.confirm).mockRejectedValueOnce('cancel')
+    await expect(writable.actions.retryKnowledge()).resolves.toBe(false)
+    vi.mocked(ElMessageBox.confirm).mockImplementationOnce(async () => {
+      writable.task.value = run({ id: 'changed' })
+      return 'confirm' as never
+    })
+    await expect(writable.actions.retryKnowledge()).resolves.toBe(false)
   })
 
   it('stops after confirmation', async () => {
