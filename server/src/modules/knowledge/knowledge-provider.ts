@@ -54,6 +54,7 @@ export interface KnowledgeToolResult {
 export interface KnowledgeProvider {
   resolveContext(input: {
     sessionId: string
+    observationId?: string
     userId: string
     agentVersionId: string
     /** 本次提问（功能规则第 11 节：先只用它检索）。 */

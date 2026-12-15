@@ -335,7 +335,7 @@ export class AttemptDispatcher {
     })
     const resolveKnowledge = async () => {
       if (!knowledgeProvider || !knowledgeRequest) return null
-      const knowledge = await knowledgeProvider.resolveContext(knowledgeRequest)
+      const knowledge = await knowledgeProvider.resolveContext({ ...knowledgeRequest, observationId: attemptId })
       // 连接被停用或 API Key 读不出（not_configured）是管理员的配置状态，不是检索故障：只提示，不写失败审计（功能规则第 11 节）。
       if (knowledge.status === 'unavailable' && knowledge.failureReason !== 'not_configured') {
         await this.deps.operations?.appendAudit(

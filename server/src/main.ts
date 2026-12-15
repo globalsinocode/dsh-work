@@ -130,6 +130,7 @@ import { PostgresModelGatewayRequestLog } from './modules/model-gateway/model-ga
 import { WeKnoraKnowledgeProvider } from './modules/knowledge/weknora-knowledge-provider.ts'
 import { PostgresKnowledgeBaseService } from './modules/knowledge/postgres-knowledge-base-service.ts'
 import { PostgresKnowledgeConnection } from './modules/knowledge/knowledge-connection.ts'
+import { PostgresKnowledgeRetrievalMonitor } from './modules/knowledge/postgres-knowledge-retrieval-monitor.ts'
 import { PostgresKnowledgeAdminService } from './modules/knowledge/postgres-knowledge-admin-service.ts'
 import { PostgresAuthorizationService } from './modules/authorization/postgres-authorization-service.ts'
 import { PostgresAutomationRepository } from './modules/automation/postgres-automation-repository.ts'
@@ -646,7 +647,12 @@ async function start() {
       : undefined,
   })
   await knowledgeConnection.ensureBootstrap()
-  const knowledge = runtimePorts.provide('knowledge', new WeKnoraKnowledgeProvider(database, knowledgeConnection, operations, runs))
+  const knowledgeRetrievalMonitor = new PostgresKnowledgeRetrievalMonitor(
+    database, errorRecords, resolvePlatformTimezone(process.env.DSH_WORK_TIMEZONE), releaseVersion,
+  )
+  const knowledge = runtimePorts.provide('knowledge',
+    new WeKnoraKnowledgeProvider(database, knowledgeConnection, operations, runs, knowledgeRetrievalMonitor),
+  )
   const knowledgeBases = new PostgresKnowledgeBaseService(database, operations, knowledgeConnection, credentialSecrets)
   const knowledgeAdmin = new PostgresKnowledgeAdminService(database, operations, knowledgeConnection, credentialSecrets)
   const speechLimiter = new SpeechTranscriptionLimiter(database)
@@ -913,6 +919,7 @@ async function start() {
   )
 
   runtimePorts.assertComplete()
+  knowledgeRetrievalMonitor.start()
   const server = createServer((request, response) => void router.handle(request, response))
   server.listen(port, host, () => {
     console.log(`dsh-work server listening on http://${host}:${port}`)
@@ -928,6 +935,7 @@ async function start() {
         await promptEnhancementMaintenance?.close()
         await notificationRetentionRun
         await speechRetentionRun
+        await knowledgeRetrievalMonitor.close()
         clearInterval(errorRetentionSweep)
         if (androidReleaseSync) clearInterval(androidReleaseSync)
         await errorRetentionRun
