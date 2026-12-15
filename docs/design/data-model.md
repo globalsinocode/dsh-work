@@ -90,7 +90,7 @@ Task 创建时由触发器写入发起 Principal：员工请求为本人，系�
 | `message_mentions` | 群聊与共享讨论中 @ 同事的站内提醒（项目空间方案 D38，迁移 0103） | 按消息 + 接收人唯一，与消息同一事务写入；只登记发送时的现任成员且不含发送者；读取时重查成员身份；`read_at` 为本人已读时间，与对话对象已读位置和按空间静音分开 |
 | `user_notifications` | 员工端站内通知：与本人相关的事件（@ 我、任务指派、我创建的任务完成、被加入项目，迁移 0110；定时执行暂停或停止、定时任务没成功、Skill 审核结论，迁移 0111） | 按接收人 + 业务发生唯一，与业务变更同一事务写入，触发人本人不登记；只存对象 ID 与代码值，名称与可见性在读取时按接收人当前权限解析；打开群组标记 @ 提醒已读时同步 `mention` 通知；钉钉等推送渠道以本表为来源；每天清扫删除 90 天前的记录（迁移 0112 按时间建索引） |
 | `user_app_shortcuts` | 员工个人应用目录：经应用开发专家发布的小应用快捷入口（迁移 0181） | 按 `(tenant_id, owner_user_id, app_key)` 唯一，仅发起员工本人可见可删，是平台自有书签不代表 Ferry 线上状态；删除用户级联删除；删除来源会话或 Run 时使用列级 `ON DELETE SET NULL (source_session_id)` / `(source_run_id)` 保留目录记录；数据库层校验字段长度，应用层经 `new URL()` 规范化并默认允许合法 `http:` / `https:` 地址，严格拒绝危险协议、userinfo（含空 `@`）、空主机名、空白/控制字符、超长地址与超长片段，服务端零 SSRF |
-| `speech_settings` | 员工端语音输入的识别连接（迁移 0182，[语音输入方案](voice-input-plan.md) 4.2） | 每个租户一行：总开关（默认开启）、服务商（只有 `dashscope`）、识别模型（应用层按固定列表校验）、上游地址（只接受 `wss://` 且主机为 `dashscope.aliyuncs.com` 或 `*.aliyuncs.com`）、API Key 的凭据引用与末四位；`credential_ref_id` 为空表示使用部署配置 `DSH_WORK_SPEECH_*` 的 Key，此时地址跟随部署配置（开关与模型以管理端为准），部署配置的 Key 不入库；更换地址须同时填写 Key |
+| `speech_settings` | 员工端语音输入的识别连接（迁移 0182，[语音输入方案](voice-input-plan.md) 4.2） | 每个租户一行：总开关（默认开启）、服务商（只有 `dashscope`）、识别模型（应用层按固定列表校验）、上游地址（只接受 `wss://`、主机为 `dashscope.aliyuncs.com` 或 `*.aliyuncs.com`、路径为 `/api-ws/v1/inference`；不符合的已保存地址按不可用处理）、API Key 的凭据引用与末四位；`credential_ref_id` 为空表示使用部署配置 `DSH_WORK_SPEECH_*` 的 Key，此时地址跟随部署配置（开关与模型以管理端为准），部署配置的 Key 不入库；更换地址须同时填写 Key |
 | `speech_sessions` | 语音用量（迁移 0182） | 每次语音会话一行，只记服务商、模型、音频秒数与结束原因（完成、取消、出错），不存音频或识别文字；删除用户级联删除；按平台配置 `speech_sessions.retention_days`（默认 180 天）每天清理 |
 
 ## 4. 会话、Task 与运行

@@ -84,7 +84,8 @@ const defaultRouteIssue = computed(() => {
 const speechStatus = computed(() => {
   if (!speechSettings.value) return '—'
   if (!speechSettings.value.enabled) return '已关闭'
-  return speechSettings.value.available ? '已开启' : '未配置密钥'
+  if (speechSettings.value.available) return '已开启'
+  return speechSettings.value.credentialSource ? '不可用' : '未配置密钥'
 })
 const { currentPage: providerPage, pagedItems: pagedProviders } = useListPagination(providers)
 const { currentPage: routePage, pagedItems: pagedRoutes } = useListPagination(routes)

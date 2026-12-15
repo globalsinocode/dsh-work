@@ -9,6 +9,8 @@ export type SpeechProvider = typeof SPEECH_PROVIDERS[number]
 export const SPEECH_MODELS = ['paraformer-realtime-v2', 'fun-asr-realtime'] as const
 export const DEFAULT_SPEECH_MODEL = 'paraformer-realtime-v2'
 export const DEFAULT_SPEECH_WS_URL = 'wss://dashscope.aliyuncs.com/api-ws/v1/inference'
+/** 百炼实时语音识别的 WebSocket 路径；对话接口的 `/compatible-mode/v1` 等路径连上去是 404。 */
+export const SPEECH_WS_PATH = '/api-ws/v1/inference'
 export const speechCredentialRefId = 'credential-speech-api-key'
 
 /** 部署配置（DSH_WORK_SPEECH_*）提供的初始连接；管理员在管理端保存 API Key 后不再使用其中的 Key。 */
@@ -88,10 +90,15 @@ export class PostgresSpeechSettings {
   /** 可用的上游连接；开关关闭、未配置或 Key 读不出时为 null（员工端据此隐藏语音入口）。 */
   async upstream(): Promise<SpeechUpstream | null> {
     const row = await this.row()
-    if (!row || !row.enabled) return null
+    if (!row || !row.enabled || !validStoredWsUrl(row.wsUrl)) return null
     const apiKey = await this.apiKey(row)
     if (!apiKey) return null
     return { provider: row.provider, model: row.model, wsUrl: row.wsUrl, apiKey }
+  }
+
+  /** 员工端此刻能否使用：开关开启、已保存的地址仍通过校验且 Key 能读出。 */
+  async available(row: SpeechSettingsRow | undefined): Promise<boolean> {
+    return Boolean(row?.enabled) && validStoredWsUrl(row!.wsUrl) && await this.credentialReadable(row!)
   }
 
   /** 已配置的 Key 能否读出（不返回 Key 本身）。 */
@@ -109,6 +116,15 @@ export class PostgresSpeechSettings {
       console.warn('Speech API Key cannot be read from the credential store')
       return undefined
     }
+  }
+}
+
+/** 校验收紧前保存的地址（如对话接口路径）不再可用：员工端隐藏入口，管理员改正后恢复。 */
+function validStoredWsUrl(value: string) {
+  try {
+    return normalizeSpeechWsUrl(value) === value
+  } catch {
+    return false
   }
 }
 
@@ -146,6 +162,7 @@ export function normalizeSpeechWsUrl(value: string): string {
     throw invalidRequest('上游地址的主机必须为 dashscope.aliyuncs.com 或 *.aliyuncs.com')
   }
   if (url.port) throw invalidRequest('上游地址不能指定端口')
+  if (url.pathname !== SPEECH_WS_PATH) throw invalidRequest(`上游地址的路径必须为 ${SPEECH_WS_PATH}`)
   return url.toString()
 }
 

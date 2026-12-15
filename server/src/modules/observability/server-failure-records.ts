@@ -53,6 +53,22 @@ export function mcpOAuthFailureRecord(
   }
 }
 
+/**
+ * 员工端语音输入的上游失败（语音输入方案 3.3）：建连、鉴权或中途断开。只记错误码与上游说明，
+ * 不含音频、识别文字或 API Key；同一错误码与说明归为一类。
+ */
+export function speechFailureRecord(
+  failure: { code: string; detail: string; userId: string }, release: string | null,
+): ErrorRecordInput {
+  const message = sanitizeErrorMessage(`502 ${failure.code}：${failure.detail}`)
+  return {
+    source: 'server', kind: 'http', message, stack: null, route: 'WS /api/workbench/v1/speech/stream', traceId: null,
+    runId: null, release, client: null, userId: failure.userId, count: 1,
+    endpoint: 'WS /api/workbench/v1/speech/stream', failure: null, background: false, elapsedMs: null, occurredAt: null,
+    fingerprint: fingerprintOf(['server', 'speech', failure.code, failure.detail.replace(/\d+/g, '<n>').slice(0, 200)]),
+  }
+}
+
 export function processFailureRecord(kind: 'uncaughtException' | 'unhandledRejection', error: unknown, release: string | null): ErrorRecordInput {
   const message = sanitizeErrorMessage(error instanceof Error ? `${error.name}: ${error.message}` : String(error))
   const frames = error instanceof Error ? parseServerStackFrames(error.stack) : []

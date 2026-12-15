@@ -854,14 +854,14 @@ DSH_WORK_MCP_OAUTH_ALLOW_INTERNAL_HTTP=true
 
 **影响：** 管理端“模型治理”多出“语音识别”标签页；“平台配置”多出“语音输入单次最长时长”（默认 60 秒）与“语音用量记录保留天数”（默认 180 天）。服务商、上游地址与 API Key 只有平台管理员能改；API Key 以 `DSH_CREDENTIAL_MASTER_KEY` 加密保存。
 
-**总开关默认开启：** `runtime.env` 里设了 `DSH_WORK_SPEECH_API_KEY` 的，升级后语音输入即可用（地址与模型可用 `DSH_WORK_SPEECH_WS_URL`、`DSH_WORK_SPEECH_MODEL` 指定，地址只接受 `wss://` 且主机为 `dashscope.aliyuncs.com` 或 `*.aliyuncs.com`，否则启动日志提示并忽略）。不想开放的，升级后在“语音识别”中关闭；没有设 Key 也没在页面保存 Key 的，员工端不显示语音入口。在页面保存过 Key 后，`DSH_WORK_SPEECH_*` 不再生效。
+**总开关默认开启：** `runtime.env` 里设了 `DSH_WORK_SPEECH_API_KEY` 的，升级后语音输入即可用（地址与模型可用 `DSH_WORK_SPEECH_WS_URL`、`DSH_WORK_SPEECH_MODEL` 指定，地址只接受 `wss://`、主机为 `dashscope.aliyuncs.com` 或 `*.aliyuncs.com`、路径为 `/api-ws/v1/inference`（不是对话接口的 `/compatible-mode/v1`），否则启动日志提示并忽略）。不想开放的，升级后在“语音识别”中关闭；没有设 Key 也没在页面保存 Key 的，员工端不显示语音入口。在页面保存过 Key 后，`DSH_WORK_SPEECH_*` 不再生效。
 
 **数据：** 音频实时发往阿里云百炼识别，不经数据防护遮盖；平台只记每次的时长与结束原因，不存音频或识别文字。
 
-**网络：** Mac mini 须能直接访问上游地址（默认 `dashscope.aliyuncs.com:443`）。
+**网络：** Mac mini 须能直接访问上游地址（默认 `dashscope.aliyuncs.com:443`；百炼文档列出的是按业务空间区分的 `wss://<业务空间 ID>.cn-beijing.maas.aliyuncs.com/api-ws/v1/inference`，也在白名单内）。员工端经 `/api/workbench/v1/speech/stream` 的 WebSocket 连接平台：平台自带的 Nginx 已转发 `Upgrade`；前面另有网关的（14.3）须为该路径单独转发 `Upgrade`。
 
 1. 按第 12 节常规升级。
-2. **升级后检查：** 平台管理员打开“模型治理 › 语音识别”，状态与 Key 末四位符合预期。
+2. **升级后检查：** 平台管理员打开“模型治理 › 语音识别”，状态与 Key 末四位符合预期。配好 Key 后，员工端 `GET /api/workbench/v1/speech/config` 返回 `enabled: true`。
 
 ## 13. 多 IP、固定域名与证书
 
@@ -952,6 +952,7 @@ bash current/scripts/deploy/set-macmini-endpoints.sh plan \
 - 只转发员工端页面、`/api/workbench/`，以及 `/auth/workbench/` 下**显式列出**的路径；不转发 `/api/admin/`、`/auth/admin/`、`/health*`，也不整段转发 `/auth/`；
 - 对登录与免登接口按真实客户端 IP 限流（应用内不按连接地址限流：反向代理后所有请求共享一个地址）。同一办公网出口或运营商 NAT 后的员工共用一个 IP，额度按“整个办公室”估算：钉钉会话 12 小时过期后，早上上班时会集中免登。下例给免登单独的宽松额度，密码登录额度稍紧；上线后按访问日志调整，账号级的连续失败锁定仍由应用负责；
 - `/api/workbench/` 关闭缓冲（事件流需要）；
+- `/api/workbench/v1/speech/stream` 是 WebSocket（员工端语音输入，12.12），须转发 `Upgrade` 与 `Connection: upgrade`，不能沿用清空 `Connection` 的公共片段，读超时不短于单次最长时长（最长 120 秒）；
 - 不在访问日志中记录 `/oauth/mcp/callback?…`（员工 OAuth 的一次性授权码，12.10 节），该页面的 `Referrer-Policy` 只发来源，否则它加载的文件会把完整地址带进日志。
 
 Nginx 示例（域名、证书路径与上游地址按实际替换；上游证书由企业根 CA 签发，含公网域名的 DNS SAN）：
@@ -1002,6 +1003,17 @@ server {
   location = /auth/workbench/logout              { proxy_pass https://dsh_work_workbench; include /etc/nginx/dsh-work-public-proxy; }
   location /auth/ { return 404; }
 
+  # 员工端语音输入（12.12）：WebSocket，须转发 Upgrade；公共片段把 Connection 清空，这里单独写全请求头。
+  location = /api/workbench/v1/speech/stream {
+    proxy_pass https://dsh_work_workbench;
+    proxy_http_version 1.1;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_read_timeout 180s;
+  }
   location /api/workbench/ {
     proxy_pass https://dsh_work_workbench;
     include /etc/nginx/dsh-work-public-proxy;

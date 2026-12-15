@@ -120,7 +120,7 @@ sequenceDiagram
 
 | 帧类型 | 内容 | 说明 |
 | --- | --- | --- |
-| Text JSON | `{ "type": "start", "languageHints": ["zh", "en"] }` | 建连后发送一次；`languageHints` 由服务端按白名单校验（允许 `zh`、`en`、`yue`、`ja`、`ko`，缺省 `["zh", "en"]`，非法值拒绝或忽略） |
+| Text JSON | `{ "type": "start", "languageHints": ["zh", "en"] }` | 建连后发送一次；`languageHints` 由服务端按白名单校验（允许 `zh`、`en`、`yue`、`ja`、`ko`，缺省 `["zh", "en"]`，非法值或重复值按 `speech_invalid_frame` 拒绝）。百炼文档：`fun-asr-realtime` 只认第一个提示且不支持 `yue`，因此该模型只在恰好一种可用语言时传给上游，否则由模型自动识别 |
 | Binary | `Int16Array` 裸 PCM 字节流 | 16kHz、16-bit signed little-endian、单声道；每 100ms 约 3200 字节 |
 | Text JSON | `{ "type": "stop" }` | 结束录音，通知上游收尾并返回最终定稿 |
 | Text JSON | `{ "type": "cancel" }` | 取消本次录音，服务端立即断开上游并关闭连接 |

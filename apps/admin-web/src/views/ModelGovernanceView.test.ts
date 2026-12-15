@@ -462,5 +462,24 @@ describe('ModelGovernanceView', () => {
       await flushPromises()
       expect(wrapper.find('.speech-settings__error').text()).toContain('语音识别设置读取失败')
     })
+
+    it('a saved address with the wrong path shows as unavailable with the path hint', async () => {
+      mockSpeech({ ...speechSettings, wsUrl: 'wss://ws-abc.cn-beijing.maas.aliyuncs.com/compatible-mode/v1', available: false })
+      const pinia = createPinia()
+      setActivePinia(pinia)
+      useAuthStore().$patch({ permissions: ['admin:*'] })
+      vi.spyOn(adminApi, 'getModelProviders').mockResolvedValue([provider])
+      vi.spyOn(adminApi, 'getModelRoutes').mockResolvedValue([route])
+      const wrapper = mount(ModelGovernanceView, {
+        attachTo: document.body,
+        global: { plugins: [pinia, ElementPlus], stubs: { teleport: true, ElSelect: { template: '<div><slot /></div>' }, ElOption: true } },
+      })
+      wrappers.push(wrapper)
+      await flushPromises()
+      expect(wrapper.find('.overview-strip').text()).toContain('不可用')
+      await wrapper.findAll('.el-tabs__item').find(item => item.text() === '语音识别')!.trigger('click')
+      await flushPromises()
+      expect(wrapper.text()).toContain('路径须为 /api-ws/v1/inference')
+    })
   })
 })

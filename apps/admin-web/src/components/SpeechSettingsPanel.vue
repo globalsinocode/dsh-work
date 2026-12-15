@@ -26,6 +26,14 @@ function reset(value: SpeechAdminSettings | null) {
 }
 watch(() => props.settings, reset, { immediate: true })
 
+const SPEECH_WS_PATH = '/api-ws/v1/inference'
+const pathValid = computed(() => {
+  try {
+    return new URL(form.wsUrl.trim()).pathname === SPEECH_WS_PATH
+  } catch {
+    return true
+  }
+})
 const addressChanged = computed(() => Boolean(props.settings?.credentialSource) && form.wsUrl.trim() !== props.settings?.wsUrl)
 watch(addressChanged, changed => { if (changed) form.editingKey = true })
 
@@ -93,6 +101,7 @@ async function save() {
       </div>
       <el-form-item label="上游地址">
         <el-input v-model="form.wsUrl" :disabled="!canEditConnection" aria-label="上游地址" />
+        <span v-if="!pathValid" class="speech-settings__hint speech-settings__hint--warn">路径须为 {{ SPEECH_WS_PATH }}</span>
         <span v-if="addressChanged" class="speech-settings__hint speech-settings__hint--warn">更换地址须重新填写 API Key</span>
       </el-form-item>
       <div class="speech-settings__grid">

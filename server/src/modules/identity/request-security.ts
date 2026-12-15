@@ -64,6 +64,21 @@ export function validateRequestOrigin(
   }
 }
 
+/**
+ * WebSocket 握手（语音输入方案 3.2）：升级请求是 GET，不能沿用跳过 GET 的 `validateRequestOrigin`。
+ * 入口不在允许列表时沿用 421；`Origin` 缺失、不合法或与请求入口不一致时 403。
+ */
+export function validateWebSocketOrigin(
+  request: IncomingMessage,
+  settings: Pick<LocalAudienceConfiguration, 'allowedOrigins'>,
+) {
+  const requestOrigin = resolveRequestOrigin(request, settings)
+  const origin = request.headers.origin
+  if (!origin || normalizeHeaderOrigin(origin) !== requestOrigin) {
+    throw new IdentityAccessError(403, 'csrf_check_failed', '请求来源校验失败')
+  }
+}
+
 export function resolveRequestOrigin(
   request: IncomingMessage,
   settings: Pick<LocalAudienceConfiguration, 'allowedOrigins'>,

@@ -96,7 +96,7 @@ export class PostgresSpeechAdminService {
       wsUrl: row?.wsUrl ?? DEFAULT_SPEECH_WS_URL,
       credentialHint: row?.credentialHint ?? null,
       credentialSource: !row ? null : row.credentialRef ? 'admin' : readable ? 'deployment' : null,
-      available: Boolean(row?.enabled) && readable,
+      available: await this.settings.available(row),
       maxDuration: { value: duration.value, revision: duration.revision, min: duration.min, max: duration.max },
     }
   }

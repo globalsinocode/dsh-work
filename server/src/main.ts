@@ -48,6 +48,10 @@ import { registerSpeechAdminRoutes } from './http/admin/speech-admin-routes.ts'
 import { PostgresSpeechSettings } from './modules/speech/speech-settings.ts'
 import { PostgresSpeechUsageStore } from './modules/speech/postgres-speech-usage-store.ts'
 import { PostgresSpeechAdminService } from './modules/speech/speech-admin-service.ts'
+import { DashScopeAsrProvider } from './modules/speech/dashscope-asr-provider.ts'
+import { SpeechSessionManager } from './modules/speech/speech-session-manager.ts'
+import { registerSpeechRoutes } from './http/workbench/speech-routes.ts'
+import { attachSpeechStream } from './http/workbench/speech-ws.ts'
 import { registerWorkspaceTimelineRoutes } from './http/workbench/workspace-timeline-routes.ts'
 import { registerLocalAuthRoutes } from './http/local-auth-routes.ts'
 import { registerLocalSetupRoutes } from './http/local-setup-routes.ts'
@@ -160,7 +164,7 @@ import { RequestError, invalidRequest } from './domain/request-errors.ts'
 import { LocalObjectStorage } from './infrastructure/storage/local-object-storage.ts'
 import { validateRequestOrigin } from './modules/identity/request-security.ts'
 import { PostgresErrorRecordsService } from './modules/observability/postgres-error-records-service.ts'
-import { installProcessFailureHandlers, mcpOAuthFailureRecord, serverFailureRecord } from './modules/observability/server-failure-records.ts'
+import { installProcessFailureHandlers, mcpOAuthFailureRecord, serverFailureRecord, speechFailureRecord } from './modules/observability/server-failure-records.ts'
 import { runtimeFailureRecord } from './modules/observability/runtime-failure-records.ts'
 import { createSourceMapStackResolver } from './modules/observability/source-map-resolver.ts'
 import { registerClientErrorRoutes } from './http/client-error-routes.ts'
@@ -890,6 +894,17 @@ async function start() {
   await speechSettings.ensureBootstrap()
   const speechUsage = new PostgresSpeechUsageStore(database)
   registerSpeechAdminRoutes(router, new PostgresSpeechAdminService(database, operations, speechSettings, speechUsage, platformSettings, credentialSecrets))
+  // 员工端流式语音（语音输入方案 3、4.1）：识别文字只回员工端填入输入框，再经既有发送链路提交，不另建模型调用。
+  const speechSessions = new SpeechSessionManager({
+    provider: new DashScopeAsrProvider(),
+    maxDurationSeconds: () => platformSettings.get('speech.max_duration_seconds'),
+    recordUsage: input => speechUsage.record(input),
+    recordError: input => errorRecords.record(speechFailureRecord(input, releaseVersion)),
+  })
+  registerSpeechRoutes(router, {
+    available: async () => Boolean(await speechSettings.upstream()),
+    maxDurationSeconds: () => platformSettings.get('speech.max_duration_seconds'),
+  }, authorization)
   // 站内通知 NC-S4：启动后与每天按运行参数的保留天数（默认 90 天）清扫一次更早的通知，不阻塞启动；清扫可重复执行。
   const purgeNotifications = () => {
     // 上一轮还没结束时不重叠；关闭服务时等进行中的一轮结束再关数据库。
@@ -993,11 +1008,21 @@ async function start() {
 
   runtimePorts.assertComplete()
   const server = createServer((request, response) => void router.handle(request, response))
+  const speechStream = attachSpeechStream(server, {
+    sessions: speechSessions,
+    audience: identityConfiguration.audiences.workbench,
+    authenticate: portalAuthenticator(localAuthentication),
+    authorizeWorkbench: input => authorization.authorizeWorkbench(input),
+    upstream: () => speechSettings.upstream(),
+  })
   server.listen(port, host, () => {
     console.log(`dsh-work server listening on http://${host}:${port}`)
   })
 
-  const shutdown = () => {
+  const shutdown = async () => {
+    // 已升级的 WebSocket 不会被 closeAllConnections() 断开，也会让 server.close() 的回调一直等：先关语音会话（最多 1 秒）。
+    await Promise.race([speechStream.closeAll(), new Promise(resolve => setTimeout(resolve, 1_000).unref())])
+      .catch(error => console.error('speech shutdown failed', error instanceof Error ? error.message : 'unknown'))
     server.close(() => {
       void (async () => {
         if (dingtalkDepartureTimer) clearInterval(dingtalkDepartureTimer)
@@ -1024,8 +1049,8 @@ async function start() {
     server.closeIdleConnections()
     setTimeout(() => server.closeAllConnections(), SHUTDOWN_CONNECTION_GRACE_MS).unref()
   }
-  process.once('SIGINT', shutdown)
-  process.once('SIGTERM', shutdown)
+  process.once('SIGINT', () => void shutdown())
+  process.once('SIGTERM', () => void shutdown())
 }
 
 await start()

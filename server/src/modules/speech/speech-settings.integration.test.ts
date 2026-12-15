@@ -110,6 +110,8 @@ test('upstream address: only wss on *.aliyuncs.com; changing it requires the key
     'wss://user:pass@dashscope.aliyuncs.com/api-ws/v1/inference',
     'wss://dashscope.aliyuncs.com/api-ws/v1/inference?x=1',
     'wss://dashscope.aliyuncs.com:8443/api-ws/v1/inference',
+    'wss://ws-abc.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+    'wss://dashscope.aliyuncs.com/',
   ]) {
     await assert.rejects(admin.update(platformAdmin, { wsUrl, apiKey: 'sk-speech-secret-9999' }), status(422), wsUrl)
   }
@@ -226,6 +228,18 @@ test('concurrent saves: the address check uses the locked row, so a key never pa
   const row = (await settings.row())!
   assert.deepEqual({ wsUrl: row.wsUrl, enabled: row.enabled, model: row.model, hint: row.credentialHint },
     { wsUrl: workspaceUrl, enabled: false, model: 'fun-asr-realtime', hint: 'bbbb' })
+})
+
+test('a stored address saved before the path rule (e.g. the chat path) is unavailable until corrected', async () => {
+  await reset()
+  const platformAdmin = await adminWith('admin:*')
+  const { admin, settings } = await services()
+  await admin.update(platformAdmin, { apiKey: 'sk-speech-secret-1234' })
+  await database`update speech_settings set ws_url = 'wss://ws-abc.cn-beijing.maas.aliyuncs.com/compatible-mode/v1'`
+  assert.equal(await settings.upstream(), null)
+  assert.equal((await admin.overview()).available, false)
+  const fixed = await admin.update(platformAdmin, { wsUrl: 'wss://ws-abc.cn-beijing.maas.aliyuncs.com/api-ws/v1/inference', apiKey: 'sk-speech-secret-5678' })
+  assert.equal(fixed.available, true)
 })
 
 test('unreadable key (master key changed): not available, no error', async () => {

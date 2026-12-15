@@ -49,6 +49,8 @@ export default defineConfig({
       '/api': {
         target: `http://127.0.0.1:${serverPort}`,
         changeOrigin: false,
+        // 员工端流式语音（/api/workbench/v1/speech/stream）走 WebSocket。
+        ws: true,
       },
       '/auth': {
         target: `http://127.0.0.1:${serverPort}`,
