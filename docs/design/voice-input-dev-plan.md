@@ -115,6 +115,8 @@
 - `apps/workbench-web/src/components/TaskComposer.test.ts`：现有 136、146 行断言“不存在 `aria-label="语音输入"`”是防旧原型残留的守卫，改为“语音不可用时不存在、可用时存在”；补模式切换、记住选择、文字模式展开回归测试。
 - 执行：`pnpm test:m5:frontend && pnpm validate:ui && pnpm lint && pnpm typecheck`。
 
+> 实施记录（2026-12-15）：`TaskComposer` 新增 `voiceAvailable` 属性（默认 false），本 PR 不接入任何调用方，PR 4 接上配置后才出现切换图标。收起与语音模式下右侧都是上传与切换图标，语音模式的“按住说话”占左侧整条；执行中退回停止按钮，记住的语音选择保留。旧守卫断言（不存在 `aria-label="语音输入"`）仍成立，保留。
+
 ---
 
 ### PR 4（M2b）：员工端音频采集与录音交互（1.5 天）

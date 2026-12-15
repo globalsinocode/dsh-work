@@ -1,6 +1,6 @@
 import ElementPlus from 'element-plus'
 import { mount } from '@vue/test-utils'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import TaskComposer from '@/components/TaskComposer.vue'
 
@@ -146,6 +146,141 @@ describe('TaskComposer', () => {
     expect(compact.find('[aria-label="语音输入"]').exists()).toBe(false)
     expect(compact.find('.composer__compact-trust').exists()).toBe(false)
     expect(compact.text()).not.toContain('按企业权限执行')
+  })
+
+  describe('narrow capsule text/voice mode', () => {
+    const narrowScreen = () => vi.stubGlobal('matchMedia', vi.fn().mockReturnValue({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }))
+    const store = new Map<string, string>()
+    const storage = {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => void store.set(key, value),
+      clear: () => store.clear(),
+    }
+    const original = Object.getOwnPropertyDescriptor(window, 'localStorage')
+    beforeEach(() => {
+      store.clear()
+      Object.defineProperty(window, 'localStorage', { value: storage, configurable: true })
+    })
+    afterEach(() => {
+      if (original) Object.defineProperty(window, 'localStorage', original)
+      else Reflect.deleteProperty(window, 'localStorage')
+    })
+
+    it('shows no mode toggle when voice is unavailable, or on wide screens', () => {
+      narrowScreen()
+      const unavailable = mountComposer({ compact: true })
+      expect(unavailable.find('[aria-label="切换到语音输入"]').exists()).toBe(false)
+      expect(unavailable.find('[aria-label="按住说话"]').exists()).toBe(false)
+      vi.unstubAllGlobals()
+      const wide = mountComposer({ compact: true, voiceAvailable: true })
+      expect(wide.find('[aria-label="切换到语音输入"]').exists()).toBe(false)
+    })
+
+    it('defaults to text, switches to hold-to-talk and back, and remembers the choice', async () => {
+      narrowScreen()
+      const wrapper = mountComposer({ compact: true, voiceAvailable: true })
+      expect(wrapper.classes()).toContain('composer--pill')
+      expect(wrapper.find('[aria-label="展开对话输入"]').exists()).toBe(true)
+
+      await wrapper.get('[aria-label="切换到语音输入"]').trigger('click')
+      expect(wrapper.classes()).toContain('composer--voice')
+      expect(wrapper.find('[aria-label="按住说话"]').exists()).toBe(true)
+      expect(wrapper.find('[aria-label="展开对话输入"]').exists()).toBe(false)
+      expect(wrapper.find('[aria-label="发送消息"]').exists()).toBe(false)
+      expect(window.localStorage.getItem('dsh-work.composer.input-mode')).toBe('voice')
+
+      const next = mountComposer({ compact: true, voiceAvailable: true })
+      expect(next.find('[aria-label="按住说话"]').exists()).toBe(true)
+
+      await wrapper.get('[aria-label="切换到文字输入"]').trigger('click')
+      expect(wrapper.classes()).not.toContain('composer--voice')
+      expect(wrapper.classes()).not.toContain('composer--pill')
+      expect(wrapper.find('[aria-label="对话输入"]').exists()).toBe(true)
+      expect(window.localStorage.getItem('dsh-work.composer.input-mode')).toBe('text')
+    })
+
+    it('falls back to the stop control while running and keeps the voice choice for later', async () => {
+      narrowScreen()
+      window.localStorage.setItem('dsh-work.composer.input-mode', 'voice')
+      const wrapper = mountComposer({ compact: true, voiceAvailable: true, running: true })
+      expect(wrapper.find('[aria-label="按住说话"]').exists()).toBe(false)
+      expect(wrapper.find('[aria-label="切换到文字输入"]').exists()).toBe(false)
+      expect(wrapper.find('[aria-label="停止本轮执行"]').exists()).toBe(true)
+      await wrapper.setProps({ running: false })
+      expect(wrapper.find('[aria-label="按住说话"]').exists()).toBe(true)
+    })
+
+    it('text mode keeps the #212 capsule: expand, type, send', async () => {
+      narrowScreen()
+      const wrapper = mountComposer({ compact: true, voiceAvailable: true })
+      await wrapper.get('[aria-label="展开对话输入"]').trigger('click')
+      await wrapper.get('[aria-label="对话输入"]').setValue('查一下上周订单')
+      expect(wrapper.find('[aria-label="切换到语音输入"]').exists()).toBe(true)
+      await wrapper.get('[aria-label="发送消息"]').trigger('click')
+      expect(submitPayload(wrapper).prompt).toBe('查一下上周订单')
+    })
+
+    it('voice mode keeps files and the upload button; switching back shows the kept draft', async () => {
+      narrowScreen()
+      window.localStorage.setItem('dsh-work.composer.input-mode', 'voice')
+      const wrapper = mountComposer({ compact: true, voiceAvailable: true, initialPrompt: '草稿' })
+      expect(wrapper.find('[aria-label="上传本地文件"]').exists()).toBe(true)
+      const input = wrapper.get<HTMLInputElement>('input[type="file"]')
+      Object.defineProperty(input.element, 'files', { value: [new File(['a'], '库存.xlsx')] })
+      await input.trigger('change')
+      expect(wrapper.text()).toContain('库存.xlsx')
+      expect(wrapper.classes()).toContain('composer--voice')
+      expect(wrapper.find('[aria-label="发送消息"]').exists()).toBe(false)
+      await wrapper.get('[aria-label="切换到文字输入"]').trigger('click')
+      expect(wrapper.classes()).not.toContain('composer--voice')
+      expect(wrapper.find('[aria-label="发送消息"]').attributes('disabled')).toBeUndefined()
+      expect(wrapper.get<HTMLTextAreaElement>('[aria-label="对话输入"]').element.value).toBe('草稿')
+    })
+
+    it('voice mode still shows why sending is blocked and the selected AI colleague', () => {
+      narrowScreen()
+      window.localStorage.setItem('dsh-work.composer.input-mode', 'voice')
+      const wrapper = mountComposer({ compact: true, voiceAvailable: true, blockedReason: '请先选择 Agent', selectedAgentName: '规划助手' })
+      expect(wrapper.classes()).toContain('composer--voice')
+      expect(wrapper.find('.composer__voice-context').text()).toContain('请先选择 Agent')
+      expect(wrapper.find('.composer__voice-context').text()).toContain('规划助手')
+      expect(wrapper.findAll('[data-testid="composer-blocked"]')).toHaveLength(1)
+      expect(wrapper.findAll('[aria-label="已选择 AI 同事"]')).toHaveLength(1)
+    })
+
+    it('a draft filled in by the page switches to text for now, without changing the remembered choice', async () => {
+      narrowScreen()
+      window.localStorage.setItem('dsh-work.composer.input-mode', 'voice')
+      const wrapper = mountComposer({ compact: true, voiceAvailable: true })
+      ;(wrapper.vm as unknown as { setDraft: (text: string) => void }).setDraft('@规划助手 拆解项目')
+      await wrapper.vm.$nextTick()
+      expect(wrapper.classes()).not.toContain('composer--voice')
+      expect(wrapper.find('[aria-label="发送消息"]').attributes('disabled')).toBeUndefined()
+      expect(wrapper.find('[aria-label="切换到语音输入"]').exists()).toBe(true)
+      expect(window.localStorage.getItem('dsh-work.composer.input-mode')).toBe('voice')
+      await wrapper.get('[aria-label="发送消息"]').trigger('click')
+      submitPayload(wrapper).confirm()
+      await wrapper.vm.$nextTick()
+      expect(wrapper.classes()).toContain('composer--voice')
+    })
+
+    it('the toggle during a text-for-now draft goes to voice, not to text', async () => {
+      narrowScreen()
+      window.localStorage.setItem('dsh-work.composer.input-mode', 'voice')
+      const wrapper = mountComposer({ compact: true, voiceAvailable: true })
+      ;(wrapper.vm as unknown as { setDraft: (text: string) => void }).setDraft('预填')
+      await wrapper.vm.$nextTick()
+      await wrapper.get('[aria-label="切换到语音输入"]').trigger('click')
+      expect(wrapper.classes()).toContain('composer--voice')
+    })
+
+    it('without voice the collapsed pill keeps the #212 trailing area hidden', () => {
+      narrowScreen()
+      const off = mountComposer({ compact: true })
+      expect(off.get('.composer__trailing-actions').classes()).not.toContain('composer__trailing-actions--switch')
+      const on = mountComposer({ compact: true, voiceAvailable: true })
+      expect(on.get('.composer__trailing-actions').classes()).toContain('composer__trailing-actions--switch')
+    })
   })
 
   it('triggers local file upload directly from the + button and expands when a file is chosen in pill mode', async () => {

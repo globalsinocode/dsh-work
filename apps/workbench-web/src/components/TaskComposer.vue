@@ -53,6 +53,8 @@ const props = withDefaults(
     placeholder?: string
     /** 窄屏胶囊保持展开（如已添加知识库：收起后看不到，但每次提问仍会检索）。 */
     pinExpanded?: boolean
+    /** 语音输入可用（管理端已开启且浏览器能录音）；可用时窄屏胶囊提供文字/语音模式切换。 */
+    voiceAvailable?: boolean
   }>(),
   {
     initialPrompt: '',
@@ -71,6 +73,7 @@ const props = withDefaults(
     mentionOptions: () => [],
     filesRequireMention: false,
     pinExpanded: false,
+    voiceAvailable: false,
   },
 )
 
@@ -113,11 +116,23 @@ const pillCapable = computed(() => narrow.value && props.compact)
 const expanded = ref(false)
 // 有要随消息发送的内容（文件、Skill、知识库）或不能发送的原因时保持展开，收起会把它们藏起来。
 const mustStayOpen = computed(() => files.value.length > 0 || !!props.selectedSkillName || props.pinExpanded || !!props.blockedReason)
-const collapsed = computed(() => pillCapable.value && !expanded.value && !mustStayOpen.value)
+
+/**
+ * 窄屏胶囊的文字/语音模式：默认文字，记住员工上次的选择。语音模式下整条胶囊是“按住说话”；
+ * 执行中退回文字模式的停止按钮（执行中不能语音输入）。
+ */
+const INPUT_MODE_KEY = 'dsh-work.composer.input-mode'
+const inputMode = ref<'text' | 'voice'>(readInputMode())
+const modeSwitchable = computed(() => pillCapable.value && props.voiceAvailable && !props.running)
+// 页面预填草稿（setDraft）时本次改用文字，让员工看得到、发得出；不改记住的选择，发送或收起后恢复。
+const textForNow = ref(false)
+const voiceMode = computed(() => modeSwitchable.value && inputMode.value === 'voice' && !textForNow.value)
+const collapsed = computed(() => pillCapable.value && !expanded.value && !mustStayOpen.value && !voiceMode.value)
 // 添加了文件或选中 Skill 即视为展开：之后移除它们时，正在输入的卡片不会突然收起。
 watch(mustStayOpen, open => { if (open) expanded.value = true }, { immediate: true })
 
 function expandComposer() {
+  if (voiceMode.value) textForNow.value = true
   expanded.value = true
   void nextTick(() => {
     autosize()
@@ -125,8 +140,33 @@ function expandComposer() {
   })
 }
 
+function readInputMode(): 'text' | 'voice' {
+  try {
+    return window.localStorage.getItem(INPUT_MODE_KEY) === 'voice' ? 'voice' : 'text'
+  } catch {
+    return 'text'
+  }
+}
+
+function toggleInputMode() {
+  inputMode.value = voiceMode.value ? 'text' : 'voice'
+  textForNow.value = false
+  try { window.localStorage.setItem(INPUT_MODE_KEY, inputMode.value) } catch { /* 隐私模式下只在本页记住 */ }
+  if (inputMode.value === 'text') {
+    expanded.value = true
+    return void nextTick(() => {
+      autosize()
+      inputRef.value?.focus()
+    })
+  }
+  expanded.value = false
+  mentionQuery.value = null
+  inputRef.value?.blur()
+}
+
 function collapseComposer() {
   expanded.value = false
+  textForNow.value = false
   mentionQuery.value = null
   inputRef.value?.blur()
 }
@@ -349,6 +389,7 @@ function submit() {
 
 function clearComposer() {
   expanded.value = false
+  textForNow.value = false
   prompt.value = ''
   files.value = []
   mentionQuery.value = null
@@ -407,7 +448,7 @@ defineExpose({ setDraft })
 <template>
   <section
     class="composer"
-    :class="{ 'composer--compact': compact, 'composer--dragging': isDragging, 'composer--pill': collapsed, 'composer--running': running }"
+    :class="{ 'composer--compact': compact, 'composer--dragging': isDragging, 'composer--pill': collapsed, 'composer--voice': voiceMode, 'composer--running': running }"
     @dragenter.prevent="isDragging = true"
     @dragover.prevent="isDragging = true"
     @dragleave.prevent="isDragging = false"
@@ -461,6 +502,18 @@ defineExpose({ setDraft })
         @click="refreshMentionState"
       ></textarea>
 
+      <!-- 语音模式没有展开的卡片：已选 AI 同事与不能发送的原因放在“按住说话”上方。 -->
+      <div v-if="voiceMode && (selectedAgentName || blockedReason)" class="composer__voice-context">
+        <span v-if="selectedAgentName" class="composer__agent-reference" aria-label="已选择 AI 同事">
+          <span class="composer__agent-avatar" aria-hidden="true"><el-icon><Cpu /></el-icon></span>
+          <span class="composer__agent-name">{{ selectedAgentName }}</span>
+          <button type="button" aria-label="移除已选择 AI 同事" @click="emit('clear-agent')">
+            <el-icon><Close /></el-icon>
+          </button>
+        </span>
+        <p v-if="blockedReason" data-testid="composer-blocked" class="composer__blocked">{{ blockedReason }}</p>
+      </div>
+
       <div class="composer__action-row">
         <div class="composer__leading-actions">
           <input
@@ -482,7 +535,7 @@ defineExpose({ setDraft })
           </button>
           <!-- 调用方附加的左侧操作（如“添加知识库”）。 -->
           <slot name="leading-actions" />
-          <span v-if="selectedAgentName" class="composer__agent-reference" aria-label="已选择 AI 同事">
+          <span v-if="selectedAgentName && !voiceMode" class="composer__agent-reference" aria-label="已选择 AI 同事">
             <span class="composer__agent-avatar" aria-hidden="true"><el-icon><Cpu /></el-icon></span>
             <span class="composer__agent-name">{{ selectedAgentName }}</span>
             <button type="button" aria-label="移除已选择 AI 同事" @click="emit('clear-agent')">
@@ -492,13 +545,27 @@ defineExpose({ setDraft })
           <span v-if="files.length" class="composer__file-count">{{ files.length }} 个文件</span>
         </div>
 
-        <p v-if="blockedReason" data-testid="composer-blocked" class="composer__blocked">
+        <!-- 语音模式：整条胶囊按住说话（录音在 PR 4 接入）。 -->
+        <button v-if="voiceMode" class="composer__hold" type="button" aria-label="按住说话">按住说话</button>
+
+        <p v-if="blockedReason && !voiceMode" data-testid="composer-blocked" class="composer__blocked">
           {{ blockedReason }}
         </p>
 
-        <div class="composer__trailing-actions">
+        <div class="composer__trailing-actions" :class="{ 'composer__trailing-actions--switch': modeSwitchable }">
           <button
-            v-if="pillCapable && !mustStayOpen"
+            v-if="modeSwitchable"
+            class="composer__icon-action composer__mode-toggle"
+            type="button"
+            :aria-label="voiceMode ? '切换到文字输入' : '切换到语音输入'"
+            :title="voiceMode ? '切换到文字输入' : '切换到语音输入'"
+            @click="toggleInputMode"
+          >
+            <svg v-if="voiceMode" width="26" height="26" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><circle cx="14" cy="14" r="11.5" /><rect x="8.5" y="10" width="11" height="8" rx="1.6" /><path d="M11 12.6h.01M14 12.6h.01M17 12.6h.01M11.5 15.6h5" stroke-linecap="round" /></svg>
+            <svg v-else width="26" height="26" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><circle cx="14" cy="14" r="11.5" /><circle cx="10.2" cy="14" r="1.4" fill="currentColor" stroke="none" /><path d="M13.5 11.4a3.8 3.8 0 0 1 0 5.2M16.4 9.3a6.8 6.8 0 0 1 0 9.4" stroke-linecap="round" /></svg>
+          </button>
+          <button
+            v-if="pillCapable && !mustStayOpen && !voiceMode"
             class="composer__icon-action composer__collapse"
             type="button"
             aria-label="收起输入框"
@@ -507,6 +574,7 @@ defineExpose({ setDraft })
             <el-icon><ArrowDown /></el-icon>
           </button>
           <button
+            v-if="!voiceMode"
             class="composer__send"
             :class="{ 'composer__send--stop': running }"
             type="button"
@@ -1113,8 +1181,73 @@ defineExpose({ setDraft })
     display: none;
   }
 
-  .composer--pill:not(.composer--running) .composer__trailing-actions {
+  .composer--pill:not(.composer--running) .composer__trailing-actions:not(.composer__trailing-actions--switch) {
     display: none;
+  }
+
+  /* 收起且未执行时右侧只留模式切换（语音可用时）。 */
+  .composer--pill:not(.composer--running) .composer__trailing-actions--switch > :not(.composer__mode-toggle) {
+    display: none;
+  }
+
+  /* 语音模式：一行胶囊，整条“按住说话”，右侧上传本地文件与切回文字。 */
+  .composer--voice .composer__surface {
+    border-radius: 28px;
+  }
+
+  .composer--voice .composer__input,
+  .composer--voice .composer__leading-actions > :not(.composer__upload) {
+    display: none;
+  }
+
+  .composer__voice-context {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 8px;
+    padding: 10px 14px 0;
+  }
+
+  .composer__voice-context .composer__blocked {
+    margin: 0;
+  }
+
+  .composer--compact.composer--voice .composer__action-row {
+    min-height: 56px;
+    gap: 0;
+    padding: 6px 6px 6px 4px;
+  }
+
+  .composer--voice .composer__icon-action,
+  .composer--pill .composer__mode-toggle {
+    width: 44px;
+    height: 44px;
+    border-radius: 50%;
+  }
+
+  .composer__mode-toggle {
+    color: #3c403c;
+  }
+
+  /* 与文字模式的收起胶囊一致：左侧整条按住说话，右侧上传与切换。 */
+  .composer__hold {
+    order: -1;
+    height: 44px;
+    flex: 1;
+    min-width: 0;
+    border: 0;
+    border-radius: 22px;
+    color: #222522;
+    background: transparent;
+    font-size: var(--dsh-font-size-subheading);
+    font-weight: 600;
+    user-select: none;
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+  }
+
+  .composer__hold:active {
+    background: rgb(0 0 0 / 5%);
   }
 
   .composer--pill .composer__action-row {
