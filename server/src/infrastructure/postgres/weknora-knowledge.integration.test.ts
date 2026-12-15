@@ -215,7 +215,9 @@ test('先只用本次提问检索，没有结果时再带上同一会话的上�
   assert.equal(searches().length - before, 1)
 })
 
-test('补充检索失败时保留第一次“没有找到”的结果，不算不可用（功能规则第 11 节）', async () => {
+test('补充检索失败时保留第一次“没有找到”的结果，不算不可用（功能规则第 11 节）', async t => {
+  // This case proves failure after retry, independently of random backoff near its 500ms test budget.
+  t.mock.method(Math, 'random', () => 0)
   double.chunks = double.chunks.map(chunk => ({ ...chunk, matchQuery: '库存' }))
   const sessionId = await session(['kb-supply'])
   await ask(sessionId, '库存相关的制度有哪些？')
