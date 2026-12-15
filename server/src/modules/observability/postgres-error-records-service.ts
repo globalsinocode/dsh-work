@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 
-import type { DatabaseClient } from '../../infrastructure/postgres/database.ts'
+import type { DatabaseClient, DatabaseTransaction } from '../../infrastructure/postgres/database.ts'
 import { defaultPlatformSettings, type PlatformSettingsReader } from '../../domain/platform-settings.ts'
 import {
   DEDUPE_WINDOW_SECONDS,
@@ -74,8 +74,8 @@ export class PostgresErrorRecordsService implements ErrorRecordsQueryPort {
     this.settings = options.settings ?? defaultPlatformSettings
   }
 
-  async record(input: ErrorRecordInput): Promise<void> {
-    await this.database.begin(async sql => {
+  async record(input: ErrorRecordInput, transaction?: DatabaseTransaction): Promise<void> {
+    const write = async (sql: DatabaseTransaction) => {
       const existing = await sql<{ id: string }[]>`
         select id from error_groups where tenant_id = ${tenantId} and fingerprint = ${input.fingerprint} for update
       `
@@ -127,7 +127,9 @@ export class PostgresErrorRecordsService implements ErrorRecordsQueryPort {
         values (${`erro-${randomUUID()}`}, ${tenantId}, ${groupId}, ${input.userId}, ${input.release}, ${input.route},
                 ${input.traceId}, ${input.runId}, ${input.client}, ${input.stack}, ${input.count})
       `
-    })
+    }
+    if (transaction) await write(transaction)
+    else await this.database.begin(write)
   }
 
   async listGroups(filter: ErrorGroupFilter): Promise<ErrorGroupList> {

@@ -212,6 +212,10 @@ flowchart LR
 | `model_usage_events` | 模型用量 | 每个 Attempt 对话一行、联网搜索另一行（迁移 0122，按 `(attempt, endpoint)` 唯一）。有网关记录时 `measurement = gateway`：实际模型取厂商成功返回的请求，记录请求次数（含重试）、失败次数与缓存读写 token（厂商未返回为空，不记为 0）；没有网关记录时为 `session-log`（DSH 会话日志）或 `estimated`（按文本长度估算），`estimated` 与之一致。取消的运行有网关记录时也记录。按执行计数的聚合用 `count(distinct attempt_id)` |
 | `error_groups` | 错误记录：按指纹归并的问题（OBS-S1，迁移 0133） | 来源为员工端、管理端、服务端或服务进程；按 `(tenant, fingerprint)` 唯一；消息在服务端脱敏后保存（失败提示只存错误码与动作名）；浏览器上报每个租户每个来源每小时新增超过 200 个时并入该来源的汇总组（按租户与来源加锁计数），服务端与进程异常不受此限 |
 | `error_occurrences` | 错误记录样本 | 同一员工同一问题 1 分钟内的重复只累加 `repeat_count`；不存请求体、对话正文、查询参数与完整 User-Agent，堆栈只留帧位置；`run_id` 只来自路由参数或浏览器上报，接口链路编号经它关联运行；保留 90 天，专用任务每天分批清理 |
+| `knowledge_retrieval_observations` | 企业知识库执行前检索观测 | 按 Attempt 去重；记录耗时、结果、原始命中及注入数、两位最高分、库 ID 与可归属标记。保留 90 天 |
+| `knowledge_retrieval_collection` | 知识库聚合进度 | 每租户的采集启动时刻和最近处理的业务日；和已完成日报同事务推进 |
+| `knowledge_retrieval_daily` | 已结束业务日的检索快照 | 分时区记录样本、分数、原因与库级分布。保留 365 天 |
+| `knowledge_retrieval_alerts` | 检索告警状态 | 每租户、规则、库最多一条未恢复的告警。状态转换与运维错误记录同事务提交，已恢复告警保留 365 天 |
 | `product_events` | 页面访问（OBS-S2，迁移 0134） | 只记已登录员工的页面路由名、端（员工端/管理端）、是否在钉钉内与终端类别（`terminal`，迁移 0149，服务端按登录来源与 User-Agent 判定，不存完整 User-Agent），不记网址与页面内容；同一员工同一端同一终端同一页面 30 分钟内只记一次；保留天数按运行参数（默认 180 天），与错误记录同一清理任务分批删除 |
 | `platform_settings` | 运行参数（RP-S1，迁移 0136） | 只存页面保存过的运维参数（键、值、版本号、最后修改人）；键、默认值、范围与保存权限只在代码登记表 `domain/platform-settings.ts` 中定义，没有记录或值为 null 的键按默认值；恢复默认时保留该行、值存 null、版本号继续递增；Runtime 容量与超时、钉钉四项不在本表（分别在 `runtimes` / `runtime_configurations` 与 `dingtalk_app_configurations`），经平台配置接口读写；每次保存写审计 `platform.setting.update` |
 | `operational_events`（视图） | 运营事件投影 | 只读投影，不含业务正文 |

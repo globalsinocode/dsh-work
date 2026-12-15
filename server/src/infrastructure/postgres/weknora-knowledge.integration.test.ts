@@ -7,6 +7,7 @@ import { knowledgeFooterNotes } from '../../domain/citation-footer.ts'
 import { PostgresAgentService } from '../../modules/agent/postgres-agent-service.ts'
 import { PostgresOperationsService } from '../../modules/admin/application/postgres-operations-service.ts'
 import { PostgresAuthorizationService } from '../../modules/authorization/postgres-authorization-service.ts'
+import type { KnowledgeRetrievalObservation } from '../../modules/knowledge/knowledge-retrieval-observation.ts'
 import { PostgresKnowledgeConnection } from '../../modules/knowledge/knowledge-connection.ts'
 import { PostgresKnowledgeAdminService } from '../../modules/knowledge/postgres-knowledge-admin-service.ts'
 import { minimumRelevanceScore, WeKnoraKnowledgeProvider } from '../../modules/knowledge/weknora-knowledge-provider.ts'
@@ -46,6 +47,7 @@ let orchestration: RunOrchestrationService
 let runtime: CapturingRuntime
 let agentVersionId: string
 const double = new WeKnoraDouble()
+const observations = new Map<string, KnowledgeRetrievalObservation>()
 
 before(async () => {
   throwaway = await createThrowawayDatabase({ namePrefix: 'dsh_work_weknora_knowledge_test', maxConnections: 4 })
@@ -56,7 +58,9 @@ before(async () => {
   conversations = new PostgresConversationRepository(database)
   const connection = new PostgresKnowledgeConnection(database, { bootstrap: { baseUrl, apiKey: double.apiKey, embeddingModelId: 'embed-1', timeoutMs: 500 } })
   await connection.ensureBootstrap()
-  provider = new WeKnoraKnowledgeProvider(database, connection, operations, new PostgresRunRepository(database))
+  provider = new WeKnoraKnowledgeProvider(database, connection, operations, new PostgresRunRepository(database), {
+    record: async observation => { observations.set(observation.attemptId, observation) },
+  })
   knowledgeAdmin = new PostgresKnowledgeAdminService(database, operations, connection)
   runtime = new CapturingRuntime()
   orchestration = new RunOrchestrationService(
@@ -226,6 +230,11 @@ test('补充检索失败时保留第一次“没有找到”的结果，不算�
   assert.equal(searches().length, 4)
   assert.equal(followUp.manifest.knowledge_status, 'ok')
   assert.deepEqual(followUp.manifest.knowledge_context, [])
+  const observed = observations.get(followUp.attemptId)
+  assert.equal(observed?.outcome, 'ok')
+  assert.equal(observed?.reason, 'no_results')
+  assert.equal(observed?.rawHits, 0)
+  assert.deepEqual(observed?.searchedBaseIds, ['kb-supply'])
   assert.match(followUp.answer, /已查询所添加的知识库，没有找到相关内容/)
 })
 
@@ -1074,6 +1083,8 @@ test('检索诊断固定候选数/最高分/零结果原因，低分仍不注入
   assert.equal(low.manifest.knowledge_top_score, 0.48)
   assert.equal(low.manifest.knowledge_degraded_reason, 'below_threshold')
   assert.equal(low.manifest.knowledge_context.length, 0)
+  assert.deepEqual(observations.get(low.attemptId)?.matchedBaseIds, ['kb-supply'])
+  assert.deepEqual(observations.get(low.attemptId)?.injectedBaseIds, [])
   double.chunks = []
   const empty = await ask(await session(['kb-supply']), '无结果问题')
   assert.equal(empty.manifest.knowledge_hits, 0)

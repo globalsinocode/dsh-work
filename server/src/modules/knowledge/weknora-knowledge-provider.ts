@@ -7,6 +7,7 @@ import type { RuntimeKnowledgeDocument } from '../runtime/runtime-types.ts'
 import { knowledgeViewLevel, visibleBaseIdsSql } from './knowledge-access.ts'
 import type { KnowledgeCitation, KnowledgeProvider, KnowledgeResolution, KnowledgeToolResult } from './knowledge-provider.ts'
 import { maxSessionKnowledgeBases } from './knowledge-base-service.ts'
+import type { KnowledgeRetrievalObservation, KnowledgeRetrievalObserver } from './knowledge-retrieval-observation.ts'
 import type { KnowledgeRunEventPort } from './knowledge-run-event-port.ts'
 import { expandKnowledgeScope, type ExpandedKnowledgeBase } from './knowledge-scope.ts'
 import type { PostgresKnowledgeConnection } from './knowledge-connection.ts'
@@ -63,17 +64,25 @@ export class WeKnoraKnowledgeProvider implements KnowledgeProvider {
   private readonly database: DatabaseClient
   private readonly connection: PostgresKnowledgeConnection
   private readonly audit: AuditTrail | undefined
+  private readonly observer: KnowledgeRetrievalObserver | undefined
   /** 工具侧截断事件经同一 Run 事件仓储写入（计算序号、触发 SSE），不另建写入链。 */
   private readonly runEvents: KnowledgeRunEventPort | undefined
   /** 本进程最近一次写入连接行的检索成功（见 recordSuccess）。 */
   private lastRecordedSuccess: { at: number; rerankOutcome: string | null } | null = null
 
-  constructor(database: DatabaseClient, connection: PostgresKnowledgeConnection, audit?: AuditTrail, runEvents?: KnowledgeRunEventPort) {
+  constructor(
+    database: DatabaseClient,
+    connection: PostgresKnowledgeConnection,
+    audit?: AuditTrail,
+    runEvents?: KnowledgeRunEventPort,
+    observer?: KnowledgeRetrievalObserver,
+  ) {
     this.database = database
     this.connection = connection
     this.connectionId = connection.connectionId
     this.audit = audit
     this.runEvents = runEvents
+    this.observer = observer
   }
 
   /**
@@ -150,6 +159,7 @@ export class WeKnoraKnowledgeProvider implements KnowledgeProvider {
 
   async resolveContext(input: {
     sessionId: string
+    observationId?: string
     userId: string
     agentVersionId: string
     query: string
@@ -193,6 +203,7 @@ export class WeKnoraKnowledgeProvider implements KnowledgeProvider {
 
     // 补充检索（带上一条提问）共用一次检索超时的整体时限：首次检索照旧，补充检索只用剩余时间，
     // 发消息前最坏的同步等待不再叠加成两轮完整超时。
+    const started = performance.now()
     const fallbackDeadline: RetrievalBudget = { deadline: Date.now() + client.searchTimeoutMs, retried: false }
     let retrieved: Awaited<ReturnType<WeKnoraKnowledgeProvider['retrieve']>>
     try {
@@ -201,6 +212,10 @@ export class WeKnoraKnowledgeProvider implements KnowledgeProvider {
       if (!(error instanceof WeKnoraUnavailableError || error instanceof WeKnoraRequestError)) throw error
       const failureReason = error instanceof WeKnoraUnavailableError ? error.reason : 'protocol'
       await this.recordFailure(failureReason, error instanceof WeKnoraUnavailableError ? error.rerankOutcome : null)
+      await this.observe(input.observationId, started, {
+        outcome: 'unavailable', reason: failureReason, rawHits: null, topScore: null, injectedDocuments: 0,
+        searchedBaseIds: scope.map(base => base.id), matchedBaseIds: [], injectedBaseIds: [], unknownBaseAttribution: false,
+      })
       return { status: 'unavailable', documents: [], citations: [], ...skips, failureReason, ...(truncated ? { truncated: true } : {}) }
     }
     // 功能规则第 11 节：本次提问没有结果时，再用“上一条提问 + 本次提问”检索一次，追问也能命中；两次结果不合并。
@@ -239,6 +254,18 @@ export class WeKnoraKnowledgeProvider implements KnowledgeProvider {
     const documents = keptIndexes.map(index => retrieved.documents[index]!)
     const citations = keptIndexes.map(index => retrieved.citations[index]!)
     const mergedSkipped = [...new Set([...skips.skippedBases, ...droppedNames])].slice(0, maxSkippedBases)
+    const degradedReason = documents.length ? undefined : retrieved.rawHits === 0 ? 'no_results'
+      : retrieved.topScore !== null && retrieved.topScore < minimumRelevanceScore ? 'below_threshold' : 'filtered_results'
+    const searchedBaseIds = scope.filter(base => recheck.baseIds.has(base.id)).map(base => base.id)
+    if (searchedBaseIds.length) {
+      await this.observe(input.observationId, started, {
+        outcome: 'ok', reason: degradedReason ?? null, rawHits: retrieved.rawHits, topScore: retrieved.topScore,
+        injectedDocuments: documents.length, searchedBaseIds,
+        matchedBaseIds: retrieved.matchedBaseIds.filter(id => recheck.baseIds.has(id)),
+        injectedBaseIds: [...new Set(citations.map(citation => citation.knowledgeBaseId))],
+        unknownBaseAttribution: retrieved.unknownBaseAttribution,
+      })
+    }
     return {
       status: 'ok',
       documents,
@@ -247,11 +274,23 @@ export class WeKnoraKnowledgeProvider implements KnowledgeProvider {
       diagnostics: {
         hits: retrieved.rawHits,
         topScore: retrieved.topScore,
-        ...(documents.length ? {} : { degradedReason: retrieved.rawHits === 0 ? 'no_results'
-          : retrieved.topScore !== null && retrieved.topScore < minimumRelevanceScore ? 'below_threshold' : 'filtered_results' }),
+        ...(degradedReason ? { degradedReason } : {}),
       },
       ...(movedBases.length ? { movedBases } : {}),
       ...withTruncated(recheck.truncated),
+    }
+  }
+
+  private async observe(
+    attemptId: string | undefined,
+    started: number,
+    observation: Omit<KnowledgeRetrievalObservation, 'attemptId' | 'elapsedMs'>,
+  ): Promise<void> {
+    if (!attemptId || !this.observer) return
+    try {
+      await this.observer.record({ ...observation, attemptId, elapsedMs: Math.round(performance.now() - started) })
+    } catch {
+      console.warn('WeKnora retrieval observation write failed')
     }
   }
 
@@ -517,6 +556,8 @@ export class WeKnoraKnowledgeProvider implements KnowledgeProvider {
     rerankOutcome: string | null
     rawHits: number
     topScore: number | null
+    matchedBaseIds: string[]
+    unknownBaseAttribution: boolean
   }> {
     const byExternalId = new Map(scope.map(base => [base.externalId, base]))
     const { results, rerankOutcome } = await client.search({
@@ -527,7 +568,15 @@ export class WeKnoraKnowledgeProvider implements KnowledgeProvider {
       ...(signal === undefined ? {} : { signal }),
     })
     const eligible = results.filter(result => Number.isFinite(result.score) && (result.knowledge_base_id === undefined || byExternalId.has(result.knowledge_base_id)))
-    const diagnostics = { rawHits: eligible.length, topScore: eligible.length ? Math.max(...eligible.map(result => result.score)) : null }
+    const attributed = eligible.map(result => result.knowledge_base_id === undefined
+      ? (scope.length === 1 ? scope[0]?.id : undefined)
+      : byExternalId.get(result.knowledge_base_id)?.id)
+    const diagnostics = {
+      rawHits: eligible.length,
+      topScore: eligible.length ? Math.max(...eligible.map(result => result.score)) : null,
+      matchedBaseIds: [...new Set(attributed.filter((id): id is string => id !== undefined))],
+      unknownBaseAttribution: attributed.includes(undefined),
+    }
     // 4.4：去掉弱相关分段，每篇文档只留得分最高的分段；校验后取前 3 篇，被丢弃的由后面的候选补上。
     const best = new Map<string, typeof results[number]>()
     for (const result of [...results].sort((a, b) => b.score - a.score)) {

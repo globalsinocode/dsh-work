@@ -114,6 +114,7 @@ cp "${project_root}/scripts/release/release-integrity.mjs" "${bundle}/scripts/re
 mkdir -p "${bundle}/scripts/knowledge/reranker"
 cp "${project_root}/scripts/knowledge/reranker/server.py" "${bundle}/scripts/knowledge/reranker/"
 cp "${project_root}/scripts/knowledge/reranker/guarded_server.py" "${bundle}/scripts/knowledge/reranker/"
+cp "${project_root}/scripts/knowledge/daily-report.sql" "${bundle}/scripts/knowledge/"
 # C 档 P2 验收脚本（2026-10-28 已通过；用法与安全步骤见脚本开头），无依赖，在 Mac mini 上直接运行。
 cp "${project_root}/scripts/acceptance/c-tier-p2.mjs" "${bundle}/scripts/acceptance/"
 
