@@ -75,7 +75,7 @@ test('timeout chains show the effective value, the limiting layer and truncated 
   assert.match(chains.get('conversation')!.warning!, /2 个已发布 Agent 的运行超时大于 3 分钟/)
   assert.deepEqual({ actual: chains.get('admin-assistant')!.actual, limiter: chains.get('admin-assistant')!.limiter }, { actual: '3 分钟', limiter: '内置上限 180 秒' })
   assert.equal(chains.get('background')!.actual, '2 分钟')
-  assert.deepEqual({ actual: chains.get('knowledge')!.actual, limiter: chains.get('knowledge')!.limiter }, { actual: '20 秒', limiter: '检索超时 × 2 个请求' })
+  assert.deepEqual({ actual: chains.get('knowledge')!.actual, limiter: chains.get('knowledge')!.limiter }, { actual: '20 秒', limiter: '整轮检索共享期限' })
   assert.match(chains.get('automation')!.warning!, /1 个已启用任务的运行超时大于 3 分钟/)
   assert.deepEqual({ actual: chains.get('release-trial')!.actual, limiter: chains.get('release-trial')!.limiter }, { actual: '≤ 3 分钟', limiter: 'Runtime 单次执行超时' })
   assert.equal(chains.get('model')!.actual, '2 分钟')
@@ -84,7 +84,7 @@ test('timeout chains show the effective value, the limiting layer and truncated 
   const configured = new Map(buildRuntimeParametersOverview(input({
     settings: settings({ 'knowledge.search_timeout_seconds': 11, 'model.headers_timeout_seconds': 45 }),
   })).timeoutChains.map(chain => [chain.id, chain]))
-  assert.deepEqual({ actual: configured.get('knowledge')!.actual, limiter: configured.get('knowledge')!.limiter }, { actual: '22 秒', limiter: '检索超时 × 2 个请求' })
+  assert.deepEqual({ actual: configured.get('knowledge')!.actual, limiter: configured.get('knowledge')!.limiter }, { actual: '11 秒', limiter: '整轮检索共享期限' })
   assert.equal(configured.get('model')!.actual, '45 秒')
 
   const shortRuntime = new Map(buildRuntimeParametersOverview(input({

@@ -195,13 +195,13 @@ function timeoutChains(input: RuntimeParametersOverviewInput): TimeoutChain[] {
     id: 'model', name: '模型请求', actual: formatDuration(headers), limiter: '首个响应超时',
     layers: [`每次最多等 ${formatDuration(headers)}`, `最多重试 ${MODEL_ROUTE_RETRY_POLICY.maxRetries} 次，仍受运行超时截断`],
   })
-  const search = setting('knowledge.search_timeout_seconds', 10)
+  const search = setting('knowledge.search_timeout_seconds', 20)
   const tool = platformToolContracts.knowledge_search.timeoutMs / 1000
-  const total = Math.min(search * 2, tool)
+  const total = Math.min(search, tool)
   chains.push({
     id: 'knowledge', name: '知识库检索', actual: formatDuration(total),
-    limiter: search * 2 <= tool ? '检索超时 × 2 个请求' : '知识检索工具上限',
-    layers: [`检索 ${search} 秒 × 2 个串行请求`, `知识检索工具上限 ${tool} 秒`],
+    limiter: search <= tool ? '整轮检索共享期限' : '知识检索工具上限',
+    layers: [`检索、补充检索与文档元数据共享 ${search} 秒`, `知识检索工具上限 ${tool} 秒`],
   })
   return chains
 }
