@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, toRef } from 'vue'
+import { computed, ref, toRef } from 'vue'
 import { Close, CopyDocument, RefreshRight, Share, Warning } from '@element-plus/icons-vue'
 import { AssistantMessageContent, StatusTag } from '@dsh-work/ui-core'
 
 import ConversationMessageItem from './ConversationMessageItem.vue'
+import DeleteMoreMenu from './DeleteMoreMenu.vue'
 import RunApprovalNotice from './RunApprovalNotice.vue'
 import RunArtifactCards from './RunArtifactCards.vue'
 import AgentRecommendationCards from './AgentRecommendationCards.vue'
@@ -17,6 +18,7 @@ import { resultOutcomeLabels, useRunProgress } from '@/composables/useRunProgres
 import { useAuthStore } from '@/stores/auth'
 import type { AgentRecommendation, Artifact, ChatMessage, TaskRun } from '@/types/domain'
 import { mentionsUser } from '@/utils/mentions'
+import { ACTIVE_RUN_STATUSES } from '@/utils/task-conversation-timeline'
 import '@/styles/conversation-thread.css'
 
 /**
@@ -41,7 +43,16 @@ const props = withDefaults(defineProps<{
   previewKey?: string | null
   /** 提问卡片的回答正在发送：按钮显示加载中，避免重复发送。 */
   answeringQuestions?: boolean
-}>(), { canFollowUp: false, latest: true, canRetry: false, referencedFileIds: () => [], previewKey: null, answeringQuestions: false })
+  /**
+   * 对话删除（方案 4.1）：本人的个人对话中，提问与回答下方显示“⋯ → 删除”，删除整轮。
+   * 运行中的那一轮置灰；`removing` 时全部置灰。
+   */
+  removableRounds?: boolean
+  removing?: boolean
+}>(), {
+  canFollowUp: false, latest: true, canRetry: false, referencedFileIds: () => [], previewKey: null, answeringQuestions: false,
+  removableRounds: false, removing: false,
+})
 
 const authStore = useAuthStore()
 
@@ -56,6 +67,8 @@ const emit = defineEmits<{
   'open-recommended-agent': [recommendation: AgentRecommendation, prompt: string]
   /** 提问卡片“发送回答”与计划卡片的确认或修改意见：整理成的消息，由调用方作为本对话的下一条消息发送（功能规则 2.5、2.6）。 */
   'answer-questions': [prompt: string]
+  /** 删除这条消息所在的一轮（由调用方确认并调用接口）。 */
+  'remove-round': [message: ChatMessage]
 }>()
 
 const task = toRef(props, 'task')
@@ -200,6 +213,28 @@ function pastRunNote(message: ChatMessage) {
   return pastRunNotes.value.get(message.id)
 }
 
+/** 一轮的标识：有 Run 时为 Run，数据防护拦下、没有 Run 的提问自成一轮。 */
+function roundKey(message: ChatMessage) {
+  return message.runId ?? message.id
+}
+
+/** 悬停“删除”时标出的一轮。 */
+const highlightedRound = ref<string | null>(null)
+
+function highlightRound(message: ChatMessage, on: boolean) {
+  if (on) highlightedRound.value = roundKey(message)
+  else if (highlightedRound.value === roundKey(message)) highlightedRound.value = null
+}
+
+/** 运行中的一轮不能删除（服务端同样拒绝），同一段的其他轮照常可删。 */
+function roundRunning(message: ChatMessage) {
+  if (!message.runId) return false
+  const status = message.runId === task.value.id
+    ? task.value.status
+    : task.value.threadRuns?.find(run => run.runId === message.runId)?.status
+  return Boolean(status && ACTIVE_RUN_STATUSES.includes(status))
+}
+
 /** 写入外部系统但效果未知的操作：失败说明与停止提醒共用。 */
 const unknownExternalEffects = computed(() => task.value.result.pendingItems.filter(item => item.kind === 'external_effect_unknown' || item.kind === 'external_effect_applied'))
 
@@ -227,9 +262,24 @@ function messageBadge(message: ChatMessage) {
       :badge="messageBadge(message)"
       :show-requester="showRequester"
       :compact-own="!showRequester"
-      :class="{ 'conversation-message--latest': message.id === lastAssistantMessageId }"
+      :class="{
+        'conversation-message--latest': message.id === lastAssistantMessageId,
+        'conversation-message--doomed': highlightedRound === roundKey(message),
+      }"
       :tag="!isOwn(message) && mentionsUser(message, authStore.user.id) ? '@了你' : undefined"
     >
+      <template v-if="removableRounds && message.role === 'user'" #own-actions>
+        <button type="button" aria-label="复制提问" @click="emit('copy-answer', message.content)">
+          <el-icon><CopyDocument /></el-icon>
+        </button>
+        <DeleteMoreMenu
+          label="更多：提问"
+          :disabled="removing || roundRunning(message)"
+          :disabled-reason="roundRunning(message) ? '运行中' : ''"
+          @highlight="highlightRound(message, $event)"
+          @delete="emit('remove-round', message)"
+        />
+      </template>
       <template v-if="isTerminalRun && message.id === firstAssistantMessageId" #before>
         <RunProgressSummary :task="task" />
       </template>
@@ -286,6 +336,14 @@ function messageBadge(message: ChatMessage) {
         >
           <el-icon><Share /></el-icon>
         </button>
+        <DeleteMoreMenu
+          v-if="removableRounds"
+          label="更多：回答"
+          :disabled="removing || roundRunning(message)"
+          :disabled-reason="roundRunning(message) ? '运行中' : ''"
+          @highlight="highlightRound(message, $event)"
+          @delete="emit('remove-round', message)"
+        />
         <!-- 只在有用量时显示 Token；AI 同事名称已在身份行，不再重复。 -->
         <span v-if="belongsToCurrentRun(message) && task.tokenUsage" class="assistant-run-meta">
           {{ task.tokenUsage.toLocaleString() }} Token

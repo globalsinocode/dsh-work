@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
-import { ArrowLeft, Delete } from '@element-plus/icons-vue'
-import { ElMessageBox } from 'element-plus'
+import { ArrowLeft } from '@element-plus/icons-vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
 
 import ArtifactPreviewPanel from '@/components/conversation/ArtifactPreviewPanel.vue'
 import RunComposer from '@/components/conversation/RunComposer.vue'
@@ -18,9 +18,8 @@ import { useCollabConversationStore } from '@/stores/collab-conversations'
 import { useContentStore } from '@/stores/content'
 import { useTaskStore } from '@/stores/tasks'
 import type { Artifact, AgentConversation, AgentConversationSegment, ChatMessage, TaskRun } from '@/types/domain'
-import { conversationRemovalNotice } from '@/utils/content-lifecycle'
+import { roundDeletionNotice } from '@/utils/content-lifecycle'
 import { notifyActionFailure } from '@/utils/feedback'
-import { ACTIVE_RUN_STATUSES } from '@/utils/task-conversation-timeline'
 import '@/styles/conversation-thread.css'
 import KnowledgeBaseChips from '@/components/knowledge/KnowledgeBaseChips.vue'
 import KnowledgeBasePicker from '@/components/knowledge/KnowledgeBasePicker.vue'
@@ -63,7 +62,6 @@ const loading = ref(false)
 const loadError = ref('')
 const loadingEarlier = ref(false)
 const segmentErrors = ref<Record<string, string>>({})
-const removingSessionId = ref<string | null>(null)
 const scroller = ref<HTMLElement>()
 let generation = 0
 
@@ -73,14 +71,12 @@ const agentProfile = computed(() => contentStore.agents.find(item => item.id ===
 useContainerPageTitle(() => agent.value?.name ?? agentProfile.value?.name)
 const displaySegments = computed(() => [...segments.value].reverse())
 const newestSegment = computed(() => segments.value[0])
-/** 本页移除过的会话：先于服务端刷新生效，较早发出的刷新晚到时也不会把它们带回来或当作续写目标。 */
+/** 本页删光了轮次的会话：先于服务端刷新生效，较早发出的刷新晚到时也不会把它们带回来或当作续写目标。 */
 const removedSessionIds = ref(new Set<string>())
 const continueSessionId = computed(() => {
   const sessionId = conversation.value?.continueSessionId ?? null
   return sessionId && !removedSessionIds.value.has(sessionId) ? sessionId : null
 })
-/** 发送请求在途：新运行尚未进入列表，这时不允许移除（否则可能续写到正在归档的会话）。 */
-const sending = ref(false)
 /**
  * 选用的 Skill 只在新会话创建时固定（与工作模式“新对话”同一入口），所以选用后发送总是开始新会话；
  * 员工可见的 Skill 中找不到时视为未选用。
@@ -189,38 +185,61 @@ function segmentLink(segment: AgentConversationSegment) {
   return new URL(`/conversations/${segment.latestRun?.id ?? segment.sessionId}`, window.location.origin).toString()
 }
 
-/** 仍有运行在途的会话不能移除（服务端同样拒绝）：先停止当前运行。 */
-function canRemove(segment: AgentConversationSegment) {
-  const status = segmentTask(segment)?.status ?? segment.latestRun?.status
-  return !removingSessionId.value && !sending.value && !(status && ACTIVE_RUN_STATUSES.includes(status))
-}
+/** 删除在途：一次只删一轮，期间“删除”置灰。 */
+const removing = ref(false)
+/** 发送请求在途：新一轮尚未进入列表，这时不允许删除（否则可能删光正在续写的会话）。 */
+const sending = ref(false)
 
-/** 移除一段对话：与“历史对话”相同的逻辑移除（会话归档，文件与成果独立保留）。 */
-async function removeSegment(segment: AgentConversationSegment) {
+/**
+ * 删除一轮（对话删除方案 4.1）：这条消息所在的提问与回答一起删除。删的是这一段最近一轮时，这一段改为显示
+ * 剩下的最近一轮；一轮不剩时这一段随之移除，删光全部对话时停留在欢迎页。
+ */
+async function removeRound(segment: AgentConversationSegment, message: ChatMessage) {
   try {
-    await ElMessageBox.confirm(conversationRemovalNotice, '移除对话？', { confirmButtonText: '移除对话', cancelButtonText: '取消' })
+    await ElMessageBox.confirm(roundDeletionNotice, '删除这轮对话？', {
+      confirmButtonText: '删除', cancelButtonText: '取消', confirmButtonClass: 'el-button--danger',
+    })
   } catch {
     return
   }
   const current = generation
-  removingSessionId.value = segment.sessionId
+  const task = segmentTask(segment)
+  removing.value = true
+  let result: Awaited<ReturnType<typeof taskStore.removeRound>>
   try {
-    await taskStore.deleteConversation(segment.sessionId)
+    result = await taskStore.removeRound(segment.sessionId, message.id)
   } catch (cause) {
-    notifyActionFailure('移除对话', segment.title, cause)
+    notifyActionFailure('删除', '这轮对话', cause)
     return
   } finally {
-    removingSessionId.value = null
+    removing.value = false
   }
   if (current !== generation) return
-  removedSessionIds.value = new Set([...removedSessionIds.value, segment.sessionId])
-  segments.value = segments.value.filter(item => item.sessionId !== segment.sessionId)
-  if (previewSessionId.value === segment.sessionId) previewArtifact.value = null
-  emit('session-removed', segment.sessionId)
+  ElMessage.success('已删除')
   void conversations.refresh()
-  // 续写目标由服务端按仍有效的会话重新给出：移除的若是最近一段，下一条消息不能再续写它。
+  if (result.sessionArchived) {
+    removedSessionIds.value = new Set([...removedSessionIds.value, segment.sessionId])
+    segments.value = segments.value.filter(item => item.sessionId !== segment.sessionId)
+    if (previewSessionId.value === segment.sessionId) previewArtifact.value = null
+    emit('session-removed', segment.sessionId)
+  } else if (result.runId && segment.latestRun?.id === result.runId) {
+    // 删的是这一段最近一轮：改为显示剩下的最近一轮（多轮详情按时间列出各轮）。
+    const previous = task?.threadRuns?.filter(run => run.runId !== result.runId).at(-1)
+    segments.value = segments.value.map(item => item.sessionId === segment.sessionId
+      ? { ...item, latestRun: previous ? { id: previous.runId, status: previous.status } : null }
+      : item)
+  }
+  const latestRunId = segments.value.find(item => item.sessionId === segment.sessionId)?.latestRun?.id
+  // 只有多轮对话带各轮列表：找不到剩下的一轮时（如只剩被拦下的提问）按服务端重取这一段。
+  const lostLatest = !result.sessionArchived && result.runId && segment.latestRun?.id === result.runId && !latestRunId
   try {
-    await reloadNewest()
+    if (lostLatest) await reloadNewest()
+    else if (latestRunId) {
+      detailedRuns.delete(latestRunId)
+      await taskStore.refreshRun(latestRunId)
+    }
+    // 续写目标由服务端按仍有效的会话重新给出：这一段移除后下一条消息不再续写它。
+    if (result.sessionArchived) await reloadNewest()
   } catch (cause) {
     notifyActionFailure('刷新对话', `与“${agent.value?.name ?? 'AI 同事'}”的对话`, cause, '稍后重试。')
   }
@@ -381,8 +400,7 @@ async function submit(payload: { prompt: string; files: File[]; workspaceId: str
   sending.value = true
   try {
     const skill = selectedSkill.value
-    // 正在移除的会话不再续写：移除确认后发送，开启新会话。
-    const sessionId = skill || continueSessionId.value === removingSessionId.value ? null : continueSessionId.value
+    const sessionId = skill ? null : continueSessionId.value
     if (sessionId) {
       // 续写最近一段会话：与 A 的续写同一入口（POST /sessions/:id/runs）。
       const task = await taskStore.startRunWithSessionFiles(sessionId, {
@@ -513,16 +531,6 @@ watch(() => latestTask.value?.messages.at(-1)?.content.length, (length, previous
                 <span aria-hidden="true"></span>
                 <span>{{ segmentLabel(segment) }}</span>
                 <span aria-hidden="true"></span>
-                <button
-                  type="button"
-                  class="collab-segment__remove"
-                  :aria-label="`移除对话：${segment.title}`"
-                  :title="canRemove(segment) ? '移除对话' : '运行中，停止后可移除'"
-                  :disabled="!canRemove(segment)"
-                  @click="removeSegment(segment)"
-                >
-                  <el-icon><Delete /></el-icon>
-                </button>
               </p>
               <RunMessageList
                 v-if="segmentTask(segment)"
@@ -541,7 +549,10 @@ watch(() => latestTask.value?.messages.at(-1)?.content.length, (length, previous
                 @retry="retryRun"
                 @open-recommended-agent="openRecommendedAgent"
                 :answering-questions="answeringQuestions"
+                removable-rounds
+                :removing="removing || sending"
                 @answer-questions="answerQuestions"
+                @remove-round="removeRound(segment, $event)"
               />
               <p v-else-if="segmentErrors[segment.sessionId]" class="collab-segment__empty" role="alert">
                 这段对话暂时无法读取：{{ segmentErrors[segment.sessionId] }}
@@ -739,32 +750,6 @@ watch(() => latestTask.value?.messages.at(-1)?.content.length, (length, previous
   height: 1px;
   flex: 1;
   background: var(--dsh-color-border);
-}
-
-.collab-segment__remove {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: 24px;
-  margin-left: -4px;
-  padding: 0;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--dsh-color-muted);
-  cursor: pointer;
-}
-
-.collab-segment__remove:hover:not(:disabled),
-.collab-segment__remove:focus-visible {
-  background: var(--dsh-color-canvas);
-  color: var(--dsh-color-danger);
-}
-
-.collab-segment__remove:disabled {
-  cursor: not-allowed;
-  opacity: 0.4;
 }
 
 .collab-segment__empty {

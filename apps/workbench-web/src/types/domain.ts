@@ -912,6 +912,8 @@ export interface ConversationTarget {
   muted: boolean
   /** D38：群组中有 @ 本人的未读提醒（不受静音影响）；单聊恒为 false。 */
   mentioned?: boolean
+  /** 对话删除：与这位 AI 同事有运行在途的对话，暂不能删除全部对话。 */
+  hasActiveRun?: boolean
 }
 
 export interface AgentConversationSegment {

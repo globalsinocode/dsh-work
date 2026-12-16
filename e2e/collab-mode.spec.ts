@@ -227,7 +227,7 @@ test('MODE-E2E-04: work-mode links and bookmarks land on the collaboration count
 test('MODE-E2E-06: the chat list groups personal conversations by AI colleague and lists groups', async ({ page }) => {
   await switchToCollab(page)
   const list = page.getByRole('list', { name: '对话' })
-  const rows = list.getByRole('button')
+  const rows = list.locator('button.collab-target')
   await expect(rows).toHaveCount(3)
   // 同一 AI 同事的多次对话聚合为一行；群组各一行，按最近活动排序。
   await expect(list.getByRole('button', { name: /^dsh-work Assistant/ })).toHaveCount(1)
@@ -760,4 +760,65 @@ test('MODE-E2E-03: inside DingTalk on a phone, chats fill the screen and inputs 
   } finally {
     await context.close()
   }
+})
+
+test('CHAT-DELETE-E2E-01: deleting a round from its answer removes the question too; the last round empties the chat', async ({ page }) => {
+  await switchToCollab(page)
+  const list = page.getByRole('list', { name: '对话' })
+  await list.getByRole('button', { name: /^dsh-work Assistant/ }).click()
+  const chat = page.getByRole('region', { name: '与 dsh-work Assistant 的对话' })
+  await expect(chat.getByText('公司的委外加工业务应该如何处理发料和库存扣减？')).toBeVisible()
+  // 分隔线上不再有 #335 的移除图标；提问与回答下方都有“⋯”。
+  await expect(chat.getByRole('button', { name: /^移除对话/ })).toHaveCount(0)
+  await expect(chat.getByRole('button', { name: '更多：提问' })).toHaveCount(1)
+
+  await chat.getByRole('button', { name: '更多：回答' }).click()
+  const item = page.getByRole('menuitem', { name: '删除' })
+  await item.hover()
+  // 悬停“删除”时整轮（提问与回答）标浅红。
+  await expect(chat.locator('.conversation-message--doomed')).toHaveCount(2)
+  await item.click()
+  const dialog = page.getByRole('dialog', { name: '删除这轮对话？' })
+  await expect(dialog).toContainText('提问和回答会一起删除')
+  await dialog.getByRole('button', { name: '删除' }).click()
+  await expect(page.getByText('已删除', { exact: true })).toBeVisible()
+  // 这是唯一一轮：这一段消失，单聊停留在欢迎页，列表里的这一行随之离开（显示为待开始的单聊）。
+  await expect(chat.getByText('公司的委外加工业务应该如何处理发料和库存扣减？')).toHaveCount(0)
+  await expect(chat.getByText('开始与 dsh-work Assistant 对话')).toBeVisible()
+  await expect(page).toHaveURL(/\/c\/chats\/agent\/dsh-work-assistant$/)
+  await expect(list.locator('button.collab-target--pending')).toHaveCount(1)
+})
+
+test('CHAT-DELETE-E2E-02: the AI colleague row deletes all chats with it and closes the open chat', async ({ page }) => {
+  await switchToCollab(page)
+  const list = page.getByRole('list', { name: '对话' })
+  await list.getByRole('button', { name: /^dsh-work Assistant/ }).click()
+  await expect(page.getByRole('heading', { name: 'dsh-work Assistant', level: 1 })).toBeVisible()
+  await list.getByRole('button', { name: '更多：dsh-work Assistant' }).click()
+  await page.getByRole('menuitem', { name: '删除' }).click()
+  const dialog = page.getByRole('dialog', { name: '删除与“dsh-work Assistant”的全部对话？' })
+  await dialog.getByRole('button', { name: '删除' }).click()
+  await expect(page.getByText('已删除', { exact: true })).toBeVisible()
+  await expect(page).toHaveURL(/\/c\/chats$/)
+  await expect(page.getByText('选择一个对话，或点“＋”发起与 AI 同事的对话')).toBeVisible()
+  await expect(list.getByRole('button', { name: /^dsh-work Assistant/ })).toHaveCount(0)
+})
+
+test('CHAT-DELETE-E2E-03: on a phone a group leaves only my list and comes back when opened from 群组', async ({ page }) => {
+  await openNarrow(page, 390, 844)
+  const list = page.getByRole('list', { name: '对话' })
+  await expect(list.getByRole('button', { name: /^供应链经营分析/ })).toHaveCount(1)
+  await list.getByRole('button', { name: '更多：供应链经营分析' }).click()
+  await page.getByRole('menuitem', { name: '删除' }).click()
+  const dialog = page.getByRole('dialog', { name: '从对话列表移除“供应链经营分析”？' })
+  await expect(dialog).toContainText('你仍是群成员')
+  await dialog.getByRole('button', { name: '移除' }).click()
+  await expect(page.getByText('已从对话列表移除')).toBeVisible()
+  await expect(list.getByRole('button', { name: /^供应链经营分析/ })).toHaveCount(0)
+
+  // 窄屏没有“群组”标签：经群组链接打开（与从“群组”页进入同一地址），它回到列表。
+  await page.goto('/c/chats/group/ws-supply')
+  await expect(page.getByRole('heading', { name: '供应链经营分析', level: 1 })).toBeVisible()
+  await page.getByRole('button', { name: '返回对话列表' }).click()
+  await expect(list.getByRole('button', { name: /^供应链经营分析/ })).toHaveCount(1)
 })

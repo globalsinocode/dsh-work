@@ -547,7 +547,7 @@ test.describe('MODE-E2E-13 群组未读（S5e）', () => {
     const read = await page.request.post(`/api/workbench/v1/me/conversation-targets/group/${seed.workspaceId}/read`, { data: {} })
     expect(read.ok()).toBeTruthy()
     await page.goto('/c/chats')
-    const row = () => page.getByRole('list', { name: '对话' }).getByRole('button', { name: /P1 项目空间/ })
+    const row = () => page.getByRole('list', { name: '对话' }).getByRole('button', { name: /^P1 项目空间/ })
     await expect(row()).toBeVisible()
     await expect(row().getByTestId('conversation-unread')).toHaveCount(0)
 
@@ -567,7 +567,7 @@ test.describe('MODE-E2E-13 群组未读（S5e）', () => {
       await memberPage.getByRole('button', { name: '发送消息', exact: true }).click()
       await expect(memberPage.getByRole('region', { name: '群聊' }).locator('.user-message', { hasText: message })).toBeVisible()
       // 发言者本人：正打开该群组，自己的发言不产生未读。
-      await expect(memberPage.getByRole('list', { name: '对话' }).getByRole('button', { name: /P1 项目空间/ }).getByTestId('conversation-unread')).toHaveCount(0)
+      await expect(memberPage.getByRole('list', { name: '对话' }).getByRole('button', { name: /^P1 项目空间/ }).getByTestId('conversation-unread')).toHaveCount(0)
     } finally {
       await member.close()
     }
@@ -658,7 +658,7 @@ test.describe('MODE-E2E-17 @ 同事站内提醒（P1）', () => {
 
       // 第 3、4 步：接收人在对话列表看到“[有人@我]”；打开群组后清除。
       await receiver.page.goto('/c/chats')
-      const groupRow = receiver.page.getByRole('list', { name: '对话' }).getByRole('button', { name: /P1 项目空间/ })
+      const groupRow = receiver.page.getByRole('list', { name: '对话' }).getByRole('button', { name: /^P1 项目空间/ })
       await expect(groupRow.getByTestId('conversation-mention')).toHaveText('[有人@我]')
       await groupRow.click()
       await expect(receiver.page).toHaveURL(new RegExp(`/c/chats/group/${seed.workspaceId}$`))

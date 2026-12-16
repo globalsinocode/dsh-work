@@ -192,6 +192,24 @@ export const workbenchApi = {
     `/sessions/${encodeURIComponent(sessionId)}`,
     { method: 'DELETE' },
   ),
+  /** 对话删除：删除个人对话中的一轮（该消息所在 Run 的提问与回答）；一轮不剩时对话随之移除。 */
+  removeConversationRound: (sessionId: string, messageId: string) =>
+    request<{ sessionId: string; runId: string | null; removedMessageIds: string[]; title: string; sessionArchived: boolean }>(
+      `/sessions/${encodeURIComponent(sessionId)}/messages/${encodeURIComponent(messageId)}`,
+      { method: 'DELETE' },
+    ),
+  /** 对话删除：删除本人与这位 AI 同事的全部对话。 */
+  removeAgentConversations: (agentId: string) =>
+    request<{ agentId: string; archivedCount: number }>(
+      `/me/conversation-targets/agent/${encodeURIComponent(agentId)}/sessions`,
+      { method: 'DELETE' },
+    ),
+  /** 对话删除：群组从本人对话列表移除（hidden=true）或回到列表（hidden=false）。 */
+  setGroupHidden: (workspaceId: string, hidden: boolean) =>
+    request<{ workspaceId: string; hidden: boolean }>(
+      `/me/conversation-targets/group/${encodeURIComponent(workspaceId)}/hide`,
+      { method: hidden ? 'POST' : 'DELETE' },
+    ),
   /** TW-10：团队会话共享线程（全员可读的消息流 + Run 列表 + 归因）。before 取更早一页。 */
   getSessionThread: (sessionId: string, before?: string) =>
     request<SessionThread>(`/sessions/${encodeURIComponent(sessionId)}${before ? `?before=${encodeURIComponent(before)}` : ''}`),

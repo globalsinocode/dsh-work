@@ -253,11 +253,15 @@ test('删除与 AI 同事的全部对话：有运行中的对话时整体拒绝�
   const running = await f.run(b.id, 'running')
   await f.db.client`update runs set requested_by = ${userId} where id = ${running}`
   const path = `/me/conversation-targets/agent/${agentId}/sessions`
+  const row = async () => ((await f.api('/me/conversation-targets', { headers: { 'x-test-user-id': userId } })).body.data.items as Array<{ id: string; hasActiveRun: boolean }>)
+    .find(item => item.id === agentId)
+  assert.equal((await row())?.hasActiveRun, true, '列表标出有运行在途，前端据此置灰删除')
   const conflict = await del(path, userId)
   assert.equal(conflict.status, 409)
   assert.equal((await sessionRow(a.id)).status, 'active', '拒绝时一段也不归档')
 
   await f.db.client`update runs set status = 'succeeded' where id = ${running}`
+  assert.equal((await row())?.hasActiveRun, false)
   const done = await del(path, userId)
   assert.equal(done.status, 200)
   assert.equal(done.body.data.archivedCount, 2)

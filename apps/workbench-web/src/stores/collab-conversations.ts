@@ -93,5 +93,19 @@ export const useCollabConversationStore = defineStore('workbench-collab-conversa
     loaded.value = false
   }
 
-  return { targets, nextCursor, query, loading, loadingMore, error, loaded, hasMention, load, loadMore, refresh, markRead, reset }
+  /** 对话删除：删除与 AI 同事的全部对话，或把群组从本人列表移除；成功后从列表去掉这一行并刷新。 */
+  async function removeTarget(type: ConversationTarget['type'], id: string) {
+    if (type === 'agent') await workbenchApi.removeAgentConversations(id)
+    else await workbenchApi.setGroupHidden(id, true)
+    targets.value = targets.value.filter(item => !(item.type === type && item.id === id))
+    void refresh()
+  }
+
+  /** 打开不在列表里的群组时让它回到列表（CD6）；已在列表或没有移除记录时服务端不做改动。 */
+  async function restoreGroup(id: string) {
+    await workbenchApi.setGroupHidden(id, false)
+    void refresh()
+  }
+
+  return { targets, nextCursor, query, loading, loadingMore, error, loaded, hasMention, load, loadMore, refresh, markRead, reset, removeTarget, restoreGroup }
 })

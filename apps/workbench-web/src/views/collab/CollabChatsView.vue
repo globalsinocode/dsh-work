@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { ElMessage, ElMessageBox } from 'element-plus'
 
 import CollabAgentChat from '@/components/collab/CollabAgentChat.vue'
 import CollabGroupPage from '@/components/collab/CollabGroupPage.vue'
@@ -8,6 +9,9 @@ import CollabTargetList from '@/components/collab/CollabTargetList.vue'
 import { workbenchApi } from '@/api/client'
 import { useCollabConversationStore } from '@/stores/collab-conversations'
 import { useContentStore } from '@/stores/content'
+import type { ConversationTarget } from '@/types/domain'
+import { agentConversationsDeletionNotice, groupHideNotice } from '@/utils/content-lifecycle'
+import { notifyActionFailure } from '@/utils/feedback'
 
 /**
  * 协作模式对话页（S5c～S5e，D24～D29）：左栏统一对话列表，右栏为选中的单聊或群组。窄屏为
@@ -66,6 +70,60 @@ function openTarget(target: { type: 'agent' | 'group'; id: string }) {
   if (target.type === 'agent') void router.push({ name: 'collab-agent-chat', params: { agentId: target.id } })
   else void router.push({ name: 'collab-group-chat', params: { id: target.id } })
 }
+
+/**
+ * 对话删除（方案 4.1）：AI 同事一行删除与它的全部对话，群组一行只从本人列表移除。正在打开的就是这一行时
+ * 先关闭，右侧回到“选择一个对话”（先离开群组，避免打开中的群组又被恢复到列表）。
+ */
+async function removeTarget(target: ConversationTarget) {
+  const agent = target.type === 'agent'
+  try {
+    await ElMessageBox.confirm(
+      agent ? agentConversationsDeletionNotice : groupHideNotice,
+      agent ? `删除与“${target.name}”的全部对话？` : `从对话列表移除“${target.name}”？`,
+      { confirmButtonText: agent ? '删除' : '移除', cancelButtonText: '取消', confirmButtonClass: 'el-button--danger' },
+    )
+  } catch {
+    return
+  }
+  if (target.type === 'group') {
+    restoredGroups.delete(target.id)
+    if (pendingGroup.value === target.id) pendingGroup.value = ''
+  }
+  try {
+    await conversations.removeTarget(target.type, target.id)
+  } catch (cause) {
+    notifyActionFailure(agent ? '删除' : '移除', agent ? `与“${target.name}”的对话` : `群组“${target.name}”`, cause)
+    return
+  }
+  // 成功后再关闭：失败时打开中的对话保持不动。打开中的群组已在核对之外（pendingGroup 只随打开变化）。
+  if (activeKey.value === `${target.type}:${target.id}`) await router.push({ name: 'collab-chats' })
+  ElMessage.success(agent ? '已删除' : '已从对话列表移除')
+}
+
+/**
+ * 打开一个不在对话列表里的群组（例如从“群组”页进入本人移除过的群）时让它回到列表（CD6）。列表分页加载，
+ * 不在已加载的几页里的群组也会调用，接口幂等，没有移除记录时不改动。
+ */
+/** 本页已恢复过的群组：不在已加载几页里的群组恢复后仍不在列表中，不再反复调用。 */
+const restoredGroups = new Set<string>()
+/** 打开过、尚待与列表核对的群组：列表加载完之前就离开也照样核对。 */
+const pendingGroup = ref('')
+watch(groupId, (id) => { if (id) pendingGroup.value = id }, { immediate: true })
+watch([pendingGroup, () => conversations.loaded, () => conversations.loading, () => conversations.query.trim()], ([id, loaded, loading, query]) => {
+  if (!id || loading) return
+  // 窄屏打开群组时列表不在页面上、可能尚未加载：先加载第一页再核对（启动时列表会被重置，所以跟着加载状态走）。
+  if (!loaded) {
+    if (!conversations.error) void conversations.load('')
+    return
+  }
+  // 搜索中的列表不全：清空搜索后再核对。
+  if (query) return
+  pendingGroup.value = ''
+  if (restoredGroups.has(id) || conversations.targets.some(item => item.type === 'group' && item.id === id)) return
+  restoredGroups.add(id)
+  void conversations.restoreGroup(id).catch(() => undefined)
+}, { immediate: true })
 
 function startAgent(id: string) {
   void router.push({ name: 'collab-agent-chat', params: { agentId: id } })
@@ -167,6 +225,7 @@ onBeforeUnmount(() => {
       :pending-agent="pendingAgent"
       @select="openTarget"
       @start-agent="startAgent"
+      @remove="removeTarget"
     />
     <div class="collab-chats__pane">
       <CollabAgentChat

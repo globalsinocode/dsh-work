@@ -40,6 +40,7 @@ interface TargetRow {
   unreadCount: number
   muted: boolean
   mentioned: boolean
+  hasActiveRun: boolean
 }
 
 interface SegmentRow {
@@ -127,7 +128,17 @@ export class PostgresConversationTargetService implements ConversationTargetStor
                 join sessions mms on mms.tenant_id = mm.tenant_id and mms.id = mm.session_id and mms.status = 'active'
                 where mm.tenant_id = ${tenantId} and mm.mentioned_user_id = ${input.userId}
                   and mm.workspace_id = t.id and mm.read_at is null
-             ) as mentioned
+             ) as mentioned,
+             t.type = 'agent' and exists (
+               select 1 from runs ar
+                 join sessions ars on ars.tenant_id = ar.tenant_id and ars.id = ar.session_id
+                 join workspaces arw on arw.tenant_id = ars.tenant_id and arw.id = ars.workspace_id
+                 join agent_versions arv on arv.tenant_id = ars.tenant_id and arv.id = ars.agent_version_id
+                where ar.tenant_id = ${tenantId} and ar.status in ('queued', 'running', 'waiting', 'cancel_requested')
+                  and ars.status = 'active' and ars.audience = 'workbench' and ars.created_by = ${input.userId}
+                  and arw.workspace_type = 'personal' and arw.created_by = ${input.userId}
+                  and arv.agent_id = t.id
+             ) as "hasActiveRun"
         from targets t
         left join lateral (
           select m.role, m.content, m.created_at,
@@ -188,6 +199,7 @@ export class PostgresConversationTargetService implements ConversationTargetStor
       unreadCount: Number(row.unreadCount),
       muted: row.type === 'group' && row.muted,
       mentioned: row.type === 'group' && row.mentioned,
+      hasActiveRun: row.type === 'agent' && row.hasActiveRun,
     }))
     const last = rows[items.length - 1]
     return {

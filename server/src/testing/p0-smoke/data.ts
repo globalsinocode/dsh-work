@@ -400,12 +400,14 @@ export const mockTasks: TaskRun[] = [
     messages: [
       {
         id: 'msg-31',
+        runId: 'run-260827-002',
         role: 'user',
         content: '公司的委外加工业务应该如何处理发料和库存扣减？',
         createdAt: '昨天 11:32',
       },
       {
         id: 'msg-32',
+        runId: 'run-260827-002',
         role: 'assistant',
         content: '委外加工发料应依据已审核的委外订单执行，仓库按委外领料单出库，材料仍计入企业委外库存。供应商报工或收货后，系统按 BOM 定额与允许损耗进行扣减。超耗部分需由采购和生产部门确认后单独处理。',
         createdAt: '昨天 11:33',

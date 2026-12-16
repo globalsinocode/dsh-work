@@ -8,6 +8,7 @@ import type { ConversationTarget, Workspace } from '@/types/domain'
 import { formatActivityTimeShort } from '@/utils/activity-time'
 import CreateProjectSpaceDialog from '../CreateProjectSpaceDialog.vue'
 import CollabAgentPickerDialog from './CollabAgentPickerDialog.vue'
+import DeleteMoreMenu from '../conversation/DeleteMoreMenu.vue'
 
 /**
  * 协作模式对话页列表栏（D24）：单聊（按 AI 同事聚合）与群组按最近活动排序，支持搜索与分页；
@@ -20,6 +21,8 @@ const props = defineProps<{
 const emit = defineEmits<{
   select: [target: { type: 'agent' | 'group'; id: string }]
   'start-agent': [agentId: string]
+  /** 对话删除（方案 4.1）：AI 同事一行删除全部对话，群组一行从本人列表移除；由调用方确认。 */
+  remove: [target: ConversationTarget]
 }>()
 
 const store = useCollabConversationStore()
@@ -140,7 +143,7 @@ function onPick(agentId: string) {
               </span>
             </button>
           </li>
-          <li v-for="target in store.targets" :key="keyOf(target)">
+          <li v-for="target in store.targets" :key="keyOf(target)" class="collab-target-row">
             <button
               type="button"
               class="collab-target"
@@ -175,6 +178,14 @@ function onPick(agentId: string) {
                 </span>
               </span>
             </button>
+            <span class="collab-target__more">
+              <DeleteMoreMenu
+                :label="`更多：${target.name}`"
+                :disabled="target.type === 'agent' && target.hasActiveRun === true"
+                disabled-reason="运行中"
+                @delete="emit('remove', target)"
+              />
+            </span>
           </li>
         </ul>
         <p v-else-if="!store.error" class="collab-target-list__empty">
@@ -236,5 +247,19 @@ function onPick(agentId: string) {
 }
 .collab-target__mention { margin-right: 2px; color: var(--el-color-danger); }
 .collab-target__unread--muted { color: var(--dsh-color-muted); background: var(--dsh-color-border); }
+.collab-target-row { position: relative; }
+/* “⋯”在悬停或聚焦时盖住时间出现；触屏没有悬停，常显。 */
+.collab-target__more { position: absolute; top: 8px; right: 8px; opacity: 0; transition: opacity 0.15s; }
+.collab-target-row:hover .collab-target__more, .collab-target-row:focus-within .collab-target__more { opacity: 1; }
+.collab-target-row:hover .collab-target__time, .collab-target-row:focus-within .collab-target__time { visibility: hidden; }
+.collab-target__more :deep(.delete-more-menu__trigger) {
+  display: grid; width: 28px; height: 24px; padding: 0; place-items: center; border: 0; border-radius: 6px;
+  color: var(--dsh-color-muted); background: transparent; cursor: pointer;
+}
+.collab-target__more :deep(.delete-more-menu__trigger:hover) { color: var(--dsh-color-ink); background: var(--collab-row-active); }
+@media (hover: none) {
+  .collab-target__more { opacity: 1; }
+  .collab-target__time { visibility: hidden; }
+}
 .collab-target-list__sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 </style>
