@@ -427,7 +427,7 @@ test('服务层直接调用同样执行完整门禁（防御性：不依赖路�
   await assert.rejects(
     () => usage.getWorkspaceUsage({ workspaceId: ws, actorUserId: `${ws}-stranger` }),
     (error: unknown) => (error as { status?: number; code?: string }).status === 403
-      && (error as { code?: string }).code === 'permission_denied',
+      && (error as { code?: string }).code === 'workspace_access_denied',
     '服务层必须把非成员翻译成类型化 403',
   )
   await assert.rejects(

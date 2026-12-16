@@ -71,7 +71,7 @@ test('requireTeamRole enforces team member roles and rejects non-members', async
   // Non-member rejected with the existing membership wording.
   await assert.rejects(
     authorization.requireTeamRole(workspaceId, outsiderId, ['owner', 'member']),
-    /不是成员/,
+    /工作空间不存在、已归档或当前用户无权访问/,
   )
 
   // Unknown workspace rejected with the existing membership wording.

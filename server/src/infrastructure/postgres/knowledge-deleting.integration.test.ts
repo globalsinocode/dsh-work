@@ -471,7 +471,7 @@ test('连接配置修订：地址/凭据变化单调 +1，仅启停或嵌入模�
 })
 
 test('员工删除走同一删除状态机：叶子检查、成功收敛、外部效果未知保持 deleting 并由管理端对账', async () => {
-  await database`update roles set permissions = '["workbench:use","knowledge:view","knowledge:bases"]'::jsonb where id = 'role-employee'`
+  await database`update roles set permissions = '["workbench:use","admin:knowledge:write"]'::jsonb where id = 'role-employee'`
   await database`
     insert into org_department_members (tenant_id, department_id, user_id, is_primary)
     values (${tenantId}, 'dept-supply', ${EMPLOYEE}, true)

@@ -197,7 +197,7 @@ export class PostgresAuthorizationService {
         throw authorizationDenied('当前用户没有员工工作台使用权限')
       }
       if (!workspaceType) {
-        throw authorizationDenied('工作空间不存在、已归档或当前用户不是成员')
+        throw workspaceAccessDenied()
       }
       const dataScopes = await this.resolveDataScopes(identity, workspaceId, input.dataScopes)
       return { ...identity, workspaceId, workspaceType, dataScopes }
@@ -530,7 +530,7 @@ export class PostgresAuthorizationService {
       throw authorizationDenied('当前用户没有员工工作台使用权限')
     }
     if (workspaceId && !snapshot.workspaceType) {
-      throw authorizationDenied('工作空间不存在、已归档或当前用户不是成员')
+      throw workspaceAccessDenied()
     }
     if (!snapshot.principalId || !snapshot.principalAgentId || snapshot.principalAuthVersion === null) {
       throw authorizationDenied('Agent 执行身份不存在或已停用')

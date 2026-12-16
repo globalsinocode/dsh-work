@@ -584,14 +584,14 @@ export class PostgresKnowledgeBaseService implements KnowledgeBaseService {
                    join org_departments md on md.tenant_id = m.tenant_id and md.id = m.department_id and md.status = 'active'
                   where m.tenant_id = kb.tenant_id and m.user_id = ${userId} and m.department_id = kb.owner_department_id
                )
-               or kb.owner_user_id = ${userId}
+               or coalesce(kb.owner_user_id = ${userId}, false)
              ) as "ownedByMe",
              (
                exists (
                  select 1 from external_knowledge_base_maintainers mt
                   where mt.tenant_id = kb.tenant_id and mt.knowledge_base_id = kb.id and mt.user_id = ${userId}
                )
-               or kb.owner_user_id = ${userId}
+               or coalesce(kb.owner_user_id = ${userId}, false)
              ) as "maintainedByMe"
         from external_knowledge_bases kb
         left join org_departments d on d.tenant_id = kb.tenant_id and d.id = kb.owner_department_id

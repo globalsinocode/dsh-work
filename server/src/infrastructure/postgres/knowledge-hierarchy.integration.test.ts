@@ -118,9 +118,9 @@ before(async () => {
 
   await database`
     insert into roles (id, tenant_id, code, name, permissions) values
-      ('role-h-view', ${tenantId}, 'h_view', '知识库查看', '["workbench:use","knowledge:view"]'),
-      ('role-h-docs', ${tenantId}, 'h_docs', '知识库文档管理', '["workbench:use","knowledge:docs"]'),
-      ('role-h-bases', ${tenantId}, 'h_bases', '知识库管理', '["workbench:use","knowledge:bases"]')
+      ('role-h-view', ${tenantId}, 'h_view', '知识库查看', '["workbench:use"]'),
+      ('role-h-docs', ${tenantId}, 'h_docs', '知识库文档管理', '["workbench:use"]'),
+      ('role-h-bases', ${tenantId}, 'h_bases', '知识库管理', '["workbench:use","admin:knowledge:write"]')
   `
   await addUser(users.bases, ['role-employee', 'role-h-bases'])
   await addUser(users.viewer, ['role-employee', 'role-h-view'])
