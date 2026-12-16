@@ -361,6 +361,8 @@ export interface BuiltinSkill {
   description: string
   version: string
   scenario: BuiltinSkillScenario
+  /** 只为这个 Agent 装配；缺省为全部员工侧 Agent。 */
+  agentId?: string
   instructions: string
   tools: string[]
   files: Array<{ path: string; size: number }>

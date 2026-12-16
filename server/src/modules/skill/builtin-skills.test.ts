@@ -105,4 +105,8 @@ test('a Skill dedicated to one Agent is assembled only for that Agent', () => {
   assert.equal(catalog.resolve({ agentId: 'agent-app-developer', disabled: [], covering: [] }).skills.length, catalog.skills.length)
   assert.equal(resolved('agent-app-developer').exclusions.length, 1)
   assert.deepEqual(resolved('agent-other').exclusions, [], '其他 Agent 不记录与自己无关的停用')
+  const status = catalog.status([])
+  assert.deepEqual(status.skills.filter(skill => skill.agentId).map(skill => [skill.id, skill.agentId]),
+    [['dsh-work-ferry-app', 'agent-app-developer']], '管理端状态带上专用 Agent，Agent 编辑页据此显示')
+  assert.equal(status.skills.filter(skill => !skill.agentId).every(skill => !('agentId' in skill)), true)
 })
