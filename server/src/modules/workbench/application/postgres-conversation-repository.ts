@@ -331,9 +331,7 @@ export class PostgresConversationRepository {
              where tenant_id = ${tenantId} and workspace_id = ${workspaceId}
                and user_id = ${input.userId}
           `
-          if (!member) {
-            throw authorizationDenied('当前空间身份没有权限创建共享会话')
-          }
+          if (!member) throw workspaceAccessDenied()
           return insertSession(transaction)
         })
         notifyWorkspaceActivity(workspaceId)

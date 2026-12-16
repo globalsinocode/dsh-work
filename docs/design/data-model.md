@@ -159,8 +159,8 @@ flowchart LR
 | `mcp_oauth_authorization_requests` | 员工发起的 OAuth 授权请求及其结果（迁移 0180） | `state` 只存摘要、只能用一次，用掉后清空 `code_verifier`；`result` 为空表示进行中，过了 `expires_at` 仍为空即超时；过期满 1 天后每天清理 |
 | `mcp_attempt_skips` | 运行时跳过的个人授权 Connector（迁移 0177） | 按 Attempt + Connector 唯一；原因为未授权、需要重新授权或连不上；Worker 启动时写入，同一 Attempt 再次启动时按本次结果覆盖，加载成功的删除；随 Attempt 删除 |
 | `credential_refs`、`credential_secrets` | 凭据引用与加密密文 | 密文为 AES-256-GCM；接口不回显、不导出密钥正文 |
-| `speech_transcription_settings` | 下游原语音转写配置（迁移 0145，2026-12-16 代码已删除，表只留作历史；语音输入见 `speech_settings`） | 每租户至多一条；API Key 只经 `credential_refs`/`credential_secrets` 加密保存并返回末四位；记录固定 HTTPS 地址、模型、启用状态、管理员确认的地域/留存/训练用途/子处理方/可验证 zero-retention 证据/批准引用与最近检查结果；不保存音频或转写正文 |
-| `speech_transcription_attempts`、`speech_transcription_slots` | 下游原语音上传尝试、账本与在途槽位（迁移 0147，表只留作历史） | 只存次数、字节数、音频秒数、状态与稳定错误码；`ip_key` 为客户端地址不可逆摘要；不保存音频、转写正文、文件名或原始 IP；槽位按用户唯一、租约过期可回收 |
+| `speech_transcription_settings` | 下游原语音转写配置（迁移 0145，2026-12-16 代码已删除，表只留作历史，数据由下游迁移 0187 清空并删除其 API Key；语音输入见 `speech_settings`） | 每租户至多一条；API Key 只经 `credential_refs`/`credential_secrets` 加密保存并返回末四位；记录固定 HTTPS 地址、模型、启用状态、管理员确认的地域/留存/训练用途/子处理方/可验证 zero-retention 证据/批准引用与最近检查结果；不保存音频或转写正文 |
+| `speech_transcription_attempts`、`speech_transcription_slots` | 下游原语音上传尝试、账本与在途槽位（迁移 0147，表只留作历史，数据由 0187 清空） | 只存次数、字节数、音频秒数、状态与稳定错误码；`ip_key` 为客户端地址不可逆摘要；不保存音频、转写正文、文件名或原始 IP；槽位按用户唯一、租约过期可回收 |
 | `prompt_enhancements`、`prompt_enhancement_slots` | 提示词增强业务记录与在途槽位（功能规则第 2.5 节） | 只保存草稿长度、HMAC 请求摘要、增强结果与安全终态，不保存原文；`(user_id, request_id)` 幂等，`run_id` 绑定后唯一；`succeeded/failed/cancelled` 为不可回退终态，终态满 7 天由独立清理服务删除；在途槽位按用户唯一并在终态释放 |
 
 ## 8. 模型与 Runtime
@@ -287,6 +287,7 @@ Run 和 Attempt 的普通状态转换不能从终态回退。只有失败或取�
 - 下游自有功能的迁移（原 0136～0141，2026-12-02 因与上游撞号重编号为 0143～0148）：[个人知识库归属](../../server/migrations/0143_personal_knowledge_bases.sql)：`external_knowledge_bases.owner_user_id` 与部门归属二选一；[Skill 分类清单](../../server/migrations/0144_skill_category_taxonomy.sql)：历史自由文本归为“其他”；[语音转写](../../server/migrations/0145_speech_transcription.sql)、[提示词增强](../../server/migrations/0146_prompt_enhancements.sql)、[转写上传限额](../../server/migrations/0147_speech_transcription_limits.sql)、[转写策略证据](../../server/migrations/0148_speech_transcription_policy_evidence.sql)：新增语音转写与提示词增强的表、列和索引，见功能规则第 2.5 节。
 - [终端统计](../../server/migrations/0149_usage_terminals.sql)：`product_events.terminal` 与 `runs.client_terminal` 可空终端类别列（上游运营概览改版 UO-S1，原编号 0143，为避开下游 0143～0148 改为 0149；语句幂等、不改写已有行），见运营概览改版方案。
 - [知识库父子树与删除占位](../../server/migrations/0183_knowledge_base_hierarchy.sql)：`external_knowledge_connections.configuration_revision`；`external_knowledge_bases.parent_id`（同租户自引用 FK 与部分索引）与 `deleting` 状态、删除快照列；无旧数据回填（迁移前存量库都是根库），见[企业知识库父子库方案](knowledge-base-hierarchy-plan.md)。
+- [清空旧语音转写](../../server/migrations/0187_purge_speech_transcription.sql)（下游，2026-12-16）：清空 `speech_transcription_settings`、`speech_transcription_attempts`、`speech_transcription_slots`，并删除旧配置引用的 `credential_refs`（`credential_secrets` 级联删除）；只删数据，不删表。
 
 - [取消发送员工身份](../../server/migrations/0176_drop_mcp_employee_identity.sql)（UA-S0）：删除 `mcp_connector_profiles.employee_identity_enabled` 与 `mcp_attempt_call_contexts`，不可回滚；`mcp_invocation_audits.call_context` 保留为历史记录（MCP 员工个人授权方案 5.0）。
 - [MCP 员工个人授权](../../server/migrations/0177_mcp_user_authorizations.sql)（UA-S1a）：新增 `mcp_user_authorizations`、`mcp_attempt_skips`、`mcp_connector_profiles.token_instructions` 与 `mcp_invocation_audits.auth_type`；只加表与列，可与上一版本同时运行；回退到上一版本前不能存在个人 Token 的 Connector（上一版本不认识该认证方式）。

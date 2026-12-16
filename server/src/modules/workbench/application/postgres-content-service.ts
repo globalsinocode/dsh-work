@@ -1378,7 +1378,7 @@ export class PostgresContentService {
          where tenant_id = ${tenantId} and workspace_id = ${workspaceId}
            and user_id = ${actorUserId}
       `
-      if (!member) throw authorizationDenied('当前用户不是该空间的成员')
+      if (!member) throw workspaceAccessDenied()
       await transaction`
         insert into file_objects (
           id, tenant_id, workspace_id, session_id, storage_key, original_name, mime_type,
@@ -1469,7 +1469,7 @@ export class PostgresContentService {
        where tenant_id = ${tenantId} and workspace_id = ${workspaceId}
          and user_id = ${actorUserId}
     `
-    if (!member) throw authorizationDenied('当前用户不是该空间的成员')
+    if (!member) throw workspaceAccessDenied()
   }
 
   /** 团队空间文件上传的成员闸门：空间成员（设计方案 14.6 起没有只读身份）才能上传。 */
@@ -2159,7 +2159,7 @@ export class PostgresContentService {
          where tenant_id = ${tenantId} and workspace_id = ${workspaceId}
            and user_id = ${actorUserId}
       `
-      if (!member) throw authorizationDenied('当前用户不是该空间的成员')
+      if (!member) throw workspaceAccessDenied()
       await action(transaction)
     })
   }

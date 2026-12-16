@@ -1,9 +1,10 @@
 import type { ReservedSql } from 'postgres'
 
 import { slotsBetween } from '../../domain/execution-schedule.ts'
+import { diagnosticMessage } from '../../security/safe-observability.ts'
 import type { DatabaseClient } from '../../infrastructure/postgres/database.ts'
 import type { PostgresAutomationRepository } from './postgres-automation-repository.ts'
-import type { AutomationService } from './automation-service.ts'
+import { automationFailureContext, safeAutomationErrorCode, type AutomationService } from './automation-service.ts'
 import type { AutomationModuleConfig, AutomationRecord } from './automation-types.ts'
 import type { AgentRoutineService } from './agent-routine-service.ts'
 
@@ -15,6 +16,38 @@ export interface ProjectTaskScheduleSource {
 }
 
 const OWNER_LOCK_NAME = 'dsh-work-automation-trigger-sweep'
+
+// 下游：调度失败只写结构化事件（稳定错误码 + 遮盖后的消息），不打印原始异常对象，避免把连接串、令牌等写进日志。
+function logStructuredEvent(event: string, fields: Record<string, unknown>): void {
+  try {
+    console.error(JSON.stringify({ event, at: new Date().toISOString(), ...fields }))
+  } catch {
+    // 可观测性不能替换真实失败：序列化失败时不回退打印原始异常。
+  }
+}
+
+function safeErrorFields(error: unknown): { error_code: string; message: string } {
+  return {
+    error_code: safeAutomationErrorCode(error),
+    message: diagnosticMessage(error instanceof Error ? error.message : String(error)),
+  }
+}
+
+/** 扫描本身失败：可能发生在取任务之前，只带阶段，不伪造任务 id。 */
+function logSweepFailure(phase: string, error: unknown): void {
+  logStructuredEvent('automation.sweep_failed', { phase, ...safeErrorFields(error) })
+}
+
+/** 单个自动任务派发失败：execution_id 只在服务层明确交回时写入，拿不到就 stage=unknown。 */
+function logDispatchFailure(automationId: string, error: unknown): void {
+  const context = automationFailureContext(error)
+  logStructuredEvent('automation.dispatch_failed', {
+    automation_id: automationId,
+    ...(context?.executionId ? { execution_id: context.executionId } : {}),
+    stage: context?.stage ?? 'unknown',
+    ...safeErrorFields(error),
+  })
+}
 
 interface OwnerSession {
   connection: ReservedSql
@@ -86,7 +119,7 @@ export class AutomationTriggerSweep {
         automations: await this.service.retryAfterRestart(),
         routines: await this.agentRoutines?.retryAfterRestart() ?? 0,
         projectTasks: await this.projectTasks?.retryAfterRestart?.().catch((error: unknown) => {
-          console.error('project task restart retry failed', error)
+          logStructuredEvent('project_task.restart_retry_failed', safeErrorFields(error))
           return 0
         }) ?? 0,
       }
@@ -95,15 +128,14 @@ export class AutomationTriggerSweep {
       }
       await this.tick()
     } catch (error) {
+      logSweepFailure('startup', error)
       // 启动失败必须连同会话锁一起释放：否则锁挂在游离/归还的池化连接上，
       // 其它实例永远无法取得调度所有权。
       await this.close()
       throw error
     }
     this.timer = setInterval(() => {
-      void this.tick().catch((error: unknown) => {
-        console.error('automation trigger sweep tick failed', error)
-      })
+      void this.runScheduledTick()
     }, this.config.sweepIntervalMs)
     this.timer.unref()
     return true
@@ -151,7 +183,7 @@ export class AutomationTriggerSweep {
       console.warn('automation trigger sweep owner lock lost and regained')
       return true
     } catch (error) {
-      console.error('automation trigger sweep owner lock lost; database unavailable, retrying next pass', error)
+      logSweepFailure('owner_lock_reacquire', error)
       return false
     }
   }
@@ -186,7 +218,7 @@ export class AutomationTriggerSweep {
       `
       return row?.held === true ? 'held' : 'lost'
     } catch (error) {
-      console.error('automation trigger sweep owner lock check failed', error)
+      logSweepFailure('owner_lock_check', error)
       return 'unknown'
     }
   }
@@ -202,6 +234,11 @@ export class AutomationTriggerSweep {
     return this.regainOwnerLock()
   }
 
+  /** 定时器每轮入口：失败只记结构化事件，不让异常逃出定时器。 */
+  async runScheduledTick(): Promise<void> {
+    await this.tick().catch((error: unknown) => logSweepFailure('periodic_tick', error))
+  }
+
   async tick(): Promise<void> {
     if (this.processing || this.closed) return
     this.processing = true
@@ -211,12 +248,12 @@ export class AutomationTriggerSweep {
       const now = new Date()
       for (const task of await this.automations.listDue(now)) {
         await this.processTask(task, now).catch((error: unknown) => {
-          console.error(`automation task ${task.id} sweep failed`, error)
+          logDispatchFailure(task.id, error)
         })
       }
       await this.agentRoutines?.processDue(now)
       await this.projectTasks?.processDueSchedules(now).catch((error: unknown) => {
-        console.error('project task schedule sweep failed', error)
+        logStructuredEvent('project_task.schedule_sweep_failed', safeErrorFields(error))
       })
     } finally {
       this.processing = false

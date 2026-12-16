@@ -457,6 +457,12 @@ test('KB-ADM-02 个人库：仅平台管理员可见，不进入需要处理，�
   // 个人库不能直接增删授权。
   assert.equal((await api(ADMIN, 'POST', `${adminBase}/bases/kb-personal/grants`, { departmentId: 'dept-finance' })).status, 409)
   assert.equal((await api(ADMIN, 'DELETE', `${adminBase}/bases/kb-personal/grants/none`)).status, 404)
+  // 个人库也不能设置全员/人员可见范围或维护人，否则会被共享给他人。
+  assert.equal((await api(ADMIN, 'PUT', `${adminBase}/bases/kb-personal/audience`, { allEmployees: true, userIds: [] })).status, 409)
+  assert.equal((await api(ADMIN, 'PUT', `${adminBase}/bases/kb-personal/maintainers`, { userIds: [EMPLOYEE] })).status, 409)
+  assert.equal((await database<{ n: number }[]>`
+    select count(*)::int as n from external_knowledge_base_maintainers where tenant_id = ${tenantId} and knowledge_base_id = 'kb-personal'
+  `)[0]?.n, 0)
 
   // 未带转换意图、伪造所有者/scope 均被拒绝。
   assert.equal((await api(ADMIN, 'PATCH', `${adminBase}/bases/kb-personal`, { ownerDepartmentId: 'dept-finance' })).status, 422)

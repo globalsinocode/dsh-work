@@ -747,6 +747,7 @@ export class PostgresKnowledgeAdminService {
   async setAudience(actorId: string, knowledgeBaseId: string, input: { allEmployees: boolean; userIds: string[] }): Promise<KnowledgeAdminBaseList> {
     await requireAdminModuleActor(this.database, actorId, 'knowledge', 'write')
     const base = await this.requireBase(knowledgeBaseId)
+    if (base.scope === 'personal') throw stateConflict('个人库只能自己使用；如需共享请先转为部门库')
     const next = await normalizeVisibility(this.database, { all: input.allEmployees, userIds: input.userIds }, '知识库可见范围')
     const changed = await this.database.begin(async transaction => {
       const before = await readNormalizedVisibility(transaction, 'knowledge_base', base.id)
@@ -766,6 +767,7 @@ export class PostgresKnowledgeAdminService {
   async setMaintainers(actorId: string, knowledgeBaseId: string, userIds: string[]): Promise<KnowledgeAdminBaseList> {
     await requireAdminModuleActor(this.database, actorId, 'knowledge', 'write')
     const base = await this.requireBase(knowledgeBaseId)
+    if (base.scope === 'personal') throw stateConflict('个人库只能自己使用；如需共享请先转为部门库')
     const ids = [...new Set(userIds.map(id => id.trim()).filter(Boolean))].sort()
     if (ids.length > 20) throw invalidRequest('维护人最多 20 人')
     if (ids.length) {

@@ -224,6 +224,7 @@ export class MemoryKnowledgeAdminStore {
 
   async setAudience(actorId: string, knowledgeBaseId: string, input: { allEmployees: boolean; userIds: string[] }) {
     const base = this.find(knowledgeBaseId)
+    if ((base.scope ?? 'department') === 'personal') throw stateConflict('个人库只能自己使用；如需共享请先转为部门库')
     base.allEmployees = input.allEmployees
     base.users = input.allEmployees ? [] : input.userIds.map(id => {
       const person = people.find(item => item.id === id)
@@ -235,6 +236,7 @@ export class MemoryKnowledgeAdminStore {
 
   async setMaintainers(actorId: string, knowledgeBaseId: string, userIds: string[]) {
     const base = this.find(knowledgeBaseId)
+    if ((base.scope ?? 'department') === 'personal') throw stateConflict('个人库只能自己使用；如需共享请先转为部门库')
     if (userIds.length > 20) throw invalidRequest('维护人最多 20 人')
     base.maintainers = [...new Set(userIds)].map(id => {
       const person = people.find(item => item.id === id)
