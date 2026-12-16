@@ -26,6 +26,7 @@ export interface McpOAuthDiscovery {
   tokenEndpoint: string
   registrationEndpoint: string | null
   revocationEndpoint: string | null
+  userinfoEndpoint?: string | null
   issParameterSupported: boolean
   /** 平台支持且授权服务器接受的客户端认证方式，按优先顺序。 */
   tokenAuthMethods: McpOAuthTokenAuthMethod[]
@@ -45,6 +46,7 @@ export interface McpOAuthClient extends McpOAuthClientCredentials {
   resource: string
   tokenEndpoint: string
   revocationEndpoint: string | null
+  userinfoEndpoint?: string | null
 }
 
 export interface McpOAuthTokenGrant extends McpOAuthTokens {
@@ -190,6 +192,19 @@ export class McpOAuthProtocol {
     return this.requestTokens(client, { grant_type: 'refresh_token', refresh_token: refreshToken }, refreshToken)
   }
 
+  async readSubject(endpoint: string, accessToken: string): Promise<string | null> {
+    try {
+      const response = await this.transport({
+        url: endpoint, method: 'GET', headers: { ...JSON_HEADERS, Authorization: `Bearer ${accessToken}` },
+      }, { policy: this.policy, timeoutMs: this.timeoutMs, ...this.network })
+      const subject = response.status === 200 ? jsonObject(response.body)?.['sub'] : undefined
+      return typeof subject === 'string' && subject.length > 0 && subject.length <= 512 ? subject : null
+    } catch (cause) {
+      if (!(cause instanceof McpOAuthTransportError)) throw cause
+      return null
+    }
+  }
+
   /**
    * 撤销（RFC 7009）：先撤销刷新令牌，再撤销访问令牌。没有撤销端点时视为完成；任一失败返回 false。
    * 刷新令牌已撤销、提供方只是不支持单独撤销访问令牌（`unsupported_token_type`）的，不算失败。
@@ -262,6 +277,17 @@ export class McpOAuthProtocol {
       if (verdict === 'blocked_http') throw new McpOAuthDiscoveryError('blocked_http', MCP_OAUTH_HTTP_BLOCKED_MESSAGE)
       return verdict === 'ok' ? value as string : null
     }
+    const revocationEndpoint = await optional('revocation_endpoint')
+    let userinfoEndpoint: string | null = null
+    if (metadata['mcp_userinfo_binding_required'] === true) {
+      userinfoEndpoint = await optional('userinfo_endpoint')
+      const origin = new URL(declared).origin
+      if (!userinfoEndpoint || !revocationEndpoint ||
+          new URL(userinfoEndpoint).origin !== origin || new URL(revocationEndpoint).origin !== origin ||
+          new URL(userinfoEndpoint).protocol !== 'https:') {
+        throw new McpOAuthDiscoveryError('unsupported', '身份核对与撤销端点必须使用同一签发者的 HTTPS 地址')
+      }
+    }
     const declaredMethods = metadata['token_endpoint_auth_methods_supported']
     // RFC 8414：没有声明时默认 client_secret_basic。
     const methods = declaredMethods === undefined ? ['client_secret_basic'] : stringList(declaredMethods)
@@ -274,7 +300,8 @@ export class McpOAuthProtocol {
         authorizationEndpoint: authorizationEndpoint as string,
         tokenEndpoint: tokenEndpoint as string,
         registrationEndpoint: await optional('registration_endpoint'),
-        revocationEndpoint: await optional('revocation_endpoint'),
+        revocationEndpoint,
+        ...(userinfoEndpoint ? { userinfoEndpoint } : {}),
         issParameterSupported: metadata['authorization_response_iss_parameter_supported'] === true,
         tokenAuthMethods,
       },
@@ -312,7 +339,10 @@ export class McpOAuthProtocol {
     const requestedAt = Date.now()
     let response: McpOAuthResponse
     try {
-      response = await this.sendForm(client, client.tokenEndpoint, { ...parameters, resource: client.resource })
+      const idempotencyKey = client.userinfoEndpoint && previousRefreshToken
+        ? createHash('sha256').update(JSON.stringify([client.clientId, client.resource, previousRefreshToken])).digest('hex')
+        : undefined
+      response = await this.sendForm(client, client.tokenEndpoint, { ...parameters, resource: client.resource }, idempotencyKey)
     } catch (cause) {
       if (!(cause instanceof McpOAuthTransportError)) throw cause
       return { status: 'unreachable', error: cause.message }
@@ -320,9 +350,10 @@ export class McpOAuthProtocol {
     return parseTokenResponse(response, requestedAt, previousRefreshToken)
   }
 
-  private sendForm(client: McpOAuthClient, url: string, parameters: Record<string, string>): Promise<McpOAuthResponse> {
+  private sendForm(client: McpOAuthClient, url: string, parameters: Record<string, string>, idempotencyKey?: string): Promise<McpOAuthResponse> {
     const form = new URLSearchParams(parameters)
     const headers: Record<string, string> = { ...JSON_HEADERS, 'Content-Type': 'application/x-www-form-urlencoded' }
+    if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey
     if (client.tokenAuthMethod === 'client_secret_basic') {
       // RFC 6749 2.3.1：先按表单编码，再做 Basic。
       const encode = (value: string) => new URLSearchParams({ v: value }).toString().slice(2)

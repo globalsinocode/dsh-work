@@ -171,6 +171,9 @@ export class PostgresMcpUserConnectionService implements McpUserConnectionStore 
         left join mcp_user_authorizations a
           on a.tenant_id = c.tenant_id and a.connector_id = c.id and a.user_id = ${userId}
        where c.tenant_id = ${tenantId} and c.protocol = 'mcp' and c.auth_type in ('user_token', 'user_oauth') and c.deleted_at is null
+         and (o.userinfo_endpoint is null or exists (
+           select 1 from mcp_oauth_subject_bindings b where b.tenant_id = c.tenant_id and b.connector_id = c.id and b.user_id = ${userId}
+         ))
          and (a.user_id is not null or (c.status <> 'disabled' and c.id = any(${[...agentsByConnector.keys()]}::text[])))
        order by c.name, c.id
     `

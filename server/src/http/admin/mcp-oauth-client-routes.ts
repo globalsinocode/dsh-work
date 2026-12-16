@@ -6,7 +6,7 @@ const basePath = '/api/admin/v1/connectors/mcp/oauth'
 
 export type McpOAuthClientStore = Pick<
   PostgresMcpOAuthClientService, 'inspect' | 'register' | 'replaceClientSecret' | 'reregister' | 'updateRedirectUri'
->
+> & Partial<Pick<PostgresMcpOAuthClientService, 'bindVerifiedSubject' | 'probeVerifiedIdentity'>>
 
 /** 员工 OAuth 的 MCP Connector：检查授权方式、登记与客户端维护（MCP 员工个人授权方案 5.5）。响应不含密钥。 */
 export function registerMcpOAuthClientRoutes(
@@ -22,6 +22,16 @@ export function registerMcpOAuthClientRoutes(
     const body = await readJsonBody<Omit<RegisterMcpOAuthConnectorInput, 'actor'>>(request)
     return envelope('admin', await clients.register({ ...body, actor }), adapter)
   })
+  if (clients.bindVerifiedSubject) router.put(`${basePath}/:connectorId/subject-binding`, async (request, context) => {
+    const actor = requireRequestIdentity(context, 'admin').userId
+    const body = await readJsonBody<{ userId?: unknown; subject?: unknown } | null>(request)
+    await clients.bindVerifiedSubject!({ connectorId: context.params.connectorId ?? '', actor, userId: body?.userId, subject: body?.subject })
+    return envelope('admin', { bound: true }, adapter)
+  })
+  if (clients.probeVerifiedIdentity) router.post(`${basePath}/:connectorId/identity-probe`, async (_request, context) =>
+    envelope('admin', await clients.probeVerifiedIdentity!({
+      connectorId: context.params.connectorId ?? '', actor: requireRequestIdentity(context, 'admin').userId,
+    }), adapter))
   router.put(`${basePath}/:connectorId/client-secret`, async (request, context) => {
     const actor = requireRequestIdentity(context, 'admin').userId
     const body = await readJsonBody<{ clientSecret?: unknown } | null>(request)

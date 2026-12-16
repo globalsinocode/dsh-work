@@ -65,7 +65,7 @@ export interface McpOAuthGrantToRevoke {
 /** 用授权码换取并校验的结果；没有保存时调用方用 `revoke` 撤销。 */
 export type McpOAuthExchangeResult =
   | { status: 'ok'; grant: McpOAuthTokenGrant; revoke: () => void }
-  | { status: 'rejected' | 'client_rejected' | 'unreachable' | 'token_too_large' | 'insufficient_scope' | 'connector_changed' }
+  | { status: 'wrong_account' | 'rejected' | 'client_rejected' | 'unreachable' | 'token_too_large' | 'insufficient_scope' | 'connector_changed' }
 
 type CheckResult = { token: string } | { skip: McpSkipReason }
 interface UsableAuthorization { status: 'usable'; authorization: McpOAuthAuthorization; tokens: McpOAuthTokens }
@@ -89,6 +89,7 @@ interface ClientRow {
   resource: string
   tokenEndpoint: string
   revocationEndpoint: string | null
+  userinfoEndpoint: string | null
 }
 
 /** MCP 员工个人授权方案 5.3、5.4：员工 OAuth 令牌在运行启动前的刷新与检查，以及作废时的撤销。 */
@@ -159,7 +160,10 @@ export class PostgresMcpOAuthService {
     if (!row || row.clientId !== target.clientId) return { status: 'connector_changed' }
     const client = await this.toClient(row)
     if (!client) return { status: 'client_rejected' }
-    const result = await this.protocol(row.networkScope, EXCHANGE_TIMEOUT_MS).exchange(client, input)
+    const bound = row.userinfoEndpoint ? await this.boundSubject(target.connectorId, target.userId) : null
+    if (row.userinfoEndpoint && !bound) return { status: 'wrong_account' }
+    const protocol = this.protocol(row.networkScope, EXCHANGE_TIMEOUT_MS)
+    const result = await protocol.exchange(client, input)
     const revokeTokens = (tokens: McpOAuthTokens) =>
       void this.revokeGrants([{ connectorId: target.connectorId, networkScope: row.networkScope, client, tokens }], target.userId)
     if (result.status !== 'ok') {
@@ -168,10 +172,46 @@ export class PostgresMcpOAuthService {
     }
     const { grant } = result
     const revoke = () => revokeTokens(grant)
+    if (row.userinfoEndpoint && await protocol.readSubject(row.userinfoEndpoint, grant.accessToken) !== bound) {
+      await this.revokeGrants([{ connectorId: target.connectorId, networkScope: row.networkScope, client, tokens: grant }], target.userId)
+      return { status: 'wrong_account' }
+    }
     const probe = await this.probe(target.endpoint, grant)
     if (probe === 'valid') return { status: 'ok', grant, revoke }
     revoke()
     return { status: probe === 'invalid' ? 'rejected' : probe }
+  }
+
+  /** 管理探活仅使用同时登录了管理端和员工端的同一操作人的现有授权；不签发或保存探活令牌。 */
+  async verifyOperatorIdentity(connectorId: string, userId: string): Promise<boolean> {
+    const [row] = await this.database<Array<{
+      subject: string; userinfoEndpoint: string; networkScope: McpOAuthNetworkScope
+      credentialRefId: string; tokenExpiresAt: Date | null; endpoint: string
+    }>>`
+      select b.subject, o.userinfo_endpoint as "userinfoEndpoint", o.network_scope as "networkScope",
+             a.credential_ref_id as "credentialRefId", a.token_expires_at as "tokenExpiresAt", c.endpoint
+        from mcp_oauth_subject_bindings b
+        join mcp_oauth_clients o using (tenant_id, connector_id)
+        join connectors c on c.tenant_id = b.tenant_id and c.id = b.connector_id
+        join users u on u.tenant_id = b.tenant_id and u.id = b.user_id and u.status = 'active'
+        join mcp_user_authorizations a on a.tenant_id = b.tenant_id and a.connector_id = b.connector_id and a.user_id = b.user_id
+       where b.tenant_id = ${tenantId} and b.connector_id = ${connectorId} and b.user_id = ${userId}
+         and a.status = 'active' and o.userinfo_endpoint is not null and c.deleted_at is null and c.status <> 'disabled'
+    `
+    const tokens = row && (!row.tokenExpiresAt || row.tokenExpiresAt > new Date()) ? await this.readTokens(row) : null
+    const verified = Boolean(row && tokens &&
+      await this.protocol(row.networkScope, REVOKE_TIMEOUT_MS).readSubject(row.userinfoEndpoint, tokens.accessToken) === row.subject &&
+      await this.probe(row.endpoint, tokens) === 'valid')
+    await this.options.audit?.appendAudit(userId, 'connector.mcp.oauth_identity_probe', connectorId,
+      verified ? 'success' : 'failed', `trace-tool-${randomUUID()}`, verified ? '操作员本人外部身份与 MCP 探活核对通过' : '操作员外部身份或 MCP 探活核对失败')
+    return verified
+  }
+
+  private async boundSubject(connectorId: string, userId: string): Promise<string | null> {
+    const [binding] = await this.database<{ subject: string }[]>`
+      select subject from mcp_oauth_subject_bindings where tenant_id = ${tenantId} and connector_id = ${connectorId} and user_id = ${userId}
+    `
+    return binding?.subject ?? null
   }
 
   /** 删除授权的事务内、删除之前调用；调用方已锁住员工或 Connector，期间刷新不会写回。解不开的不撤销。 */
@@ -419,6 +459,7 @@ export class PostgresMcpOAuthService {
         resource: row.resource,
         tokenEndpoint: row.tokenEndpoint,
         revocationEndpoint: row.revocationEndpoint,
+        userinfoEndpoint: row.userinfoEndpoint,
       }
     } catch {
       return undefined
@@ -466,6 +507,6 @@ function isValid(authorization: McpOAuthAuthorization) {
 function clientColumns(sql: DatabaseClient | DatabaseTransaction) {
   return sql`
     o.network_scope as "networkScope", o.client_id as "clientId", o.client_secret_ref_id as "clientSecretRefId", o.token_auth_method as "tokenAuthMethod",
-    o.resource, o.token_endpoint as "tokenEndpoint", o.revocation_endpoint as "revocationEndpoint"
+    o.resource, o.token_endpoint as "tokenEndpoint", o.revocation_endpoint as "revocationEndpoint", o.userinfo_endpoint as "userinfoEndpoint"
   `
 }

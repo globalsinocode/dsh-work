@@ -47,6 +47,7 @@ const provider = {
   /** 换取得到的令牌权限不足或不被 MCP 服务接受。 */
   issues: 'good' as 'good' | 'insufficient' | 'dead' | 'oversized' | 'unsupported',
   exchanges: [] as URLSearchParams[],
+  userinfoSubject: 'unbound-fixture-subject',
   /** 元数据：是否支持自动注册、MCP 服务列出的权限、令牌端点接受的客户端认证方式；`missing` 表示没有授权信息。 */
   metadata: 'manual' as 'dynamic' | 'manual' | 'missing' | 'down',
   scopes: ['read', 'write'],
@@ -116,6 +117,11 @@ before(async () => {
         provider.probes.push(token)
         if (provider.insufficient.has(token)) return send(403, {}, { 'WWW-Authenticate': 'Bearer error="insufficient_scope"' })
         return send(provider.grants.some(grant => grant.alive && grant.access === token) ? 200 : 401, {})
+      }
+      if (request.url === '/userinfo') {
+        const token = request.headers.authorization?.replace(/^Bearer /, '') ?? ''
+        return provider.grants.some(grant => grant.alive && grant.access === token)
+          ? send(200, { sub: provider.userinfoSubject }) : send(401, {})
       }
       if (request.method === 'GET') {
         if (provider.metadata === 'down') return send(503, {})
@@ -894,6 +900,39 @@ test('UA-S2c 检查授权方式：给出登记方式、权限与回调地址，�
   await assert.rejects(inspect(), { status: 422, code: 'MCP_OAUTH_UNSUPPORTED' })
   await assert.rejects(inspect('ftp://example.invalid'), { status: 422, code: 'MCP_CONNECTION_INVALID' })
   await assert.rejects(inspect(undefined, await createEmployee()), { status: 403 })
+})
+
+test('预置外部身份：未映射不可授权；错号撤销；管理探活只核对本人已授权凭据', async () => {
+  const { id } = await register('manual')
+  await throwaway.client`update mcp_oauth_clients set userinfo_endpoint = ${base + '/userinfo'} where connector_id = ${id}`
+  const anotherId = await createEmployee()
+  await assert.rejects(authorizations.create(adminId, id), { status: 404 })
+  await assert.rejects(clients.probeVerifiedIdentity({ connectorId: id, actor: adminId }), { status: 403 })
+  await assert.rejects(clients.bindVerifiedSubject({ connectorId: id, userId: anotherId, subject: 'not-authorized', actor: anotherId }), { status: 403 })
+  await clients.bindVerifiedSubject({ connectorId: id, userId: adminId, subject: 'approved-admin-subject', actor: adminId })
+  await assert.rejects(clients.bindVerifiedSubject({ connectorId: id, userId: anotherId, subject: 'approved-admin-subject', actor: adminId }), { status: 409 })
+  await assert.rejects(authorizations.create(anotherId, id), { status: 404 })
+
+  provider.userinfoSubject = 'another-person'
+  const wrong = await beginAuthorization(id, adminId)
+  assert.equal((await authorizations.callback(adminId, wrong.approve)).status, 'wrong_account')
+  assert.equal((await throwaway.client`select 1 from mcp_user_authorizations where connector_id = ${id}`).length, 0)
+  const rejected = provider.grants.at(-1)!
+  assert.ok(provider.revoked.includes(rejected.access))
+  assert.ok(!provider.probes.includes(rejected.access))
+
+  provider.userinfoSubject = 'approved-admin-subject'
+  const correct = await beginAuthorization(id, adminId)
+  assert.equal((await authorizations.callback(adminId, correct.approve)).status, 'authorized')
+  const stored = await throwaway.client`select credential_ref_id from mcp_user_authorizations where connector_id = ${id}`
+  assert.deepEqual(await clients.probeVerifiedIdentity({ connectorId: id, actor: adminId }), { verified: true })
+
+  provider.userinfoSubject = 'another-person'
+  await assert.rejects(clients.probeVerifiedIdentity({ connectorId: id, actor: adminId }), { status: 403 })
+  assert.deepEqual(await throwaway.client`select credential_ref_id from mcp_user_authorizations where connector_id = ${id}`, stored)
+  assert.ok(audits.some(a => a.action === 'connector.mcp.oauth_identity_probe' && a.result === 'success'))
+  assert.ok(audits.some(a => a.action === 'connector.mcp.oauth_identity_probe' && a.result === 'failed'))
+  provider.userinfoSubject = 'unbound-fixture-subject'
 })
 
 test('UA-S2c 手工填写客户端登记后员工可授权；更换 Client Secret 后刷新恢复，授权不受影响', async () => {
