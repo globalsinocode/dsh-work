@@ -159,8 +159,8 @@ flowchart LR
 | `mcp_oauth_authorization_requests` | 员工发起的 OAuth 授权请求及其结果（迁移 0180） | `state` 只存摘要、只能用一次，用掉后清空 `code_verifier`；`result` 为空表示进行中，过了 `expires_at` 仍为空即超时；过期满 1 天后每天清理 |
 | `mcp_attempt_skips` | 运行时跳过的个人授权 Connector（迁移 0177） | 按 Attempt + Connector 唯一；原因为未授权、需要重新授权或连不上；Worker 启动时写入，同一 Attempt 再次启动时按本次结果覆盖，加载成功的删除；随 Attempt 删除 |
 | `credential_refs`、`credential_secrets` | 凭据引用与加密密文 | 密文为 AES-256-GCM；接口不回显、不导出密钥正文 |
-| `speech_transcription_settings` | 语音转写配置（功能规则第 2.5 节） | 每租户至多一条；API Key 只经 `credential_refs`/`credential_secrets` 加密保存并返回末四位；记录固定 HTTPS 地址、模型、启用状态、管理员确认的地域/留存/训练用途/子处理方/可验证 zero-retention 证据/批准引用与最近检查结果；不保存音频或转写正文 |
-| `speech_transcription_attempts`、`speech_transcription_slots` | 语音上传尝试、分钟/24 小时账本与在途槽位 | 只存次数、字节数、音频秒数、状态与稳定错误码；`ip_key` 为客户端地址不可逆摘要；不保存音频、转写正文、文件名或原始 IP；槽位按用户唯一、租约过期可回收 |
+| `speech_transcription_settings` | 下游原语音转写配置（迁移 0145，2026-12-16 代码已删除，表只留作历史；语音输入见 `speech_settings`） | 每租户至多一条；API Key 只经 `credential_refs`/`credential_secrets` 加密保存并返回末四位；记录固定 HTTPS 地址、模型、启用状态、管理员确认的地域/留存/训练用途/子处理方/可验证 zero-retention 证据/批准引用与最近检查结果；不保存音频或转写正文 |
+| `speech_transcription_attempts`、`speech_transcription_slots` | 下游原语音上传尝试、账本与在途槽位（迁移 0147，表只留作历史） | 只存次数、字节数、音频秒数、状态与稳定错误码；`ip_key` 为客户端地址不可逆摘要；不保存音频、转写正文、文件名或原始 IP；槽位按用户唯一、租约过期可回收 |
 | `prompt_enhancements`、`prompt_enhancement_slots` | 提示词增强业务记录与在途槽位（功能规则第 2.5 节） | 只保存草稿长度、HMAC 请求摘要、增强结果与安全终态，不保存原文；`(user_id, request_id)` 幂等，`run_id` 绑定后唯一；`succeeded/failed/cancelled` 为不可回退终态，终态满 7 天由独立清理服务删除；在途槽位按用户唯一并在终态释放 |
 
 ## 8. 模型与 Runtime
