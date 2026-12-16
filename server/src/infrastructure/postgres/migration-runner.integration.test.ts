@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path'
 import { after, before, test } from 'node:test'
 
 import { createDatabase, type DatabaseClient } from './database.ts'
-import { migrationChecksum, renamedMigrations, runMigrations } from './migration-runner.ts'
+import { migrationChecksum, renamedMigrations, renamedMigrations20261202, renamedMigrations20261216, runMigrations } from './migration-runner.ts'
 import { createThrowawayDatabase, type ThrowawayDatabase } from './test-database.ts'
 
 const migrationsDirectory = resolve(import.meta.dirname, '../../../migrations')
@@ -93,7 +93,7 @@ test('rows recorded before checksums are backfilled once, and an edited applied 
   assert.equal(counter?.n, 1, 'the edited text never runs')
 })
 
-test('a database that ran the old migration names is upgraded without re-running them (0136～0141 → 0143～0148)', async () => {
+test('a database that ran the old migration names is upgraded without re-running them (0136～0141 → 0143～0148, 0150～0153 → 0183～0186)', async () => {
   const upgraded = await createThrowawayDatabase({ namePrefix: 'dsh_migration_rename_test' })
   try {
     // 模拟执行过 v2026.12.01-01 的库：同样的迁移内容，以旧文件名记录。
@@ -112,13 +112,13 @@ test('a database that ran the old migration names is upgraded without re-running
   }
 })
 
-test('0150 迁移在一次性库：新增父子/删除快照列、连接配置修订默认 1，既有知识库保持根库', async () => {
+test('0183（原 0150）迁移在一次性库：新增父子/删除快照列、连接配置修订默认 1，既有知识库保持根库', async () => {
   const preMigrationDirectory = await mkdtemp(join(tmpdir(), 'dsh-migrations-before-0150-'))
   const upgraded = await createThrowawayDatabase({ namePrefix: 'dsh_migration_0150_test', migrate: false })
   const client = upgraded.client
   try {
-    // 模拟 0150 之前的数据库：先执行到 0149，再写入没有 parent_id/删除快照的存量数据。
-    await copyMigrationsBefore(preMigrationDirectory, '0150_knowledge_base_hierarchy.sql')
+    // 模拟该迁移之前的数据库：先执行它之前的全部迁移，再写入没有 parent_id/删除快照的存量数据。
+    await copyMigrationsBefore(preMigrationDirectory, '0183_knowledge_base_hierarchy.sql')
     await runMigrations(client, preMigrationDirectory)
     await client`
       insert into org_departments (id, tenant_id, parent_id, name, path)
@@ -140,7 +140,7 @@ test('0150 迁移在一次性库：新增父子/删除快照列、连接配置�
     `
 
     const results = await runMigrations(client)
-    assert.equal(results.find(result => result.version === '0150_knowledge_base_hierarchy.sql')?.applied, true)
+    assert.equal(results.find(result => result.version === '0183_knowledge_base_hierarchy.sql')?.applied, true)
 
     const columns = (await client<{ columnName: string }[]>`
       select column_name as "columnName" from information_schema.columns
@@ -295,21 +295,27 @@ test('0150 迁移在一次性库：新增父子/删除快照列、连接配置�
   }
 })
 
-test('完整升级链：旧账本重命名后逐步升级到 0153（204 条），校验和无 NULL', async () => {
+test('完整升级链：旧账本两次重命名后逐步升级到当前版本，校验和无 NULL', async () => {
   const legacyDirectory = await mkdtemp(join(tmpdir(), 'dsh-migrations-upgrade-20261201-'))
   const release1202Directory = await mkdtemp(join(tmpdir(), 'dsh-migrations-upgrade-20261202-'))
   const release1203Directory = await mkdtemp(join(tmpdir(), 'dsh-migrations-upgrade-20261203-'))
+  const release1215Directory = await mkdtemp(join(tmpdir(), 'dsh-migrations-upgrade-20261215-'))
   const upgraded = await createThrowawayDatabase({ namePrefix: 'dsh_migration_upgrade_chain_test', migrate: false })
   const client = upgraded.client
   try {
     // v2026.12.01-01 的账本：仓库 0001～0135 + 下游自有迁移按旧名 0136～0141 记录。
     await copyMigrationsBefore(legacyDirectory, '0136_platform_settings.sql')
-    for (const [previous, current] of renamedMigrations) {
+    for (const [previous, current] of renamedMigrations20261202) {
       await copyFile(resolve(migrationsDirectory, current), resolve(legacyDirectory, previous))
     }
     // 后续发布按当时的真实迁移集合执行。
     await copyMigrationsBefore(release1202Directory, '0149_usage_terminals.sql')
-    await copyMigrationsBefore(release1203Directory, '0150_knowledge_base_hierarchy.sql')
+    await copyMigrationsBefore(release1203Directory, '0150')
+    // v2026.12.15-03：0149 及以前 + 下游自有迁移按旧名 0150～0153 记录。
+    await copyMigrationsBefore(release1215Directory, '0150')
+    for (const [previous, current] of renamedMigrations20261216) {
+      await copyFile(resolve(migrationsDirectory, current), resolve(release1215Directory, previous))
+    }
 
     const legacyResults = await runMigrations(client, legacyDirectory)
     assert.equal(legacyResults.length, 142)
@@ -339,7 +345,7 @@ test('完整升级链：旧账本重命名后逐步升级到 0153（204 条）�
     )
     assert.equal(await migrationCount(client), 199)
     const ledger = new Set((await client<{ version: string }[]>`select version from schema_migrations`).map(row => row.version))
-    for (const [previous, current] of renamedMigrations) {
+    for (const [previous, current] of renamedMigrations20261202) {
       assert.ok(!ledger.has(previous), `旧迁移名不应残留：${previous}`)
       assert.ok(ledger.has(current), `应包含新迁移名：${current}`)
     }
@@ -366,18 +372,26 @@ test('完整升级链：旧账本重命名后逐步升级到 0153（204 条）�
     ])
     assert.equal(await nullChecksumCount(client), 0)
 
-    // 自 12-03-01 向前应用 0150～0153，账本 204，全部迁移都有校验和。
-    const fullResults = await runMigrations(client)
+    // 12-15-03：按当时的旧名应用下游 0150～0153，账本 204。
+    const release1215Results = await runMigrations(client, release1215Directory)
     assert.deepEqual(
-      fullResults.filter(result => result.applied).map(result => result.version),
-      [
-        '0150_knowledge_base_hierarchy.sql',
-        '0151_skill_category_business_taxonomy.sql',
-        '0152_skill_activation_sources.sql',
-        '0153_knowledge_retrieval_observability.sql',
-      ],
+      release1215Results.filter(result => result.applied).map(result => result.version),
+      renamedMigrations20261216.map(([previous]) => previous),
     )
     assert.equal(await migrationCount(client), 204)
+
+    // 当前版本：旧名 0150～0153 → 0183～0186（不重复执行），再应用尚未执行的迁移；全部迁移都有校验和。
+    const ledgerBefore = new Set((await client<{ version: string }[]>`select version from schema_migrations`).map(row => row.version))
+    const fullResults = await runMigrations(client)
+    const renamedTo = new Set(renamedMigrations20261216.map(([, current]) => current))
+    const expected = (await migrationFiles()).filter(file => !ledgerBefore.has(file) && !renamedTo.has(file))
+    assert.deepEqual(fullResults.filter(result => result.applied).map(result => result.version), expected)
+    assert.equal(await migrationCount(client), 204 + expected.length)
+    const finalLedger = new Set((await client<{ version: string }[]>`select version from schema_migrations`).map(row => row.version))
+    for (const [previous, current] of renamedMigrations) {
+      assert.ok(!finalLedger.has(previous), `旧迁移名不应残留：${previous}`)
+      assert.ok(finalLedger.has(current), `应包含新迁移名：${current}`)
+    }
     assert.equal(await nullChecksumCount(client), 0)
     const [parentColumn] = await client<{ columnName: string }[]>`
       select column_name as "columnName" from information_schema.columns
@@ -390,6 +404,7 @@ test('完整升级链：旧账本重命名后逐步升级到 0153（204 条）�
       rm(legacyDirectory, { recursive: true, force: true }),
       rm(release1202Directory, { recursive: true, force: true }),
       rm(release1203Directory, { recursive: true, force: true }),
+      rm(release1215Directory, { recursive: true, force: true }),
     ])
   }
 })

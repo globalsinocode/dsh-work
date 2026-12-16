@@ -8,10 +8,10 @@ let db: ThrowawayDatabase
 before(async () => { db = await createThrowawayDatabase({ namePrefix: 'dsh_skill_activation_sources', maxConnections: 3 }) })
 after(async () => { await db?.dispose() })
 
-test('0152 installs additive source events without changing the legacy activation projection', async () => {
+test('0185 (formerly 0152) installs additive source events without changing the legacy activation projection', async () => {
   const sql = db.client
-  const [migration] = await sql<{ version: string }[]>`select version from schema_migrations where version = '0152_skill_activation_sources.sql'`
-  assert.equal(migration?.version, '0152_skill_activation_sources.sql')
+  const [migration] = await sql<{ version: string }[]>`select version from schema_migrations where version = '0185_skill_activation_sources.sql'`
+  assert.equal(migration?.version, '0185_skill_activation_sources.sql')
   const columns = await sql<{ name: string }[]>`
     select column_name as name from information_schema.columns
      where table_schema = 'public' and table_name = 'skill_runtime_activation_events' order by ordinal_position`

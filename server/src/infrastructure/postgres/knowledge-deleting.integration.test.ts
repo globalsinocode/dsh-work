@@ -148,7 +148,7 @@ after(async () => {
   await throwaway?.dispose()
 })
 
-test('0150 迁移：状态联合含 deleting、占位快照约束、自引用/跨租户 FK 与连接修订默认值', async () => {
+test('0183（原 0150）迁移：状态联合含 deleting、占位快照约束、自引用/跨租户 FK 与连接修订默认值', async () => {
   // 根库与子库（parent_id 自引用）可用；同一行不能同时 id/parent_id 相同。
   await database`
     insert into external_knowledge_bases (id, tenant_id, connection_id, external_id, name, owner_department_id, created_by, parent_id)
