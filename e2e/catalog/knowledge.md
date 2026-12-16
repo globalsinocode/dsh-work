@@ -189,7 +189,7 @@
 ### KB-09 个人库生命周期
 
 **优先级：** P1 · **角色：** 员工创建者、另一名员工、平台管理员、目标部门员工 · **运行层级：** 专用可丢弃 PostgreSQL、受控测试身份、WeKnora 测试 HTTP 服务；浏览器旅程另有专用 P1 配置<br>
-**前置数据：** 两名员工（创建者与另一员工），创建者具备 `knowledge:bases`；目标部门有第三名员工；已配置统一嵌入模型与 WeKnora 测试服务<br>
+**前置数据：** 两名员工（创建者与另一员工），创建者持有知识库模块修改权限（`admin:knowledge:write`；2026-12-16 起新建知识库含个人库只给模块管理员）；目标部门有第三名员工；已配置统一嵌入模型与 WeKnora 测试服务<br>
 **spec：** `server/src/http/knowledge-api.integration.test.ts`、`server/src/http/knowledge-admin-api.integration.test.ts`、`server/src/infrastructure/postgres/weknora-knowledge.integration.test.ts`、`e2e/knowledge-personal/knowledge-personal.spec.ts`
 
 1. 创建者选择“仅自己可见（个人库）”新建，不写部门归属与部门授权；创建者在列表与详情看到该库，另一员工列表与深链均不可见。

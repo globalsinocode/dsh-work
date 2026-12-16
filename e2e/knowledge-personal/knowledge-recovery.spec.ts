@@ -16,7 +16,10 @@ test('KB-14: explicit knowledge retry starts one new turn; cancel keeps old answ
     const started = await page.request.post(`${base}/sessions/${sid}/runs`, { data: { prompt: '库存管理制度是什么？', idempotencyKey: crypto.randomUUID() } })
     expect(started.status()).toBe(202)
     const original = (await started.json()).data.id as string
+    // 协作模式：旧的执行深链跳到 AI 同事单聊里的这段会话。
     await page.goto(`/conversations/${original}`)
+    await expect(page).toHaveURL(new RegExp(`/c/chats/agent/[^?]+\\?session=${sid}$`))
+    const chatUrl = page.url()
     const retry = page.getByRole('button', { name: '重试知识库', exact: true })
     await expect(retry).toBeVisible()
     await expect(page.getByText('企业知识库暂不可用，本次回答未引用企业知识。', { exact: true })).toBeVisible()
@@ -24,15 +27,13 @@ test('KB-14: explicit knowledge retry starts one new turn; cancel keeps old answ
     const dialog = page.getByRole('dialog', { name: '重试知识库' })
     await expect(dialog).toContainText('一条新的检索提问')
     await dialog.getByRole('button', { name: '取消', exact: true }).click()
-    await expect(page).toHaveURL(new RegExp(`/conversations/${original}$`))
+    await expect(page).toHaveURL(chatUrl)
     const sends: string[] = []
     page.on('request', request => { if (request.method() === 'POST' && request.url().endsWith(`/sessions/${sid}/runs`)) sends.push(request.url()) })
     expect((await page.request.post('/api/testing/knowledge-recovery', { data: { outage: false } })).ok()).toBe(true)
     await retry.click()
     await dialog.getByRole('button', { name: '重新检索并回答' }).click()
-    await expect(page).not.toHaveURL(new RegExp(`/conversations/${original}$`))
-    await expect(page.getByRole('button', { name: '重试知识库', exact: true })).toHaveCount(0)
-    expect(sends).toHaveLength(1)
+    await expect.poll(() => sends.length).toBe(1)
     await expect(page.getByText('企业知识库暂不可用，本次回答未引用企业知识。', { exact: true })).toBeVisible()
     await expect(page.getByText('已查询所添加的知识库，没有找到相关内容，本次回答未引用企业知识。', { exact: true })).toBeVisible()
     await page.setViewportSize({ width: 390, height: 844 })

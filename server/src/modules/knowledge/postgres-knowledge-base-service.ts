@@ -266,11 +266,14 @@ export class PostgresKnowledgeBaseService implements KnowledgeBaseService {
             values (${`knowledge-grant-${randomUUID()}`}, ${tenantId}, ${id}, ${department.id}, ${includeDescendants}, ${userId}, 'employee')
           `
         }
-        // 员工端新建的知识库由创建人维护文档（RO-S5b），之后由管理员在管理端调整维护人。
-        await query`
-          insert into external_knowledge_base_maintainers (tenant_id, knowledge_base_id, user_id, assigned_by)
-          values (${tenantId}, ${id}, ${userId}, ${userId})
-        `
+        // 员工端新建的部门库由创建人维护文档（RO-S5b），之后由管理员在管理端调整维护人。
+        // 个人库不登记维护人：所有者本人就能管理；平台管理员转为部门库后，原所有者不因残留的维护人身份继续可见。
+        if (department) {
+          await query`
+            insert into external_knowledge_base_maintainers (tenant_id, knowledge_base_id, user_id, assigned_by)
+            values (${tenantId}, ${id}, ${userId}, ${userId})
+          `
+        }
       })
     } catch (error) {
       // 平台侧没有记录，就只用创建时的原客户端删除新建的远端库；失败或结果未知时登记受控孤库对账事实。

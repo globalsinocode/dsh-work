@@ -216,7 +216,7 @@ export const suites: Suite[] = [
     } satisfies Suite
   })(),
   (() => {
-    // 下游：对话输入区（语音转写与提示词增强，假 ASR 与受控 Runtime）。
+    // 下游：对话输入区（提示词增强，受控 Runtime）。
     const web = port('DSH_WORK_CONVERSATION_INPUT_WEB_PORT', '4387')
     const server = port('DSH_WORK_CONVERSATION_INPUT_SERVER_PORT', '4402')
     return {

@@ -1,5 +1,7 @@
 import { expect, test, type APIRequestContext } from '@playwright/test'
 
+import { openAgentChat } from '../personal-integration/agent-chat.ts'
+
 interface EnhancementRecord {
   id: string
   status: 'pending' | 'running' | 'succeeded' | 'failed' | 'cancelled'
@@ -26,8 +28,8 @@ async function waitForTerminal(request: APIRequestContext, id: string, headers?:
 // EX-ENHANCE-01/02 P1：一次性 PostgreSQL + 合成 Runtime + 真实增强 HTTP/系统 Run。
 // 合成 Runtime 不是 DSH/模型，不以本套件宣称真实改写质量。
 test('EX-ENHANCE-01 P1: enhancement runs through the system Run and applies', async ({ page }) => {
-  await page.goto('/workbench')
-  const input = page.getByLabel('对话输入')
+  await openAgentChat(page)
+  const input = page.getByLabel('对话输入', { exact: true })
   await input.fill('帮我写一份周报')
   await page.getByRole('button', { name: '增强提问' }).click()
   await expect(input).toHaveValue(/受控测试运行已完成/, { timeout: 20_000 })
@@ -41,8 +43,8 @@ test('EX-ENHANCE-02 P1: failure and quota rejection keep the draft unchanged', a
     await waitForTerminal(request, created.body.data!.id, { 'x-test-user-id': userId })
   }
   await page.setExtraHTTPHeaders({ 'x-test-user-id': userId })
-  await page.goto('/workbench')
-  const input = page.getByLabel('对话输入')
+  await openAgentChat(page)
+  const input = page.getByLabel('对话输入', { exact: true })
   await input.fill('达到限流也不能覆盖')
   await page.getByRole('button', { name: '增强提问' }).click()
   await expect(page.getByText('提示词增强请求过于频繁，请稍后再试')).toBeVisible()
@@ -51,8 +53,8 @@ test('EX-ENHANCE-02 P1: failure and quota rejection keep the draft unchanged', a
 
 test('EX-ENHANCE-02 P1: a failed synthetic Run keeps the draft unchanged', async ({ page }) => {
   await page.setExtraHTTPHeaders({ 'x-test-user-id': 'U00005' })
-  await page.goto('/workbench')
-  const input = page.getByLabel('对话输入')
+  await openAgentChat(page)
+  const input = page.getByLabel('对话输入', { exact: true })
   await input.fill('P1-执行失败 保留这份草稿')
   await page.getByRole('button', { name: '增强提问' }).click()
   await expect(page.getByText('增强失败，请稍后重试')).toBeVisible({ timeout: 20_000 })
@@ -62,8 +64,8 @@ test('EX-ENHANCE-02 P1: a failed synthetic Run keeps the draft unchanged', async
 test('EX-ENHANCE-02 P1: cancellation is terminal and a late result cannot overwrite a new draft', async ({ page }) => {
   const userId = 'U00004'
   await page.setExtraHTTPHeaders({ 'x-test-user-id': userId })
-  await page.goto('/workbench')
-  const input = page.getByLabel('对话输入')
+  await openAgentChat(page)
+  const input = page.getByLabel('对话输入', { exact: true })
   await input.fill('P1-保持运行 原草稿')
   await page.getByRole('button', { name: '增强提问' }).click()
   await expect(page.getByRole('button', { name: '取消增强' })).toBeVisible()
