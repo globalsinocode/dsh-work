@@ -8,7 +8,7 @@ import { useContentStore } from '@/stores/content'
 import type { AgentAccess, AgentCapabilityDescriptor, ConnectorDefinition, RuntimeLimit } from '@/types/domain'
 import { recommendByText } from '@/utils/capability-recommend'
 import { toVisibilityInput } from '@/utils/visibility'
-import CapabilityPicker, { type PickerItem } from './CapabilityPicker.vue'
+import CapabilityPicker, { type FixedPickerItem, type PickerItem } from './CapabilityPicker.vue'
 
 /**
  * 能力：Skill、MCP 连接与高级配置（能力开关、运行限制）三块切换。
@@ -115,6 +115,19 @@ const skillRecommended = computed(() => recommendByText(agentText.value, skillIt
   item => `${item.label} ${item.description ?? ''} ${item.category}`).map(item => item.value))
 const restrictedSkills = computed(() => new Set(publishedSkills.value
   .filter(skill => skill.visibility && !skill.visibility.all).map(skill => skill.id)))
+/** 只为这个 Agent 装配的平台内置 Skill（如应用开发专家的 Ferry 方法）：运行时自动带上，不在 Skill 库里。 */
+const dedicatedBuiltinSkills = computed<FixedPickerItem[]>(() => {
+  const status = contentStore.builtinSkills
+  if (!status || !props.agentId) return []
+  const disabled = new Set(status.disabledBuiltinSkills)
+  return status.skills
+    .filter(skill => skill.agentId === props.agentId && !disabled.has(skill.id))
+    .map(skill => ({
+      value: skill.id,
+      label: skill.name,
+      category: status.scenarios.find(item => item.id === skill.scenario)?.label ?? skill.scenario,
+    }))
+})
 function skillLabel(value: string) {
   const id = value.split('@')[0]
   return contentStore.skills.find(skill => skill.id === id)?.name ?? value
@@ -174,7 +187,7 @@ const outputKb = computed({
 const advancedError = computed(() => Boolean(editor.errors.timeoutSeconds || editor.errors.maxToolCalls || editor.errors.maxOutputBytes))
 
 const panes = computed(() => [
-  { id: 'skills' as const, label: 'Skill', count: form.skills.length },
+  { id: 'skills' as const, label: 'Skill', count: form.skills.length + dedicatedBuiltinSkills.value.length },
   { id: 'mcp' as const, label: 'MCP 连接', count: selectedMcp.value.length },
   { id: 'advanced' as const, label: '高级配置', count: null, error: advancedError.value },
 ])
@@ -213,7 +226,7 @@ function kebab(key: string) {
     </header>
 
     <div v-show="pane === 'skills'" id="cap-pane-skills" role="tabpanel" aria-labelledby="cap-tab-skills">
-      <CapabilityPicker v-model="form.skills" name="Skill" :items="skillItems" :recommended="skillRecommended" :readonly="readonly" search-placeholder="搜索 Skill" :missing-label="skillLabel">
+      <CapabilityPicker v-model="form.skills" name="Skill" :items="skillItems" :recommended="skillRecommended" :fixed="dedicatedBuiltinSkills" :readonly="readonly" search-placeholder="搜索 Skill" :missing-label="skillLabel">
         <template #selected-extra="{ value }">
           <el-tooltip v-if="restrictedSkills.has(value.split('@')[0]!)" content="这个 Skill 只对部分员工可见；能用这个 Agent 的员工都会间接用到它" placement="top">
             <span class="cap-tag is-info">部分可见</span>

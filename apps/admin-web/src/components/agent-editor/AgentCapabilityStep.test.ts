@@ -7,6 +7,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { adminApi } from '@/api/client'
 import { provideAgentDraftEditor } from '@/composables/use-agent-draft'
 import { useAuthStore } from '@/stores/auth'
+import { useContentStore } from '@/stores/content'
 import type { AgentAccess, AgentDefinition } from '@/types/domain'
 import AgentCapabilityStep from './AgentCapabilityStep.vue'
 
@@ -32,10 +33,11 @@ const access: AgentAccess = {
   routines: [],
 } as AgentAccess
 
-async function mountStep() {
+async function mountStep(setup?: () => void) {
   const pinia = createPinia()
   setActivePinia(pinia)
   useAuthStore().$patch({ permissions: ['admin:write'] })
+  setup?.()
   vi.spyOn(adminApi, 'getAgentLimits').mockRejectedValue(new Error('offline'))
   vi.spyOn(adminApi, 'getAgentCapabilities').mockResolvedValue([
     { key: 'webSearch', apiField: 'webSearchEnabled', label: '联网搜索', switchLabel: '允许联网搜索', description: '' },
@@ -80,5 +82,31 @@ it('开启即批准：编辑人无权批准的开关显示“待批准”，平�
     expectedRevision: 3, approvedCapabilities: ['knowledge', 'switch:webSearch'],
   }))
   expect(wrapper.findAll('.cap-switch').find(item => item.text().includes('联网搜索'))!.text()).not.toContain('待批准')
+  wrapper.unmount()
+})
+
+it('只为这个 Agent 装配的平台内置 Skill 计入 Skill 数并列在已选最前，不能移除；停用后不再显示', async () => {
+  const builtin = (id: string, name: string, scenario: 'html-page' | 'app-development', agentId?: string) => ({
+    id, name, description: '', version: '1.0.0', scenario, instructions: '', tools: [], files: [], ...(agentId ? { agentId } : {}),
+  })
+  const status = (disabled: string[]) => ({
+    skills: [
+      builtin('dsh-work-html-page', 'HTML 页面（平台内置）', 'html-page'),
+      builtin('dsh-work-ferry-app', 'Ferry 应用开发（平台内置）', 'app-development', agent.id),
+      builtin('dsh-work-other', '其他专用（平台内置）', 'app-development', 'agent-other'),
+    ],
+    scenarios: [{ id: 'html-page' as const, label: 'HTML 页面' }, { id: 'app-development' as const, label: '应用开发' }],
+    disabledBuiltinSkills: disabled,
+  })
+  const { wrapper } = await mountStep(() => { useContentStore().builtinSkills = status([]) })
+  expect(wrapper.get('#cap-tab-skills').text().replace(/\s+/g, '')).toBe('Skill1')
+  const fixed = wrapper.findAll('[data-testid="picker-fixed-Skill"]')
+  expect(fixed.map(item => item.text())).toEqual(['Ferry 应用开发（平台内置）'])
+  expect(fixed[0]!.find('button').exists()).toBe(false)
+  expect(wrapper.get('.picker__chosen-head').text()).toContain('已选 1')
+  useContentStore().builtinSkills = status(['dsh-work-ferry-app'])
+  await flushPromises()
+  expect(wrapper.findAll('[data-testid="picker-fixed-Skill"]')).toHaveLength(0)
+  expect(wrapper.get('#cap-tab-skills').text().replace(/\s+/g, '')).toBe('Skill0')
   wrapper.unmount()
 })
