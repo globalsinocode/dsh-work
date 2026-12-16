@@ -293,17 +293,27 @@ test('createRequester talks HTTP and never rejects on a bad URL', async () => {
   }
 })
 
-test('the internal CA adds to the system roots instead of replacing them', () => {
+test('the internal CA adds to the default, OS and extra roots instead of replacing them', () => {
   assert.equal(trustedCertificateAuthorities(''), undefined)
   const directory = mkdtempSync(join(tmpdir(), 'release-wait-ca-'))
   try {
     const caPath = join(directory, 'ca.pem')
     const internalCa = '-----BEGIN CERTIFICATE-----\ninternal\n-----END CERTIFICATE-----\n'
     writeFileSync(caPath, internalCa)
-    const authorities = trustedCertificateAuthorities(caPath)
-    assert.equal(authorities.length, rootCertificates.length + 1)
-    assert.deepEqual(authorities.slice(0, -1), [...rootCertificates])
-    assert.equal(authorities.at(-1), internalCa)
+    const stores = { default: ['bundled-a', 'bundled-b'], system: ['bundled-a', 'keychain'], extra: ['extra'] }
+    assert.deepEqual(
+      trustedCertificateAuthorities(caPath, { getCACertificates: type => stores[type] }),
+      ['bundled-a', 'bundled-b', 'keychain', 'extra', internalCa],
+    )
+    const unreadableSystem = type => { if (type === 'system') throw new Error('keychain unavailable'); return stores[type] }
+    assert.deepEqual(
+      trustedCertificateAuthorities(caPath, { getCACertificates: unreadableSystem }),
+      ['bundled-a', 'bundled-b', 'extra', internalCa],
+    )
+    assert.deepEqual(trustedCertificateAuthorities(caPath, { rootCertificates: ['legacy'] }), ['legacy', internalCa])
+    const actual = trustedCertificateAuthorities(caPath)
+    assert.ok(rootCertificates.every(certificate => actual.includes(certificate)))
+    assert.equal(actual.at(-1), internalCa)
   } finally {
     rmSync(directory, { recursive: true, force: true })
   }
@@ -326,4 +336,14 @@ test('health progress names why the last attempt failed', async () => {
   assert.equal(result.last, 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY')
   assert.ok(progress.length > 0)
   assert.ok(progress.every(last => last === 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY'))
+
+  const blank = await waitForHttpOk({
+    request: async () => ({ statusCode: 0, body: '', error: new Error('') }),
+    url: 'https://dshw.example/health',
+    budgetMs: 0,
+    intervalMs: 1000,
+    now: clock.now,
+    sleep: clock.sleep,
+  })
+  assert.equal(blank.last, 'no response')
 })
