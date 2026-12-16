@@ -10,7 +10,7 @@ import { createThrowawayDatabase, type ThrowawayDatabase } from './test-database
 
 const tenantId = 'tenant-dsh-work'
 const migrationsDirectory = resolve(import.meta.dirname, '../../../migrations')
-const target = '0151_skill_category_business_taxonomy.sql'
+const target = '0184_skill_category_business_taxonomy.sql'
 
 let database: DatabaseClient
 let throwaway: ThrowawayDatabase
@@ -43,7 +43,7 @@ after(async () => {
   await rm(baselineDirectory, { recursive: true, force: true })
 })
 
-test('0151 按生产映射和明文旧值表迁移 Skill 级分类，保持版本历史不变', async () => {
+test('0184（原 0151）按生产映射和明文旧值表迁移 Skill 级分类，保持版本历史不变', async () => {
   await runMigrations(database)
   const rows = await database<{ id: string; category: string }[]>`
     select id, category from skills where tenant_id = ${tenantId} and id like 'skill-%'`

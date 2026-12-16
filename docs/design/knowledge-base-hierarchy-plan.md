@@ -1,6 +1,6 @@
 # 企业知识库父子库方案（D1）
 
-**状态：** D1 设计与实施约定，**不是实现完成记录**；代码与迁移状态以对应 PR 和[迁移 `0150`](../../server/migrations/0150_knowledge_base_hierarchy.sql) 为准。D2 的检索展开、结果交付前二次授权与截断事件不在本文承诺范围内。
+**状态：** D1 设计与实施约定，**不是实现完成记录**；代码与迁移状态以对应 PR 和[迁移 `0183`（原 0150）](../../server/migrations/0183_knowledge_base_hierarchy.sql) 为准。D2 的检索展开、结果交付前二次授权与截断事件不在本文承诺范围内。
 **依据：** [功能规则第 11 节](../development/feature-rules.md#11-企业知识库weknorawk-s1-起)、[数据模型](data-model.md)第 10 节、实施计划 `docs/release/2026-12-02-remediation-and-knowledge-hierarchy-plan.md` §6（本仓库发布计划，不是已实现能力）。
 **更新日期：** 2026-12-03（D1 文档落点：数据模型、可见性与树规则、删除/对账、连接修订与凭据、D1/D2 分期、API/UI 字段、测试与验收）。
 
@@ -17,9 +17,9 @@ WeKnora 侧知识库仍是并列的独立对象，平台只维护 `parent_id` �
 | 授权边界 | 建库/移动在树锁与提交边界复核当前权限与固定连接快照 | 检索返回后与交付前的二次授权共享栅栏 |
 | UI 数量字段 | 树形字段与“子库 N”展示 | `includedCount`、`含 N 个可见子库`、展开数量提示 |
 
-## 2. 数据模型（迁移 `0150`）
+## 2. 数据模型（迁移 `0183`（原 0150））
 
-迁移 [`0150_knowledge_base_hierarchy.sql`](../../server/migrations/0150_knowledge_base_hierarchy.sql) 是 D1 唯一新增迁移，排在 [`0149_usage_terminals`](../../server/migrations/0149_usage_terminals.sql) 之后（上游 UO-S1 已占用 0149，本迁移不触碰 `product_events`/`runs` 的终端列）；字段与约束以 SQL 为准，本节只说明语义。
+迁移 [`0183_knowledge_base_hierarchy.sql`](../../server/migrations/0183_knowledge_base_hierarchy.sql) 是 D1 唯一新增迁移，排在 [`0149_usage_terminals`](../../server/migrations/0149_usage_terminals.sql) 之后（上游 UO-S1 已占用 0149，本迁移不触碰 `product_events`/`runs` 的终端列）；字段与约束以 SQL 为准，本节只说明语义。
 
 - `external_knowledge_connections.configuration_revision bigint not null default 1 check (> 0)`：连接地址与凭据配置的单调修订号。管理端换址、轮换/吊销受管凭据与部署配置 `ensureBootstrap` 换址时，在同一连接行事务内 `+1`；建库与进入删除占位时固定当时的修订值，远端调用返回后在树锁与连接行锁内复核。
 - `external_knowledge_bases.parent_id text`：同租户自引用外键（`(tenant_id, parent_id) → (tenant_id, id)`），`check (parent_id <> id)`，部分索引 `external_knowledge_bases_parent_idx (tenant_id, parent_id) where status <> 'deleted'`。不新增 `depth` 列，层数由服务层递归真实父链计算（最多 3 层）。

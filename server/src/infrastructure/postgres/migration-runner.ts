@@ -27,13 +27,29 @@ export function migrationChecksum(sqlText: string) {
  *
  * 2026-12-02：下游自有迁移与上游 0136～0142 撞号，重编号为 0143～0148（v2026.12.01-01 中为 0136～0141）。
  */
-export const renamedMigrations: ReadonlyArray<readonly [string, string]> = [
+export const renamedMigrations20261202: ReadonlyArray<readonly [string, string]> = [
   ['0136_personal_knowledge_bases.sql', '0143_personal_knowledge_bases.sql'],
   ['0137_skill_category_taxonomy.sql', '0144_skill_category_taxonomy.sql'],
   ['0138_speech_transcription.sql', '0145_speech_transcription.sql'],
   ['0139_prompt_enhancements.sql', '0146_prompt_enhancements.sql'],
   ['0140_speech_transcription_limits.sql', '0147_speech_transcription_limits.sql'],
   ['0141_speech_transcription_policy_evidence.sql', '0148_speech_transcription_policy_evidence.sql'],
+]
+
+/**
+ * 2026-12-16：下游自有迁移 0150～0153 与上游 0150～0153 撞号，重编号为 0183～0186（上游迁移止于 0182；
+ * v2026.12.15-03 及更早版本中为 0150～0153）。
+ */
+export const renamedMigrations20261216: ReadonlyArray<readonly [string, string]> = [
+  ['0150_knowledge_base_hierarchy.sql', '0183_knowledge_base_hierarchy.sql'],
+  ['0151_skill_category_business_taxonomy.sql', '0184_skill_category_business_taxonomy.sql'],
+  ['0152_skill_activation_sources.sql', '0185_skill_activation_sources.sql'],
+  ['0153_knowledge_retrieval_observability.sql', '0186_knowledge_retrieval_observability.sql'],
+]
+
+export const renamedMigrations: ReadonlyArray<readonly [string, string]> = [
+  ...renamedMigrations20261202,
+  ...renamedMigrations20261216,
 ]
 
 export async function runMigrations(
