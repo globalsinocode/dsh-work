@@ -285,7 +285,10 @@ export class AcpJsonRpcClient {
       await this.waitForExit(this.configuration.shutdownKillWaitMs ?? 3000)
     }
     // 读完退出前写出的诊断输出（错误记录定位优化 EL8 按此比对规则）；子进程把管道留给后代进程时最多等 500 毫秒。
-    await Promise.race([this.streamsClosed, new Promise<void>(resolve => { setTimeout(resolve, 500).unref() })])
+    // 计时器不 unref：关闭本身就在等它，unref 会让只剩这一项的事件循环提前结束、调用方永远等不到返回。
+    let streamTimer: NodeJS.Timeout | undefined
+    await Promise.race([this.streamsClosed, new Promise<void>(resolve => { streamTimer = setTimeout(resolve, 500) })])
+    if (streamTimer !== undefined) clearTimeout(streamTimer)
     // Pending requests are failed even if the OS never reports the exit, so callers cannot hang.
     this.failPending(new AcpProtocolError('ACP connection closed'))
   }
