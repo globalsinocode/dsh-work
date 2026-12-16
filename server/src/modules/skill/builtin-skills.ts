@@ -97,6 +97,8 @@ export interface BuiltinSkillStatus {
     description: string
     version: string
     scenario: BuiltinSkillScenario
+    /** 只为这个 Agent 装配；缺省为全部员工侧 Agent。 */
+    agentId?: string
     instructions: string
     tools: string[]
     files: Array<{ path: string; size: number }>
@@ -131,6 +133,7 @@ export class BuiltinSkillCatalog {
         description: skill.description,
         version: skill.version,
         scenario: skill.scenario,
+        ...(skill.agentId ? { agentId: skill.agentId } : {}),
         instructions: skill.instructions,
         tools: [...skill.tools],
         files: skill.files.map(file => ({ path: file.path, size: file.size })),

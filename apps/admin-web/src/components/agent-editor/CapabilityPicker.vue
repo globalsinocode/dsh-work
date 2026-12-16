@@ -4,7 +4,14 @@ import { computed, ref } from 'vue'
 /**
  * 上百项的多选：左侧搜索、分类筛选、推荐置顶、按分类分组的勾选列表，右侧已选清单。
  * Skill 与 MCP 共用；条目额外的状态（待批准、不可用等）经 selected-extra 插槽显示在已选清单中。
+ * fixed 是平台自动带上、不能取消的条目（如专用的平台内置 Skill），排在已选清单最前、不可移除。
  */
+export interface FixedPickerItem {
+  value: string
+  label: string
+  category: string
+}
+
 export interface PickerItem {
   value: string
   label: string
@@ -24,7 +31,8 @@ const props = withDefaults(defineProps<{
   searchPlaceholder?: string
   /** 已选但不在候选中的条目（例如已下线）的显示名。 */
   missingLabel?: (value: string) => string
-}>(), { recommended: () => [], readonly: false, searchPlaceholder: '搜索', missingLabel: (value: string) => value })
+  fixed?: FixedPickerItem[]
+}>(), { recommended: () => [], fixed: () => [], readonly: false, searchPlaceholder: '搜索', missingLabel: (value: string) => value })
 const emit = defineEmits<{ 'update:modelValue': [value: string[]] }>()
 
 const query = ref('')
@@ -117,10 +125,14 @@ function categoryHue(name: string) {
 
     <div class="picker__chosen" :aria-label="`已选${name}`" role="region">
       <div class="picker__chosen-head">
-        <strong>已选 {{ chosen.length }}</strong>
+        <strong>已选 {{ fixed.length + chosen.length }}</strong>
         <el-button v-if="!readonly && chosen.length" link type="primary" @click="clear">清空</el-button>
       </div>
-      <ul v-if="chosen.length">
+      <ul v-if="fixed.length || chosen.length">
+        <li v-for="item in fixed" :key="`fixed:${item.value}`" :data-testid="`picker-fixed-${name}`">
+          <span class="picker__dot" :style="{ background: categoryHue(item.category) }" aria-hidden="true" />
+          <span class="picker__chosen-label">{{ item.label }}</span>
+        </li>
         <li v-for="item in chosen" :key="item.value" :data-testid="`picker-chosen-${name}`">
           <span class="picker__dot" :style="{ background: item.missing ? 'var(--color-text-muted)' : categoryHue(item.category) }" aria-hidden="true" />
           <span class="picker__chosen-label" :class="{ 'is-missing': item.missing }">{{ item.label }}</span>
