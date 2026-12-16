@@ -13,10 +13,11 @@ withDefaults(defineProps<{
   disabledReason?: string
 }>(), { label: '更多', disabled: false, disabledReason: '' })
 
-const emit = defineEmits<{ delete: []; highlight: [on: boolean] }>()
+const emit = defineEmits<{ delete: []; highlight: [on: boolean]; open: [] }>()
 
 function onVisibleChange(visible: boolean) {
-  if (!visible) emit('highlight', false)
+  if (visible) emit('open')
+  else emit('highlight', false)
 }
 </script>
 

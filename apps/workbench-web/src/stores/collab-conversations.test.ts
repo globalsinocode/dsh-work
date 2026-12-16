@@ -56,3 +56,47 @@ describe('collab conversations store: 已读（S5e）', () => {
     expect(store.targets[0]!.unreadCount).toBe(2)
   })
 })
+
+describe('collab conversations store: 核对 AI 同事是否仍在运行（对话删除）', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    vi.mocked(workbenchApi.listConversationTargets).mockReset()
+  })
+
+  async function loaded() {
+    const store = useCollabConversationStore()
+    vi.mocked(workbenchApi.listConversationTargets).mockResolvedValueOnce({
+      items: [target({}), target({ type: 'agent', id: 'a1', name: '库存助手', hasActiveRun: true })],
+      nextCursor: 'page-2',
+    })
+    await store.load()
+    return store
+  }
+
+  it('updates only that row and keeps the loaded pages', async () => {
+    const store = await loaded()
+    vi.mocked(workbenchApi.listConversationTargets).mockResolvedValueOnce({ items: [target({ type: 'agent', id: 'a1', name: '库存助手', hasActiveRun: false })], nextCursor: null })
+    await store.recheckActiveRun('a1', 0)
+    expect(workbenchApi.listConversationTargets).toHaveBeenLastCalledWith({ query: '库存助手' })
+    expect(store.targets.map(item => [item.id, item.hasActiveRun])).toEqual([['g1', undefined], ['a1', false]])
+    expect(store.nextCursor).toBe('page-2')
+  })
+
+  it('checks once more when the run still shows as active', async () => {
+    const store = await loaded()
+    vi.mocked(workbenchApi.listConversationTargets)
+      .mockResolvedValueOnce({ items: [target({ type: 'agent', id: 'a1', name: '库存助手', hasActiveRun: true })], nextCursor: null })
+      .mockResolvedValueOnce({ items: [target({ type: 'agent', id: 'a1', name: '库存助手', hasActiveRun: false })], nextCursor: null })
+    await store.recheckActiveRun('a1', 0)
+    expect(workbenchApi.listConversationTargets).toHaveBeenCalledTimes(3)
+    expect(store.targets[1]!.hasActiveRun).toBe(false)
+  })
+
+  it('leaves the list and its error state alone when the check fails', async () => {
+    const store = await loaded()
+    vi.mocked(workbenchApi.listConversationTargets).mockRejectedValueOnce(new Error('网络失败'))
+    await store.recheckActiveRun('a1', 0)
+    expect(store.error).toBe('')
+    expect(store.targets[1]!.hasActiveRun).toBe(true)
+  })
+})

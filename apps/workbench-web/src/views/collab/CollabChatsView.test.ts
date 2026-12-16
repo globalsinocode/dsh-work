@@ -1,4 +1,4 @@
-import ElementPlus from 'element-plus'
+import ElementPlus, { ElDropdown } from 'element-plus'
 import { createPinia, setActivePinia } from 'pinia'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
@@ -253,6 +253,17 @@ describe('CollabChatsView: 对话删除（CD-S2）', () => {
     const menus = wrapper.findAllComponents(DeleteMoreMenu)
     expect(menus.map(menu => menu.props('disabled'))).toEqual([false, true])
     expect(menus[1]!.props('label')).toBe('更多：库存助手')
+    // 运行结束后列表可能还标着运行中：打开“⋯”时只按名称核对这一行。
+    const list = vi.mocked(workbenchApi.listConversationTargets)
+    list.mockClear().mockResolvedValue({ items: [structuredClone(targets[1]!)], nextCursor: null })
+    menus[0]!.findComponent(ElDropdown).vm.$emit('visible-change', true)
+    await flushPromises()
+    expect(list).not.toHaveBeenCalled()
+    menus[1]!.findComponent(ElDropdown).vm.$emit('visible-change', true)
+    await flushPromises()
+    expect(list).toHaveBeenCalledWith({ query: '库存助手' })
+    expect(wrapper.findAllComponents(DeleteMoreMenu).map(menu => menu.props('disabled'))).toEqual([false, false])
+    expect(wrapper.findAll('.collab-target-row')).toHaveLength(2)
     wrapper.unmount()
   })
 })

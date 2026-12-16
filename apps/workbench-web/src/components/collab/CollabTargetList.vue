@@ -90,6 +90,14 @@ function onGroupCreated(workspace: Workspace) {
 function onPick(agentId: string) {
   emit('start-agent', agentId)
 }
+
+/**
+ * 运行结束的事件先于运行状态落库推送到页面，结束时刷新的列表可能仍标着运行中：打开“⋯”时再核对一次。
+ * 删除时服务端仍会拒绝真正在运行的对话。
+ */
+function recheckActiveRun(target: ConversationTarget) {
+  if (target.type === 'agent' && target.hasActiveRun) void store.recheckActiveRun(target.id)
+}
 </script>
 
 <template>
@@ -183,6 +191,7 @@ function onPick(agentId: string) {
                 :label="`更多：${target.name}`"
                 :disabled="target.type === 'agent' && target.hasActiveRun === true"
                 disabled-reason="运行中"
+                @open="recheckActiveRun(target)"
                 @delete="emit('remove', target)"
               />
             </span>
