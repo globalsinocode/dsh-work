@@ -1,3 +1,4 @@
+import { tenantId } from '../../domain/tenant.ts'
 import { createHash, randomUUID } from 'node:crypto'
 
 import type { DatabaseClient } from '../../infrastructure/postgres/database.ts'
@@ -7,8 +8,8 @@ import type { PostgresAuthorizationService } from '../authorization/postgres-aut
 import type { RuntimeControlledMemory, RuntimeManifest } from '../runtime/runtime-types.ts'
 import { RequestError, notFound } from '../../domain/request-errors.ts'
 import { memoryFooterHeading } from '../../domain/citation-footer.ts'
+import { isVisibleToUser } from '../authorization/resource-visibility.ts'
 
-const tenantId = 'tenant-dsh-work'
 const maxContextMemories = 3
 const maxExcerptCharacters = 1200
 const unavailableContent = '[内容已撤回或超过可使用期限，不再展示正文]'
@@ -282,11 +283,11 @@ export class PostgresControlledMemoryService {
     }
     const [source] = await this.database<{
       runId: string; requestedBy: string; workspaceId: string | null; attemptStatus: string;
-      agentVersionId: string | null; agentId: string | null; roleIds: unknown; agentStatus: string | null
+      agentVersionId: string | null; agentId: string | null; agentStatus: string | null
     }[]>`
       select r.id as "runId", r.requested_by as "requestedBy", t.workspace_id as "workspaceId",
              ra.status as "attemptStatus", ra.manifest_agent_version_id as "agentVersionId",
-             ra.manifest->'user_context'->'role_ids' as "roleIds", av.status as "agentStatus",
+             av.status as "agentStatus",
              av.agent_id as "agentId"
         from run_attempts ra
         join runs r on r.tenant_id = ra.tenant_id and r.id = ra.run_id
@@ -300,7 +301,6 @@ export class PostgresControlledMemoryService {
       throw requestInvalid('来源 Attempt 缺少可用 Workspace 或已发布 Agent Version')
     }
     await this.authorization.authorizeWorkbench({ userId: input.userId, workspaceId: source.workspaceId })
-    const roles = Array.isArray(source.roleIds) ? source.roleIds.filter((value): value is string => typeof value === 'string') : []
     const scopeRef = input.visibility === 'private'
       ? input.userId
       : input.visibility === 'workspace'
@@ -378,11 +378,11 @@ export class PostgresControlledMemoryService {
       const [created] = await transaction<CandidateRow[]>`
         insert into memory_candidates (
           id, tenant_id, consent_id, submission_key, request_digest, memory_key, kind, title, content,
-          content_digest, visibility, scope_ref, allowed_role_ids, retention_until, status, submitted_by,
+          content_digest, visibility, scope_ref, retention_until, status, submitted_by,
           source_proposal_id
         ) values (
           ${candidateId}, ${tenantId}, ${consentId}, ${input.submissionKey.trim()}, ${requestDigest}, ${memoryKey}, ${input.kind},
-          ${title}, ${content}, ${contentDigest}, ${input.visibility}, ${scopeRef}, ${transaction.json(roles)},
+          ${title}, ${content}, ${contentDigest}, ${input.visibility}, ${scopeRef},
           ${retentionUntil}, 'pending', ${input.userId}, ${input.proposalId ?? null}
         ) returning id, consent_id as "consentId", memory_key as "memoryKey", kind, title, content,
           content_digest as "contentDigest", visibility, scope_ref as "scopeRef",
@@ -856,20 +856,15 @@ export class PostgresControlledMemoryService {
          where tenant_id = ${tenantId} and entry_id = ${entry!.id}
       `
       const versionId = `memory-version-${randomUUID()}`
-      const [roles] = await transaction<{ allowedRoleIds: unknown }[]>`
-        select allowed_role_ids as "allowedRoleIds" from memory_candidates
-         where tenant_id = ${tenantId} and id = ${candidate.id}
-      `
       await transaction`
         insert into memory_versions (
           id, tenant_id, entry_id, candidate_id, version, title, content, content_digest,
-          kind, visibility, scope_ref, agent_version_id, allowed_role_ids, source_user_id,
+          kind, visibility, scope_ref, agent_version_id, source_user_id,
           source_run_id, source_attempt_id, retention_until, published_by
         ) values (
           ${versionId}, ${tenantId}, ${entry!.id}, ${candidate.id}, ${counter?.version ?? 1},
           ${candidate.title}, ${candidate.content}, ${candidate.contentDigest}, ${candidate.kind},
           ${candidate.visibility}, ${candidate.scopeRef}, ${candidate.consentAgentVersionId},
-          ${transaction.json(Array.isArray(roles?.allowedRoleIds) ? roles.allowedRoleIds : [])},
           ${candidate.consentSourceUserId}, ${candidate.sourceRunId}, ${candidate.sourceAttemptId},
           ${candidate.retentionUntil}, ${input.actor}
         )
@@ -908,25 +903,19 @@ export class PostgresControlledMemoryService {
     userId: string
     workspaceId: string
     agentVersionId: string | null
-    roleIds: string[]
   }): Promise<ResolvedControlledMemory[]> {
     if (!input.agentVersionId) return []
     const targetAuthorization = await this.authorization.authorizeWorkbench({
       userId: input.userId,
       workspaceId: input.workspaceId,
     })
-    const currentRoleIds = await this.currentAgentRoles(
-      input.agentVersionId,
-      targetAuthorization.roleIds.filter(roleId => input.roleIds.includes(roleId)),
-    )
-    if (!currentRoleIds.length) return []
-    const roleIds = currentRoleIds.length ? [...new Set(currentRoleIds)] : ['__no_role__']
+    if (!await this.canUseAgent(input.agentVersionId, input.userId)) return []
     const rows = await this.database<Array<{
       memoryVersionId: string; title: string; version: number; kind: MemoryKind; visibility: MemoryVisibility;
-      content: string; contentDigest: string; allowedRoleIds: unknown; sourceUserId: string; sourceWorkspaceId: string
+      content: string; contentDigest: string; sourceUserId: string; sourceWorkspaceId: string
     }>>`
       select mv.id as "memoryVersionId", mv.title, mv.version, mv.kind, mv.visibility,
-             mv.content, mv.content_digest as "contentDigest", mv.allowed_role_ids as "allowedRoleIds",
+             mv.content, mv.content_digest as "contentDigest",
              c.source_user_id as "sourceUserId", c.workspace_id as "sourceWorkspaceId"
         from memory_entries me
         join memory_versions mv on mv.tenant_id = me.tenant_id and mv.id = me.current_version_id
@@ -947,10 +936,6 @@ export class PostgresControlledMemoryService {
            or (mv.visibility = 'workspace' and mv.scope_ref = ${input.workspaceId})
            or mv.visibility = 'organization'
          )
-         and (jsonb_array_length(mv.allowed_role_ids) = 0 or exists (
-           select 1 from jsonb_array_elements_text(mv.allowed_role_ids) role_id
-            where role_id in ${this.database(roleIds)}
-         ))
     `
     const sourceAccess = await this.resolveSourceAccess(rows)
     const authorizedRows = rows.filter(row => sourceAccess.get(sourceAccessKey(row)))
@@ -981,14 +966,9 @@ export class PostgresControlledMemoryService {
       workspaceId: manifest.workspace_id,
     })
     const ids = memories.map(item => item.memoryVersionId)
-    const currentRoleIds = await this.currentAgentRoles(
-      manifest.agent_version_id,
-      targetAuthorization.roleIds.filter(roleId => manifest.user_context.role_ids.includes(roleId)),
-    )
-    if (!currentRoleIds.length) throw authorizationDenied('Agent 当前身份或角色已不允许使用受控记忆')
-    const roleIds = currentRoleIds.length
-      ? [...new Set(currentRoleIds)]
-      : ['__no_role__']
+    if (!await this.canUseAgent(manifest.agent_version_id, manifest.user_context.user_id)) {
+      throw authorizationDenied('Agent 已停用或你已不在其可见范围内，不能使用受控记忆')
+    }
     const rows = await this.database<{ id: string; contentDigest: string; sourceUserId: string; sourceWorkspaceId: string }[]>`
       select mv.id, mv.content_digest as "contentDigest", c.source_user_id as "sourceUserId",
              c.workspace_id as "sourceWorkspaceId"
@@ -1012,10 +992,6 @@ export class PostgresControlledMemoryService {
            or (mv.visibility = 'workspace' and mv.scope_ref = ${manifest.workspace_id})
            or mv.visibility = 'organization'
          )
-         and (jsonb_array_length(mv.allowed_role_ids) = 0 or exists (
-           select 1 from jsonb_array_elements_text(mv.allowed_role_ids) role_id
-            where role_id in ${this.database(roleIds)}
-         ))
     `
     const sourceAccess = await this.resolveSourceAccess(rows)
     const current = new Map(rows
@@ -1039,23 +1015,20 @@ export class PostgresControlledMemoryService {
     ).join('\n')}`
   }
 
-  private async currentAgentRoles(agentVersionId: string | null, candidateRoles: string[]): Promise<string[]> {
-    if (!agentVersionId || !candidateRoles.length) return []
-    const [target] = await this.database<{ declaredRoles: string[]; grantedRoles: string[] }[]>`
-      select a.visible_role_ids as "declaredRoles",
-             coalesce(jsonb_agg(g.role_id) filter (where g.role_id is not null), '[]'::jsonb) as "grantedRoles"
+  /**
+   * 受控记忆的可见规则（RO-S5c）：记忆本身按 private / workspace / organization 与来源员工的现时访问过滤，
+   * 使用时员工须仍在 Agent 的可见范围内、Agent 仍可执行。不再按角色过滤（角色只剩平台管理员与员工）。
+   */
+  private async canUseAgent(agentVersionId: string | null, userId: string): Promise<boolean> {
+    if (!agentVersionId) return false
+    const [target] = await this.database<{ agentId: string }[]>`
+      select av.agent_id as "agentId"
         from agent_versions av
-        join agents a on a.tenant_id = av.tenant_id and a.id = av.agent_id
         join execution_principals ep on ep.tenant_id = av.tenant_id and ep.agent_id = av.agent_id
           and ep.kind = 'agent' and ep.status = 'active'
-        left join agent_principal_role_grants g on g.tenant_id = ep.tenant_id and g.principal_id = ep.id
        where av.tenant_id = ${tenantId} and av.id = ${agentVersionId} and av.status <> 'disabled'
-       group by av.id, a.visible_role_ids
     `
-    if (!target) return []
-    const declared = new Set(target.declaredRoles)
-    const granted = new Set(target.grantedRoles)
-    return candidateRoles.filter(roleId => declared.has(roleId) && granted.has(roleId))
+    return target ? isVisibleToUser(this.database, 'agent', target.agentId, userId) : false
   }
 
   private async resolveSourceAccess<T extends { sourceUserId: string; sourceWorkspaceId: string }>(

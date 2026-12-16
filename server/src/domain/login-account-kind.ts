@@ -1,7 +1,4 @@
-/**
- * 本地登录账号的种类判定（手机号或邮箱）。登录（`normalizeLoginAccount`）与外部应用调用上下文
- * （`mcpCallContextHeaders`）共用这一规则，避免两处判定不一致。
- */
+/** 本地登录账号的种类判定（手机号或邮箱），供登录（`normalizeLoginAccount`）使用。 */
 const mobilePattern = /^(?:\+86)?(1[3-9]\d{9})$/
 const emailLocalPattern = /^[a-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[a-z0-9!#$%&'*+/=?^_`{|}~-]+)*$/
 const domainLabelPattern = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/

@@ -17,6 +17,9 @@ import { Router, classifyHttpError } from './router.ts'
 import { registerAgentRoutes } from './admin/agent-routes.ts'
 import { registerOperationsRoutes } from './admin/operations-routes.ts'
 import { registerWorkspaceAgentMemberRoutes } from './workbench/workspace-agent-member-routes.ts'
+import { fixtureAgentSpec } from '../testing/agent-spec-fixture.ts'
+import { grantRoleVisibility } from '../testing/visibility-fixture.ts'
+import { approveAgentCapabilities } from '../testing/capability-fixture.ts'
 
 const databaseUrl = process.env.DSH_WORK_TEST_DATABASE_URL
 if (!databaseUrl) throw new Error('DSH_WORK_TEST_DATABASE_URL 未配置')
@@ -43,7 +46,7 @@ before(async () => {
 
   const authorization = new PostgresAuthorizationService(database)
   const operations = new PostgresOperationsService(database)
-  const agents = new PostgresAgentService(database, operations)
+  const agents = new PostgresAgentService(database)
   const agentMembers = new PostgresWorkspaceAgentMemberService(database, authorization, agents)
   reconciliation = new PostgresGrantReconciliationService(database, operations)
 
@@ -543,15 +546,15 @@ async function createDirectoryUser(id: string, displayName: string) {
     )
   `
   await database`
-    insert into user_roles (tenant_id, user_id, role_id, source_key)
-    values (${tenantId}, ${id}, 'role-employee', 'local')
+    insert into user_roles (tenant_id, user_id, role_id)
+    values (${tenantId}, ${id}, 'role-employee')
     on conflict do nothing
   `
 }
 
 async function createTeamWorkspace(
   workspaceId: string,
-  members: Array<{ userId: string, role: 'owner' | 'admin' | 'member' | 'viewer' }>,
+  members: Array<{ userId: string, role: 'owner' | 'member' }>,
 ) {
   await database`
     insert into workspaces (id, tenant_id, name, description, workspace_type, created_by, status)
@@ -584,21 +587,17 @@ async function createPublishedAgent(input: {
   const versionId = `agent-version-${input.id}-1-0-0`
   await database`
     insert into agent_versions (
-      id, tenant_id, agent_id, version, name, description, welcome_message,
-      example_prompts, system_prompt, max_output_bytes, max_tool_calls,
-      timeout_seconds, skill_refs, status, created_by, change_summary
+      id, tenant_id, agent_id, version, status, created_by, change_summary, agent_spec
     ) values (
-      ${versionId}, ${tenantId}, ${input.id}, '1.0.0', 'T7 测试 Agent', 'T7 对账与治理集成测试。',
-      '', ${database.json(['测试'] as string[])}, '你是 T7 集成测试 Agent。',
-      65536, 20, 300, ${database.json(input.skillRefs ?? [])},
-      'published', ${input.ownerId}, 'T7 测试版本'
+      ${versionId}, ${tenantId}, ${input.id}, '1.0.0', 'published', ${input.ownerId}, 'T7 测试版本', ${database.json(fixtureAgentSpec({ agentId: input.id, version: '1.0.0', name: 'T7 测试 Agent', description: 'T7 对账与治理集成测试。', welcomeMessage: '', examplePrompts: ['测试'] as string[], systemPrompt: '你是 T7 集成测试 Agent。', maxOutputBytes: 65536, maxToolCalls: 20, timeoutSeconds: 300, skills: input.skillRefs ?? [] }))}
     )
   `
-  await database`update agents set visible_role_ids = ${database.json(['role-employee'])} where tenant_id = ${tenantId} and id = ${input.id}`
+  await grantRoleVisibility(database, 'agent', input.id, ['role-employee'])
   await database`
     update agents set active_version_id = ${versionId}
      where tenant_id = ${tenantId} and id = ${input.id}
   `
+  await approveAgentCapabilities(database, input.id)
   return { id: input.id, versionId }
 }
 

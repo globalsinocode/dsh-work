@@ -77,13 +77,6 @@ test('后台车道容量不足：以 BACKGROUND_CAPACITY_EXHAUSTED 收敛并立�
         events.push(input)
       },
     }),
-    projectArchivist: permissive({
-      // 档案员只接手 project-archive 运行；摘要运行返回 false 后才交给摘要入口。
-      onRunTerminal: async (terminalRun: RunRecord) => {
-        finalized.push('archivist')
-        return terminalRun.id !== run.id
-      },
-    }),
     sessionSummaries: permissive({
       onRunTerminal: async () => { finalized.push('summary'); return true },
     }),
@@ -94,7 +87,7 @@ test('后台车道容量不足：以 BACKGROUND_CAPACITY_EXHAUSTED 收敛并立�
   const scheduler = new AttemptScheduler(deps, new ExecutionAuthorizationGate(deps), new RunEventRecorder(deps, permissive<AttemptBudget>()))
   try {
     scheduler.enqueue(run, manifest)
-    await waitFor(() => transitions.length >= 2 && finalized.length >= 2, '容量失败收敛')
+    await waitFor(() => transitions.length >= 2 && finalized.length >= 1, '容量失败收敛')
   } finally {
     await scheduler.close()
   }
@@ -103,7 +96,7 @@ test('后台车道容量不足：以 BACKGROUND_CAPACITY_EXHAUSTED 收敛并立�
   assert.equal(events.length, 1)
   assert.equal(events[0]?.safeMetadata['error_code'], 'BACKGROUND_CAPACITY_EXHAUSTED')
   assert.match(events[0]?.displayMessage ?? '', /容量不足以在保留交互余量的同时生成摘要/)
-  assert.deepEqual(finalized, ['archivist', 'summary'], '档案员不接摘要运行，随后交给摘要入口收尾')
+  assert.deepEqual(finalized, ['summary'], '摘要运行交给摘要入口收尾')
 })
 
 test('后台车道容量不足不额外终结有 Session 的验证运行（P2-4）', async () => {
@@ -119,7 +112,6 @@ test('后台车道容量不足不额外终结有 Session 的验证运行（P2-4�
       transitionRun: async () => { transitions.push('run') },
       appendSystemEvent: async () => undefined,
     }),
-    projectArchivist: permissive({ onRunTerminal: async () => { finalized.push('archivist'); return true } }),
     sessionSummaries: permissive({ onRunTerminal: async () => { finalized.push('summary'); return true } }),
     runtime: permissive({}),
     automationMaxConcurrent: 2,

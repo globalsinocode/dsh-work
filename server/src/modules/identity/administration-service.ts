@@ -1,22 +1,20 @@
+import { tenantId } from '../../domain/tenant.ts'
 import { randomUUID } from 'node:crypto'
 
 import type { DatabaseClient, DatabaseTransaction } from '../../infrastructure/postgres/database.ts'
+import { userUsableResources, type VisibleResource } from '../authorization/visible-resources.ts'
 import { LOCAL_PERMISSIONS } from './types.ts'
-import { ADMIN_MODULE_LABELS, ADMIN_MODULES, adminModulePermission, missingDataScopes, missingPermissions } from '../../domain/admin-permissions.ts'
+import { ADMIN_MODULE_LABELS, ADMIN_MODULES, adminModulePermission, missingPermissions } from '../../domain/admin-permissions.ts'
 import { invalidRequest, notFound, stateConflict } from '../../domain/request-errors.ts'
-import { assertRoleDepartmentGrantable } from '../organization/postgres-organization-service.ts'
-import { assertCanGrant, assertCanManageUser, assertCanReduceRole, isPlatformAdminActor, loadRoleGrants, requireAdminModuleActor } from '../authorization/admin-actor.ts'
-import { authorizationDenied } from '../../domain/authorization-errors.ts'
+import { assertCanGrant, assertCanManageUser, assertCanReduceRole, loadRoleGrants, requireAdminModuleActor } from '../authorization/admin-actor.ts'
 
-const tenantId = 'tenant-dsh-work'
-const managedScopeCode = 'application'
 
+/** 内置角色（RO-S4）：只有平台管理员与员工，不可修改；员工由系统自动持有，不授予也不撤销。 */
+export const PLATFORM_ADMIN_ROLE = 'role-platform-admin'
+export const EMPLOYEE_ROLE = 'role-employee'
+
+/** 角色编辑器可选的权限：管理类与企业知识库（员工端准入由内置“员工”提供，RO-S4）。 */
 export const permissionCatalog = [
-  { code: LOCAL_PERMISSIONS.workbenchUse, name: '使用员工工作台', category: '员工端', description: '登录并使用员工工作台。' },
-  { code: LOCAL_PERMISSIONS.workbenchManage, name: '管理部门工作内容', category: '员工端', description: '执行员工端的部门管理操作。' },
-  { code: LOCAL_PERMISSIONS.knowledgeView, name: '查看企业知识库', category: '企业知识库', description: '浏览可见知识库与文档，对话中添加知识库后检索。' },
-  { code: LOCAL_PERMISSIONS.knowledgeDocs, name: '管理知识库文档', category: '企业知识库', description: '包含查看；在归属本人所属部门的知识库中上传和维护文档。' },
-  { code: LOCAL_PERMISSIONS.knowledgeBases, name: '管理知识库', category: '企业知识库', description: '包含文档管理；新建知识库，改名、删除和调整归属本人所属部门的知识库授权。' },
   { code: LOCAL_PERMISSIONS.adminRead, name: '查看全部管理模块', category: '管理端', description: '查看全部管理模块的页面与配置，含员工与权限、钉钉集成（不含审计）。' },
   { code: LOCAL_PERMISSIONS.adminWrite, name: '修改全部管理模块', category: '管理端', description: '修改全部管理模块的配置，含员工与权限、钉钉集成（钉钉应用配置只限平台管理员）；授出的权限不能超过本人。' },
   ...ADMIN_MODULES.flatMap(module => [
@@ -38,9 +36,6 @@ interface UserListRow {
   status: 'active' | 'disabled'
   authorizationVersion: number
   roles: Array<{ id: string; code: string; name: string; status: string }>
-  /** 来自部门授权的角色（组织架构 ORG-S2），只能在“组织架构”中修改。 */
-  departmentRoles: Array<{ id: string; code: string; name: string; status: string; departmentName: string; grantId: string }>
-  dataScopes: string[]
   activeSessionCount: number
   lastSeenAt: Date | null
   /**
@@ -77,6 +72,13 @@ export class IdentityAdministrationService {
     this.database = database
   }
 
+  /** 员工详情的“可以使用”（RO-S4b）：经全体员工、本人或所在部门可见的 Agent、Skill 与知识库。 */
+  async usableResources(userId: string): Promise<VisibleResource[]> {
+    const [user] = await this.database<{ id: string }[]>`select id from users where tenant_id = ${tenantId} and id = ${userId}`
+    if (!user) throw notFound(`用户不存在：${userId}`)
+    return userUsableResources(this.database, userId)
+  }
+
   /** `nameOnly`：跨模块选择器只按姓名搜索，不能用手机号、邮箱或账号反查员工（功能规则第 13 节）。 */
   async listUsers(input: { query?: string; status?: string; dingtalk?: string; page?: number; pageSize?: number; nameOnly?: boolean }) {
     const nameOnly = input.nameOnly === true
@@ -95,7 +97,7 @@ export class IdentityAdministrationService {
                  select 1 from user_roles ur
                  join roles r on r.tenant_id = ur.tenant_id and r.id = ur.role_id
                   where ur.tenant_id = u.tenant_id and ur.user_id = u.id
-                    and (ur.source_key = 'local' or ur.source_key like 'department:%') and r.status = 'active'
+                    and r.id <> ${EMPLOYEE_ROLE} and r.status = 'active'
                     and (ur.valid_until is null or ur.valid_until > now())
                ))::integer as authorized,
                jsonb_build_object(
@@ -140,25 +142,8 @@ export class IdentityAdministrationService {
                    from user_roles ur
                    join roles r on r.tenant_id = ur.tenant_id and r.id = ur.role_id
                   where ur.tenant_id = u.tenant_id and ur.user_id = u.id
-                    and ur.source_key = 'local'
                     and (ur.valid_until is null or ur.valid_until > now())
                ), '[]'::jsonb) as roles,
-               coalesce((
-                 select jsonb_agg(jsonb_build_object(
-                   'id', r.id, 'code', r.code, 'name', r.name, 'status', r.status, 'departmentName', d.name, 'grantId', g.id
-                 ) order by r.name, d.name)
-                   from user_roles ur
-                   join roles r on r.tenant_id = ur.tenant_id and r.id = ur.role_id
-                   join org_department_grants g on g.tenant_id = ur.tenant_id and ur.source_key = 'department:' || g.id
-                   join org_departments d on d.tenant_id = g.tenant_id and d.id = g.department_id
-                  where ur.tenant_id = u.tenant_id and ur.user_id = u.id and ur.source_key like 'department:%'
-               ), '[]'::jsonb) as "departmentRoles",
-               coalesce((
-                 select jsonb_agg(dsg.scope_value order by dsg.scope_value)
-                  from data_scope_grants dsg
-                  where dsg.tenant_id = u.tenant_id and dsg.subject_type = 'user'
-                    and dsg.subject_id = u.id
-               ), '[]'::jsonb) as "dataScopes",
                (select count(*)::integer from authentication_sessions s
                  where s.tenant_id = u.tenant_id and s.user_id = u.id
                    and s.revoked_at is null and s.expires_at > now()) as "activeSessionCount",
@@ -214,26 +199,19 @@ export class IdentityAdministrationService {
       description: string
       status: 'active' | 'disabled'
       permissions: string[]
-      dataScopes: string[]
       userCount: number
       system: boolean
       updatedAt: Date
     }[]>`
       select r.id, r.code, r.name, r.description, r.status, r.permissions,
-             coalesce((
-               select jsonb_agg(dsg.scope_value order by dsg.scope_value)
-                from data_scope_grants dsg
-                where dsg.tenant_id = r.tenant_id and dsg.subject_type = 'role'
-                  and dsg.subject_id = r.id
-             ), '[]'::jsonb) as "dataScopes",
              (select count(distinct ur.user_id)::integer from user_roles ur
                join users u on u.tenant_id = ur.tenant_id and u.id = ur.user_id
               where ur.tenant_id = r.tenant_id and ur.role_id = r.id
-                and (ur.source_key = 'local' or ur.source_key like 'department:%') and u.status = 'active'
+                and u.status = 'active'
                 and exists (select 1 from local_user_credentials c where c.tenant_id = u.tenant_id and c.user_id = u.id)
                 and u.business_user
                 and (ur.valid_until is null or ur.valid_until > now())) as "userCount",
-             (r.id in ('role-platform-admin', 'role-employee', 'role-department-manager', 'role-auditor')) as system,
+             (r.id in (${PLATFORM_ADMIN_ROLE}, ${EMPLOYEE_ROLE})) as system,
              r.updated_at as "updatedAt"
         from roles r
        where r.tenant_id = ${tenantId}
@@ -256,7 +234,6 @@ export class IdentityAdministrationService {
     name: string
     description?: string
     permissions?: string[]
-    dataScopes?: string[]
     actorId: string
   }) {
     const normalized = normalizeRoleInput(input)
@@ -275,7 +252,6 @@ export class IdentityAdministrationService {
         returning id
       `
       if (!created) throw stateConflict(`不能重复使用角色编码：${normalized.code}`)
-      await replaceScopes(transaction, 'role', roleId, normalized.dataScopes, input.actorId)
       await appendAdministrationAudit(transaction, {
         actorId: input.actorId,
         action: 'authorization.role.create',
@@ -293,38 +269,27 @@ export class IdentityAdministrationService {
     description?: string
     status: 'active' | 'disabled'
     permissions: string[]
-    dataScopes: string[]
     actorId: string
   }) {
     const name = requiredText(input.name, '角色名称', 80)
     const description = optionalText(input.description, 500)
     const permissions = normalizePermissions(input.permissions)
-    const dataScopes = normalizeScopes(input.dataScopes)
-    if (input.roleId === 'role-platform-admin') {
-      if (input.status !== 'active' || !permissions.includes(LOCAL_PERMISSIONS.adminAll)) {
-        throw invalidRequest('系统平台管理员角色必须保持启用并保留 admin:* 权限')
-      }
+    if (input.roleId === PLATFORM_ADMIN_ROLE || input.roleId === EMPLOYEE_ROLE) {
+      throw stateConflict('内置角色不能修改')
     }
     await this.database.begin(async (transaction) => {
-      // 先锁住角色行：与组织架构的 grantRole（对角色加 for share）互斥，避免检查之后、
-      // 更新之前有人把这个角色授给部门，绕过“管理类角色不能授给部门”（OD8）。
       const [current] = await transaction<{ status: string }[]>`select status from roles where tenant_id = ${tenantId} and id = ${input.roleId} for update`
       await requireAdminModuleActor(transaction, input.actorId, 'identity', 'write')
-      // 防提权（功能规则第 13 节）：平台管理员角色只有平台管理员能改；含操作人没有的权限的角色对其只读。
-      if (input.roleId === 'role-platform-admin' && !(await isPlatformAdminActor(transaction, input.actorId))) {
-        throw authorizationDenied('平台管理员角色只有平台管理员可以修改')
-      }
+      // 防提权（功能规则第 13 节）：含操作人没有的权限的角色对其只读。
       // 停用的角色重新启用后会恢复权限，判断“现有权限”时不看角色状态。
       const existing = await loadRoleGrants(transaction, [input.roleId], { includeDisabled: true })
       await assertCanGrant(transaction, input.actorId, existing, '这个角色现有的权限')
-      await assertCanGrant(transaction, input.actorId, { permissions, dataScopes }, '修改后的角色权限')
+      await assertCanGrant(transaction, input.actorId, { permissions }, '修改后的角色权限')
       // 减权会让持有人降权（功能规则第 13 节）：持有人里有操作人不能操作的账号时不允许。
       // 按包含关系比较：读改成写（只存写码）等升级不算减权。
       const reduced = (current?.status === 'active' && input.status !== 'active')
         || missingPermissions(existing.permissions, permissions).length > 0
-        || missingDataScopes(existing.dataScopes, dataScopes).length > 0
       if (reduced) await assertCanReduceRole(transaction, input.actorId, input.roleId)
-      await assertRoleDepartmentGrantable(transaction, input.roleId, permissions)
       const [role] = await transaction<{ id: string }[]>`
         update roles set name = ${name}, description = ${description}, status = ${input.status},
                          permissions = ${transaction.json(permissions)}
@@ -332,7 +297,6 @@ export class IdentityAdministrationService {
         returning id
       `
       if (!role) throw notFound(`角色不存在：${input.roleId}`)
-      await replaceScopes(transaction, 'role', input.roleId, dataScopes, input.actorId)
       await appendAdministrationAudit(transaction, {
         actorId: input.actorId,
         action: 'authorization.role.update',
@@ -353,13 +317,14 @@ export class IdentityAdministrationService {
     if (validUntil && (!Number.isFinite(validUntil.getTime()) || validUntil <= new Date())) {
       throw invalidRequest('角色有效期必须是未来时间')
     }
+    if (input.roleId === EMPLOYEE_ROLE) throw stateConflict('“员工”由系统自动持有，不需要分配')
     if (input.roleId === 'role-platform-admin' && validUntil) {
       throw stateConflict('平台管理员角色不能设置有效期，请通过显式撤权和审计管理其生命周期')
     }
     await this.database.begin(async (transaction) => {
       const [user] = await transaction<{ id: string; status: string }[]>`
         select id, status from users where tenant_id = ${tenantId} and id = ${input.userId}
-          and id in (select user_id from local_user_credentials where tenant_id = 'tenant-dsh-work')
+          and id in (select user_id from local_user_credentials where tenant_id = ${tenantId})
           and business_user
       `
       if (!user) throw notFound(`用户不存在：${input.userId}`)
@@ -372,11 +337,11 @@ export class IdentityAdministrationService {
       await assertCanGrant(transaction, input.actorId, await loadRoleGrants(transaction, [input.roleId]), '要分配的角色')
       await transaction`
         insert into user_roles (
-          tenant_id, user_id, role_id, source_key, valid_until, granted_by
+          tenant_id, user_id, role_id, valid_until, granted_by
         ) values (
-          ${tenantId}, ${input.userId}, ${input.roleId}, 'local', ${validUntil}, ${input.actorId}
+          ${tenantId}, ${input.userId}, ${input.roleId}, ${validUntil}, ${input.actorId}
         )
-        on conflict (tenant_id, user_id, role_id, source_key) do update
+        on conflict (tenant_id, user_id, role_id) do update
           set valid_until = excluded.valid_until, granted_by = excluded.granted_by,
               granted_at = now()
       `
@@ -395,6 +360,7 @@ export class IdentityAdministrationService {
   }
 
   async revokeRole(input: { userId: string; roleId: string; actorId: string }) {
+    if (input.roleId === EMPLOYEE_ROLE) throw stateConflict('“员工”由系统自动持有，不能撤销')
     await this.database.begin(async (transaction) => {
       // 先取平台管理员不变量锁再复核操作人：并发互撤时，后执行的一方读到的是已提交的授权。
       if (input.roleId === 'role-platform-admin') {
@@ -404,7 +370,7 @@ export class IdentityAdministrationService {
       await assertCanManageUser(transaction, input.actorId, input.userId)
       const [user] = await transaction<{ id: string; status: string }[]>`
         select id, status from users where tenant_id = ${tenantId} and id = ${input.userId}
-          and id in (select user_id from local_user_credentials where tenant_id = 'tenant-dsh-work')
+          and id in (select user_id from local_user_credentials where tenant_id = ${tenantId})
       `
       if (!user) throw notFound(`员工不存在：${input.userId}`)
       if (input.roleId === 'role-platform-admin') {
@@ -412,7 +378,7 @@ export class IdentityAdministrationService {
           select exists (
             select 1 from user_roles
              where tenant_id = ${tenantId} and user_id = ${input.userId}
-               and role_id = ${input.roleId} and source_key = 'local'
+               and role_id = ${input.roleId}
                and (valid_until is null or valid_until > now())
           ) as assigned
         `
@@ -423,7 +389,7 @@ export class IdentityAdministrationService {
       await transaction`
         delete from user_roles
          where tenant_id = ${tenantId} and user_id = ${input.userId}
-           and role_id = ${input.roleId} and source_key = 'local'
+           and role_id = ${input.roleId}
       `
       await appendAdministrationAudit(transaction, {
         actorId: input.actorId,
@@ -436,35 +402,11 @@ export class IdentityAdministrationService {
     return this.requireUser(input.userId)
   }
 
-  async replaceUserScopes(input: { userId: string; dataScopes: string[]; actorId: string }) {
-    const scopes = normalizeScopes(input.dataScopes)
-    await this.database.begin(async (transaction) => {
-      const [user] = await transaction<{ id: string }[]>`
-        select id from users where tenant_id = ${tenantId} and id = ${input.userId}
-          and id in (select user_id from local_user_credentials where tenant_id = 'tenant-dsh-work')
-          and business_user
-      `
-      if (!user) throw notFound(`用户不存在：${input.userId}`)
-      await requireAdminModuleActor(transaction, input.actorId, 'identity', 'write')
-      await assertCanManageUser(transaction, input.actorId, input.userId)
-      await assertCanGrant(transaction, input.actorId, { dataScopes: scopes }, '员工的数据范围')
-      await replaceScopes(transaction, 'user', input.userId, scopes, input.actorId)
-      await appendAdministrationAudit(transaction, {
-        actorId: input.actorId,
-        action: 'authorization.user_scope.replace',
-        objectType: 'user',
-        objectId: input.userId,
-        context: { scopeCount: scopes.length },
-      })
-    })
-    return this.requireUser(input.userId)
-  }
-
   async revokeSessions(input: { userId: string; actorId: string }) {
     const count = await this.database.begin(async (transaction) => {
       const [user] = await transaction<{ id: string }[]>`
         select id from users where tenant_id = ${tenantId} and id = ${input.userId}
-          and id in (select user_id from local_user_credentials where tenant_id = 'tenant-dsh-work')
+          and id in (select user_id from local_user_credentials where tenant_id = ${tenantId})
       `
       if (!user) throw notFound(`用户不存在：${input.userId}`)
       await requireAdminModuleActor(transaction, input.actorId, 'identity', 'write')
@@ -501,22 +443,8 @@ export class IdentityAdministrationService {
              u.local_authorization_version::integer as "authorizationVersion",
              coalesce((select jsonb_agg(jsonb_build_object('id', r.id, 'code', r.code, 'name', r.name, 'status', r.status) order by r.name)
                from user_roles ur join roles r on r.tenant_id = ur.tenant_id and r.id = ur.role_id
-              where ur.tenant_id = u.tenant_id and ur.user_id = u.id and ur.source_key = 'local'
+              where ur.tenant_id = u.tenant_id and ur.user_id = u.id
                 and (ur.valid_until is null or ur.valid_until > now())), '[]'::jsonb) as roles,
-             coalesce((
-                 select jsonb_agg(jsonb_build_object(
-                   'id', r.id, 'code', r.code, 'name', r.name, 'status', r.status, 'departmentName', d.name, 'grantId', g.id
-                 ) order by r.name, d.name)
-                   from user_roles ur
-                   join roles r on r.tenant_id = ur.tenant_id and r.id = ur.role_id
-                   join org_department_grants g on g.tenant_id = ur.tenant_id and ur.source_key = 'department:' || g.id
-                   join org_departments d on d.tenant_id = g.tenant_id and d.id = g.department_id
-                  where ur.tenant_id = u.tenant_id and ur.user_id = u.id and ur.source_key like 'department:%'
-               ), '[]'::jsonb) as "departmentRoles",
-             coalesce((select jsonb_agg(dsg.scope_value order by dsg.scope_value)
-               from data_scope_grants dsg where dsg.tenant_id = u.tenant_id
-                and dsg.subject_type = 'user' and dsg.subject_id = u.id
-              ), '[]'::jsonb) as "dataScopes",
              (select count(*)::integer from authentication_sessions s where s.tenant_id = u.tenant_id
                 and s.user_id = u.id and s.revoked_at is null and s.expires_at > now()) as "activeSessionCount",
              (select max(s.last_seen_at) from authentication_sessions s where s.tenant_id = u.tenant_id
@@ -558,30 +486,6 @@ async function appendAdministrationAudit(
   `
 }
 
-async function replaceScopes(
-  transaction: DatabaseTransaction,
-  subjectType: 'user' | 'role',
-  subjectId: string,
-  scopes: string[],
-  actorId: string,
-) {
-  await transaction`
-    delete from data_scope_grants
-     where tenant_id = ${tenantId} and subject_type = ${subjectType}
-       and subject_id = ${subjectId}
-  `
-  for (const scope of scopes) {
-    await transaction`
-      insert into data_scope_grants (
-        id, tenant_id, subject_type, subject_id, scope_code, scope_value, granted_by
-      ) values (
-        ${`grant-${randomUUID()}`}, ${tenantId}, ${subjectType}, ${subjectId},
-        ${managedScopeCode}, ${scope}, ${actorId}
-      )
-    `
-  }
-}
-
 export async function requireAnotherPlatformAdmin(transaction: DatabaseTransaction, excludedUserId: string) {
   const [row] = await transaction<{ count: number }[]>`
     select count(distinct u.id)::integer as count
@@ -591,7 +495,7 @@ export async function requireAnotherPlatformAdmin(transaction: DatabaseTransacti
      where u.tenant_id = ${tenantId} and u.id <> ${excludedUserId} and u.status = 'active'
        and exists (select 1 from local_user_credentials c where c.tenant_id = u.tenant_id and c.user_id = u.id)
        and u.business_user
-       and ur.source_key = 'local' and ur.role_id = 'role-platform-admin'
+       and ur.role_id = 'role-platform-admin'
        and (ur.valid_until is null or ur.valid_until > now())
        and r.status = 'active' and r.permissions ? ${LOCAL_PERMISSIONS.adminAll}
   `
@@ -610,7 +514,6 @@ function normalizeRoleInput(input: {
   name: string
   description?: string
   permissions?: string[]
-  dataScopes?: string[]
 }) {
   // 角色编码由系统生成（功能规则第 13 节）：创建后不变，用于审计与接口引用。
   const code = `role_${randomUUID().replaceAll('-', '').slice(0, 8)}`
@@ -619,7 +522,6 @@ function normalizeRoleInput(input: {
     name: requiredText(input.name, '角色名称', 80),
     description: optionalText(input.description, 500),
     permissions: normalizePermissions(input.permissions ?? []),
-    dataScopes: normalizeScopes(input.dataScopes ?? []),
   }
 }
 
@@ -630,18 +532,6 @@ function normalizePermissions(values: string[]) {
   const unknown = normalized.filter(item => !allowed.has(item as typeof permissionCatalog[number]['code']))
   if (unknown.length > 0) throw invalidRequest(`包含未知的本地权限：${unknown.join('、')}`)
   return normalized.sort()
-}
-
-function normalizeScopes(values: string[]) {
-  if (!Array.isArray(values)) throw invalidRequest('数据范围必须是数组')
-  const scopes = unique(values.map(item => String(item).trim()).filter(Boolean))
-  if (scopes.length > 100) throw invalidRequest('数据范围最多配置 100 项')
-  for (const scope of scopes) {
-    if (scope.length > 160 || !/^[a-z][a-z0-9_-]*:[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(scope)) {
-      throw invalidRequest(`数据范围格式无效：${scope}`)
-    }
-  }
-  return scopes.sort()
 }
 
 function requiredText(value: string, label: string, maxLength: number) {

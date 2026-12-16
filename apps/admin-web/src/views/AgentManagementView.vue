@@ -1,23 +1,22 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Plus, Search, View } from '@element-plus/icons-vue'
+import { Plus, Search } from '@element-plus/icons-vue'
 import { useRouter } from 'vue-router'
 
 import { StatusTag } from '@dsh-work/ui-core'
-import AgentCreateDialog from '@/components/agent-detail/AgentCreateDialog.vue'
 import { useListPagination } from '@/composables/use-list-pagination'
 import { useAuthStore } from '@/stores/auth'
 import { useContentStore } from '@/stores/content'
-import type { AgentDefinition } from '@/types/domain'
-import { activeVersionOf, availabilityOf, draftEntryStep, pendingVersionOf as pendingOf, type AgentDraftStep } from '@/utils/agent-status'
+import type { AgentSummary } from '@/types/domain'
+import { activeVersionOf, agentEntrySection, availabilityOf, pendingVersionOf as pendingOf, type AgentSection } from '@/utils/agent-status'
+import { formatDateTime } from '@/utils/format'
 
 const router = useRouter()
 const authStore = useAuthStore()
 const contentStore = useContentStore()
 const query = ref('')
 const statusFilter = ref('all')
-const createOpen = ref(false)
 const actionLoading = ref('')
 
 const filteredAgents = computed(() => {
@@ -32,32 +31,22 @@ const { currentPage: agentPage, pagedItems: pagedAgents } =
   useListPagination(filteredAgents, { resetOn: [query, statusFilter] })
 
 function pendingVersionOf(agentId: string) {
-  return pendingOf(contentStore.agents.find(agent => agent.id === agentId), contentStore.agentVersions)
+  return pendingOf(contentStore.agents.find(agent => agent.id === agentId))
 }
 
-function availabilityTag(agent: AgentDefinition) {
+function availabilityTag(agent: AgentSummary) {
   return availabilityOf(agent)
 }
 
-/** 详情页只读查看与运维。 */
-function openDetail(agent: AgentDefinition) {
-  void router.push({ path: `/agents/${encodeURIComponent(agent.id)}` })
-}
-
-/** 草稿编辑流程：已冻结待发布时直接进入验证与发布，否则从职责与人格开始。 */
-function openDraft(agent: AgentDefinition, step?: AgentDraftStep) {
+/** 配置页：已冻结待发布时直接到发布，否则从基本信息开始。 */
+function openAgent(agent: AgentSummary, section?: AgentSection) {
   void router.push({
-    path: `/agents/${encodeURIComponent(agent.id)}/draft`,
-    query: { step: step ?? draftEntryStep(pendingVersionOf(agent.id)) },
+    path: `/agents/${encodeURIComponent(agent.id)}`,
+    query: { section: section ?? agentEntrySection(pendingVersionOf(agent.id)) },
   })
 }
 
-function formatUpdatedAt(value: string) {
-  const parsed = new Date(value)
-  return Number.isFinite(parsed.getTime()) ? parsed.toLocaleString('zh-CN', { hour12: false }) : value
-}
-
-async function changeAvailability(agent: AgentDefinition) {
+async function changeAvailability(agent: AgentSummary) {
   const disabling = agent.status !== 'disabled'
   const actionLabel = disabling ? '停用' : '启用'
   try {
@@ -69,7 +58,7 @@ async function changeAvailability(agent: AgentDefinition) {
       { confirmButtonText: `确认${actionLabel}`, cancelButtonText: '取消', type: 'warning' },
     )
     actionLoading.value = `status:${agent.id}`
-    await contentStore.setAgentStatus(agent.id, disabling ? 'disabled' : 'published')
+    await contentStore.setAgentStatus(agent.id, disabling ? 'disabled' : 'published', agent.revision)
     ElMessage.success(`Agent 已${actionLabel}，操作已写入审计`)
   } catch (cause) {
     if (cause instanceof Error) ElMessage.error(cause.message)
@@ -98,12 +87,12 @@ onMounted(async () => {
         </el-select>
         <span class="filter-bar__meta">{{ filteredAgents.length }} 个 Agent</span>
         <el-button @click="$router.push('/assistant?context=agents')">交给管理助手</el-button>
-        <el-button v-if="authStore.canWrite('agent')" class="create-button" type="primary" :icon="Plus" data-action="create-agent" @click="createOpen = true">创建 Agent</el-button>
+        <el-button v-if="authStore.canWrite('agent')" class="create-button" type="primary" :icon="Plus" data-action="create-agent" @click="router.push('/agents/new')">创建 Agent</el-button>
       </div>
     </section>
 
     <section class="content-panel content-panel--flush agent-table">
-      <el-table class="data-table" v-loading="contentStore.loading" :data="pagedAgents" empty-text="暂无匹配的 Agent" @row-click="(row: AgentDefinition) => openDetail(row)">
+      <el-table class="data-table" v-loading="contentStore.loading" :data="pagedAgents" empty-text="暂无匹配的 Agent" @row-click="(row: AgentSummary) => openAgent(row)">
         <el-table-column label="Agent" min-width="300"><template #default="scope"><div class="agent-cell"><span class="agent-cell__mark">d</span><div><strong>{{ scope.row.name }}</strong><small>{{ scope.row.description }}</small></div></div></template></el-table-column>
         <el-table-column label="当前版本" width="120">
           <template #default="scope">
@@ -119,7 +108,7 @@ onMounted(async () => {
               type="button"
               class="candidate-tag"
               data-action="open-release"
-              @click.stop="openDraft(scope.row, 'release')"
+              @click.stop="openAgent(scope.row, 'release')"
             >v{{ pendingVersionOf(scope.row.id)?.version }} · {{ pendingVersionOf(scope.row.id)?.status === 'candidate' ? '已冻结' : '草稿' }}</button>
             <span v-else class="muted">—</span>
           </template>
@@ -127,12 +116,11 @@ onMounted(async () => {
         <el-table-column prop="owner" label="负责人" min-width="140" />
         <el-table-column prop="visibility" label="可见范围" min-width="150" />
         <el-table-column label="更新时间" width="170">
-          <template #default="scope">{{ formatUpdatedAt(scope.row.updatedAt) }}</template>
+          <template #default="scope">{{ formatDateTime(scope.row.updatedAt) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="260" fixed="right">
+        <el-table-column label="操作" width="150" fixed="right">
           <template #default="scope">
-            <el-button link type="primary" :icon="View" data-action="view-agent" @click.stop="openDetail(scope.row)">查看</el-button>
-            <el-button v-if="authStore.canWrite('agent')" link type="primary" data-action="edit-agent-draft" @click.stop="openDraft(scope.row)">{{ pendingVersionOf(scope.row.id) ? '继续编辑' : '编辑配置' }}</el-button>
+            <el-button link type="primary" data-action="open-agent" @click.stop="openAgent(scope.row)">{{ authStore.canWrite('agent') ? '配置' : '查看' }}</el-button>
             <el-button v-if="authStore.canWrite('agent') && activeVersionOf(scope.row)" link type="primary" :loading="actionLoading === `status:${scope.row.id}`" :data-action="scope.row.status === 'disabled' ? 'enable-agent' : 'disable-agent'" @click.stop="changeAvailability(scope.row)">{{ scope.row.status === 'disabled' ? '启用' : '停用' }}</el-button>
           </template>
         </el-table-column>
@@ -140,7 +128,6 @@ onMounted(async () => {
       <div class="table-footer table-footer--pager"><el-pagination v-model:current-page="agentPage" background layout="prev, pager, next" :total="filteredAgents.length" :page-size="10" /></div>
     </section>
 
-    <AgentCreateDialog v-model="createOpen" @created="(agent: AgentDefinition) => openDraft(agent, 'profile')" />
   </div>
 </template>
 

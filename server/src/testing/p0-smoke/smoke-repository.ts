@@ -103,6 +103,12 @@ export class SmokeRepository {
     return copy(skill)
   }
 
+  async addConnector(connector: ConnectorDefinition): Promise<ConnectorDefinition> {
+    await simulateIo()
+    this.data.connectors.push(copy(connector))
+    return copy(connector)
+  }
+
   async updateConnector(
     connectorId: string,
     patch: Partial<Omit<ConnectorDefinition, 'id'>>,

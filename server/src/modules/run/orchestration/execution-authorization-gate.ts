@@ -5,6 +5,10 @@ import { authorizationDenied, isAuthorizationDenial, RequestValidationError } fr
 import type { RunRecord } from '../run-types.ts'
 import { tenantId, type OrchestrationDependencies } from './orchestration-dependencies.ts'
 
+const ARCHIVE_RETIRED = '项目档案已下线，整理未执行'
+/** 项目档案员已删除（设计方案 14.5、14.8）：下线前持久化、仍在队列中的整理运行只按目的字面值拒绝。 */
+const isRetiredArchiveRun = (manifest: { purpose?: string }) => manifest.purpose === 'project-archive'
+
 /**
  * Execution-time authorization: the shared current-grant gate used by the Runtime, tool
  * calls and approvals, and the per-purpose recheck between claim and Runtime start.
@@ -55,11 +59,8 @@ export class ExecutionAuthorizationGate {
         if (!await this.summarizable(manifest)) throw authorizationDenied('会话已移除或空间已归档，摘要未执行')
         return
       }
-      // 项目空间 S2：档案整理只读取清单内的空间内容，不带工具；只需确认空间与整理批次仍有效。
-      if (manifest.purpose === 'project-archive') {
-        if (!await this.archivable(manifest)) throw authorizationDenied('项目空间已归档或整理已被取代，档案未整理')
-        return
-      }
+      // 项目档案已下线（设计方案 14.5）：下线前排队的整理运行一律不再执行。
+      if (isRetiredArchiveRun(manifest)) throw authorizationDenied(ARCHIVE_RETIRED)
       // 管理会话沿用 requireSession 的创建者门禁（workspace_id 为空的 admin
       // 受众走独立查询）；团队会话是共享讨论（TW-10），会话不绑定创建者与
       // Agent——非创建者成员亦可 @ 触发，其成员身份与按 Run 固定的 Agent
@@ -89,11 +90,6 @@ export class ExecutionAuthorizationGate {
       if (isAuthorizationDenial(error) || error instanceof AuthorizationCheckUnavailableError) throw error
       throw new AuthorizationCheckUnavailableError(error)
     }
-  }
-
-  private async archivable(manifest: RuntimeManifest): Promise<boolean> {
-    const target = manifest.archive_target
-    return Boolean(target && this.deps.projectArchive && await this.deps.projectArchive.archivable(target.workspace_id, target.update_id))
   }
 
   private async summarizable(manifest: RuntimeManifest): Promise<boolean> {
@@ -128,11 +124,7 @@ export class ExecutionAuthorizationGate {
         ? { denied: false }
         : { denied: true, reason: '会话已移除或空间已归档，摘要未执行' }
     }
-    if (manifest.purpose === 'project-archive') {
-      return await this.archivable(manifest)
-        ? { denied: false }
-        : { denied: true, reason: '项目空间已归档或整理已被取代，档案未整理' }
-    }
+    if (isRetiredArchiveRun(manifest)) return { denied: true, reason: ARCHIVE_RETIRED }
     // 管理目的（admin-*）与发布试运行（agent-release-trial）都在执行时复核平台
     // 权限：试运行 Run 无 workspace_id，若只靠入队时校验，排队期间管理员被撤权
     // 仍会进入 DSH 执行。权限失效时 Run/Attempt 在此收敛为 failed。
@@ -203,10 +195,7 @@ export class ExecutionAuthorizationGate {
               workspaceId: manifest.workspace_id,
               agentVersionId: manifest.agent_version_id ?? '',
             })
-        const missingScopes = manifest.data_scopes.filter(scope => !decision.dataScopes.includes(scope))
-        if (missingScopes.length > 0) {
-          return { denied: true, reason: `授权数据范围已收窄：${missingScopes.join('、')}` }
-        }
+        // 数据范围已停用（角色与组织架构权限方案 RO1，RO-S1）：旧快照中的 data_scopes 不参与复核。
         const missingRoles = manifest.user_context.role_ids.filter(role => !decision.roleIds.includes(role))
         if (missingRoles.length > 0) {
           return { denied: true, reason: `授权角色已收窄：${missingRoles.join('、')}` }
@@ -279,13 +268,11 @@ export class ExecutionAuthorizationGate {
       safeMetadata: { error_code: errorCode, reason },
       traceId: `trace-${run.id}`,
     })
-    // 无 Session 的系统运行（摘要、项目档案）没有会话可回放终态：直接交给入口收敛，
+    // 无 Session 的系统运行（会话摘要）没有会话可回放终态：直接交给入口收敛，
     // 不再等事件回放或过期清理。终结器失败不影响已落库的终态。
     if (!run.sessionId) {
       try {
-        if (!await this.deps.projectArchivist?.onRunTerminal(run, 'failed', '')) {
-          await this.deps.sessionSummaries?.onRunTerminal(run, 'failed', '')
-        }
+        await this.deps.sessionSummaries?.onRunTerminal(run, 'failed', '')
       } catch (error) {
         console.error('system run finalizer failed', run.id, error)
       }

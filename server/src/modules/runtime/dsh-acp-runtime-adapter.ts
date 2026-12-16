@@ -20,12 +20,14 @@ import {
   type AuthorizationCheckLogEntry,
   type AuthorizationCheckPhase,
 } from './authorization-check.ts'
+import { verifyWorkspaceArtifacts } from './artifact-verifier.ts'
 import { createRemoteSubprocessGateway, type ContainerCommandAudit } from './remote-subprocess-gateway.ts'
 import { assertRealWorkspaceDirectory } from '../../infrastructure/storage/workspace-directory.ts'
 import type { ContainerCommand, ContainerCommandResult } from './execution-backend.ts'
 import type { ExecutionTool } from './execution-toolchain.ts'
 import { formatBytes, WORKSPACE_LIMITS } from './workspace-usage.ts'
 import { retireAttemptWorkspace, sweepAttemptWorkspaces } from './attempt-workspace-retention.ts'
+import { collectDiagnosticMatches, type DiagnosticRuleMatch } from './dsh-diagnostic-rules.ts'
 import {
   MAX_TOOL_CALL_EVENTS,
   liveToolCallSummary,
@@ -35,7 +37,7 @@ import {
   type ToolCallObservation,
   type ToolCallSummary,
 } from './tool-call-summary.ts'
-import { assertPlatformToolPurpose, platformToolContracts, type PlatformToolName } from './platform-tool-contracts.ts'
+import { assertPlatformToolPurpose, platformToolContracts, platformToolDefinitions, type PlatformToolName } from './platform-tool-contracts.ts'
 import {
   PlatformToolError,
   toolPreconditionFailed,
@@ -64,7 +66,7 @@ import type {
   RuntimeToolDescriptor,
   RuntimeModelGatewayPort,
 } from './runtime-types.ts'
-import { isAdminRunPurpose } from './runtime-types.ts'
+import { isAdminRunPurpose, isPersonalMcpAuthType } from './runtime-types.ts'
 import { RequestError, dependencyTimeout, dependencyUnavailable, invalidRequest, stateConflict } from '../../domain/request-errors.ts'
 import { isDshBuiltinTool } from './builtin-tools.ts'
 import type { PlatformSettingsReader } from '../../domain/platform-settings.ts'
@@ -105,6 +107,15 @@ export function resolveMcpInspectionTimeoutMs(value: string | undefined): number
 const MCP_INSPECTION_PREPARE_TIMEOUT_MESSAGE = 'MCP 发现准备超时'
 const MCP_INSPECTION_TIMEOUT_MESSAGE = 'MCP 发现超时'
 const MCP_INSPECTION_CLEANUP_TIMEOUT_MESSAGE = 'MCP 发现失败：发现预算已耗尽，Worker 与临时目录的清理已转入受控后台清理'
+/** 等 MCP 服务连上的上限，计入启动时限，不占用执行时限。 */
+export const DEFAULT_MCP_STARTUP_TIMEOUT_MS = 30_000
+/** DSH 内的策略插件按上限给出结果；它没有给出时（插件未生效），平台多等这么久后自行按超时处理。 */
+const DEFAULT_MCP_STARTUP_REPORT_GRACE_MS = 5_000
+/**
+ * 终态 Attempt 的内存记录在收尾完成后再保留这么久（供稍晚的 status()/subscribe() 读取），之后删除。
+ * 记录含 Manifest、全部事件、回答正文与 Skill 正文；不删除会随运行次数一直增长到服务重启。
+ */
+export const DEFAULT_TERMINAL_RECORD_RETENTION_MS = 60_000
 /** Within the policy's 6 s authorization probe; cleanup normally takes 0.1–0.4 s (plan 3.7). */
 const EXECUTION_CONTAINER_IDLE_WAIT_MS = 3_000
 /** End-of-Attempt or checkpoint reads have no probe deadline; a killed command plus a sweep fit well within this. */
@@ -120,6 +131,17 @@ class ModelRouteMissingError extends Error {
   constructor() {
     super('本次运行创建于模型路由生效之前，缺少模型路由快照，不能执行；请重新执行')
     this.name = 'ModelRouteMissingError'
+  }
+}
+
+/** 共享凭据的 Connector 在 DSH 启动时没有连上：整个 Attempt 失败，不带着缺失的工具继续。 */
+class McpStartupError extends Error {
+  readonly code: 'CONNECTOR_UNAVAILABLE' | 'CONNECTOR_TIMEOUT'
+
+  constructor(code: McpStartupError['code'], serverName: string) {
+    super(code === 'CONNECTOR_TIMEOUT' ? `连接 MCP 服务 ${serverName} 超时` : `MCP 服务 ${serverName} 没有连上`)
+    this.name = 'McpStartupError'
+    this.code = code
   }
 }
 
@@ -145,6 +167,10 @@ interface ExecutionRecord {
   /** 运行参数 `web_fetch.max_per_attempt`，Attempt 受理时固定，系统提示与复核共用。 */
   webFetchLimit: number
   cancelCause?: RuntimeCancelCause | 'timeout' | 'shutdown'
+  /** EL8：诊断输出命中的白名单规则（最近 5 条，只在内存中，Attempt 结束即释放；原文不保存）。 */
+  diagnosticMatches: DiagnosticRuleMatch[]
+  /** EL8：DSH 失败时的结构化字段（JSON-RPC 错误码、错误分类、退出码与信号）。 */
+  failureDetail?: Omit<RuntimeAttemptFailure, 'manifest' | 'errorCode' | 'rules'>
   assistantText: string
   outputTruncated: boolean
   terminal: boolean
@@ -182,6 +208,20 @@ export interface DurableWaitDecision {
   expiresAt: string
 }
 
+/** Attempt 失败的结构化信息（EL8）：不含诊断原文与失败消息。 */
+export interface RuntimeAttemptFailure {
+  manifest: RuntimeManifest
+  errorCode: string
+  /** DSH 返回的 JSON-RPC 错误码。 */
+  rpcCode: number | null
+  /** DSH 错误分类（`AcpProtocolError.data.category`，只接受 `^[a-z_]{1,40}$`）。 */
+  category: string | null
+  exitCode: number | null
+  exitSignal: string | null
+  /** 诊断输出命中的规则，按出现先后。 */
+  rules: DiagnosticRuleMatch[]
+}
+
 export interface DshAcpRuntimeAdapterConfiguration {
   runtimeId: string
   runtimeRoot: string
@@ -212,8 +252,17 @@ export interface DshAcpRuntimeAdapterConfiguration {
   authorizationToolProbeTimeoutMs?: number
   /** 测试注入；默认写 stderr JSON。 */
   authorizationLog?: (entry: AuthorizationCheckLogEntry) => void
+  mcpStartupTimeoutMs?: number
+  mcpStartupReportGraceMs?: number
+  /** 终态记录在收尾完成后保留的毫秒数，默认 DEFAULT_TERMINAL_RECORD_RETENTION_MS。 */
+  terminalRecordRetentionMs?: number
   /** Supplied by the production composition root; isolated adapter tests may omit it. */
   authorizeExecution?: (manifest: RuntimeManifest) => Promise<void>
+  /**
+   * 错误记录定位优化 EL8：Attempt 失败收尾后（进程已退出、诊断输出已读完）交出结构化失败信息，由组合根写入错误记录。
+   * 只是平台侧记录：不改运行状态与事件，调用方的失败只写 stderr。授权撤销与取消不交出。
+   */
+  onAttemptFailed?: (failure: RuntimeAttemptFailure) => void | Promise<void>
   /** 运行参数（运行参数配置方案 RP-S1）：读取网页上限、失败工作区保留天数。未配置时按默认值。 */
   platformSettings?: PlatformSettingsReader
   /**
@@ -243,7 +292,7 @@ export interface DshAcpRuntimeAdapterConfiguration {
   proposeMemory?: (input: Record<string, unknown>, manifest: RuntimeManifest, signal: AbortSignal) => Promise<unknown>
   /** 项目空间 S6：Agent 查看与维护项目任务。 */
   projectTaskTool?: (
-    name: 'project_tasks_list' | 'project_task_get' | 'project_task_create' | 'project_task_update',
+    name: 'project_tasks_list' | 'project_task_get' | 'project_task_create' | 'project_task_update' | 'project_task_mark_done',
     input: Record<string, unknown>,
     manifest: RuntimeManifest,
     signal: AbortSignal,
@@ -251,6 +300,18 @@ export interface DshAcpRuntimeAdapterConfiguration {
   /** 功能规则 2.4：dsh-work 助手列出并推荐 AI 同事，只在员工个人对话中装配。 */
   agentRecommendationTool?: (
     name: 'list_colleague_agents' | 'recommend_agents',
+    input: Record<string, unknown>,
+    manifest: RuntimeManifest,
+    signal: AbortSignal,
+  ) => Promise<unknown>
+  /** 功能规则 2.6：Agent 先出计划，只在员工个人对话中装配；只登记计划，确认或修改意见作为下一条消息。 */
+  proposePlanTool?: (
+    input: Record<string, unknown>,
+    manifest: RuntimeManifest,
+    signal: AbortSignal,
+  ) => Promise<unknown>
+  /** 功能规则 2.5：Agent 向员工提问，只在员工个人对话中装配；只登记问题，回答作为下一条消息。 */
+  askUserTool?: (
     input: Record<string, unknown>,
     manifest: RuntimeManifest,
     signal: AbortSignal,
@@ -264,6 +325,13 @@ export interface DshAcpRuntimeAdapterConfiguration {
     input: Record<string, unknown>,
     manifest: RuntimeManifest,
     workspaceDirectory: string,
+  ) => Promise<unknown>
+  /** 功能规则 5.7：个人应用目录工具，仅预置应用开发专家在员工个人对话中装配，仅操作发起员工本人的目录入口。 */
+  appShortcutTool?: (
+    name: 'app_shortcut_save' | 'app_shortcut_remove',
+    input: Record<string, unknown>,
+    manifest: RuntimeManifest,
+    signal: AbortSignal,
   ) => Promise<unknown>
   /**
    * 功能规则第 11 节（KO9）：在会话所选、员工当前可见的知识库中检索，只在个人对话且执行前检索为 ok 时装配。
@@ -286,6 +354,16 @@ export interface DshAcpRuntimeAdapterConfiguration {
     imageAvailable?(): Promise<boolean>
     /** 启动检查在执行镜像中找到的程序（2b-1），写入 Runtime 说明。 */
     readonly toolchain?: readonly ExecutionTool[]
+  }
+  /**
+   * 出站白名单（执行容器出站白名单方案 EG3、EG6、EG7）：带 bash 的 Attempt 开始时固定白名单快照与上行上限，
+   * 写入 Runtime 说明；网络与令牌由执行容器在第一条命令前接入。未配置或无授权时执行容器不能联网。
+   */
+  egress?: {
+    grant(input: { attemptId: string; runId: string; purpose: string | undefined }): {
+      targets: Array<{ host: string; ports: number[] }>
+      uploadLimitBytes: number
+    } | null
   }
   /**
    * 平台模型网关（模型路由方案 4.4～4.7、数据防护方案 DLP-S1）：正式执行签发 Attempt 令牌、patch 指向网关，
@@ -321,6 +399,8 @@ export interface DshAcpRuntimeAdapterConfiguration {
   operationLifecycle?: (manifest: RuntimeManifest) => PlatformToolOperationLifecycle
   /** Resolve current connector grants and credentials immediately before Worker spawn. */
   resolveMcpConnections?: (manifest: RuntimeManifest) => Promise<McpRuntimeConnection[]>
+  /** 员工个人授权的 Connector 通过了启动前检查，但 DSH 没有连上：记为本次没有使用。 */
+  recordMcpStartupSkips?: (manifest: RuntimeManifest, connectorIds: string[]) => Promise<void>
   /** Persist one settled MCP Tool call reconstructed from the DSH session log. */
   recordMcpInvocation?: (manifest: RuntimeManifest, invocation: McpInvocationEvidence) => Promise<void>
   /** Mark the MCP session audit complete only after the closed Worker log has been persisted. */
@@ -470,6 +550,7 @@ export class DshAcpRuntimeAdapter implements AgentRuntimePort {
       authorizationCancelled,
       resolveAuthorizationCancelled,
       assistantText: '',
+      diagnosticMatches: [],
       outputTruncated: false,
       terminal: false,
       acceptedMono,
@@ -484,9 +565,26 @@ export class DshAcpRuntimeAdapter implements AgentRuntimePort {
     this.emit(record, 'run.queued', '任务已进入 Runtime 队列', { manifest_sha256: compiled.sha256 })
     const task = this.run(record, workspaceDirectory)
     this.runTasks.add(task)
-    void task.finally(() => this.runTasks.delete(task))
+    void task.finally(() => {
+      this.runTasks.delete(task)
+      this.releaseTerminalRecord(record)
+    })
 
     return { runId: manifest.run_id, attemptId: manifest.attempt_id, acceptedAt, done }
+  }
+
+  /** 收尾完成后延时删除终态记录；同一 Run 已被新的 Attempt 记录替换时不动新记录。 */
+  private releaseTerminalRecord(record: ExecutionRecord): void {
+    const runId = record.manifest.run_id
+    const release = () => {
+      if (this.executions.get(runId) === record && record.terminal) this.executions.delete(runId)
+    }
+    const retentionMs = this.configuration.terminalRecordRetentionMs ?? DEFAULT_TERMINAL_RECORD_RETENTION_MS
+    if (retentionMs <= 0) {
+      release()
+      return
+    }
+    setTimeout(release, retentionMs).unref()
   }
 
   subscribe(runId: string, listener: RuntimeEventListener): () => void {
@@ -877,11 +975,29 @@ export class DshAcpRuntimeAdapter implements AgentRuntimePort {
         if (!propose) throw dependencyUnavailable('Agent 经验迭代申请不可用：未配置经验迭代服务')
         registerPlatformTool('propose_memory', (input, signal) => propose(input, record.manifest, signal))
       }
+      if (record.manifest.tools.some(tool => tool.id === 'verify_artifact')) {
+        registerPlatformTool('verify_artifact', (input, signal) => verifyWorkspaceArtifacts(input, {
+          workspaceDirectory,
+          attemptId: record.manifest.attempt_id,
+          remoteExecution: this.configuration.remoteExecution,
+          signal,
+        }))
+      }
       for (const name of ['list_colleague_agents', 'recommend_agents'] as const) {
         if (!record.manifest.tools.some(tool => tool.id === name)) continue
         const handle = this.configuration.agentRecommendationTool
         if (!handle) throw dependencyUnavailable('推荐 AI 同事不可用：未配置推荐服务')
         registerPlatformTool(name, async (input, signal) => handle(name, input, record.manifest, signal))
+      }
+      if (record.manifest.tools.some(tool => tool.id === 'propose_plan')) {
+        const handle = this.configuration.proposePlanTool
+        if (!handle) throw dependencyUnavailable('先出计划不可用：未配置计划服务')
+        registerPlatformTool('propose_plan', async (input, signal) => handle(input, record.manifest, signal))
+      }
+      if (record.manifest.tools.some(tool => tool.id === 'ask_user')) {
+        const handle = this.configuration.askUserTool
+        if (!handle) throw dependencyUnavailable('向员工提问不可用：未配置提问服务')
+        registerPlatformTool('ask_user', async (input, signal) => handle(input, record.manifest, signal))
       }
       if (record.manifest.tools.some(tool => tool.id === 'knowledge_search')) {
         const handle = this.configuration.knowledgeSearchTool
@@ -894,7 +1010,13 @@ export class DshAcpRuntimeAdapter implements AgentRuntimePort {
         if (!handle) throw dependencyUnavailable('Skill 创建工具不可用：未配置 Skill 提交服务')
         registerPlatformTool(name, async input => handle(name, input, record.manifest, workspaceDirectory))
       }
-      const projectTaskNames = ['project_tasks_list', 'project_task_get', 'project_task_create', 'project_task_update'] as const
+      for (const name of ['app_shortcut_save', 'app_shortcut_remove'] as const) {
+        if (!record.manifest.tools.some(tool => tool.id === name)) continue
+        const handle = this.configuration.appShortcutTool
+        if (!handle) throw dependencyUnavailable('个人应用目录工具不可用：未配置个人应用目录服务')
+        registerPlatformTool(name, async (input, signal) => handle(name, input, record.manifest, signal))
+      }
+      const projectTaskNames = ['project_tasks_list', 'project_task_get', 'project_task_create', 'project_task_update', 'project_task_mark_done'] as const
       for (const name of projectTaskNames) {
         if (!record.manifest.tools.some(tool => tool.id === name)) continue
         const handle = this.configuration.projectTaskTool
@@ -945,6 +1067,12 @@ export class DshAcpRuntimeAdapter implements AgentRuntimePort {
         const activated = await this.activateMaterializedSkill(record, selected, 'platform_preactivation')
         selectedSkillInstructions = activated.materialized.instructions
       }
+      // 出站白名单（EG3、EG6）：只有经执行容器运行 bash 的 Attempt 才可能出站，快照在此固定。
+      const egressGrant = remoteExecution && record.manifest.tools.some(tool => tool.id === 'bash')
+        ? this.configuration.egress?.grant({
+          attemptId: record.manifest.attempt_id, runId: record.manifest.run_id, purpose: record.manifest.purpose,
+        }) ?? null
+        : null
       const processConfiguration = await prepareAttemptProcess(
         {
           ...this.configuration.process,
@@ -953,13 +1081,23 @@ export class DshAcpRuntimeAdapter implements AgentRuntimePort {
         { connections: mcpConnections ?? [], modelRoute: this.issueModelGatewayToken(record) },
         join(record.snapshot.attemptDirectory, 'attempt.cordis.patch.yml'),
       )
+      const mcpStartupPath = join(record.snapshot.attemptDirectory, 'mcp-startup.json')
+      // 恢复的 Attempt 沿用同一目录：上一次启动的结果不算数。
+      await rm(mcpStartupPath, { force: true })
       const client = AcpJsonRpcClient.launch(
         {
           ...processConfiguration,
           shutdownGraceMs: this.configuration.shutdownGraceMs ?? this.configuration.process.shutdownGraceMs,
           env: {
             ...processConfiguration.env,
-            ...(record.bridge ? { DSH_PLATFORM_TOOL_SOCKET: record.bridge.socket } : {}),
+            ...(record.bridge ? {
+              DSH_PLATFORM_TOOL_SOCKET: record.bridge.socket,
+              DSH_PLATFORM_TOOLS_JSON: JSON.stringify(platformToolDefinitions()),
+            } : {}),
+            ...(mcpConnections?.length ? {
+              DSH_WORK_MCP_STARTUP_PATH: mcpStartupPath,
+              DSH_WORK_MCP_STARTUP_TIMEOUT_MS: String(this.mcpStartupTimeoutMs),
+            } : {}),
             DSH_REQUIRE_CURRENT_AUTHORIZATION: String(Boolean(this.configuration.authorizeExecution || this.configuration.remoteExecution)),
             // 工具侧单次探测预算：3 秒容器静止等待 + 授权硬超时 + 2 秒 IPC 余量，不得先于 Adapter 判死。
             DSH_AUTHORIZATION_PROBE_TIMEOUT_MS: String(
@@ -976,6 +1114,8 @@ export class DshAcpRuntimeAdapter implements AgentRuntimePort {
               executionToolchain: remoteExecution?.toolchain,
               ...(remoteExecution ? { executionWorkspace: workspaceDirectory } : {}),
               ...(selectedSkillInstructions ? { selectedSkillInstructions } : {}),
+              ...(egressGrant ? { egress: egressGrant } : {}),
+              mcpServers: (mcpConnections ?? []).map(connection => connection.snapshot.server_name),
             }),
             DSH_ALLOWED_TOOLS_JSON: JSON.stringify(record.manifest.tools.map(tool => tool.id)),
             DSH_MAX_TOOL_CALLS: String(record.manifest.limits.max_tool_calls),
@@ -989,19 +1129,27 @@ export class DshAcpRuntimeAdapter implements AgentRuntimePort {
         {
           onSessionUpdate: update => { this.onSessionUpdate(record, update) },
           onPermissionRequest: request => this.onPermissionRequest(record, request),
-          onDiagnostic: message => {
-            this.emitDiagnostic(record, message)
+          // EL8：按完整行比对白名单规则（跨数据块的行已拼接）。
+          onDiagnosticLine: line => {
+            this.emitDiagnostic(record, line)
           },
         },
       )
       record.client = client
       const spawnMono = performance.now()
-      await client.initialize()
+      // 共享凭据的 Connector 连接失败会让 DSH 在握手途中退出，只回笼统的错误：以策略插件写出的结果为准。
+      const explainStartupError = async (error: unknown): Promise<never> => {
+        throw mcpStartupFailure(mcpConnections ?? [], await readMcpStartupResults(mcpStartupPath)) ?? error
+      }
+      await client.initialize().catch(explainStartupError)
       if (record.terminal) return
       const initializedMono = performance.now()
-      record.acpSessionId = await client.newSession(workspaceDirectory)
+      record.acpSessionId = await client.newSession(workspaceDirectory).catch(explainStartupError)
       if (record.terminal) return
       const sessionReadyMono = performance.now()
+      if (mcpConnections?.length) await this.awaitMcpStartup(record, client, mcpConnections, mcpStartupPath)
+      if (record.terminal) return
+      const mcpReadyMono = performance.now()
       if (record.cancelCause !== undefined) {
         this.finishFromCancellationCause(record)
         return
@@ -1018,6 +1166,7 @@ export class DshAcpRuntimeAdapter implements AgentRuntimePort {
         worker_spawn_ms: Math.round(spawnMono - runStartMono),
         worker_init_ms: Math.round(initializedMono - spawnMono),
         session_ready_ms: Math.round(sessionReadyMono - initializedMono),
+        ...(mcpConnections?.length ? { mcp_ready_ms: Math.round(mcpReadyMono - sessionReadyMono) } : {}),
       })
       // 周期复核在 run.started 之后启动：Worker 初始化窗口由 pre_start 检查兜底。
       this.scheduleAuthorizationCheck(record)
@@ -1109,6 +1258,7 @@ export class DshAcpRuntimeAdapter implements AgentRuntimePort {
       if (record.durableWait) this.finishWaiting(record)
       else if (record.cancelCause !== undefined) this.finishFromCancellationCause(record)
       else {
+        record.failureDetail = runtimeFailureDetail(error)
         const failure = await this.classifyFailure(record, error)
         await this.reportToolCallsBestEffort(record)
         this.finishFailed(record, failure.code, failure.message)
@@ -1117,6 +1267,8 @@ export class DshAcpRuntimeAdapter implements AgentRuntimePort {
       if (record.authorizationTimer !== undefined) clearTimeout(record.authorizationTimer)
       if (record.timeout !== undefined) clearTimeout(record.timeout)
       await record.client?.close().catch(() => undefined)
+      this.reportAttemptFailure(record)
+      record.diagnosticMatches = []
       // 模型路由方案 4.5：Attempt 终态即吊销令牌；Worker 已关闭，不会再有模型请求。
       if (record.modelGatewayTokenIssued) this.configuration.modelGateway?.revokeToken(record.manifest.attempt_id)
       await record.bridge?.close()
@@ -1138,6 +1290,45 @@ export class DshAcpRuntimeAdapter implements AgentRuntimePort {
           console.warn('mcp invocation audit failed', safeErrorMessage(error))
         }
       }
+    }
+  }
+
+  private get mcpStartupTimeoutMs(): number {
+    return this.configuration.mcpStartupTimeoutMs ?? DEFAULT_MCP_STARTUP_TIMEOUT_MS
+  }
+
+  /**
+   * 等本次加载的 MCP 服务都连上或有明确结果后再发出问题：DSH 不等连接就接受对话，较慢的服务会赶不上首个模型请求。
+   * 员工个人授权的没有连上时记为本次没有使用并继续；共享凭据的没有连上时 Attempt 失败。
+   */
+  private async awaitMcpStartup(
+    record: ExecutionRecord,
+    client: AcpJsonRpcClient,
+    connections: readonly McpRuntimeConnection[],
+    path: string,
+  ): Promise<void> {
+    const deadline = performance.now() + this.mcpStartupTimeoutMs
+      + (this.configuration.mcpStartupReportGraceMs ?? DEFAULT_MCP_STARTUP_REPORT_GRACE_MS)
+    let results: Record<string, McpStartupResult> = {}
+    while (!record.terminal && record.cancelCause === undefined) {
+      // 先看进程是否已退出再读文件：退出前写出的结果不会漏掉。
+      const exitError = client.exitError
+      results = await readMcpStartupResults(path)
+      const failure = mcpStartupFailure(connections, results)
+      if (failure) throw failure
+      if (connections.every(({ snapshot }) => results[snapshot.server_name])) break
+      if (exitError) throw exitError
+      if (performance.now() >= deadline) {
+        const pending = mcpStartupFailure(connections, results, 'timeout')
+        if (pending) throw pending
+        break
+      }
+      await new Promise(resolve => setTimeout(resolve, 50))
+    }
+    if (record.terminal || record.cancelCause !== undefined) return
+    const missing = connections.filter(({ snapshot }) => results[snapshot.server_name] !== 'ready')
+    if (missing.length) {
+      await this.configuration.recordMcpStartupSkips?.(record.manifest, missing.map(({ snapshot }) => snapshot.connector_id))
     }
   }
 
@@ -1182,6 +1373,7 @@ export class DshAcpRuntimeAdapter implements AgentRuntimePort {
    * 没有收到任何对话请求（如网关不可用）时按 Runtime 不可用处理。
    */
   private async classifyFailure(record: ExecutionRecord, error: unknown): Promise<{ code: string; message: string }> {
+    if (error instanceof McpStartupError) return { code: error.code, message: error.message }
     if (error instanceof ModelRouteMissingError) return { code: 'MODEL_ROUTE_UNAVAILABLE', message: error.message }
     const generic = classifyRuntimeFailure(error)
     const gateway = this.configuration.modelGateway
@@ -1797,9 +1989,35 @@ export class DshAcpRuntimeAdapter implements AgentRuntimePort {
   }
 
   private emitDiagnostic(record: ExecutionRecord, message: string): void {
-    if (message.length === 0 || record.terminal) return
+    if (message.length === 0) return
     // Diagnostics are intentionally not exposed as a Run Event. They may contain
     // filesystem paths or provider details and belong in a redacted operator log.
+    // EL8：只按白名单规则记下规则名与允许提取的值；收尾后（进程退出时）到达的输出同样比对。
+    collectDiagnosticMatches(record.diagnosticMatches, message)
+  }
+
+  /** EL8：失败收尾后交出结构化失败信息（进程已关闭、诊断输出已读完）；记录失败不影响运行。 */
+  private reportAttemptFailure(record: ExecutionRecord): void {
+    const report = this.configuration.onAttemptFailed
+    const errorCode = record.snapshot.errorCode
+    // 授权撤销与服务停机不是 DSH 的失败；停机时数据库也可能正在关闭。
+    if (!report || record.snapshot.status !== 'failed' || !errorCode || errorCode === 'AUTHORIZATION_REVOKED' || errorCode === 'SERVICE_SHUTDOWN') return
+    const failure: RuntimeAttemptFailure = {
+      manifest: record.manifest,
+      errorCode,
+      rpcCode: record.failureDetail?.rpcCode ?? null,
+      category: record.failureDetail?.category ?? null,
+      exitCode: record.failureDetail?.exitCode ?? null,
+      exitSignal: record.failureDetail?.exitSignal ?? null,
+      rules: record.diagnosticMatches.map(match => ({ ...match })),
+    }
+    try {
+      void Promise.resolve(report(failure)).catch((error: unknown) => {
+        console.warn('runtime failure record failed', safeErrorMessage(error))
+      })
+    } catch (error) {
+      console.warn('runtime failure record failed', safeErrorMessage(error))
+    }
   }
 
   private setStatus(record: ExecutionRecord, status: RuntimeRunStatus): void {
@@ -2101,6 +2319,18 @@ function safeErrorMessage(error: unknown): string {
   return redactSensitiveText(message).slice(0, 1000)
 }
 
+/** EL8：从 DSH 的失败中取结构化字段；不取失败消息。 */
+export function runtimeFailureDetail(error: unknown): NonNullable<ExecutionRecord['failureDetail']> {
+  if (!(error instanceof AcpProtocolError)) return { rpcCode: null, category: null, exitCode: null, exitSignal: null }
+  const category = isRecord(error.data) ? error.data['category'] : undefined
+  return {
+    rpcCode: Number.isInteger(error.rpcCode) ? error.rpcCode! : null,
+    category: typeof category === 'string' && /^[a-z_]{1,40}$/.test(category) ? category : null,
+    exitCode: Number.isInteger(error.exitCode) ? error.exitCode! : null,
+    exitSignal: typeof error.exitSignal === 'string' && /^SIG[A-Z0-9]{1,12}$/.test(error.exitSignal) ? error.exitSignal : null,
+  }
+}
+
 export function classifyRuntimeFailure(error: unknown): { code: string; message: string } {
   const message = safeErrorMessage(error)
   const category = error instanceof AcpProtocolError && isRecord(error.data)
@@ -2279,6 +2509,35 @@ function parseMcpPublicToolName(name: string, serverNames: string[]): { serverNa
   return capabilityName ? { serverName, capabilityName } : undefined
 }
 
+type McpStartupResult = 'ready' | 'failed' | 'timeout'
+
+/** 共享凭据的 Connector 没有连上即为失败；`unreported` 是还没有结果的服务按什么处理（默认继续等）。 */
+function mcpStartupFailure(
+  connections: readonly McpRuntimeConnection[],
+  results: Record<string, McpStartupResult>,
+  unreported: McpStartupResult = 'ready',
+): McpStartupError | undefined {
+  for (const { snapshot } of connections) {
+    const result = results[snapshot.server_name] ?? unreported
+    if (result === 'ready' || isPersonalMcpAuthType(snapshot.auth_type)) continue
+    return new McpStartupError(result === 'timeout' ? 'CONNECTOR_TIMEOUT' : 'CONNECTOR_UNAVAILABLE', snapshot.server_name)
+  }
+  return undefined
+}
+
+/** 策略插件写出的各 MCP 服务启动结果（`watchMcpStartup`）；还没有写出时为空。 */
+async function readMcpStartupResults(path: string): Promise<Record<string, McpStartupResult>> {
+  let content: string
+  try {
+    content = await readFile(path, 'utf8')
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return {}
+    throw error
+  }
+  const parsed = JSON.parse(content) as { servers: Record<string, McpStartupResult> }
+  return parsed.servers
+}
+
 async function waitForRuntimeToolCatalog(
   path: string,
   requiredPrefix: string,
@@ -2361,11 +2620,13 @@ function catalogProbeEnvironment(
     'DSH_TOOL_CATALOG_PATH',
     'DSH_WORK_TOOL_CATALOG_MODE',
     'DSH_PLATFORM_TOOL_SOCKET',
+    'DSH_PLATFORM_TOOLS_JSON',
     'DSH_REQUIRE_CURRENT_AUTHORIZATION',
   ])
   if (mode === 'management') {
     blocked.add('DSH_ALLOWED_MCP_SERVERS_JSON')
     blocked.add('DSH_APPROVED_MCP_CAPABILITIES_JSON')
+    blocked.add('DSH_UNRESTRICTED_MCP_SERVERS_JSON')
   }
   const baseline = Object.fromEntries(Object.entries(environment ?? {}).filter(([name]) => (
     !blocked.has(name) && (mode === 'mcp' || !name.startsWith('DSH_MCP_VALUE_'))
@@ -2421,8 +2682,10 @@ type FetchLike = (input: string | URL | Request, init?: RequestInit) => Promise<
 
 /**
  * DSH/ACP can collapse an MCP transport 401/403 into JSON-RPC "Internal error".
- * Recover only the authentication classification with a side-effect-free ping;
- * capability discovery and all successful MCP traffic remain DSH-owned.
+ * Recover only the authentication classification with a side-effect-free ping.
+ * The platform only sends authentication probes and never opens an MCP session
+ * (the personal-authorization start check in `mcp-authentication-probe.ts` is the other one);
+ * capability discovery and every MCP session remain DSH-owned.
  * `timeoutMs` lets the management discovery pass only its remaining deadline budget.
  */
 export async function diagnoseMcpAuthenticationFailure(

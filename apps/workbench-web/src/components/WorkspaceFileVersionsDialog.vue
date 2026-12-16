@@ -13,8 +13,8 @@ import { saveBlobAsFile } from '@/utils/save-file'
  * 单个逻辑文件的版本列表（TW-07 / 3-T9）。
  *
  * 本组件只覆盖**读取轨**：归档空间的现任成员仍可打开列表并下载历史版本；
- * 上传新版本属执行轨（归档与只读成员由服务端 403），入口在文件行上，由宿主按
- * 「团队 + 活跃 + 非只读成员」判定后渲染。个人空间不渲染本组件（AC-23）。
+ * 上传新版本属执行轨（归档空间由服务端 403），入口在文件行上，由宿主按
+ * 「团队 + 活跃 + 成员」判定后渲染。个人空间不渲染本组件（AC-23）。
  */
 const props = withDefaults(defineProps<{
   open: boolean
@@ -29,7 +29,7 @@ const props = withDefaults(defineProps<{
 
 const emit = defineEmits<{
   'update:open': [boolean]
-  /** 引用某个版本到新对话；宿主负责把该版本的不可变对象 id 交给 ConversationStarter。 */
+  /** 引用某个版本到新对话；宿主负责把该版本的不可变对象 id 交给群聊输入区。 */
   reference: [WorkspaceFileVersion]
 }>()
 

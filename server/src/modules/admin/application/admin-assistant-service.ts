@@ -1,3 +1,5 @@
+import { tenantId } from '../../../domain/tenant.ts'
+import { AGENT_CAPABILITIES, normalizeCapabilityFlags, type AgentCapabilityFlags } from '../../../domain/agent-capabilities.ts'
 import type { AgentDefinition, UpdateAgentDraftInput, UpdateRuntimeConfigurationInput } from '../../../domain/types.ts'
 import { normalizeDisabledTools } from '../../runtime/builtin-tools.ts'
 import type { DatabaseClient, DatabaseTransaction } from '../../../infrastructure/postgres/database.ts'
@@ -18,7 +20,6 @@ import { continueSkillSource, parseSkillSource, type SkillSource } from '../../s
 import type { PostgresOperationsService } from './postgres-operations-service.ts'
 import { RequestError, accessDenied, invalidRequest, notFound, stateConflict } from '../../../domain/request-errors.ts'
 
-const tenantId = 'tenant-dsh-work'
 
 export type AdminTaskKind = 'skill-install' | 'agent-management' | 'platform-operations'
 export type AdminActionType = 'agent-update-draft' | 'agent-set-status' | 'runtime-update-configuration'
@@ -94,10 +95,9 @@ interface ActionRow {
 type AgentSnapshot = Pick<AgentDefinition,
   'id' | 'name' | 'description' | 'owner' | 'department'
   | 'welcomeMessage' | 'examplePrompts' | 'systemPrompt' | 'workInstructions' | 'mcpScope'
-  | 'maxOutputBytes' | 'maxToolCalls' | 'timeoutSeconds' | 'skills' | 'webSearchEnabled'
-  | 'projectTasksEnabled' | 'agentRecommendationEnabled' | 'skillCreationEnabled' | 'webFetchEnabled'
+  | 'maxOutputBytes' | 'maxToolCalls' | 'timeoutSeconds' | 'skills'
   | 'status' | 'version'
-> & { revision: string }
+> & AgentCapabilityFlags & { revision: string }
 
 interface AgentStatusSnapshot {
   id: string
@@ -536,7 +536,7 @@ export class AdminAssistantService {
     }
 
     // Access (audience, roles, data scopes) is not draft content and is not changed through draft plans.
-    const allowed = ['name', 'description', 'welcomeMessage', 'examplePrompts', 'systemPrompt', 'maxOutputBytes', 'maxToolCalls', 'timeoutSeconds', 'skills', 'webSearchEnabled', 'projectTasksEnabled', 'agentRecommendationEnabled', 'skillCreationEnabled', 'webFetchEnabled', 'changeSummary']
+    const allowed = ['name', 'description', 'welcomeMessage', 'examplePrompts', 'systemPrompt', 'maxOutputBytes', 'maxToolCalls', 'timeoutSeconds', 'skills', ...AGENT_CAPABILITIES.map(entry => entry.apiField), 'changeSummary']
     assertOnlyKeys(changes, allowed)
     const before = agentSnapshot(agent, mutation.revision)
     const after: Omit<UpdateAgentDraftInput, 'actor'> = {
@@ -554,11 +554,8 @@ export class AdminAssistantService {
       maxToolCalls: changes['maxToolCalls'] === undefined ? agent.maxToolCalls : readInteger(changes, 'maxToolCalls', AGENT_SPEC_BOUNDS.maxToolCalls.min, AGENT_SPEC_BOUNDS.maxToolCalls.max),
       timeoutSeconds: changes['timeoutSeconds'] === undefined ? agent.timeoutSeconds : readInteger(changes, 'timeoutSeconds', AGENT_SPEC_BOUNDS.timeoutSeconds.min, AGENT_SPEC_BOUNDS.timeoutSeconds.max),
       skills: readChangedStringArray(changes, 'skills', agent.skills, 100),
-      webSearchEnabled: readChangedBoolean(changes, 'webSearchEnabled', agent.webSearchEnabled),
-      projectTasksEnabled: readChangedBoolean(changes, 'projectTasksEnabled', agent.projectTasksEnabled),
-      agentRecommendationEnabled: readChangedBoolean(changes, 'agentRecommendationEnabled', agent.agentRecommendationEnabled),
-      skillCreationEnabled: readChangedBoolean(changes, 'skillCreationEnabled', agent.skillCreationEnabled),
-      webFetchEnabled: readChangedBoolean(changes, 'webFetchEnabled', agent.webFetchEnabled),
+      ...Object.fromEntries(AGENT_CAPABILITIES.map(({ apiField }) =>
+        [apiField, readChangedBoolean(changes, apiField, agent.capabilities[apiField])])) as AgentCapabilityFlags,
       changeSummary: readChangedString(changes, 'changeSummary', summary, 1, 1000),
     }
     const comparableAfter = { ...after, id: after.agentId, status: agent.status, version: agent.version }
@@ -875,11 +872,7 @@ function agentSnapshot(agent: AgentDefinition, revision: string): AgentSnapshot 
     maxToolCalls: agent.maxToolCalls,
     timeoutSeconds: agent.timeoutSeconds,
     skills: [...agent.skills],
-    webSearchEnabled: agent.webSearchEnabled,
-    projectTasksEnabled: agent.projectTasksEnabled,
-    agentRecommendationEnabled: agent.agentRecommendationEnabled,
-    skillCreationEnabled: agent.skillCreationEnabled,
-    webFetchEnabled: agent.webFetchEnabled,
+    ...normalizeCapabilityFlags(agent.capabilities),
     status: agent.status,
     version: agent.version,
     revision,
@@ -902,11 +895,8 @@ function agentDraftMatchesPlan(agent: AgentDefinition, after: Extract<StoredActi
     && agent.maxToolCalls === after.maxToolCalls
     && agent.timeoutSeconds === after.timeoutSeconds
     && canonicalJson(agent.skills) === canonicalJson(after.skills)
-    && agent.webSearchEnabled === after.webSearchEnabled
-    && agent.projectTasksEnabled === after.projectTasksEnabled
-    && agent.agentRecommendationEnabled === after.agentRecommendationEnabled
-    && agent.skillCreationEnabled === after.skillCreationEnabled
-    && agent.webFetchEnabled === (after.webFetchEnabled ?? false)
+    // 早于某个开关保存的计划没有该字段，按关闭比较。
+    && canonicalJson(normalizeCapabilityFlags(agent.capabilities)) === canonicalJson(normalizeCapabilityFlags(after))
 }
 
 function actionResultSummary(plan: StoredActionPlan) {

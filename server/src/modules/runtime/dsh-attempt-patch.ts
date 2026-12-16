@@ -2,7 +2,7 @@ import { writeFile } from 'node:fs/promises'
 
 import type { AcpProcessConfiguration } from './acp-json-rpc-client.ts'
 import { mcpToolSchemaDigest } from './canonical-json.ts'
-import type { McpRuntimeConnection, RuntimeModelRoute } from './runtime-types.ts'
+import { isPersonalMcpAuthType, type McpRuntimeConnection, type RuntimeModelRoute } from './runtime-types.ts'
 import { invalidRequest } from '../../domain/request-errors.ts'
 import { DEEPSEEK_WEB_SEARCH_MODEL, isDeepSeekOfficialBaseUrl } from '../../domain/deepseek-official.ts'
 
@@ -92,6 +92,11 @@ export async function prepareAttemptProcess(
         schemaDigest: mcpToolSchemaDigest(capability.inputSchema),
       })),
     }] : []))
+    // 员工个人授权的服务没有生效清单（UA5），单独下发、全部放行；不写进上面的清单，
+    // 以免该变量格式出错时牵连共享凭据的 Connector（MCP 员工个人授权方案 5.4）。
+    environment['DSH_UNRESTRICTED_MCP_SERVERS_JSON'] = JSON.stringify(connections
+      .filter(connection => isPersonalMcpAuthType(connection.snapshot.auth_type))
+      .map(connection => connection.snapshot.server_name))
   }
   await writeFile(patchPath, `${rows.join('\n')}\n`, { encoding: 'utf8', mode: 0o600 })
   return { ...base, args: [...base.args, '--patch', patchPath], env: environment }
@@ -193,7 +198,8 @@ function mcpRows(connections: McpRuntimeConnection[], environment: Record<string
     }
     rows.push(
       '        toolCallTimeoutMs: 60000',
-      '        failOnStartupError: true',
+      // 个人授权的连接在检查通过后启动瞬间失效（员工刚好在对方撤销）只让本次没有该服务的工具，不让 Attempt 失败（5.4）。
+      `        failOnStartupError: ${isPersonalMcpAuthType(snapshot.auth_type) ? 'false' : 'true'}`,
       '        reconnect:',
       '          enabled: false',
     )

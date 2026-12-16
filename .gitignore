@@ -5,6 +5,7 @@ apps/*/dist/
 *.tsbuildinfo
 *.log
 .runtime/
+.dsh/
 test-results/
 playwright-report/
 blob-report/

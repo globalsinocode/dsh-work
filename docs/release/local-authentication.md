@@ -18,9 +18,11 @@ DSH_WORK_COOKIE_SECURE=false
 
 生产必须使用 HTTPS、`NODE_ENV=production` 与 `DSH_WORK_COOKIE_SECURE=true`。用 `openssl rand -base64 48` 生成 Session Secret。多个可信入口以逗号分隔，通过 `DSH_WORK_WORKBENCH_DEFAULT_ORIGIN` / `DSH_WORK_ADMIN_DEFAULT_ORIGIN` 指定默认入口。反向代理覆盖客户端转发头，沿用部署预检的本机监听约束。
 
-2. 在开发 checkout 根目录运行 `pnpm --filter @dsh-work/server auth:bootstrap` 初始化第一位独立管理员。命令读取 `.env`，执行迁移后询问账号、姓名和密码，密码输入不回显。发布包则在加载 `runtime.env` 的受控终端执行 `node server/dist/modules/identity/local-bootstrap.js`。
+2. 初始化第一位独立管理员，两种方式任选其一：
+   - **浏览器（默认）**：`./install.sh` 在服务就绪后运行 `pnpm --dir server run auth:setup-code`，打印一次性初始化链接 `<管理端默认入口>/setup#code=XXXX-XXXX-XXXX`。打开后确认运行环境（DSH 不可用时不能继续）、填写登录账号、用户名和密码，创建即登录并进入“模型治理”。发布包在加载 `runtime.env` 的受控终端执行 `node server/dist/modules/identity/setup-code.js`。
+   - **终端**：在开发 checkout 根目录运行 `pnpm --filter @dsh-work/server auth:bootstrap`，命令读取 `.env`，执行迁移后询问账号、姓名和密码，密码输入不回显。发布包执行 `node server/dist/modules/identity/local-bootstrap.js`。自动化初始化通过标准输入提供 `username`、`name`、`password` JSON，不提供 `existingUserId`。
 
-自动化初始化通过标准输入提供 `username`、`name`、`password` JSON，不提供 `existingUserId`。没有默认密码或公开 HTTP 初始化入口。命令创建全新的独立管理员；初始化账本只消费一次，不能用于恢复已丢失的管理员权限。
+初始化码只在数据库中保存哈希，30 分钟有效、只能用一次；重新运行 `auth:setup-code` 会作废旧码。码放在 URL 片段里（浏览器不发给服务器），向导读取后从地址栏清除，只在 `/auth/setup/*` 的 POST 正文中发送，不进访问日志。`/auth/setup/*` 校验请求来源，所有初始化码请求共用一个限流窗口（连续 10 次错误锁 15 分钟）。没有默认密码。平台一旦初始化（初始化账本有记录或任一本地账号存在），终端命令与浏览器入口都永久关闭，不能用于恢复已丢失的管理员权限。
 
 3. 启动应用，管理员在“员工与权限”创建独立账号并分别配置角色、数据范围。初始密码经安全渠道交付，员工首次登录及管理员重置后必须改密。建议保留第二位独立平台管理员。
 

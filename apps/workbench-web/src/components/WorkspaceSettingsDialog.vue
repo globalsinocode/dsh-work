@@ -51,9 +51,11 @@ const archiveConflict = ref('')
 const ownerCount = computed(() => props.members.filter(member => member.role === 'owner').length)
 
 const isOwner = computed(() => props.currentUserRole === 'owner')
+/** 成员权限相同：名称与说明任一成员可改；归档、恢复与转交只属于创建人。 */
+const isMember = computed(() => props.currentUserRole !== null)
 const isArchived = computed(() => props.workspaceStatus === 'archived')
 const isOnlyOwner = computed(() => isOwner.value && ownerCount.value <= 1)
-/** 转交目标：其他成员（唯一负责人优先转交，负责人也可再转交）。 */
+/** 转交目标：其他成员。 */
 const transferCandidates = computed(() => props.members.filter(member => member.role !== 'owner'))
 
 watch(() => props.open, (open) => {
@@ -74,7 +76,7 @@ watch(() => props.open, (open) => {
  * `null`，由服务端归一化为存储空值（方案 3.3）。
  */
 async function save() {
-  if (!isOwner.value || saving.value || isArchived.value) return
+  if (!isMember.value || saving.value || isArchived.value) return
   const trimmedName = name.value.trim()
   if (trimmedName.length < 2) {
     ElMessage.warning('空间名称至少需要 2 个字符')
@@ -105,9 +107,9 @@ async function transferOwner() {
   const target = props.members.find(member => member.userId === transferTarget.value)
   try {
     await ElMessageBox.confirm(
-      `转交后你成为普通成员，不再拥有空间设置、成员管理与 Agent 成员管理权限；内容最初创建者不会被改写。“${target?.displayName ?? ''}”将成为新的负责人。`,
-      '转交负责人？',
-      { confirmButtonText: '转交负责人', cancelButtonText: '取消', type: 'warning' },
+      `转交后你成为成员，不能再归档或恢复空间。“${target?.displayName ?? ''}”将成为新的创建人。`,
+      '转交创建人？',
+      { confirmButtonText: '转交创建人', cancelButtonText: '取消', type: 'warning' },
     )
   } catch {
     return
@@ -115,10 +117,10 @@ async function transferOwner() {
   transferring.value = true
   try {
     await workbenchApi.transferWorkspaceOwner(props.workspaceId, { toUserId: transferTarget.value })
-    ElMessage.success('已转交负责人')
+    ElMessage.success('已转交创建人')
     emit('transferred')
   } catch (error) {
-    notifyActionFailure('转交负责人', `工作空间“${props.workspaceName}”`, error, '刷新成员列表确认对方仍是成员后重试。')
+    notifyActionFailure('转交创建人', `工作空间“${props.workspaceName}”`, error, '刷新成员列表确认对方仍是成员后重试。')
   } finally {
     transferring.value = false
   }
@@ -127,7 +129,7 @@ async function transferOwner() {
 async function exitWorkspace() {
   if (exiting.value) return
   if (isOnlyOwner.value) {
-    ElMessage.warning('你是唯一负责人，请先转交负责人再退出空间')
+    ElMessage.warning('你是创建人，请先转交创建人再退出空间')
     return
   }
   try {
@@ -145,14 +147,14 @@ async function exitWorkspace() {
     ElMessage.success('已退出该空间')
     emit('exited')
   } catch (error) {
-    notifyActionFailure('退出空间', `工作空间“${props.workspaceName}”`, error, '确认你不是最后一位负责人后重试。')
+    notifyActionFailure('退出空间', `工作空间“${props.workspaceName}”`, error, '确认你不是创建人后重试。')
   } finally {
     exiting.value = false
   }
 }
 
 /**
- * 归档空间（design §2.7 / TW-06）：仅负责人；二次确认，不自动中断在途任务。
+ * 归档空间（design §2.7 / TW-06）：仅创建人；二次确认，不自动中断在途任务。
  * 服务端在有排队/运行中 Run 时返回 409 `state_conflict`，此处把服务器的数量与
  * 「等待或先取消」指引行内展示，而不是弹一个泛化失败。
  */
@@ -175,8 +177,9 @@ async function archiveWorkspace() {
     emit('archive-changed')
   } catch (error) {
     if (error instanceof WorkbenchApiError && error.status === 409) {
-      // 保留服务端给出的任务数量与处置建议（等待任务完成或先取消）。
+      // 保留服务端给出的任务数量与处置建议（等待任务完成或先取消）；从群信息直接归档时对话框未打开，改用提示。
       archiveConflict.value = error.message
+      if (!props.open) ElMessage.warning(error.message)
     } else {
       notifyActionFailure('归档空间', `工作空间“${props.workspaceName}”`, error, '稍后重试；若有任务在途，请先等待或取消。')
     }
@@ -185,7 +188,7 @@ async function archiveWorkspace() {
   }
 }
 
-/** 恢复空间（design §2.7，负责人-only）。恢复不重新添加已移除成员、不扩大授权。 */
+/** 恢复空间（design §2.7，仅创建人）。恢复不重新添加已移除成员、不扩大授权。 */
 async function restoreWorkspace() {
   if (!isOwner.value || restoring.value || !isArchived.value) return
   try {
@@ -208,6 +211,8 @@ async function restoreWorkspace() {
     restoring.value = false
   }
 }
+/** 群信息底部的“归档群组 / 恢复群组”直接调用，二次确认与冲突处理和对话框内一致。 */
+defineExpose({ archive: archiveWorkspace, restore: restoreWorkspace })
 </script>
 
 <template>
@@ -223,7 +228,6 @@ async function restoreWorkspace() {
       <section class="settings-dialog__section">
         <header class="settings-dialog__section-heading">
           <h3>基本信息</h3>
-          <span>{{ isOwner ? '负责人可修改' : '仅负责人可修改' }}</span>
         </header>
 
         <label class="settings-dialog__field">
@@ -231,7 +235,7 @@ async function restoreWorkspace() {
           <el-input
             data-testid="settings-name"
             v-model="name"
-            :disabled="!isOwner || isArchived"
+            :disabled="!isMember || isArchived"
             maxlength="40"
             show-word-limit
           />
@@ -244,24 +248,24 @@ async function restoreWorkspace() {
             v-model="description"
             type="textarea"
             :rows="3"
-            :disabled="!isOwner || isArchived"
+            :disabled="!isMember || isArchived"
             maxlength="200"
             placeholder="留空表示清空说明"
           />
         </label>
 
-        <p v-if="isOwner && isArchived" class="settings-dialog__note">
-          空间已归档，名称与说明暂不可修改；先恢复空间再编辑。
+        <p v-if="isMember && isArchived" class="settings-dialog__note">
+          空间已归档，名称与说明暂不可修改。
         </p>
 
-        <div v-if="isOwner && !isArchived" class="settings-dialog__actions">
+        <div v-if="isMember && !isArchived" class="settings-dialog__actions">
           <el-button type="primary" data-testid="settings-save" :loading="saving" @click="save">保存修改</el-button>
         </div>
       </section>
 
       <section v-if="isOwner" data-testid="settings-transfer" class="settings-dialog__section">
         <header class="settings-dialog__section-heading">
-          <h3>转交负责人</h3>
+          <h3>转交创建人</h3>
           <span>转交后你成为普通成员</span>
         </header>
 
@@ -285,7 +289,7 @@ async function restoreWorkspace() {
             :loading="transferring"
             @click="transferOwner"
           >
-            转交负责人
+            转交创建人
           </el-button>
         </div>
         <p v-if="!transferCandidates.length" class="settings-dialog__note">空间内还没有其他员工成员可转交。</p>
@@ -294,7 +298,7 @@ async function restoreWorkspace() {
       <section class="settings-dialog__section">
         <header class="settings-dialog__section-heading">
           <h3>退出空间</h3>
-          <span>{{ isOnlyOwner ? '需先转交负责人' : '贡献与作者归属保留' }}</span>
+          <span>{{ isOnlyOwner ? '需先转交创建人' : '贡献与作者归属保留' }}</span>
         </header>
         <p class="settings-dialog__note">
           退出后你立即失去空间访问；已共享的文件、分享快照与成果保持原发布状态与作者归属（TW-01）。

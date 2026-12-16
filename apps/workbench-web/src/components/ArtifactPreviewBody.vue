@@ -1,13 +1,12 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { AssistantMessageContent } from '@dsh-work/ui-core'
+import { AssistantMessageContent, errorReporter } from '@dsh-work/ui-core'
 
 import { workbenchApi } from '@/api/client'
 import ArtifactTextView from '@/components/ArtifactTextView.vue'
 import { useArtifactImage } from '@/composables/useArtifactImage'
 import type { Artifact, ArtifactTextPreview } from '@/types/domain'
 import { artifactBodyKind, isOfficeArtifact } from '@/utils/artifact-preview'
-import { notifyActionFailure } from '@/utils/feedback'
 
 /**
  * 成果预览的正文，供 HTML 预览对话框、成果预览对话框与对话右栏共用：
@@ -20,6 +19,11 @@ import { notifyActionFailure } from '@/utils/feedback'
  *
  * `active` 为假时不发请求；切换成果、关闭或卸载都作废在途请求，晚到的旧响应不写进当前预览。
  */
+/** 失败与“重试”已在正文位置显示，不再弹通知（通知会挡住右栏的“重试”）；仍计入错误记录。 */
+function reportPreviewFailure(cause: unknown) {
+  errorReporter()?.reportNotice('加载成果预览', cause)
+}
+
 const PREVIEW_CSP_TAG = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:">`
 
 /** 把预览 CSP 注入 <head>；没有 <head>/<html> 时前置，解析器会自动归入 head。 */
@@ -50,6 +54,7 @@ const content = ref('')
 const textPreview = ref<ArtifactTextPreview | null>(null)
 const loading = ref(false)
 const error = ref(false)
+const failure = ref<unknown>(null)
 let requestSeq = 0
 
 const sandboxedHtml = computed(() => withPreviewCsp(content.value))
@@ -60,6 +65,7 @@ async function load() {
   const seq = ++requestSeq
   loading.value = true
   error.value = false
+  failure.value = null
   try {
     if (kind.value === 'text') {
       const result = await workbenchApi.getArtifactText(artifact.id, artifact.version)
@@ -75,7 +81,8 @@ async function load() {
     content.value = ''
     textPreview.value = null
     error.value = true
-    notifyActionFailure('加载成果预览', `成果“${artifact.name}”V${artifact.version}`, cause, '稍后点击「重试」；也可下载后本地打开。')
+    failure.value = cause
+    reportPreviewFailure(cause)
   } finally {
     if (seq === requestSeq) loading.value = false
   }
@@ -89,6 +96,7 @@ watch(
     content.value = ''
     textPreview.value = null
     error.value = false
+    failure.value = null
     loading.value = false
     htmlView.value = 'preview'
     if (active) void load()
@@ -106,6 +114,16 @@ function retry() {
 
 const showLoading = computed(() => kind.value === 'image' ? image.loading.value : loading.value)
 const showError = computed(() => kind.value === 'image' ? image.error.value : error.value)
+watch(image.failure, cause => { if (cause) reportPreviewFailure(cause) })
+
+/** 失败原因与链路编号（有则显示），持续失败时员工可据此联系管理员。 */
+const errorDetail = computed(() => {
+  const cause = kind.value === 'image' ? image.failure.value : failure.value
+  if (!(cause instanceof Error)) return ''
+  const traceId = (cause as Error & { traceId?: string }).traceId
+  const trace = traceId && traceId !== '—' ? `链路编号 ${traceId}` : ''
+  return [cause.message, trace].filter(Boolean).join(' · ')
+})
 </script>
 
 <template>
@@ -119,6 +137,7 @@ const showError = computed(() => kind.value === 'image' ? image.error.value : er
 
     <div v-else-if="showError" data-testid="artifact-preview-error" class="artifact-preview-body__status" role="alert">
       <p>成果内容加载失败</p>
+      <p v-if="errorDetail" data-testid="artifact-preview-error-detail" class="artifact-preview-body__detail">{{ errorDetail }}</p>
       <el-button data-testid="artifact-preview-retry" @click="retry">重试</el-button>
     </div>
 
@@ -167,6 +186,11 @@ const showError = computed(() => kind.value === 'image' ? image.error.value : er
 
 .artifact-preview-body__status p {
   margin: 0 0 10px;
+}
+
+.artifact-preview-body__status .artifact-preview-body__detail {
+  margin-top: -6px;
+  word-break: break-all;
 }
 
 .artifact-preview-body__frame {

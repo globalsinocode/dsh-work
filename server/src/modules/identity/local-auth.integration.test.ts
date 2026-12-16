@@ -68,7 +68,6 @@ async function login(username = 'local.admin@example.invalid', audience = 'admin
 
 async function employee(username: string) {
   const { userId } = await auth.createAccount({ username, name: username, password }, adminId)
-  await administration.grantRole({ userId, roleId: 'role-employee', actorId: adminId })
   return userId
 }
 
@@ -115,8 +114,8 @@ test('administrator can create an account; ordinary users cannot grant or create
   const created = await call('/api/admin/v1/identity/users', { cookie: admin.cookie, body: { username: 'api.employee@example.invalid', name: 'API 员工', password } })
   assert.equal(created.response.status, 200)
   const userId = created.body.data.userId
-  assert.equal((await login('api.employee@example.invalid', 'workbench')).response.status, 403)
-  assert.equal((await call(`/api/admin/v1/identity/users/${userId}/roles`, { cookie: admin.cookie, body: { roleId: 'role-employee' } })).response.status, 200)
+  // 新账号自动持有“员工”（RO-S4），不需要也不能再分配。
+  assert.equal((await call(`/api/admin/v1/identity/users/${userId}/roles`, { cookie: admin.cookie, body: { roleId: 'role-employee' } })).response.status, 409)
   const employeeLogin = await login('api.employee@example.invalid', 'workbench')
   assert.equal(employeeLogin.response.status, 200)
   assert.equal((await login('api.employee@example.invalid', 'admin')).response.status, 403)
@@ -242,9 +241,7 @@ test('disabling, re-enabling, expiring and logging out a local account preserve 
   await auth.setStatus(userId, 'active', adminId)
   const second = await login('status.employee@example.invalid', 'workbench')
   assert.equal((await call('/api/workbench/v1/session', { cookie: second.cookie })).response.status, 200)
-  await administration.revokeRole({ userId, roleId: 'role-employee', actorId: adminId })
-  assert.equal((await call('/api/workbench/v1/session', { cookie: second.cookie })).response.status, 403)
-  await administration.grantRole({ userId, roleId: 'role-employee', actorId: adminId })
+  await assert.rejects(administration.revokeRole({ userId, roleId: 'role-employee', actorId: adminId }), /由系统自动持有/)
   assert.equal((await call('/auth/workbench/logout', { method: 'POST', cookie: second.cookie, origin: 'https://evil.invalid' })).response.status, 403)
   assert.equal((await call('/auth/workbench/logout', { method: 'POST', cookie: second.cookie })).response.status, 200)
   assert.equal((await call('/api/workbench/v1/session', { cookie: second.cookie })).response.status, 401)
@@ -260,7 +257,7 @@ test('same-name and same-email accounts remain separate and binding is unavailab
   const [seed] = await database.client`select display_name, email from users where id = ${existing.userId}`
   const independent = await auth.createAccount({ username: 'separate.employee@example.invalid', name: seed!.display_name, email: 'legacy@example.invalid', password }, adminId)
   assert.notEqual(independent.userId, existing.userId)
-  assert.deepEqual((await repository.resolveAuthorization(independent.userId)).roleIds, [])
+  assert.deepEqual((await repository.resolveAuthorization(independent.userId)).roleIds, ['role-employee'])
   const session = await login()
   const bound = await call(`/api/admin/v1/identity/users/${existing.userId}/local-account`, { cookie: session.cookie, body: { username: 'legacy.employee@example.invalid', password } })
   assert.equal(bound.response.status, 404)
@@ -282,7 +279,8 @@ test('employee login accounts are searchable and stay visible in mutation respon
   assert.equal(displayed.email, 'profile@example.invalid')
   assert.equal(displayed.lastSeenAt, null)
   assert.equal(displayed.activeSessionCount, 0)
-  const updated = await administration.grantRole({ userId: independent.userId, roleId: 'role-employee', actorId: adminId })
+  const readOnly = await administration.createRole({ name: '只读管理员', permissions: ['admin:read', 'audit:read'], actorId: adminId })
+  const updated = await administration.grantRole({ userId: independent.userId, roleId: readOnly.id, actorId: adminId })
   assert.equal(updated.loginAccount, 'shared.login@example.invalid', 'mutation responses keep account details in the open drawer')
   assert.equal((await administration.listUsers({ query: 'missing.login.account' })).total, 0)
   const session = await login()
@@ -319,7 +317,6 @@ test('creation and availability checks reject duplicate login accounts, includin
 
 test('phone accounts log in with or without +86 and old usernames remain usable', async () => {
   const user = await auth.createAccount({ username: '+8613900139000', name: '手机账号', password }, adminId)
-  await administration.grantRole({ userId: user.userId, roleId: 'role-employee', actorId: adminId })
   assert.equal(user.username, '13900139000')
   assert.equal((await login('+8613900139000', 'workbench')).response.status, 200)
   assert.equal((await login('13900139000', 'workbench')).response.status, 200)
@@ -330,7 +327,8 @@ test('phone accounts log in with or without +86 and old usernames remain usable'
 
 test('only platform administrators may check account availability', async () => {
   const reader = await auth.createAccount({ username: 'availability.reader@example.invalid', name: '只读账号', password }, adminId)
-  await administration.grantRole({ userId: reader.userId, roleId: 'role-auditor', actorId: adminId })
+  const readOnly = await administration.createRole({ name: '只读管理员', permissions: ['admin:read', 'audit:read'], actorId: adminId })
+  await administration.grantRole({ userId: reader.userId, roleId: readOnly.id, actorId: adminId })
   await database.client`update local_user_credentials set must_change_password = false where user_id = ${reader.userId}`
   const session = await login('availability.reader@example.invalid', 'admin')
   assert.equal(session.response.status, 200)

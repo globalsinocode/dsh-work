@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import test from 'node:test'
 
 import { Router } from './router.ts'
-import { decideAdminRouteAccess } from '../domain/admin-permissions.ts'
+import { decideAdminRouteAccess, registeredAdminRouteSegments } from '../domain/admin-permissions.ts'
 
 // Route registration guards: main.ts registers routes only through register*Routes functions,
 // every route lives under /api/{admin,workbench}/v1 or /auth, and every admin route has a
@@ -17,7 +17,7 @@ const stub: unknown = new Proxy(function () {}, {
   apply: () => stub,
 })
 
-async function applicationRoutes() {
+async function applicationRouter() {
   const router = new Router()
   const registrations = [...mainSource.matchAll(/import \{([^}]*)\} from '\.\/http\/([^']+)'/g)]
   for (const [, names, file] of registrations) {
@@ -26,8 +26,21 @@ async function applicationRoutes() {
       module[name]!(router, ...Array.from({ length: 12 }, () => stub))
     }
   }
-  return router.listRoutes()
+  return router
 }
+
+async function applicationRoutes() {
+  return (await applicationRouter()).listRoutes()
+}
+
+test('no static route is shadowed by a dynamic route registered before it', async () => {
+  const router = await applicationRouter()
+  const shadowed = router.listRoutes()
+    .filter(route => !route.path.includes(':'))
+    .map(route => ({ ...route, matched: router.matchTemplate(route.method, route.path) }))
+    .filter(route => route.matched !== route.path)
+  assert.deepEqual(shadowed, [])
+})
 
 test('main.ts registers routes only through register*Routes functions, apart from health probes', () => {
   const inline = [...mainSource.matchAll(/router\.(?:get|post|put|patch|delete)\(\s*['`]([^'`]+)/g)].map(match => match[1]!)
@@ -74,4 +87,11 @@ test('D1 knowledge tree routes are registered and admin writes require knowledge
     assert.equal(decideAdminRouteAccess(['admin:write'], path.replace(/:[A-Za-z_]\w*/g, 'x'), 'POST').allowed, true, path)
     assert.equal(decideAdminRouteAccess(['admin:read'], path.replace(/:[A-Za-z_]\w*/g, 'x'), 'POST').allowed, false, path)
   }
+})
+
+test('every admin permission route segment still has a registered route (删除接口时一并删除权限条目)', async () => {
+  const used = new Set((await applicationRoutes())
+    .filter(({ path }) => path.startsWith('/api/admin/v1/'))
+    .map(({ path }) => path.slice('/api/admin/v1/'.length).split('/')[0]))
+  assert.deepEqual(registeredAdminRouteSegments().filter(segment => !used.has(segment)), [])
 })

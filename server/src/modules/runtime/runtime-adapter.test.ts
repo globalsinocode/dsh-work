@@ -1,3 +1,4 @@
+import { normalizePersistedRuntimeManifest } from './runtime-manifest-compatibility.ts'
 import assert from 'node:assert/strict'
 import { defaultPlatformSettings } from '../../domain/platform-settings.ts'
 import { execFileSync, type ChildProcessWithoutNullStreams } from 'node:child_process'
@@ -27,6 +28,7 @@ import {
   isUnconfirmedMcpFailure,
   countedKnowledgeSearch,
   resolveMcpInspectionTimeoutMs,
+  type RuntimeAttemptFailure,
 } from './dsh-acp-runtime-adapter.ts'
 import { createManagedDshAcpProcessConfiguration } from './dsh-acp-process-configuration.ts'
 import { prepareMcpProcess } from './dsh-attempt-patch.ts'
@@ -455,7 +457,7 @@ describe('Runtime Manifest compiler', () => {
       input.knowledge_status = 'ok'
       input.knowledge_context = [{
         documentId: `weknora:knowledge-${index}`, title: `规范 ${index}`, version: '20260801.0930', effectiveDate: '2026-08-01',
-        dataScope: 'knowledge:库', contentChecksum: String(index).repeat(64), excerpt: `第 ${index} 轮检索到的片段`,
+        source: 'knowledge:库', contentChecksum: String(index).repeat(64), excerpt: `第 ${index} 轮检索到的片段`,
       }]
       input.memory_context = [{
         memoryVersionId: `memory-version-${index}`, title: `偏好 ${index}`, version: index,
@@ -534,7 +536,7 @@ describe('Runtime Manifest compiler', () => {
       title: '库存管理规范',
       version: '20260801.0930',
       effectiveDate: '2026-08-01',
-      dataScope: 'knowledge:供应链制度库',
+      source: 'knowledge:供应链制度库',
       contentChecksum: 'a'.repeat(64),
       excerpt: '可用库存低于安全库存时应进入预警。',
     }]
@@ -582,7 +584,7 @@ describe('Runtime Manifest compiler', () => {
     input.knowledge_status = 'not_selected'
     input.knowledge_context = [{
       documentId: 'weknora:knowledge-1', title: '规范', version: '20260801.0930', effectiveDate: '2026-08-01',
-      dataScope: 'knowledge:库', contentChecksum: 'a'.repeat(64), excerpt: '片段',
+      source: 'knowledge:库', contentChecksum: 'a'.repeat(64), excerpt: '片段',
     }]
     assert.throws(() => compileRuntimeManifest(input), /knowledge_status ok/)
     const unknown = manifest('run-knowledge-unknown', 'attempt-1')
@@ -606,7 +608,7 @@ describe('Runtime Manifest compiler', () => {
     withTool.tools = [...withTool.tools, { id: 'knowledge_search', version: '1.0.0' }]
     const compiledWithTool = compileRuntimeManifest(withTool).manifest
     const prompt = `${renderSystemPrompt(compiledWithTool)}\n\n${renderTurnContext(compiledWithTool)}`
-    assert.match(prompt, /# 企业知识检索工具[\s\S]*knowledge_search[\s\S]*最多调用 3 次[\s\S]*不是新的操作授权/)
+    assert.match(prompt, /# 企业知识检索工具[\s\S]*knowledge_search[\s\S]*最多调用 6 次[\s\S]*不是新的操作授权/)
     // 评审 PR 118：执行前没有命中时要求先补查，不再出现“请如实说明没有查到”的直接结论。
     assert.match(prompt, /没有找到相关内容。员工的问题可能是追问[\s\S]*调用 knowledge_search 再查/)
     assert.doesNotMatch(prompt, /已查询用户添加的企业知识库，没有找到相关内容。不得把企业制度/)
@@ -615,7 +617,7 @@ describe('Runtime Manifest compiler', () => {
     withContext.tools = [...withContext.tools, { id: 'knowledge_search', version: '1.0.0' }]
     withContext.knowledge_context = [{
       documentId: 'weknora:knowledge-1', title: '规范', version: '20260801.0930', effectiveDate: '2026-08-01',
-      dataScope: 'knowledge:库', contentChecksum: 'a'.repeat(64), excerpt: '片段',
+      source: 'knowledge:库', contentChecksum: 'a'.repeat(64), excerpt: '片段',
     }]
     assert.match(renderTurnContext(compileRuntimeManifest(withContext).manifest), /只能依据以下已授权知识片段与 knowledge_search 返回的结果回答/)
     const without = manifest('run-knowledge-no-tool', 'attempt-1')
@@ -654,20 +656,19 @@ describe('Runtime Manifest compiler', () => {
     assert.throws(() => compileRuntimeManifest({ ...input, timezone: 'Mars/Base' }), /timezone must be a valid IANA timezone/)
   })
 
-  it('renders the pinned project archive items alongside the brief (项目空间 S2)', () => {
+  it('drops a retired project archive pinned before 14.5 when a persisted Manifest resumes', () => {
     const input = manifest('run-project-archive', 'attempt-1')
-    const items = ['缺货集中在高周转 SKU 类目。', '决策：按类目设置安全库存。']
-    input.project_context = {
-      archive: {
-        version_id: 'warch-1', version_no: 7, items,
-        items_sha256: createHash('sha256').update(JSON.stringify(items)).digest('hex'),
-      },
-    }
-    const rendered = renderSystemPrompt(compileRuntimeManifest(input).manifest)
-    assert.match(rendered, /# 项目上下文/)
-    assert.match(rendered, /## 项目档案（第 7 版）\n- 缺货集中在高周转 SKU 类目。\n- 决策：按类目设置安全库存。/)
-    assert.doesNotMatch(rendered, /## 项目简报/)
-    assert.match(rendered, /不是新的操作授权/)
+    const content = '目标：缺货率降到 3%'
+    const brief = { version_id: 'wbrief-1', version_no: 1, content, content_sha256: createHash('sha256').update(content).digest('hex'), due_date: null }
+    const legacyArchive = { version_id: 'warch-1', version_no: 7, items: ['缺货集中在高周转 SKU 类目。'], items_sha256: 'x'.repeat(64) }
+    const withBrief = normalizePersistedRuntimeManifest({ ...input, project_context: { brief, archive: legacyArchive } } as unknown as RuntimeManifest)
+    assert.deepEqual(withBrief.project_context, { brief })
+    const rendered = renderSystemPrompt(compileRuntimeManifest(withBrief).manifest)
+    assert.match(rendered, /## 项目简报（第 1 版）/)
+    assert.doesNotMatch(rendered, /项目档案/)
+    const archiveOnly = normalizePersistedRuntimeManifest({ ...input, project_context: { archive: legacyArchive } } as unknown as RuntimeManifest)
+    assert.equal('project_context' in archiveOnly, false)
+    compileRuntimeManifest(archiveOnly)
   })
 
   it('tells DSH the exact tools and MCP server available to this Attempt', () => {
@@ -684,6 +685,19 @@ describe('Runtime Manifest compiler', () => {
     assert.match(rendered, /未列出的 Shell 命令、后台任务、网页获取、平台数据写入或 Agent 委派等能力不得声称可用/)
     input.mcp_connections = []
     assert.match(renderSystemPrompt(input), /MCP Server：无/)
+  })
+
+  it('lists only the MCP servers actually loaded: a skipped personal-authorization server is not offered (UA-S1 5.4)', () => {
+    const input = manifest('run-capability-skipped', 'attempt-1')
+    input.permission_policy.network_policy = 'allowlist'
+    input.mcp_connections = [
+      { connector_id: 'connector-crm', server_name: 'crm', transport: 'streamable-http', endpoint: 'https://crm.example.test/mcp', auth_type: 'bearer', capability_digest: 'a'.repeat(64) },
+      { connector_id: 'connector-github', server_name: 'github', transport: 'streamable-http', endpoint: 'https://github.example.test/mcp', auth_type: 'user_token', capability_digest: '0'.repeat(64) },
+    ]
+    const compiled = compileRuntimeManifest(input).manifest
+    assert.match(renderSystemPrompt(compiled, { mcpServers: ['crm'] }), /MCP Server：crm\n/)
+    assert.match(renderSystemPrompt(compiled, { mcpServers: [] }), /MCP Server：无/)
+    assert.match(renderSystemPrompt(compiled), /MCP Server：crm、github/)
   })
 
   it('renders governed memory as non-authoritative guidance', () => {
@@ -820,6 +834,100 @@ describe('DSH ACP Runtime Adapter', () => {
     assert.equal(isUnconfirmedMcpFailure('bash', noResponse, true), false, 'only MCP calls')
   })
 
+  it('drops the in-memory record of a settled Attempt once its retention ends', async () => {
+    const adapter = await createAdapter(500, undefined, undefined, { terminalRecordRetentionMs: 50 })
+    const execution = await adapter.execute(manifest('run-release', 'attempt-release'))
+    const result = await execution.done
+    // 收尾刚结束时仍可读取，保留期过后删除，不随运行次数一直增长。
+    assert.equal(adapter.status('run-release')?.status, result.status)
+    await waitForCondition(() => adapter.status('run-release') === undefined)
+    assert.throws(() => adapter.subscribe('run-release', () => undefined), /Run not found/)
+  })
+
+  it('hands structured DSH failure info and matched diagnostic rules to the error records, never the raw text (EL8)', async () => {
+    const failures: RuntimeAttemptFailure[] = []
+    const adapter = await createAdapter(500, undefined, undefined, { onAttemptFailed: failure => { failures.push(failure) } })
+    const execution = await adapter.execute(manifest('run-el8-internal', 'attempt-el8-internal', 'please [internal-error]'))
+    const events: RuntimeEvent[] = []
+    adapter.subscribe('run-el8-internal', event => { events.push(event) })
+    const result = await execution.done
+    await waitForCondition(() => failures.length === 1)
+    assert.equal(result.status, 'failed')
+    assert.equal(result.errorCode, 'RUNTIME_EXECUTION_FAILED')
+    const [failure] = failures
+    assert.equal(failure!.manifest.run_id, 'run-el8-internal')
+    assert.deepEqual({ ...failure, manifest: undefined }, {
+      manifest: undefined, errorCode: 'RUNTIME_EXECUTION_FAILED', rpcCode: -32603, category: 'internal', exitCode: null, exitSignal: null,
+      rules: [{ rule: 'fs_permission_denied', value: '报价单.xlsx' }],
+    })
+    // 诊断原文不进运行事件，也不进交出的失败信息。
+    const serialized = JSON.stringify([result, events, failures.map(item => ({ ...item, manifest: undefined }))])
+    assert.doesNotMatch(serialized, /林岚|10\.0\.0\.8|\/srv\/dsh|permission denied/)
+
+    // 进程在写出诊断后直接退出：退出码与仍按规则比对的诊断（可能晚于退出事件到达）。
+    const crash = await (await adapter.execute(manifest('run-el8-crash', 'attempt-el8-crash', '[internal-error-crash]'))).done
+    await waitForCondition(() => failures.length === 2)
+    assert.equal(crash.errorCode, 'RUNTIME_WORKER_CRASH')
+    assert.deepEqual({ ...failures[1], manifest: undefined }, {
+      manifest: undefined, errorCode: 'RUNTIME_WORKER_CRASH', rpcCode: null, category: null, exitCode: 3, exitSignal: null,
+      rules: [{ rule: 'fs_permission_denied', value: '报价单.xlsx' }],
+    })
+  })
+
+  it('hands diagnostic output over in whole lines and every close waits for it (EL8)', async () => {
+    // 一行跨两个数据块（含一个被拆开的多字节字符），退出前再写出不带换行的最后一行。
+    const worker = `
+      const write = text => new Promise(resolve => process.stderr.write(text, resolve))
+      process.stdin.resume()
+      // 关闭时先结束标准输入再发 SIGTERM：用定时器保持进程存活，只由 SIGTERM 结束，否则标准输入结束时进程可能先自行退出。
+      setInterval(() => undefined, 1_000)
+      process.on('SIGTERM', async () => {
+        await write('connect ECONNREFUSED 10.0.0.1:54')
+        await new Promise(resolve => setTimeout(resolve, 30))
+        await write(Buffer.concat([Buffer.from('32\\nEACCES: permission denied, open \\'/a/'), Buffer.from('报').subarray(0, 2)]))
+        await new Promise(resolve => setTimeout(resolve, 30))
+        await write(Buffer.concat([Buffer.from('报').subarray(2), Buffer.from('告.xlsx\\'')]))
+        process.exit(0)
+      })
+      // 处理函数装好后才告诉测试可以关闭（不用固定等待，CI 上进程启动较慢）。
+      process.stderr.write('ready\\n')`
+    const lines: string[] = []
+    const client = AcpJsonRpcClient.launch({ command: process.execPath, args: ['-e', worker], cwd: moduleDirectory, shutdownGraceMs: 2_000 }, {
+      onSessionUpdate: () => undefined,
+      onPermissionRequest: async () => ({ outcome: { outcome: 'cancelled' } }),
+      onDiagnosticLine: line => { lines.push(line) },
+    })
+    await waitForCondition(() => lines.includes('ready'), 10_000)
+    const first = client.close()
+    // 第二次关闭共用同一次关闭，同样等到诊断输出读完才返回。
+    assert.equal(client.close(), first)
+    await client.close()
+    assert.deepEqual(lines, ['ready', 'connect ECONNREFUSED 10.0.0.1:5432', "EACCES: permission denied, open '/a/报告.xlsx'"])
+  })
+
+  it('a failing error-record writer leaves the run status and events unchanged (EL8)', async () => {
+    const runOnce = async (adapter: DshAcpRuntimeAdapter, runId: string) => {
+      const execution = await adapter.execute(manifest(runId, `attempt-${runId}`, '[internal-error]'))
+      const events: RuntimeEvent[] = []
+      adapter.subscribe(runId, event => { events.push(event) })
+      const result = await execution.done
+      return { result, types: events.map(event => event.event_type), last: events.at(-1)?.safe_metadata }
+    }
+    const baseline = await runOnce(await createAdapter(500), 'run-el8-baseline')
+    for (const onAttemptFailed of [() => { throw new Error('db down') }, async () => { throw new Error('db down') }]) {
+      const observed = await runOnce(await createAdapter(500, undefined, undefined, { onAttemptFailed }), 'run-el8-throws')
+      assert.equal(observed.result.status, 'failed')
+      assert.equal(observed.result.errorCode, baseline.result.errorCode)
+      assert.deepEqual(observed.types, baseline.types)
+      assert.equal(observed.last?.['error_code'], baseline.last?.['error_code'])
+    }
+    // 成功与取消的运行不交出。
+    const failures: RuntimeAttemptFailure[] = []
+    const adapter = await createAdapter(500, undefined, undefined, { onAttemptFailed: failure => { failures.push(failure) } })
+    assert.equal((await (await adapter.execute(manifest('run-el8-ok', 'attempt-el8-ok', 'hello'))).done).status, 'completed')
+    assert.deepEqual(failures, [])
+  })
+
   it('audits MCP calls that may have taken effect as unknown, by each tool result', async () => {
     const root = await mkdtemp(join(tmpdir(), 'dsh-work-mcp-evidence-'))
     try {
@@ -895,6 +1003,16 @@ describe('DSH ACP Runtime Adapter', () => {
     assert.match(withBash, /不能联网/)
     assert.match(withBash, /不支持后台运行/)
     assert.match(withBash, /不能超过 2 GB，超出时命令会被终止/)
+    assert.doesNotMatch(withBash, /# 出站白名单/)
+
+    // 出站白名单方案 5.3：有授权时列出主机与端口、上行上限，不再说不能联网。
+    const withEgress = renderSystemPrompt(compileRuntimeManifest({ ...base, tools: [...base.tools, { id: 'bash', version: '1.0.0' }] }).manifest, {
+      egress: { targets: [{ host: 'ferry.corp.example', ports: [443, 8443] }], uploadLimitBytes: 100 * 1024 * 1024 },
+    })
+    assert.match(withEgress, /# 出站白名单/)
+    assert.match(withEgress, /- ferry\.corp\.example（端口 443、8443）/)
+    assert.match(withEgress, /不能超过 100 MB/)
+    assert.doesNotMatch(withEgress, /不能联网/)
 
     // 1b② (plan 4.8): with the execution container, python_execute runs there and needs absolute file arguments.
     const withPython = compileRuntimeManifest({ ...base, tools: [...base.tools, { id: 'python_execute', version: '1.0.0' }] }).manifest
@@ -971,7 +1089,7 @@ describe('DSH ACP Runtime Adapter', () => {
     assert.match(renderSystemPrompt({ ...base, purpose: 'automation' }), layout)
     assert.match(renderSystemPrompt({ ...base, purpose: 'agent-routine' }), layout)
     assert.match(renderSystemPrompt({ ...base, purpose: 'agent-release-trial' }), layout, 'release trials see the production text (F-02)')
-    for (const purpose of ['admin-assistant', 'admin-skill-install', 'session-summary', 'project-archive'] as const) {
+    for (const purpose of ['admin-assistant', 'admin-skill-install', 'session-summary'] as const) {
       assert.doesNotMatch(renderSystemPrompt({ ...base, purpose }), /# 回答排版/, `${purpose} output is not read by employees as a reply`)
     }
   })
@@ -1045,6 +1163,60 @@ describe('DSH ACP Runtime Adapter', () => {
     assert.deepEqual(calls.map(call => call.name), ['list_colleague_agents', 'recommend_agents'])
     assert.deepEqual(calls[1]?.input, { recommendations: [{ agentId: 'agent-contract', reason: '这类问题由这位同事负责。' }] })
   })
+  it('explains delegate_task only when the run assembles it', () => {
+    const input = manifest('run-delegate', 'attempt-delegate')
+    input.tools = [...input.tools, { id: 'delegate_task', version: '1.0.0' }]
+    const prompt = renderSystemPrompt(input)
+    assert.match(prompt, /# 委派子任务[\s\S]*优先用 delegate_task 把每一块交给一个子 Agent/)
+    assert.match(prompt, /子 Agent 看不到这次对话，prompt 里要写全它需要的一切/)
+    assert.match(prompt, /委派前不要自己先读这些文件的全文/)
+    assert.doesNotMatch(renderSystemPrompt(manifest('run-plain', 'attempt-plain')), /# 委派子任务/)
+  })
+  it('routes propose_plan through the platform bridge and tells the model to wait for confirmation', async () => {
+    const calls: Array<Record<string, unknown>> = []
+    const adapter = await createAdapter(500, undefined, undefined, {
+      proposePlanTool: async input => {
+        calls.push(input)
+        return { steps: 2, note: 'ok' }
+      },
+    })
+    const input = manifest('run-plan', 'attempt-plan', '帮我做本月销售报表[mock:plan]')
+    input.tools = [...input.tools, { id: 'propose_plan', version: '1.0.0' }]
+    const prompt = renderSystemPrompt(input)
+    assert.match(prompt, /# 先出计划[\s\S]*先用 propose_plan 提出计划，员工确认后再执行/)
+    assert.match(prompt, /调用 propose_plan 后结束本轮：不要开始执行/)
+    assert.match(prompt, /员工确认后（例如“按这个计划执行”）按计划直接执行，不要再次提出同一计划/)
+    assert.doesNotMatch(renderSystemPrompt(manifest('run-plain', 'attempt-plain')), /# 先出计划/)
+    const result = await (await adapter.execute(input)).done
+    assert.equal(result.status, 'completed', result.errorMessage ?? undefined)
+    assert.deepEqual(calls, [{ summary: '汇总本月销售数据并生成报表。', steps: [{ title: '读取销售明细' }, { title: '生成汇总表', detail: '按区域和产品' }] }])
+  })
+  it('routes ask_user through the platform bridge and tells the model to stop after asking', async () => {
+    const calls: Array<Record<string, unknown>> = []
+    const adapter = await createAdapter(500, undefined, undefined, {
+      askUserTool: async input => {
+        calls.push(input)
+        return { asked: ['period'], note: 'ok' }
+      },
+    })
+    const input = manifest('run-ask-user', 'attempt-ask-user', '帮我统计销售额[mock:ask-user]')
+    input.tools = [...input.tools, { id: 'ask_user', version: '1.0.0' }]
+    const prompt = renderSystemPrompt(input)
+    assert.match(prompt, /# 向员工提问[\s\S]*先用 ask_user 提问，不要自行假设后直接做完/)
+    assert.match(prompt, /调用 ask_user 后结束本轮：不要再调用其他工具/)
+    assert.doesNotMatch(renderSystemPrompt(manifest('run-plain', 'attempt-plain')), /# 向员工提问/)
+    const result = await (await adapter.execute(input)).done
+    assert.equal(result.status, 'completed', result.errorMessage ?? undefined)
+    assert.deepEqual(calls, [{ questions: [{ id: 'period', question: '要统计哪个时间范围？', options: [{ label: '本月（推荐）' }, { label: '本季度' }] }] }])
+  })
+  it('TK-S3：装配 project_task_mark_done 时提示词写明何时调用、需要成员补充信息或决定时不调用', () => {
+    const input = manifest('run-mark-done', 'attempt-mark-done')
+    input.tools = [...input.tools, { id: 'project_task_mark_done', version: '1.0.0' }]
+    const prompt = renderSystemPrompt(input)
+    assert.match(prompt, /# 判断任务是否已完成[\s\S]*任务说明要求的内容都已交付时才调用 project_task_mark_done/)
+    assert.match(prompt, /需要成员补充信息或做决定时不要调用，在回复中说明需要什么/)
+    assert.doesNotMatch(renderSystemPrompt(manifest('run-plain', 'attempt-plain')), /# 判断任务是否已完成/)
+  })
   it('routes the Skill creation tools with the Attempt workspace and explains saving drafts in the prompt', async () => {
     const calls: Array<{ name: string; input: Record<string, unknown>; skillMd?: string }> = []
     const adapter = await createAdapter(500, undefined, undefined, {
@@ -1071,6 +1243,40 @@ describe('DSH ACP Runtime Adapter', () => {
     assert.deepEqual(calls.map(call => call.name), ['list_available_skills', 'skill_draft_save'])
     assert.deepEqual(calls[1]?.input, { directory: 'drafts/weekly-report' })
     assert.match(calls[1]?.skillMd ?? '', /^---\nname: 销售周报汇总/, 'handler reads the same workspace the worker wrote')
+  })
+  it('routes app shortcut tools and injects prompt instructions only when assembled', async () => {
+    const calls: Array<{ name: string; input: Record<string, unknown> }> = []
+    const adapter = await createAdapter(500, undefined, undefined, {
+      appShortcutTool: async (name, input) => {
+        calls.push({ name, input })
+        return name === 'app_shortcut_save'
+          ? { saved: true, created: true, shortcut: { id: 'sc-1', ...input } }
+          : { removed: true, appKey: input['appKey'], id: 'sc-1' }
+      },
+    })
+    const input = manifest('run-app-shortcut', 'attempt-app-shortcut', '帮我做一个团建报名表[mock:app-shortcut]')
+    input.tools = [...input.tools, { id: 'app_shortcut_save', version: '1.0.0' }, { id: 'app_shortcut_remove', version: '1.0.0' }]
+    const prompt = renderSystemPrompt(input)
+    assert.match(prompt, /# 个人应用目录[\s\S]*app_shortcut_save[\s\S]*app_shortcut_remove/)
+    assert.match(prompt, /不以个人应用目录为准|不要以个人应用目录为准/)
+    assert.doesNotMatch(renderSystemPrompt(manifest('run-plain', 'attempt-plain')), /# 个人应用目录/)
+    const result = await (await adapter.execute(input)).done
+    assert.equal(result.status, 'completed', result.errorMessage ?? undefined)
+    assert.deepEqual(calls, [
+      {
+        name: 'app_shortcut_save',
+        input: {
+          appKey: 'team-signup',
+          name: '部门团建报名表',
+          url: 'https://team-signup.ferry.example.com/',
+          description: '收集部门团建报名与忌口信息',
+        },
+      },
+      {
+        name: 'app_shortcut_remove',
+        input: { appKey: 'team-signup' },
+      },
+    ])
   })
   it('rejects activating an emergency-disabled built-in Skill once, without failing the Attempt', async () => {
     const run = async (disabled: string[]) => {
@@ -1845,6 +2051,111 @@ describe('DSH ACP Runtime Adapter', () => {
     assert.deepEqual(audited, [{ serverName: 'crm', capabilityName: 'customer__get' }])
   })
 
+  describe('waits for MCP servers before sending the question', () => {
+    const start = async (key: string, environment: Record<string, string>, options: Partial<ConstructorParameters<typeof DshAcpRuntimeAdapter>[0]> = {}) => {
+      const skipped: string[][] = []
+      const adapter = await createAdapter(500, undefined, undefined, {
+        process: {
+          command: process.execPath,
+          args: ['--experimental-strip-types', mockWorker, '--profile', 'test'],
+          cwd: process.cwd(),
+          env: environment,
+        },
+        resolveMcpConnections: async manifest => manifest.mcp_connections?.map(snapshot => ({ snapshot, headers: {} })) ?? [],
+        recordMcpInvocation: async () => undefined,
+        recordMcpStartupSkips: async (_manifest, connectorIds) => { skipped.push(connectorIds) },
+        ...options,
+      })
+      const input = manifest(`run-mcp-startup-${key}`, 'attempt-1', 'finish normally')
+      input.mcp_connections = (['shared', 'mine'] as const).map(serverName => ({
+        connector_id: `connector-${serverName}`, server_name: serverName, transport: 'streamable-http',
+        endpoint: 'https://mcp.example.test/rpc', auth_type: serverName === 'mine' ? 'user_token' : 'none', capability_digest: 'a'.repeat(64),
+      }))
+      input.permission_policy.network_policy = 'allowlist'
+      const events: RuntimeEvent[] = []
+      const handle = await adapter.execute(input)
+      adapter.subscribe(input.run_id, event => { events.push(event) })
+      return { adapter, input, events, skipped, handle }
+    }
+    const started = (events: RuntimeEvent[]) => events.find(event => event.event_type === 'run.started')
+
+    it('starts only after every server has settled', async () => {
+      const { handle, events, skipped } = await start('slow', { MOCK_MCP_STARTUP_DELAY_MS: '400' })
+      assert.equal((await handle.done).status, 'completed')
+      assert.ok(Number(started(events)?.safe_metadata['mcp_ready_ms']) >= 200)
+      assert.deepEqual(skipped, [])
+    })
+
+    it('continues without a personal server that did not connect and records it as unused', async () => {
+      for (const result of ['failed', 'timeout']) {
+        const { handle, skipped } = await start(`personal-${result}`, { MOCK_MCP_STARTUP_RESULTS_JSON: JSON.stringify({ mine: result }) })
+        assert.equal((await handle.done).status, 'completed')
+        assert.deepEqual(skipped, [['connector-mine']])
+      }
+    })
+
+    it('fails without sending the question when a shared server did not connect', async () => {
+      for (const [result, code] of [['failed', 'CONNECTOR_UNAVAILABLE'], ['timeout', 'CONNECTOR_TIMEOUT']] as const) {
+        const { handle, events } = await start(`shared-${result}`, { MOCK_MCP_STARTUP_RESULTS_JSON: JSON.stringify({ shared: result }) })
+        const finished = await handle.done
+        assert.equal(finished.status, 'failed')
+        assert.equal(finished.errorCode, code)
+        assert.equal(started(events), undefined)
+      }
+    })
+
+    it('reports the connector, not a worker crash, when DSH exits because a shared server was refused', async () => {
+      const { handle } = await start('shared-exit', { MOCK_MCP_STARTUP_RESULTS_JSON: JSON.stringify({ shared: 'failed', exit: true }) })
+      assert.equal((await handle.done).errorCode, 'CONNECTOR_UNAVAILABLE')
+    })
+
+    it('gives up on its own when nothing is reported: a shared server fails the run, personal ones are skipped', async () => {
+      const silent = { MOCK_MCP_STARTUP_RESULTS_JSON: JSON.stringify({ silent: true }) }
+      const limits = { mcpStartupTimeoutMs: 100, mcpStartupReportGraceMs: 100 }
+      const shared = await start('silent-shared', silent, limits)
+      assert.equal((await shared.handle.done).errorCode, 'CONNECTOR_TIMEOUT')
+      const personal = await start('silent-personal', silent, {
+        ...limits,
+        resolveMcpConnections: async manifest => manifest.mcp_connections!
+          .filter(snapshot => snapshot.auth_type === 'user_token').map(snapshot => ({ snapshot, headers: {} })),
+      })
+      assert.equal((await personal.handle.done).status, 'completed')
+      assert.deepEqual(personal.skipped, [['connector-mine']])
+    })
+
+    it('keeps the exit code when DSH crashes while waiting', async () => {
+      const failures: Array<{ errorCode: string; exitCode: number | null }> = []
+      const { adapter, handle } = await start('silent-exit', {
+        MOCK_MCP_STARTUP_RESULTS_JSON: JSON.stringify({ silent: true, exit: true }), MOCK_MCP_STARTUP_DELAY_MS: '600',
+      }, { onAttemptFailed: ({ errorCode, exitCode }) => { failures.push({ errorCode, exitCode }) } })
+      assert.equal((await handle.done).status, 'failed')
+      await adapter.close()
+      assert.deepEqual(failures, [{ errorCode: 'RUNTIME_WORKER_CRASH', exitCode: 1 }])
+    })
+
+    it('ignores results left in the Attempt directory by an earlier start', async () => {
+      const runtimeRoot = await mkdtemp(join(tmpdir(), 'dsh-work-runtime-test-'))
+      const { handle } = await start('stale', { MOCK_MCP_STARTUP_DELAY_MS: '300' }, {
+        runtimeRoot,
+        resolveMcpConnections: async manifest => {
+          const stored = (await readdir(runtimeRoot, { recursive: true })).find(path => path.endsWith('manifest.json'))
+          assert.ok(stored)
+          await writeFile(join(runtimeRoot, stored, '..', 'mcp-startup.json'), JSON.stringify({ servers: { shared: 'failed', mine: 'failed' } }))
+          return manifest.mcp_connections!.map(snapshot => ({ snapshot, headers: {} }))
+        },
+      })
+      assert.equal((await handle.done).status, 'completed')
+    })
+
+    it('can be cancelled while waiting', async () => {
+      const { adapter, input, handle, events } = await start('cancel', { MOCK_MCP_STARTUP_DELAY_MS: '60000' })
+      await new Promise(resolve => setTimeout(resolve, 600))
+      await adapter.cancel(input.run_id, 'user')
+      assert.equal((await handle.done).status, 'cancelled')
+      assert.equal(started(events), undefined)
+    })
+  })
+
   it('close waits for the post-run MCP audit wrap-up, not only for Attempts that are still running', async () => {
     let finalized = false
     const adapter = await createAdapter(500, undefined, undefined, {
@@ -1969,6 +2280,11 @@ describe('DSH ACP Runtime Adapter', () => {
     assert.deepEqual(collected, [{ runId: input.run_id, name: 'report.md', content: '# 测试成果\n' }])
     assert.equal(events.at(-1)?.safe_metadata['artifact_count'], 1)
     assert.match(renderSystemPrompt(input), /output\/<文件名>\.md/)
+    assert.match(renderSystemPrompt(input), /# 复杂任务执行与交付标准/)
+    const withVerify = structuredClone(input)
+    withVerify.tools = [{ id: 'write', version: '1.0.0' }, { id: 'verify_artifact', version: '1.0.0' }]
+    assert.match(renderSystemPrompt(withVerify), /交付前必须调用 verify_artifact/)
+    assert.match(renderSystemPrompt(withVerify), /renderPreview: true/)
   })
 
   it('flags assistant output truncated at the byte cap instead of presenting it as complete', async () => {
@@ -2406,13 +2722,17 @@ describe('DSH ACP Runtime Adapter', () => {
   })
 
   it('marks an active execution as a retryable service shutdown failure', async () => {
-    const adapter = await createAdapter(100)
+    const failures: unknown[] = []
+    const adapter = await createAdapter(100, undefined, undefined, { onAttemptFailed: failure => { failures.push(failure) } })
     const handle = await adapter.execute(manifest('run-shutdown', 'attempt-1', '[hang] service shutdown'))
     await waitForStatus(adapter, 'run-shutdown', 'running')
     await adapter.close()
     const result = await handle.done
     assert.equal(result.status, 'failed')
     assert.equal(result.errorCode, 'SERVICE_SHUTDOWN')
+    // EL8：服务停机不是 DSH 的失败，不写运行失败记录。
+    await new Promise(resolve => setTimeout(resolve, 50))
+    assert.deepEqual(failures, [])
   })
 })
 

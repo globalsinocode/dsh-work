@@ -1,3 +1,4 @@
+import { tenantId as defaultTenantId } from '../../domain/tenant.ts'
 import type { ModelGovernanceRepository } from './model-governance-repository.ts'
 import { isValidModelKey } from '../../domain/model-key.ts'
 import {
@@ -24,7 +25,7 @@ export class ModelGovernanceService {
   private readonly tenantId: string
   private readonly catalog: ProviderModelCatalogPort | undefined
 
-  constructor(repository: ModelGovernanceRepository, tenantId = 'tenant-dsh-work', catalog?: ProviderModelCatalogPort) {
+  constructor(repository: ModelGovernanceRepository, tenantId = defaultTenantId, catalog?: ProviderModelCatalogPort) {
     this.repository = repository
     this.tenantId = tenantId
     this.catalog = catalog

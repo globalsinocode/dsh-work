@@ -222,7 +222,9 @@ export class PostgresRunRepository implements RunRepository {
     }
     // AG-03：调用方提供事务时并入受理事务（Session/Run/执行关联原子提交）；
     // 未提供时维持原有自治事务语义。
-    return tx ? body(tx) : this.database.begin(body)
+    const created = await (tx ? body(tx) : this.database.begin(body))
+    if (!tx) notifyRunEvent(created.id)
+    return created
   }
 
   async getRun(tenantId: string, runId: string) {
@@ -431,7 +433,7 @@ export class PostgresRunRepository implements RunRepository {
   }
 
   async transitionRun(tenantId: string, runId: string, to: RunState): Promise<RunRecord> {
-    return this.database.begin(async (transaction) => {
+    const result = await this.database.begin(async (transaction) => {
       const [current] = await transaction<RunRow[]>`
         select id, tenant_id as "tenantId", task_id as "taskId", session_id as "sessionId", requested_by as "requestedBy",
                idempotency_key as "idempotencyKey", status, current_attempt_id as "currentAttemptId",
@@ -440,7 +442,7 @@ export class PostgresRunRepository implements RunRepository {
       `
       if (!current) throw notFound(`Run 不存在：${runId}`)
       assertRunTransition(current.status, to)
-      if (current.status === to) return mapRun(current)
+      if (current.status === to) return { record: mapRun(current), changed: false }
       const [updated] = await transaction<RunRow[]>`
         update runs set status = ${to}, updated_at = now()
          where tenant_id = ${tenantId} and id = ${runId}
@@ -451,8 +453,10 @@ export class PostgresRunRepository implements RunRepository {
       if (!updated) throw new Error(`Run 状态更新失败：${runId}`)
       // 站内通知 NC-S3：定时任务的执行失败通知所有者，与失败状态同一事务；不是定时任务的 Run 无操作。
       if (to === 'failed') await recordAutomationOutcomeNotification(transaction, { runId }, 'failed')
-      return mapRun(updated)
+      return { record: mapRun(updated), changed: true }
     })
+    if (result.changed) notifyRunEvent(runId)
+    return result.record
   }
 
   async workspaceStatusForAttempt(tenantIdValue: string, attemptId: string): Promise<'active' | 'archived' | null> {
@@ -617,7 +621,7 @@ export class PostgresRunRepository implements RunRepository {
     runId: string,
     to: 'failed' | 'cancelled',
   ): Promise<boolean> {
-    return this.database.begin(async (transaction) => {
+    const converged = await this.database.begin(async (transaction) => {
       const updated = await transaction`
         update runs set status = ${to}, updated_at = now()
          where tenant_id = ${tenantId} and id = ${runId}
@@ -630,6 +634,8 @@ export class PostgresRunRepository implements RunRepository {
       }
       return updated.count > 0
     })
+    if (converged) notifyRunEvent(runId)
+    return converged
   }
 
   /**
@@ -671,7 +677,9 @@ export class PostgresRunRepository implements RunRepository {
       `
       return updated.count > 0
     }
-    return tx ? body(tx) : this.database.begin(body)
+    const cancelled = await (tx ? body(tx) : this.database.begin(body))
+    if (cancelled && !tx) notifyRunEvent(runId)
+    return cancelled
   }
 
   async transitionAttempt(
@@ -863,6 +871,57 @@ export class PostgresRunRepository implements RunRepository {
        order by stream_position asc
     `
     return rows.map(mapEvent)
+  }
+
+  /** 单条 CTE SQL 同时读取增量事件与 Run 当前状态，将 SSE 每轮往返从 2 条压至 1 条。 */
+  async readRunStreamBatch(tenantId: string, runId: string, afterEventId?: string): Promise<{ run: RunRecord | null; events: StoredRunEvent[] }> {
+    type RawStreamBatch = {
+      run: (Omit<RunRow, 'createdAt' | 'updatedAt'> & { createdAt: string; updatedAt: string }) | null
+      events: Array<Omit<EventRow, 'occurredAt'> & { occurredAt: string }>
+    }
+    const [row] = await this.database<RawStreamBatch[]>`
+      with cursor as (
+        select stream_position
+          from run_events
+         where tenant_id = ${tenantId} and run_id = ${runId} and id = ${afterEventId ?? ''}
+      )
+      select
+        (
+          select to_jsonb(r_row) from (
+            select id, tenant_id as "tenantId", task_id as "taskId", session_id as "sessionId",
+                   requested_by as "requestedBy", idempotency_key as "idempotencyKey", status,
+                   current_attempt_id as "currentAttemptId", created_at as "createdAt", updated_at as "updatedAt"
+              from runs
+             where tenant_id = ${tenantId} and id = ${runId}
+          ) r_row
+        ) as run,
+        coalesce((
+          select jsonb_agg(to_jsonb(ev)) from (
+            select id, tenant_id as "tenantId", run_id as "runId", attempt_id as "attemptId",
+                   sequence, event_type as "eventType", display_message as "displayMessage",
+                   safe_metadata as "safeMetadata", trace_id as "traceId", occurred_at as "occurredAt",
+                   stream_position as "streamPosition"
+              from run_events
+             where tenant_id = ${tenantId} and run_id = ${runId}
+               and stream_position > coalesce((select stream_position from cursor), 0)
+             order by stream_position asc
+          ) ev
+        ), '[]'::jsonb) as events
+    `
+    if (!row) return { run: null, events: [] }
+    return {
+      run: row.run
+        ? mapRun({
+            ...row.run,
+            createdAt: new Date(row.run.createdAt),
+            updatedAt: new Date(row.run.updatedAt),
+          })
+        : null,
+      events: row.events.map(event => mapEvent({
+        ...event,
+        occurredAt: new Date(event.occurredAt),
+      })),
+    }
   }
 
   async recoverAfterRestart(tenantId: string, runtimeId: string): Promise<RestartRecoveryResult> {

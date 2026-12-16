@@ -9,7 +9,7 @@ import { describeWorkspaceActivity, type WorkspaceActivityKind } from '@/utils/w
 const membersPanelId = useId()
 const agentsPanelId = useId()
 
-type TeamMemberRole = 'owner' | 'admin' | 'member' | 'viewer'
+type TeamMemberRole = 'owner' | 'member'
 
 interface WorkspaceInfo {
   name: string
@@ -42,8 +42,11 @@ interface WorkspaceActivityInfo {
   id: string
   kind: WorkspaceActivityKind
   actorDisplayName: string
+  actorUserId?: string
+  subjectDisplayName?: string | null
   safeMetadata: Record<string, unknown>
   fileName?: string
+  taskTitle?: string
   /** 相对时间或日期。 */
   time: string
   /** 原始 ISO 时间，供 `<time datetime>` 使用。 */
@@ -64,7 +67,6 @@ interface WorkspaceUsageSummaryInfo {
 const props = withDefaults(
   defineProps<{
     workspace: WorkspaceInfo
-    dataScopes: string[]
     collapsible?: boolean
     /** 当前操作人在该团队的员工角色；无法判定时传 null，团队写入口不渲染。 */
     currentUserRole?: TeamMemberRole | null
@@ -82,7 +84,7 @@ const props = withDefaults(
     unreadCount?: number
     /** 调用者本人是否关闭了该空间的提醒。 */
     muted?: boolean
-    /** 是否渲染「空间用量」区块（仅团队 + 负责人/管理员；宿主判定，面板不发请求）。 */
+    /** 是否渲染「空间用量」区块（仅团队成员；宿主判定，面板不发请求）。 */
     canViewUsage?: boolean
     /** 用量摘要（totals 的三个展示字段）：由宿主加载后传入。 */
     usageSummary?: WorkspaceUsageSummaryInfo | null
@@ -123,8 +125,7 @@ const emit = defineEmits<{
   collapse: []
   'manage-members': []
   /**
-   * 打开「管理 Agent」弹窗（负责人-only，与服务端写轨一致）：Agent 的添加与
-   * 生命周期操作全部限 owner，admin/member 在名册上已可读，不再给空入口。
+   * 打开「管理 Agent」弹窗：成员权限相同，任一成员都可添加与管理 Agent。
    */
   'manage-agents': []
   'open-settings': []
@@ -208,8 +209,11 @@ function activityDescription(item: WorkspaceActivityInfo) {
   return describeWorkspaceActivity({
     kind: item.kind,
     actorDisplayName: item.actorDisplayName,
+    actorUserId: item.actorUserId,
+    subjectDisplayName: item.subjectDisplayName,
     safeMetadata: item.safeMetadata,
     fileName: item.fileName,
+    taskTitle: item.taskTitle,
   })
 }
 
@@ -264,23 +268,19 @@ const usageEstimatedCount = computed(() => normalizeUsageCount(props.usageSummar
 
     <dl class="workspace-info-panel__facts">
       <div>
-        <dt>{{ workspace.type === 'personal' ? '空间归属' : '负责人' }}</dt>
+        <dt>{{ workspace.type === 'personal' ? '空间归属' : '创建人' }}</dt>
         <dd>{{ workspace.type === 'personal' ? '仅你本人' : workspace.owner }}</dd>
       </div>
       <div>
         <dt>我的访问</dt>
         <dd>{{ workspace.type === 'personal' ? '本人 · 可发起对话' : '空间成员 · 可发起对话' }}</dd>
       </div>
-      <div>
-        <dt>企业数据范围</dt>
-        <dd>{{ dataScopes.length ? dataScopes.join('、') : '按企业身份注入' }}</dd>
-      </div>
     </dl>
 
     <div class="workspace-info-panel__permission-note">
       <el-icon><Lock /></el-icon>
       <span v-if="workspace.type === 'personal'">此处发起的对话自动归入你的个人空间，仅你可以访问；企业数据仍按当前身份权限提供。</span>
-      <span v-else>此处发起的对话自动归入当前空间；工作空间只能收窄权限，不能扩大你的企业数据范围。</span>
+      <span v-else>此处发起的对话自动归入当前空间；工作空间只能收窄权限，不能扩大你的权限。</span>
     </div>
     </section>
 
@@ -305,7 +305,7 @@ const usageEstimatedCount = computed(() => normalizeUsageCount(props.usageSummar
           <span data-testid="panel-employee-count">{{ workspace.memberCount }} 位员工<template v-if="compact"> · {{ agentMembers.length }} 个 Agent</template></span>
         </div>
         <button
-          v-if="currentUserRole === 'owner' || currentUserRole === 'admin'"
+          v-if="currentUserRole"
           data-testid="panel-manage-members"
           class="workspace-info-panel__link"
           type="button"
@@ -361,9 +361,9 @@ const usageEstimatedCount = computed(() => normalizeUsageCount(props.usageSummar
           </h3>
           <span data-testid="panel-agent-count">{{ agentMembers.length }} 个 Agent</span>
         </div>
-        <!-- 归档空间不允许 Agent 变更，弹窗只剩只读列表（右栏已展示），因此不给入口；成员管理保留移除与转交等治理动作。 -->
+        <!-- 归档空间不允许 Agent 变更，弹窗只剩只读列表（右栏已展示），因此不给入口；成员管理保留移除。 -->
         <button
-          v-if="currentUserRole === 'owner' && workspace.status !== 'archived'"
+          v-if="currentUserRole && workspace.status !== 'archived'"
           data-testid="panel-manage-agents"
           class="workspace-info-panel__link"
           type="button"
@@ -393,14 +393,6 @@ const usageEstimatedCount = computed(() => normalizeUsageCount(props.usageSummar
         </article>
       </div>
       <p v-else class="workspace-info-panel__empty">尚未加入 Agent</p>
-      <!-- 项目空间 S2：项目档案员是平台内置的系统运行，每个项目空间都有，不占 Agent 名额、不可移除。 -->
-      <div class="workspace-agent-list">
-        <article data-testid="panel-archivist-row" class="workspace-agent workspace-agent--system">
-          <span class="workspace-agent__icon"><el-icon><Cpu /></el-icon></span>
-          <strong>项目档案员</strong>
-          <span class="workspace-agent__system">系统</span>
-        </article>
-      </div>
       </div>
     </section>
 
@@ -552,7 +544,7 @@ const usageEstimatedCount = computed(() => normalizeUsageCount(props.usageSummar
       </p>
     </section>
 
-    <div v-if="!compact && workspace.type === 'team' && currentUserRole === 'owner'" class="workspace-info-panel__settings">
+    <div v-if="!compact && workspace.type === 'team' && currentUserRole" class="workspace-info-panel__settings">
       <el-button data-testid="panel-workspace-settings" plain :icon="Setting" @click="emit('open-settings')">
         空间设置
       </el-button>
@@ -561,7 +553,7 @@ const usageEstimatedCount = computed(() => normalizeUsageCount(props.usageSummar
     <footer v-if="!compact" class="workspace-info-panel__footer">
       <el-icon><UserFilled /></el-icon>
       <span v-if="workspace.type === 'personal'">系统已为你创建唯一的默认个人空间</span>
-      <span v-else-if="workspace.status === 'archived'">该空间已归档，仅保留有权限的只读查看与下载；恢复入口由负责人操作。</span>
+      <span v-else-if="workspace.status === 'archived'">该空间已归档，仅保留查看与下载。</span>
       <span v-else>项目空间用于同事与 Agent 协同完成项目</span>
     </footer>
   </div>
@@ -815,19 +807,6 @@ const usageEstimatedCount = computed(() => normalizeUsageCount(props.usageSummar
   grid-template-columns: 26px minmax(0, 1fr) 5px;
   align-items: center;
   gap: 8px;
-}
-
-.workspace-agent--system {
-  grid-template-columns: 26px minmax(0, 1fr) auto;
-}
-
-.workspace-agent__system {
-  padding: 0 6px;
-  border-radius: 999px;
-  color: #6f756f;
-  background: #e9ebe8;
-  font-size: var(--dsh-font-size-micro);
-  line-height: 18px;
 }
 
 .workspace-info-panel__toggle {

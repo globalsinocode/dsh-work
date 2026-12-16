@@ -29,6 +29,8 @@ import { SkillSubmissionReviewService } from '../../modules/skill/skill-submissi
 import { AdminSkillInstallationService } from '../../modules/skill/admin-skill-installation-service.ts'
 import type { RuntimeSkillConfiguration } from '../../modules/skill/postgres-skill-service.ts'
 import { PostgresRunRepository as RunEvents } from '../../modules/run/postgres-run-repository.ts'
+import { approveAgentCapabilities } from '../../testing/capability-fixture.ts'
+import { grantRoleVisibility } from '../../testing/visibility-fixture.ts'
 
 if (!process.env.DSH_WORK_TEST_DATABASE_URL) throw new Error('DSH_WORK_TEST_DATABASE_URL 未配置')
 
@@ -77,7 +79,7 @@ before(async () => {
   operations = new PostgresOperationsService(database)
   const artifactStore = new SkillArtifactStore(new LocalObjectStorage(join(scratch, 'skills')))
   skills = new PostgresSkillService(database, operations, artifactStore)
-  agents = new PostgresAgentService(database, operations, skills)
+  agents = new PostgresAgentService(database, skills)
   authorization = new PostgresAuthorizationService(database)
   submissions = new SkillSubmissionService({
     database, skills, authorization, artifactStore, pythonSandboxAvailable: true, pythonPackages: ['openpyxl'],
@@ -95,7 +97,7 @@ before(async () => {
     insert into users (id, tenant_id, external_subject, display_name, status, identity_provider, business_user)
     values (${OTHER}, ${tenantId}, ${`directory:skill-submission-${OTHER}`}, '另一位员工', 'active', 'local', true)
   `
-  await database`insert into user_roles (tenant_id, user_id, role_id, source_key) values (${tenantId}, ${OTHER}, 'role-employee', 'local')`
+  await database`insert into user_roles (tenant_id, user_id, role_id) values (${tenantId}, ${OTHER}, 'role-employee') on conflict do nothing`
   // 替身 Runtime 的运行不会结束；放宽 Runtime 容量，避免后续用例排在占满的容量后面。
   await database`update runtimes set capacity = 32 where tenant_id = ${tenantId}`
 })
@@ -124,10 +126,11 @@ async function publishedAgent(skillCreationEnabled: boolean) {
   })
   await database`update agent_versions set status = 'published' where tenant_id = ${tenantId} and id = ${created.version.id}`
   await database`
-    update agents set status = 'published', active_version_id = ${created.version.id}, draft_version_id = null,
-                      visible_role_ids = ${database.json(['role-employee'])}
+    update agents set status = 'published', active_version_id = ${created.version.id}, draft_version_id = null
      where tenant_id = ${tenantId} and id = ${created.agent.id}
   `
+  await grantRoleVisibility(database, 'agent', created.agent.id, ['role-employee'])
+  await approveAgentCapabilities(database, created.agent.id)
   return created.version.id
 }
 
@@ -204,7 +207,7 @@ test('待审核列表与详情：未试运行不能发布；试运行通过后�
   const script = await reviews.readVersionFile(submitted.submissionId, submitted.versionId, 'scripts/report.py')
   assert.match(script.content, /openpyxl/)
 
-  await assert.rejects(reviews.approve(ADMIN, submitted.submissionId, { versionId: submitted.versionId, visibleRoleIds: null }), /严格试运行/)
+  await assert.rejects(reviews.approve(ADMIN, submitted.submissionId, { versionId: submitted.versionId, visibility: { all: true } }), /严格试运行/)
   await assert.rejects(reviews.startTrial(EMPLOYEE, submitted.submissionId, submitted.versionId), /没有.*的修改权限/)
   const trial = await reviews.startTrial(ADMIN, submitted.submissionId, submitted.versionId)
   assert.equal(trial.status, 'passed', trial.resultSummary)
@@ -215,18 +218,18 @@ test('待审核列表与详情：未试运行不能发布；试运行通过后�
   assert.equal((await skills.getSkills()).some(skill => skill.id === skillId), false)
   await assert.rejects(skills.setStatus({ skillId, status: 'published', actor: ADMIN }), /待审核/)
 
-  await assert.rejects(reviews.approve(ADMIN, submitted.submissionId, { versionId: submitted.versionId, visibleRoleIds: [] }), /非空的角色/)
-  const approved = await reviews.approve(ADMIN, submitted.submissionId, { versionId: submitted.versionId, visibleRoleIds: ['role-employee'] })
+  await assert.rejects(reviews.approve(ADMIN, submitted.submissionId, { versionId: submitted.versionId, visibility: { all: false } }), /请选择全体员工/)
+  const approved = await reviews.approve(ADMIN, submitted.submissionId, { versionId: submitted.versionId, visibility: { userIds: [EMPLOYEE] } })
   assert.equal(approved.status, 'approved')
   assert.equal(approved.skill.status, 'published')
-  assert.deepEqual(approved.skill.visibleRoleIds, ['role-employee'])
+  assert.deepEqual(approved.skill.visibility.users.map(user => user.id), [EMPLOYEE])
   assert.ok((await skills.getSkills()).some(skill => skill.id === skillId))
-  const published = (await skills.listWorkbenchSkills(['role-employee'])).find(skill => skill.id === skillId)
+  const published = (await skills.listWorkbenchSkills(EMPLOYEE)).find(skill => skill.id === skillId)
   assert.ok(published)
   // 平台默认的试运行提示语只给管理员验证用，员工端不当作“推荐提问”，也不预填进输入框。
   assert.equal(published.testPrompt, '')
   assert.ok((await skills.getSkills()).find(skill => skill.id === skillId)?.testPrompt, '管理端仍保留试运行提示语')
-  assert.equal((await skills.listWorkbenchSkills([])).some(skill => skill.id === skillId), false, '指定角色发布后对其他角色不可见')
+  assert.equal((await skills.listWorkbenchSkills(ADMIN)).some(skill => skill.id === skillId), false, '指定人员发布后对其他人不可见')
   assert.equal((await card(submitted.runId)).status, 'approved')
   assert.equal((await reviews.listPending()).some(item => item.id === submitted.submissionId), false)
   const [audit] = await database<{ count: number }[]>`
@@ -254,7 +257,7 @@ test('拒绝必须填写原因；只能审核管理员看到的版本；卡片�
   const [skill] = await database<{ draft: string | null }[]>`
     select draft_version_id as draft from skills where tenant_id = ${tenantId} and id = ${rejected.trial.skillId ?? ''}`
   assert.equal(skill?.draft ?? null, null)
-  await assert.rejects(reviews.approve(ADMIN, submitted.submissionId, { versionId: submitted.versionId, visibleRoleIds: null }), /已撤回或已审核/)
+  await assert.rejects(reviews.approve(ADMIN, submitted.submissionId, { versionId: submitted.versionId, visibility: { all: true } }), /已撤回或已审核/)
 
   const [retired] = await database<{ status: string; installation: string }[]>`
     select sv.status, i.status as installation from skill_versions sv
@@ -275,7 +278,7 @@ test('试运行未通过时不能发布；员工撤回会释放待发布版本�
     const failed = await reviews.startTrial(ADMIN, submitted.submissionId, submitted.versionId)
     assert.equal(failed.status, 'failed')
     assert.equal((await reviews.getDetail(submitted.submissionId)).trial.status, 'failed')
-    await assert.rejects(reviews.approve(ADMIN, submitted.submissionId, { versionId: submitted.versionId, visibleRoleIds: null }), /测试/)
+    await assert.rejects(reviews.approve(ADMIN, submitted.submissionId, { versionId: submitted.versionId, visibility: { all: true } }), /测试/)
   } finally {
     trialOutcome = 'passed'
   }
@@ -292,7 +295,7 @@ test('试运行未通过时不能发布；员工撤回会释放待发布版本�
   // 不再试运行，直接通过：待发布版本指回已存的版本，沿用已有证据。
   const [{ count: trialsBefore }] = await database<{ count: number }[]>`
     select count(*)::integer as count from skill_test_bindings where tenant_id = ${tenantId} and skill_id = ${skillId}`
-  assert.equal((await reviews.approve(ADMIN, submitted.submissionId, { versionId: submitted.versionId, visibleRoleIds: null })).status, 'approved')
+  assert.equal((await reviews.approve(ADMIN, submitted.submissionId, { versionId: submitted.versionId, visibility: { all: true } })).status, 'approved')
   const [{ count: trialsAfter }] = await database<{ count: number }[]>`
     select count(*)::integer as count from skill_test_bindings where tenant_id = ${tenantId} and skill_id = ${skillId}`
   assert.equal(trialsAfter, trialsBefore)
@@ -302,14 +305,14 @@ test('已发布 Skill 的修订：同一 Skill 的新版本，重新审核后发
   const agentVersionId = await publishedAgent(true)
   const first = await pendingSubmission('周报汇总-修订', agentVersionId)
   await reviews.startTrial(ADMIN, first.submissionId, first.versionId)
-  const approved = await reviews.approve(ADMIN, first.submissionId, { versionId: first.versionId, visibleRoleIds: ['role-employee'] })
+  const approved = await reviews.approve(ADMIN, first.submissionId, { versionId: first.versionId, visibility: { all: true } })
   const revised = await submissions.saveDraft(first.manifest, { directory: 'drafts/weekly' }, await workspaceWith('周报汇总-修订', { description: '第二版周报。' }))
   await submissions.submit(EMPLOYEE, revised.submissionId, revised.versionId)
   const listed = (await reviews.listPending()).find(item => item.id === first.submissionId)
   assert.equal(listed?.publishedSkillId, approved.skill.id)
-  assert.deepEqual(listed?.publishedVisibleRoleIds, ['role-employee'], '审核修订时能看到当前可见范围')
+  assert.equal(listed?.publishedVisibility?.all, true, '审核修订时能看到当前可见范围')
   await reviews.startTrial(ADMIN, revised.submissionId, revised.versionId)
-  const published = await reviews.approve(ADMIN, revised.submissionId, { versionId: revised.versionId, visibleRoleIds: ['role-employee'] })
+  const published = await reviews.approve(ADMIN, revised.submissionId, { versionId: revised.versionId, visibility: { all: true } })
   assert.equal(published.skill.id, approved.skill.id)
   assert.equal(published.skill.version, '0.2.0')
   assert.equal(published.skill.description, '第二版周报。')
@@ -348,7 +351,7 @@ test('撤回后修改再提交：此前存下的待发布版本作废，新版�
   const versions = await database<{ status: string; description: string }[]>`
     select status, description from skill_versions where tenant_id = ${tenantId} and skill_id = ${skillId} order by created_at`
   assert.deepEqual(versions.map(row => row.status), ['disabled', 'draft'])
-  const approved = await reviews.approve(ADMIN, revised.submissionId, { versionId: revised.versionId, visibleRoleIds: null })
+  const approved = await reviews.approve(ADMIN, revised.submissionId, { versionId: revised.versionId, visibility: { all: true } })
   assert.equal(approved.skill.description, '改过的周报。')
 })
 

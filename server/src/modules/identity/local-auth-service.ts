@@ -1,3 +1,4 @@
+import { tenantId } from '../../domain/tenant.ts'
 import { randomUUID } from 'node:crypto'
 import type { IncomingMessage } from 'node:http'
 
@@ -7,13 +8,15 @@ import {
   parseCookies, resolveRequestOrigin, serializeCookie, validateRequestOrigin,
 } from './request-security.ts'
 import { assignNewAccountDepartment } from '../organization/postgres-organization-service.ts'
-import { assertCanGrant, assertCanManageUser, loadGrantCeiling, requireAdminModuleActor } from '../authorization/admin-actor.ts'
+import { assertCanManageUser, requireAdminModuleActor } from '../authorization/admin-actor.ts'
 import { isAuthorizationDenial } from '../../domain/authorization-errors.ts'
 import { lockPlatformAdminInvariant, requireAnotherPlatformAdmin } from './administration-service.ts'
 import { hashPassword, normalizeUsername, verifyPassword } from './password.ts'
 import { loginAccountCandidates, normalizeLoginAccount } from './login-account.ts'
 import { hashOpaque, randomOpaque } from './secure-values.ts'
-import { IdentitySessionRepository } from './session-repository.ts'
+import { generateSetupCode, hashSetupCode, normalizeSetupCode, SETUP_CODE_TTL_MINUTES } from './setup-codes.ts'
+import { buildLocalAuthorizationContext, IdentitySessionRepository, type RawAuthorizationRow } from './session-repository.ts'
+import { markVerifiedIdentity } from '../../domain/verified-identity.ts'
 import type { ApiAudience, IdentityProvider, LocalIdentityConfiguration, RequestIdentity } from './types.ts'
 import { LoginRateLimiter } from './login-rate-limiter.ts'
 import {
@@ -22,7 +25,6 @@ import {
 } from './dingtalk/dingtalk-bindings.ts'
 import type { DingTalkSettingsProvider } from './dingtalk/dingtalk-settings.ts'
 
-const tenantId = 'tenant-dsh-work'
 interface ValidatedSession {
   userId: string
   subject: string
@@ -34,7 +36,7 @@ interface ValidatedSession {
   lastSeenStale: boolean
 }
 
-/** `last_seen_at` 回写节流间隔：只影响管理端“最近活跃”的精度（最多晚 1 分钟）。 */
+interface AuthenticatedSessionRow extends ValidatedSession, Omit<RawAuthorizationRow, 'id'> {}
 const lastSeenThrottleSeconds = 60
 
 interface CredentialRow {
@@ -77,6 +79,9 @@ export type DingTalkLoginBinding =
   | { status: 'refused'; reason: Extract<SelfBindOutcome, { status: 'refused' }>['reason'] | 'ticket_invalid' }
   | { status: 'password_change_required' }
 
+/** MCP 模块提供：员工停用时在提供方撤销其 OAuth 令牌。先在事务内、删除凭据之前取出，提交后再调用返回的函数。 */
+export type CollectUserGrantRevocation = (transaction: DatabaseTransaction, userId: string, actorId: string) => Promise<() => void>
+
 export class LocalAuthService {
   private readonly configuration: LocalIdentityConfiguration
   private readonly database: DatabaseClient
@@ -86,9 +91,11 @@ export class LocalAuthService {
   private readonly dingtalk: DingTalkSettingsProvider | null
   /** 登录会话有效期（秒）：平台配置“登录会话有效期”，每次签发时读取；未接入时用启动配置。 */
   private readonly sessionTtl: () => number
+  private readonly collectGrantRevocation: CollectUserGrantRevocation | undefined
 
-  constructor(configuration: LocalIdentityConfiguration, database: DatabaseClient, dingtalk: DingTalkSettingsProvider | null = null, options: { sessionTtlSeconds?: () => number } = {}) {
+  constructor(configuration: LocalIdentityConfiguration, database: DatabaseClient, dingtalk: DingTalkSettingsProvider | null = null, options: { sessionTtlSeconds?: () => number; collectGrantRevocation?: CollectUserGrantRevocation } = {}) {
     this.configuration = configuration
+    this.collectGrantRevocation = options.collectGrantRevocation
     this.sessionTtl = options.sessionTtlSeconds ?? (() => configuration.sessionTtlSeconds)
     this.database = database
     this.repository = new IdentitySessionRepository(database)
@@ -274,7 +281,7 @@ export class LocalAuthService {
     const token = parseCookies(request.headers.cookie)[settings.sessionCookieName]
     if (!token) throw new IdentityAccessError(401, 'authentication_required', '请先登录')
     const sessionHash = hashOpaque(token)
-    const session = await this.findSession(sessionHash, audience)
+    const session = await this.findAuthenticatedSession(sessionHash, audience)
     if (!session) throw new IdentityAccessError(401, 'session_expired', '登录会话不存在或已过期')
     if (session.mustChangePassword && (!allowPasswordChange || session.provider === 'dingtalk')) {
       throw new IdentityAccessError(403, 'password_change_required', '请先修改初始密码')
@@ -283,34 +290,61 @@ export class LocalAuthService {
     if (allowPasswordChange && session.provider === 'dingtalk') {
       throw new IdentityAccessError(403, 'password_session_required', '请使用账号密码登录后修改密码')
     }
-    const authorization = await this.repository.resolveAuthorization(session.userId)
+    const authorization = buildLocalAuthorizationContext({
+      id: session.userId,
+      name: session.name,
+      department: session.department,
+      authorizationVersion: session.authorizationVersion,
+      roleIds: session.roleIds,
+      roleCodes: session.roleCodes,
+      permissions: session.permissions,
+      dataScopes: session.dataScopes,
+      departmentManager: session.departmentManager,
+    })
     assertAudienceAccess(audience, authorization.permissions, !allowPasswordChange && !['GET', 'HEAD', 'OPTIONS'].includes(request.method ?? 'GET'))
     // 只读请求不再每次写会话行：授权版本变化时立即回写，否则 last_seen_at 每分钟最多回写一次。
     if (session.lastSeenStale || session.sessionAuthorizationVersion !== authorization.authorizationVersion) {
       await this.repository.updateAuthorizationVersion(sessionHash, authorization.authorizationVersion)
     }
-    return {
+    const identity: RequestIdentity = {
       audience, applicationId: settings.applicationId, sessionHash,
       userId: session.userId, subject: session.subject, ...authorization,
       identityProvider: session.provider,
     }
+    markVerifiedIdentity(identity, {
+      userId: identity.userId,
+      roleIds: identity.roleIds,
+      permissions: identity.permissions,
+    })
+    return identity
   }
 
   /**
-   * 一条查询校验两类会话（钉钉接入方案 4.3）：
+   * 一条查询同时校验会话与读取当前授权（替代原先 findSession + resolveAuthorization 两次串行往返）：
    * - local-password：账号为本地账号且有效，并有密码凭据；
    * - mobile-app（仅员工端，Android App）：与 local-password 相同，要求本地账号有效并有密码凭据；
    * - dingtalk（仅员工端）：会话上的 binding_id 对应的绑定仍有效且属于该账号，不要求密码凭据；
    *   must_change_password 为真时同样拒绝（绑定前已要求先改密，此处兜底）。
-   * 按会话行上的 authentication_provider 分支，避免钉钉会话先白跑一遍本地会话查询。
    */
-  private async findSession(sessionHash: string, audience: ApiAudience): Promise<ValidatedSession | null> {
-    const [session] = await this.database<ValidatedSession[]>`
+  private async findAuthenticatedSession(sessionHash: string, audience: ApiAudience): Promise<AuthenticatedSessionRow | null> {
+    const [session] = await this.database<AuthenticatedSessionRow[]>`
       select s.user_id as "userId", u.external_subject as subject,
              coalesce(c.must_change_password, false) as "mustChangePassword",
              s.authentication_provider as provider,
              s.authorization_version as "sessionAuthorizationVersion",
-             s.last_seen_at < now() - make_interval(secs => ${lastSeenThrottleSeconds}) as "lastSeenStale"
+             s.last_seen_at < now() - make_interval(secs => ${lastSeenThrottleSeconds}) as "lastSeenStale",
+             u.display_name as name,
+             coalesce(u.department_id, '未分配部门') as department,
+             u.local_authorization_version::integer as "authorizationVersion",
+             coalesce(authz."roleIds", '{}') as "roleIds",
+             coalesce(authz."roleCodes", '{}') as "roleCodes",
+             coalesce(authz.permissions, '{}') as permissions,
+             '{}'::text[] as "dataScopes" /* 数据范围已停用（RO-S1） */,
+             exists (
+               select 1 from org_department_managers dm
+                 join org_departments d on d.tenant_id = dm.tenant_id and d.id = dm.department_id and d.status = 'active'
+                where dm.tenant_id = u.tenant_id and dm.user_id = u.id
+             ) as "departmentManager"
         from authentication_sessions s
         join users u on u.tenant_id = s.tenant_id and u.id = s.user_id
         join tenants t on t.id = u.tenant_id
@@ -318,6 +352,16 @@ export class LocalAuthService {
         left join external_account_bindings b on s.authentication_provider = 'dingtalk'
          and b.id = s.binding_id and b.tenant_id = s.tenant_id
          and b.user_id = s.user_id and b.channel = 'dingtalk' and b.status = 'valid'
+        left join lateral (
+          select coalesce(array_agg(distinct r.id) filter (where r.id is not null), '{}') as "roleIds",
+                 coalesce(array_agg(distinct r.code) filter (where r.code is not null), '{}') as "roleCodes",
+                 coalesce(array_agg(distinct permission.value) filter (where permission.value is not null), '{}') as permissions
+            from user_roles ur
+            join roles r on r.tenant_id = ur.tenant_id and r.id = ur.role_id and r.status = 'active'
+            left join lateral jsonb_array_elements_text(coalesce(r.permissions, '[]')) permission(value) on true
+           where ur.tenant_id = u.tenant_id and ur.user_id = u.id
+             and (ur.valid_until is null or ur.valid_until > now())
+        ) authz on true
        where s.tenant_id = ${tenantId} and s.session_hash = ${sessionHash} and s.audience = ${audience}
          and s.revoked_at is null and s.expires_at > now()
          and u.status = 'active' and u.business_user and t.status = 'active' and u.identity_provider = 'local'
@@ -427,26 +471,94 @@ export class LocalAuthService {
     }
   }
 
-  /** Operator-only, one-time command. No HTTP bootstrap endpoint or default password. */
+  /**
+   * 首位管理员：终端命令 auth:bootstrap，或浏览器凭初始化码（setupAdmin）。没有默认密码；
+   * 平台已初始化（初始化账本有记录或任一本地账号存在）后两条入口都关闭。
+   */
   async bootstrap(input: LocalAccountInput) {
     const username = normalizeLoginAccount(input.username)
     const passwordHash = await hashPassword(input.password)
     return this.database.begin(async transaction => {
       await lockPlatformAdminInvariant(transaction)
-      const [closed] = await transaction`
-        select tenant_id from local_identity_bootstrap where tenant_id = ${tenantId}
-        union all select tenant_id from local_user_credentials where tenant_id = ${tenantId} limit 1
-      `
-      if (closed) throw new IdentityAccessError(409, 'bootstrap_closed', '独立账号初始化已完成，不能重复初始化或通过此命令恢复权限')
-      const userId = await insertAccount(transaction, input, username, passwordHash, false)
-      await transaction`
-        insert into user_roles (tenant_id, user_id, role_id, source_key, granted_by)
-        values (${tenantId}, ${userId}, 'role-platform-admin', 'local', ${userId}) on conflict do nothing
-      `
-      await transaction`insert into local_identity_bootstrap (tenant_id, user_id) values (${tenantId}, ${userId})`
+      if (await identityInitialized(transaction)) throw new IdentityAccessError(409, 'bootstrap_closed', '独立账号初始化已完成，不能重复初始化或通过此命令恢复权限')
+      const userId = await insertFirstAdmin(transaction, input, username, passwordHash)
       await localAudit(transaction, userId, 'identity.local.bootstrap', 'success')
       return { userId, username }
     })
+  }
+
+  /** auth:setup-code：作废未用的初始化码并生成新码（30 分钟有效）。平台已初始化时拒绝。 */
+  async issueSetupCode() {
+    const code = generateSetupCode()
+    const expiresAt = await this.database.begin(async transaction => {
+      await lockPlatformAdminInvariant(transaction)
+      if (await identityInitialized(transaction)) throw setupClosed()
+      await transaction`update local_setup_codes set revoked_at = now() where tenant_id = ${tenantId} and revoked_at is null`
+      const [row] = await transaction<{ expiresAt: Date }[]>`
+        insert into local_setup_codes (code_hash, tenant_id, expires_at)
+        values (${hashSetupCode(normalizeSetupCode(code)!)}, ${tenantId}, now() + make_interval(mins => ${SETUP_CODE_TTL_MINUTES}))
+        returning expires_at as "expiresAt"
+      `
+      return row!.expiresAt
+    })
+    return { code, expiresAt }
+  }
+
+  /**
+   * 校验初始化码，不消费。初始化码只有一个，限流用全局键（与登录一致，不按来源地址）：
+   * 连续猜错 10 次锁 15 分钟；只有初始化码错误计入，表单错误不计。已初始化优先返回 409。
+   */
+  async verifySetupCode(request: IncomingMessage, code: unknown) {
+    validateRequestOrigin(request, this.configuration.audiences.admin)
+    if (await identityInitialized(this.database)) throw setupClosed()
+    await this.checkSetupCode(code)
+    return { valid: true as const }
+  }
+
+  /** 计入限流后核对初始化码（不消费），核对通过即清零计数；返回码的哈希。 */
+  private async checkSetupCode(code: unknown) {
+    await this.limiter.consume(setupRateLimitKey)
+    const hash = setupCodeHash(code)
+    const [row] = await this.database`
+      select 1 from local_setup_codes
+       where tenant_id = ${tenantId} and code_hash = ${hash} and revoked_at is null and expires_at > now()
+    `
+    if (!row) throw setupCodeInvalid()
+    await this.limiter.clear(setupRateLimitKey)
+    return hash
+  }
+
+  /** 浏览器向导第二步：凭初始化码创建首位管理员，同一事务内作废初始化码并签发管理端会话。 */
+  async setupAdmin(request: IncomingMessage, input: { code: unknown; username: unknown; name: unknown; password: unknown }) {
+    const settings = this.configuration.audiences.admin
+    validateRequestOrigin(request, settings)
+    if (await identityInitialized(this.database)) throw setupClosed()
+    const hash = await this.checkSetupCode(input.code)
+    const username = normalizeLoginAccount(input.username)
+    const passwordHash = await hashPassword(input.password)
+    const sessionToken = randomOpaque()
+    const userId = await this.database.begin(async transaction => {
+      await lockPlatformAdminInvariant(transaction)
+      if (await identityInitialized(transaction)) throw setupClosed()
+      const [consumed] = await transaction`
+        update local_setup_codes set revoked_at = now()
+         where tenant_id = ${tenantId} and code_hash = ${hash} and revoked_at is null and expires_at > now()
+        returning code_hash
+      `
+      if (!consumed) throw setupCodeInvalid()
+      const created = await insertFirstAdmin(transaction, { username: input.username as string, name: input.name as string, password: '' }, username, passwordHash)
+      const authorization = await this.repository.resolveAuthorization(created, transaction)
+      assertAudienceAccess('admin', authorization.permissions, false)
+      await this.insertPasswordSession(transaction, created, 'admin', hashOpaque(sessionToken), authorization.authorizationVersion)
+      await localAudit(transaction, created, 'identity.local.bootstrap', 'success', { via: 'setup-code' })
+      return created
+    })
+    const origin = resolveRequestOrigin(request, settings)
+    return {
+      userId,
+      location: new URL('/model-governance', origin).toString(),
+      sessionCookie: serializeCookie(settings.sessionCookieName, sessionToken, this.sessionTtl(), this.configuration.cookieSecure),
+    }
   }
 
   async createAccount(input: LocalAccountInput, actorId: string) {
@@ -455,9 +567,8 @@ export class LocalAuthService {
     return this.database.begin(async transaction => {
       await assertIdentityWriter(transaction, actorId)
       const userId = await insertAccount(transaction, input, username, passwordHash, true)
+      // 新账号由触发器自动持有“员工”（RO-S4），部门只决定可见范围，不带角色。
       if (input.departmentId) await assignNewAccountDepartment(transaction, { userId, departmentId: input.departmentId, actorId })
-      // 新账号经部门授权得到的角色同样不能超过建号人（功能规则第 13 节）。
-      await mapDenial(assertCanGrant(transaction, actorId, await loadGrantCeiling(transaction, userId), '新账号经所选部门获得的权限'))
       await revokeUserSessions(transaction, userId)
       await localAudit(transaction, actorId, 'identity.local.create', 'success', { userId })
       return { userId, username }
@@ -494,7 +605,8 @@ export class LocalAuthService {
 
   async setStatus(userId: string, status: unknown, actorId: string) {
     if (status !== 'active' && status !== 'disabled') throw new IdentityAccessError(422, 'invalid_status', '账号状态无效')
-    await this.database.begin(async transaction => {
+    const revokeGrants = await this.database.begin(async transaction => {
+      let revoke: (() => void) | undefined
       await lockPlatformAdminInvariant(transaction)
       await assertIdentityWriter(transaction, actorId)
       await mapDenial(assertCanManageUser(transaction, actorId, userId))
@@ -515,11 +627,56 @@ export class LocalAuthService {
       if (status === 'disabled') {
         await invalidateUserBindings(transaction, userId, 'account_disabled')
         await revokeUserSessions(transaction, userId)
+        revoke = await this.collectGrantRevocation?.(transaction, userId, actorId)
+        // MCP 员工个人授权方案 5.2 作废：员工停用时删除其个人授权的凭据（凭据引用级联删除密文与授权）。
+        await transaction`
+          delete from credential_refs cr
+           using mcp_user_authorizations a
+           where a.tenant_id = cr.tenant_id and a.credential_ref_id = cr.id
+             and a.tenant_id = ${tenantId} and a.user_id = ${userId}
+        `
       }
       await localAudit(transaction, actorId, 'identity.local.status', 'success', { userId, status })
+      return revoke
     })
+    revokeGrants?.()
     return { userId, status }
   }
+}
+
+const setupRateLimitKey = 'setup-code'
+
+/** 平台是否已初始化：初始化账本有记录或任一本地账号存在。终端与浏览器两条首位管理员入口共用。 */
+export async function identityInitialized(database: DatabaseClient | DatabaseTransaction) {
+  const [row] = await database`
+    select tenant_id from local_identity_bootstrap where tenant_id = ${tenantId}
+    union all select tenant_id from local_user_credentials where tenant_id = ${tenantId} limit 1
+  `
+  return Boolean(row)
+}
+
+async function insertFirstAdmin(transaction: DatabaseTransaction, input: LocalAccountInput, username: string, passwordHash: string) {
+  const userId = await insertAccount(transaction, input, username, passwordHash, false)
+  await transaction`
+    insert into user_roles (tenant_id, user_id, role_id, granted_by)
+    values (${tenantId}, ${userId}, 'role-platform-admin', ${userId}) on conflict do nothing
+  `
+  await transaction`insert into local_identity_bootstrap (tenant_id, user_id) values (${tenantId}, ${userId})`
+  return userId
+}
+
+function setupCodeHash(code: unknown) {
+  const normalized = normalizeSetupCode(code)
+  if (!normalized) throw setupCodeInvalid()
+  return hashSetupCode(normalized)
+}
+
+function setupClosed() {
+  return new IdentityAccessError(409, 'setup_closed', '平台已完成初始化，请使用管理员账号登录')
+}
+
+function setupCodeInvalid() {
+  return new IdentityAccessError(401, 'setup_code_invalid', '初始化链接无效或已过期，请在服务器上重新运行 ./install.sh 获取新链接')
 }
 
 async function insertAccount(transaction: DatabaseTransaction, input: LocalAccountInput, username: string, passwordHash: string, mustChangePassword: boolean) {

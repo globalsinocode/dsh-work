@@ -18,7 +18,7 @@ const filterOptions: Array<{ id: GroupFilter; label: string }> = [
   { id: 'active', label: '活动' },
   { id: 'archived', label: '已归档' },
 ]
-const roleNotes: Partial<Record<WorkspaceMember['role'], string>> = { owner: '负责人', admin: '管理员', viewer: '只读' }
+const roleNotes: Partial<Record<WorkspaceMember['role'], string>> = { owner: '创建人' }
 
 const route = useRoute()
 const router = useRouter()
@@ -94,7 +94,10 @@ function describe(item: WorkspaceActivityItem) {
   return describeWorkspaceActivity({
     kind: item.kind,
     actorDisplayName: item.actorDisplayName,
+    actorUserId: item.actorUserId,
+    subjectDisplayName: item.subjectDisplayName,
     safeMetadata: item.safeMetadata,
+    taskTitle: item.taskTitle,
   })
 }
 
@@ -150,7 +153,7 @@ const facts = computed(() => {
   const counts = taskCounts.value
   const tasks = counts === null
     ? loadingText
-    : [[counts.in_progress, '进行中'], [counts.todo, '待办'], [counts.done, '已完成']]
+    : [[counts.in_progress, '进行中'], [counts.todo, '未开始'], [counts.done, '已完成']]
       .filter(([count]) => Number(count) > 0)
       .map(([count, label]) => `${count} 个${label}`)
       .join(' · ') || '暂无任务'

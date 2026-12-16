@@ -74,6 +74,8 @@ export interface ExecutionContainerSpec {
   workspace: string
   /** Other host paths of the same directory (its resolved path when it differs), each mounted at itself too. */
   workspaceAliases?: string[]
+  /** 出站白名单（执行容器出站白名单方案 5.1）：接入的 Attempt 内部网络与带令牌的代理地址；未设置为 `--network none`。 */
+  egress?: { network: string; proxyUrl: string }
 }
 
 export interface ContainerCommand {

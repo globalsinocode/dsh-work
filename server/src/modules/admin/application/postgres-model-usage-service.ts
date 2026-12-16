@@ -1,3 +1,4 @@
+import { tenantId } from '../../../domain/tenant.ts'
 import type { PendingQuery, Row } from 'postgres'
 import type { DatabaseClient } from '../../../infrastructure/postgres/database.ts'
 import {
@@ -19,7 +20,6 @@ import {
   type RunSource,
 } from '../../../domain/model-usage.ts'
 
-const tenantId = 'tenant-dsh-work'
 
 interface TotalsRow {
   totalTokens: number; inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheInputTokens: number

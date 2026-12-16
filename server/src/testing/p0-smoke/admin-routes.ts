@@ -1,3 +1,6 @@
+import { agentCapabilityDescriptors } from '../../domain/agent-capabilities.ts'
+import { AGENT_SPEC_BOUNDS } from '../../modules/agent/agent-spec.ts'
+import { AGENT_RELEASE_LIMITS } from '../../modules/agent/agent-release-limits.ts'
 import type { PublishStatus, SkillDefinition, SkillReleaseRecord, SkillVersionRecord } from '../../domain/types.ts'
 import type { AdminQueryService } from './admin-query-service.ts'
 import { envelope, httpResult, readJsonBody, requireRequestIdentity, type Router } from '../../http/router.ts'
@@ -33,12 +36,24 @@ export function registerAdminRoutes(router: Router, service: AdminQueryService) 
     status: context.url.searchParams.get('status') ?? undefined,
     workspace: context.url.searchParams.get('workspace') ?? undefined,
     user: context.url.searchParams.get('user') ?? undefined,
+    runId: context.url.searchParams.get('run_id') ?? undefined,
+    sessionId: context.url.searchParams.get('session_id') ?? undefined,
     page: Number(context.url.searchParams.get('page') ?? undefined),
     pageSize: Number(context.url.searchParams.get('page_size') ?? undefined),
   })))
   router.get(`${basePath}/workspaces`, async () => envelope('admin', await service.getManagedWorkspaces()))
-  router.get(`${basePath}/agents`, async () => envelope('admin', await service.getAgents()))
-  router.get(`${basePath}/agent-versions`, async () => envelope('admin', await service.getAgentVersions()))
+  router.get(`${basePath}/agents`, async () => envelope('admin', await service.listAgentSummaries()))
+  router.get(`${basePath}/agent-capabilities`, async () => envelope('admin', agentCapabilityDescriptors()))
+  router.get(`${basePath}/agent-limits`, async () => envelope('admin', { spec: AGENT_SPEC_BOUNDS, release: AGENT_RELEASE_LIMITS }))
+  // 冒烟不提供验证与发布概览（浏览器用例按需拦截）；只返回完整定义。
+  router.get(`${basePath}/agents/:agentId`, async (_request, context) => envelope('admin', { agent: await service.getAgent(context.params.agentId ?? '') }))
+  router.get(`${basePath}/agents/:agentId/versions`, async (_request, context) => envelope('admin', await service.listAgentVersionHistory(
+    context.params.agentId ?? '',
+    { limit: context.url.searchParams.has('limit') ? Number(context.url.searchParams.get('limit')) : undefined,
+      before: context.url.searchParams.get('before') },
+  )))
+  router.get(`${basePath}/agents/:agentId/versions/:version`, async (_request, context) => envelope('admin',
+    await service.getAgentVersionByNumber(context.params.agentId ?? '', context.params.version ?? '')))
   router.post(`${basePath}/agents`, async (request, context) => {
     const input = await readJsonBody<Omit<Parameters<AdminQueryService['createAgentDraft']>[0], 'actor'>>(request)
     return envelope('admin', await service.createAgentDraft({ ...input, actor: requireRequestIdentity(context, 'admin').userId }))
@@ -63,11 +78,6 @@ export function registerAdminRoutes(router: Router, service: AdminQueryService) 
   })
   router.get(`${basePath}/skills`, async () => envelope('admin', await service.getSkills()))
   router.get(`${basePath}/skill-categories`, () => envelope('admin', { categories: SKILL_CATEGORIES }))
-  router.get(`${basePath}/speech-transcription`, () => envelope('admin', {
-    configured: false, displayName: '', baseUrl: null, model: null, enabled: false, credentialHint: null,
-    credentialReadable: false, approvedHost: null, dataRegion: null, retentionPolicy: null, trainingUse: null,
-    approvalRef: null, lastCheckAt: null, lastCheckOk: null, lastCheckReason: null,
-  }))
   router.get(`${basePath}/skills/builtin`, async () => envelope('admin', await service.getBuiltinSkillStatus()))
   router.patch(`${basePath}/skills/builtin-coverage`, async (request, context) => {
     const input = await readJsonBody<{ skillId: string; scenarios: unknown }>(request)
@@ -80,9 +90,9 @@ export function registerAdminRoutes(router: Router, service: AdminQueryService) 
     { id: 'role-manager', code: 'manager', name: '经理', description: '', status: 'active', permissions: [], dataScopes: [], userCount: 2, system: false, updatedAt: '2026-08-27 17:42' },
   ]))
   router.put(`${basePath}/skills/:skillId/visibility`, async (request, context) => {
-    const input = await readJsonBody<{ roleIds: unknown; reason: unknown }>(request)
-    return envelope('admin', await service.setVisibleRoles({
-      skillId: context.params['skillId'] ?? '', roleIds: input.roleIds, reason: input.reason,
+    const input = await readJsonBody<{ visibility: unknown; reason: unknown }>(request)
+    return envelope('admin', await service.setVisibility({
+      skillId: context.params['skillId'] ?? '', visibility: input.visibility, reason: input.reason,
       actor: requireRequestIdentity(context, 'admin').userId,
     }))
   })
@@ -172,10 +182,11 @@ export function registerAdminRoutes(router: Router, service: AdminQueryService) 
   })
   router.get(`${basePath}/connectors`, async () => envelope('admin', await service.getMcpConnectors()))
   router.get(`${basePath}/runtimes/builtin-tools`, async () => envelope('admin', await service.getBuiltinToolStatus()))
-  router.patch(`${basePath}/connectors/mcp/employee-identity`, async (request, context) => {
-    const input = await readJsonBody<{ connectorId: string; enabled: boolean }>(request)
-    return envelope('admin', await service.setMcpEmployeeIdentity({ ...input, actor: requireRequestIdentity(context, 'admin').userId }))
-  })
+  router.patch(`${basePath}/connectors/mcp/:connectorId`, async (request, context) => envelope('admin', await service.updateMcpConnector({
+    connectorId: context.params['connectorId'] ?? '',
+    changes: await readJsonBody<Record<string, unknown>>(request),
+    actor: requireRequestIdentity(context, 'admin').userId,
+  })))
   router.post(`${basePath}/connectors/check`, async (request, context) => {
     const input = await readJsonBody<{ connectorId: string }>(request)
     return envelope('admin', await service.checkMcpConnector({ ...input, actor: requireRequestIdentity(context, 'admin').userId }))

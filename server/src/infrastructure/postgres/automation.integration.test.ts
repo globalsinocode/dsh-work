@@ -26,6 +26,8 @@ import type { DatabaseClient } from './database.ts'
 import { createThrowawayDatabase, type ThrowawayDatabase } from './test-database.ts'
 import { testAttemptManifest } from './test-attempt-manifest.ts'
 import { LocalObjectStorage } from '../storage/local-object-storage.ts'
+import { fixtureAgentSpec } from '../../testing/agent-spec-fixture.ts'
+import { grantRoleVisibility } from '../../testing/visibility-fixture.ts'
 
 const tenantId = 'tenant-dsh-work'
 
@@ -123,8 +125,8 @@ async function seedOwner(prefix: string) {
     values (${userId}, ${tenantId}, ${`local:${userId}`}, '自动任务测试用户', 'active', 'local', true)
   `
   await database`
-    insert into user_roles (tenant_id, user_id, role_id, source_key)
-    values (${tenantId}, ${userId}, 'role-employee', 'local')
+    insert into user_roles (tenant_id, user_id, role_id)
+    values (${tenantId}, ${userId}, 'role-employee') on conflict do nothing
   `
   const [workspace] = await database<{ id: string }[]>`
     select id from workspaces
@@ -139,27 +141,18 @@ async function seedOwner(prefix: string) {
   `
   await database`
     insert into agent_versions (
-      id, tenant_id, agent_id, version, name, description, system_prompt, skill_refs, status, created_by
+      id, tenant_id, agent_id, version, status, created_by, agent_spec
     ) values (
-      ${versionId}, ${tenantId}, ${agentId}, '1.0.0', '自动任务测试 Agent', '', '你是自动任务集成测试 Agent，请准确完成任务输入。',
-      '[]', 'published', ${userId}
+      ${versionId}, ${tenantId}, ${agentId}, '1.0.0', 'published', ${userId}, ${database.json(fixtureAgentSpec({ agentId: agentId, version: '1.0.0', name: '自动任务测试 Agent', description: '', systemPrompt: '你是自动任务集成测试 Agent，请准确完成任务输入。', skills: [] }))}
     )
   `
-  await database`update agents set visible_role_ids = ${database.json(['role-employee'])} where tenant_id = ${tenantId} and id = ${agentId}`
+  await grantRoleVisibility(database, 'agent', agentId, ['role-employee'])
   await database`
     update agents set active_version_id = ${versionId}
      where tenant_id = ${tenantId} and id = ${agentId}
   `
   // New Agents never inherit their human owner's roles; this fixture must
   // explicitly grant the Agent executor the capabilities the test exercises.
-  await database`
-    insert into agent_principal_role_grants (tenant_id, principal_id, role_id)
-    values (${tenantId}, ${`principal-agent-${agentId}`}, 'role-employee')
-  `
-  await database`
-    insert into agent_principal_scope_grants (tenant_id, principal_id, scope_value)
-    values (${tenantId}, ${`principal-agent-${agentId}`}, 'enterprise:authorized')
-  `
   return { userId, workspaceId: workspace.id, agentId, versionId }
 }
 
@@ -180,7 +173,8 @@ test('创建为草稿并携带 Agent 展示字段；启用后算出下一槽位'
   const enabled = await service.enable(userId, created.id)
   assert.equal(enabled.status, 'enabled')
   assert.ok(enabled.nextSlotUtc)
-  assert.ok(enabled.scopeCeiling.roleIds?.includes('role-employee'))
+  // Agent 不再持有岗位角色（RO-S3）：角色上限恒为空。
+  assert.deepEqual(enabled.scopeCeiling.roleIds, [])
 
   const list = await service.listMine(userId)
   assert.equal(list.length, 1)
@@ -808,16 +802,120 @@ test('sweep close 完整释放 advisory lock（无重入计数残留）', async 
   const probe = new AutomationTriggerSweep(database, automations, service, defaultAutomationConfig)
   assert.equal(await probe.start(), true)
   await probe.close()
-  // 从池化连接尝试拿锁：若探活曾用 pg_try_advisory_lock 累积重入计数而
+  // 从另一会话尝试拿锁：若探活曾用 pg_try_advisory_lock 累积重入计数而
   // close 只解一次，这里会返回 false（锁仍挂在被归还的会话上）。
-  const [row] = await database<{ ok: boolean }[]>`
-    select pg_try_advisory_lock(hashtext('dsh-work-automation-trigger-sweep')) as ok
-  `
-  assert.equal(row?.ok, true)
-  if (row?.ok) {
-    await database`select pg_advisory_unlock(hashtext('dsh-work-automation-trigger-sweep'))`
+  // 拿锁与解锁必须在同一会话：池化查询会轮换连接，解锁落到别的会话时
+  // 静默无效，锁就泄漏给池里的空闲会话，后续测试的 start() 拿不到所有权。
+  const connection = await database.reserve()
+  try {
+    const [row] = await connection<{ ok: boolean }[]>`
+      select pg_try_advisory_lock(hashtext('dsh-work-automation-trigger-sweep')) as ok
+    `
+    assert.equal(row?.ok, true)
+  } finally {
+    await connection`select pg_advisory_unlock_all()`
+    await connection.release()
   }
 })
+
+const sweepLockKey = 'dsh-work-automation-trigger-sweep'
+
+async function sweepLockHolderPid() {
+  const [row] = await database<{ pid: number | null }[]>`
+    select (select l.pid from pg_locks l
+             where l.locktype = 'advisory' and l.granted and l.objid = hashtext(${sweepLockKey})::oid
+               and l.database = (select oid from pg_database where datname = current_database())
+             limit 1) as pid`
+  return row?.pid ?? null
+}
+
+/** 记录扫描轮次：tick 走到扫描阶段时 processDueSchedules 才会被调用。 */
+function countingScheduleSource() {
+  const source = { passes: 0, async processDueSchedules() { source.passes++ } }
+  return source
+}
+
+test('调度锁连接断开后重新竞争锁，不永久停止扫描', async () => {
+  const lockKey = sweepLockKey
+  const holderPid = sweepLockHolderPid
+  const schedules = countingScheduleSource()
+  const probe = new AutomationTriggerSweep(database, automations, service, defaultAutomationConfig, undefined, schedules)
+  assert.equal(await probe.start(), true)
+  try {
+    const first = await holderPid()
+    assert.ok(first, 'start() holds the owner lock')
+
+    // 锁连接被断开（数据库重启、网络抖动）且锁已被另一会话取得：本轮不扫描、不抢锁。
+    const other = await database.reserve()
+    await database`select pg_terminate_backend(${first})`
+    await waitFor(async () => (await holderPid()) === null)
+    const [taken] = await other<{ ok: boolean }[]>`select pg_try_advisory_lock(hashtext(${lockKey})) as ok`
+    assert.equal(taken?.ok, true)
+    const passesBeforeLoss = schedules.passes
+    await probe.tick()
+    const [otherPid] = await other<{ pid: number }[]>`select pg_backend_pid() as pid`
+    assert.equal(await holderPid(), otherPid?.pid)
+    assert.equal(schedules.passes, passesBeforeLoss, 'no pass while another session holds the lock')
+
+    // 对方释放后，下一轮重新取得所有权并继续扫描。
+    await other`select pg_advisory_unlock_all()`
+    await other.release()
+    await probe.tick()
+    const regained = await holderPid()
+    assert.ok(regained && regained !== first && regained !== otherPid?.pid, 'the sweep regains the owner lock on a new session')
+    assert.equal(schedules.passes, passesBeforeLoss + 1)
+
+    // 新会话被识别为仍持锁：下一轮直接扫描，不换会话。
+    await probe.tick()
+    assert.equal(await holderPid(), regained)
+    assert.equal(schedules.passes, passesBeforeLoss + 2)
+  } finally {
+    await probe.close()
+  }
+  assert.equal(await holderPid(), null, 'close() releases the regained lock')
+})
+
+test('调度锁检查查询出错时保留锁连接，下一轮恢复扫描', async () => {
+  let failPoolQueries = 0
+  // 只让连接池上的直接查询失败（连接打满、超时）；reserve() 与保留连接照常工作。
+  const flakyDatabase = new Proxy(database, {
+    apply(target, thisArg, args) {
+      if (failPoolQueries > 0) {
+        failPoolQueries--
+        return Promise.reject(new Error('simulated pool failure'))
+      }
+      return Reflect.apply(target, thisArg, args)
+    },
+  })
+  const schedules = countingScheduleSource()
+  const probe = new AutomationTriggerSweep(flakyDatabase, automations, service, defaultAutomationConfig, undefined, schedules)
+  assert.equal(await probe.start(), true)
+  try {
+    const holder = await sweepLockHolderPid()
+    assert.ok(holder)
+    const passes = schedules.passes
+
+    failPoolQueries = 1
+    await probe.tick()
+    assert.equal(schedules.passes, passes, 'the pass is skipped while the lock cannot be confirmed')
+    assert.equal(await sweepLockHolderPid(), holder, 'the lock connection is kept')
+
+    await probe.tick()
+    assert.equal(schedules.passes, passes + 1, 'scanning resumes on the next pass')
+    assert.equal(await sweepLockHolderPid(), holder)
+  } finally {
+    await probe.close()
+  }
+  assert.equal(await sweepLockHolderPid(), null, 'close() releases the lock')
+})
+
+async function waitFor(condition: () => Promise<boolean>, timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs
+  while (!await condition()) {
+    if (Date.now() > deadline) throw new Error('condition not met in time')
+    await new Promise(resolve => setTimeout(resolve, 20))
+  }
+}
 
 test('NC-04 服务重启后丢失的定时任务执行记为失败并通知所有者', async () => {
   const { userId, workspaceId, agentId, versionId } = await seedOwner('restart')
@@ -864,4 +962,71 @@ test('NC-04 服务重启后丢失的定时任务执行记为失败并通知所�
   const recovered = await runs.recoverAfterRestart(tenantId, runtimeId)
   assert.ok(recovered.failed.some(item => item.runId === run.id))
   assert.deepEqual(await automationNotifications(userId), [{ outcome: 'failed', sessionId: session.id }])
+})
+
+test('无人值守重试：重启中断的定时执行自动重试一次；有外部操作、手动运行与重试本身不再重试', async () => {
+  const { userId, workspaceId, agentId } = await seedOwner('restart-retry')
+  const slotTime = new Date(Date.now() - 5 * 60_000)
+  const created = await service.create(userId, {
+    name: '重启重试任务',
+    agentId,
+    workspaceId,
+    schedule: { kind: 'daily', timezone: 'UTC', timeOfDay: slotTime.toISOString().slice(11, 16) },
+    inputTemplate: { prompt: '定时执行' },
+  })
+  await service.enable(userId, created.id)
+  const dueSlot = new Date(slotTime)
+  dueSlot.setUTCSeconds(0, 0)
+  await database`update agent_automations set next_slot_utc = ${dueSlot.toISOString()} where tenant_id = ${tenantId} and id = ${created.id}`
+  await sweep.tick()
+  const [scheduled] = await service.listExecutions(userId, created.id)
+  assert.equal(scheduled?.kind, 'scheduled')
+  assert.ok(scheduled?.runId)
+
+  /** 模拟重启恢复的结果：当前 Attempt 记为 SERVICE_RESTARTED，Run 失败。 */
+  const interrupt = async (runId: string) => {
+    const [run] = await database<{ attemptId: string }[]>`
+      select current_attempt_id as "attemptId" from runs where tenant_id = ${tenantId} and id = ${runId}`
+    await database`update run_attempts set status = 'failed', ended_at = now(), error_code = 'SERVICE_RESTARTED'
+      where tenant_id = ${tenantId} and id = ${run!.attemptId}`
+    await database`update runs set status = 'failed', updated_at = now() where tenant_id = ${tenantId} and id = ${runId}`
+    return run!.attemptId
+  }
+  await interrupt(scheduled.runId)
+
+  await service.retryAfterRestart()
+  const afterRetry = await service.listExecutions(userId, created.id)
+  const retry = afterRetry.find(execution => execution.kind === 'retry')
+  assert.equal(retry?.retryOfExecutionId, scheduled.id)
+  assert.equal(retry?.admissionStatus, 'accepted')
+  assert.ok(retry?.runId && retry.runId !== scheduled.runId)
+  assert.equal(retry?.plannedSlotUtc, scheduled.plannedSlotUtc)
+
+  // 本用例的执行数：其他用例留下的中断执行也会被重试，只看本任务。
+  const count = async () => (await service.listExecutions(userId, created.id)).length
+  // 同一执行不再重试；重试本身即使也被重启中断也不再重试。
+  await service.retryAfterRestart()
+  await interrupt(retry!.runId!)
+  await service.retryAfterRestart()
+  assert.equal(await count(), 2)
+
+  // 手动“立即运行”被中断：员工可在页面“再次运行”，不自动重试。
+  const manual = await service.runNow(userId, created.id, randomUUID())
+  await interrupt(manual.runId!)
+  await service.retryAfterRestart()
+  assert.equal(await count(), 3)
+
+  // 原运行登记过外部操作：不重试，避免重复写入。
+  await database`update agent_automations set next_slot_utc = ${dueSlot.toISOString()}, schedule_revision = schedule_revision + 1
+    where tenant_id = ${tenantId} and id = ${created.id}`
+  await sweep.tick()
+  const withEffect = (await service.listExecutions(userId, created.id)).find(execution => execution.kind === 'scheduled' && execution.id !== scheduled.id)
+  assert.ok(withEffect?.runId)
+  const attemptId = await interrupt(withEffect.runId)
+  const [task] = await database<{ taskId: string }[]>`select task_id as "taskId" from runs where tenant_id = ${tenantId} and id = ${withEffect.runId}`
+  await database`
+    insert into task_operations (id, tenant_id, task_id, run_id, attempt_id, operation_key, action_type, action_ref, parameter_digest, status)
+    values (${`op-${randomUUID()}`}, ${tenantId}, ${task!.taskId}, ${withEffect.runId}, ${attemptId}, 'op-1', 'write', 'test', ${'a'.repeat(64)}, 'completed')`
+  await service.retryAfterRestart()
+  assert.equal(await count(), 4)
 })

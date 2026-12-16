@@ -1,3 +1,4 @@
+import { tenantId } from '../../domain/tenant.ts'
 import type { PostgresConversationRepository } from '../../modules/workbench/application/postgres-conversation-repository.ts'
 import type { PostgresWorkspaceAgentMemberService } from '../../modules/workbench/application/postgres-workspace-agent-member-service.ts'
 import type { RunOrchestrationService } from '../../modules/run/run-orchestration-service.ts'
@@ -8,7 +9,7 @@ import { canReadWorkspaceObject, workspaceAccessDenied } from '../../domain/auth
 import { normalizeWorkspaceId } from '../../domain/workspace-id.ts'
 import {
   projectAllRoles as allRoles,
-  projectWriterRoles as writerRoles,
+  projectAllRoles as memberRoles,
 } from '../../domain/project-roles.ts'
 import type { PostgresOperationsService } from '../../modules/admin/application/postgres-operations-service.ts'
 import type { TaskRun } from '../../domain/types.ts'
@@ -27,9 +28,9 @@ import {
 } from '../router.ts'
 import { invalidRequest } from '../../domain/request-errors.ts'
 import { armRunEventWaiter } from '../../modules/run/run-event-notifier.ts'
+import { armWorkspaceActivityWaiter, onWorkspaceActivity } from '../../infrastructure/events/workspace-activity-notifier.ts'
 
 const basePath = '/api/workbench/v1'
-const tenantId = 'tenant-dsh-work'
 
 export function registerConversationRoutes(
   router: Router,
@@ -50,7 +51,7 @@ export function registerConversationRoutes(
     // 团队空间运行在收权后必须停止交付：列表与详情同样只按发起人过滤，因此这里
     // 逐条复核当前团队读权限，失权空间的条目直接不返回（与 SSE 同一口径）。
     // 同时附带调用者的 currentUserRole（TW-10）：前端按它决定写入口显隐，
-    // 若列表不带角色，从工作台打开的团队 Run 会被 fail-closed 误判为只读成员。
+    // 若列表不带角色，从工作台打开的团队 Run 会被 fail-closed 误判为无写权限。
     const visible = await attachListRoles(authorization, tasks, userId)
     return envelope('workbench', visible, 'postgres')
   })
@@ -137,7 +138,7 @@ export function registerConversationRoutes(
     // omitted workspaceIds keep the existing resolution path untouched
     // (AC-23).
     const selectedSkillVersion = skillId && skills
-      ? await skills.resolveWorkbenchSkillVersion(skillId, access?.roleIds ?? identity.roleIds)
+      ? await skills.resolveWorkbenchSkillVersion(skillId, userId)
       : undefined
     // 空间访问前置校验：四种空间拒绝（不存在/已归档/他人个人空间/非成员）必须返回
     // 同一类型化 403，且优先于 Skill/Agent 的 403/404/422，避免向非成员泄漏对象信息。
@@ -145,10 +146,10 @@ export function registerConversationRoutes(
     const workspaceType = await authorization.resolveWorkspaceType(requestedWorkspaceId, userId)
     if (requestedWorkspaceId && workspaceType === null) throw workspaceAccessDenied()
     // TW-10：团队空间会话是全队共享讨论，创建时不再强制绑定 Agent 成员——
-    // 普通消息不产生 Run，@Agent 时才按成员固定版本执行。只读成员不得创建
+    // 普通消息不产生 Run，@Agent 时才按成员固定版本执行。非成员不得创建
     // 讨论串；显式携带成员关联时仍校验其可用性并记录固定版本（会话级默认值）。
     if (workspaceType === 'team') {
-      await authorization.requireTeamRole(requestedWorkspaceId!, userId, writerRoles)
+      await authorization.requireTeamRole(workspaceId!, userId, memberRoles)
       // 单独传 agentId 不传成员关联是有歧义的输入：拒绝而不是静默创建
       // 未绑定会话，避免调用方误以为 Agent 已绑定（发现延迟到首次 startRun）。
       if (agentId !== undefined && !workspaceAgentMemberId) {
@@ -186,11 +187,11 @@ export function registerConversationRoutes(
   if (skills) {
     router.get(`${basePath}/skills`, async (_request, context) => {
       const identity = requireRequestIdentity(context, 'workbench')
-      const access = await authorization.authorizeWorkbench({
+      await authorization.authorizeWorkbench({
         userId: identity.userId,
         ...sessionAuthorizationContext(identity),
       })
-      return envelope('workbench', await skills.listWorkbenchSkills(access.roleIds), 'postgres')
+      return envelope('workbench', await skills.listWorkbenchSkills(identity.userId), 'postgres')
     })
   }
 
@@ -254,7 +255,7 @@ export function registerConversationRoutes(
     return envelope('workbench', await orchestration.getSessionThread(context.params['sessionId'] ?? '', userId, before), 'postgres')
   })
 
-  // TW-10：不产生 Run 的讨论消息。仅团队空间会话可用；viewer/非成员/归档
+  // TW-10：不产生 Run 的讨论消息。仅团队空间会话可用；非成员/归档
   // 空间由编排层的写轨校验拒绝。
   router.post(`${basePath}/sessions/:sessionId/messages`, async (request, context) => {
     const identity = requireRequestIdentity(context, 'workbench')
@@ -509,33 +510,27 @@ async function attachListRoles(
   tasks: TaskRun[],
   userId: string,
 ): Promise<TaskRun[]> {
-  const roleCache = new Map<string, Promise<TeamMemberRole | null>>()
-  const roleOf = (workspaceId: string) => {
-    // 独立/个人 Run 可能没有 workspaceId：直接返回 null，避免无效查询拖垮整个列表。
-    if (!workspaceId) return Promise.resolve(null)
-    let pending = roleCache.get(workspaceId)
-    if (!pending) {
-      pending = authorization.teamRoleOf(workspaceId, userId)
-      roleCache.set(workspaceId, pending)
+  if (tasks.length === 0) return []
+  const teamWorkspaceIds = [...new Set(
+    tasks
+      .filter(task => task.workspaceType === 'team' && Boolean(task.workspaceId))
+      .map(task => task.workspaceId),
+  )]
+  const teamRoles = teamWorkspaceIds.length > 0
+    ? await authorization.resolveReadableTeamRoles(teamWorkspaceIds, userId)
+    : new Map<string, TeamMemberRole>()
+  const visible: TaskRun[] = []
+  for (const task of tasks) {
+    if (task.workspaceType === 'personal') {
+      visible.push({ ...task, currentUserRole: null })
+      continue
     }
-    return pending
-  }
-  // 同一空间的读权限只查一次：50 个任务多在少数几个空间里，逐条查会多出几十条 SQL。
-  const readCache = new Map<string, Promise<boolean>>()
-  const canRead = (task: TaskRun) => {
-    let pending = readCache.get(task.workspaceId)
-    if (!pending) {
-      pending = authorizeTeamTaskRead(authorization, task, userId)
-      readCache.set(task.workspaceId, pending)
+    if (task.workspaceType === 'team' && task.workspaceId) {
+      const role = teamRoles.get(task.workspaceId)
+      if (role) visible.push({ ...task, currentUserRole: role })
     }
-    return pending
   }
-  const visible = await Promise.all(tasks.map(async (task): Promise<TaskRun | null> =>
-    (await canRead(task))
-      ? { ...task, currentUserRole: await roleOf(task.workspaceId) }
-      : null,
-  ))
-  return visible.filter((task): task is TaskRun => task !== null)
+  return visible
 }
 
 async function authorizeTeamTaskRead(
@@ -589,10 +584,10 @@ export interface TeamStreamAccess {
 }
 
 /**
- * 运行流的兜底轮询间隔：新事件落库后由进程内信号立即唤醒（run-event-notifier），
- * 这里只覆盖漏信号的写入路径（重启恢复、审批终态等）与终态判定，原为每 250ms 一次。
+ * 运行流的兜底轮询间隔：新事件与 Run 状态变更落库提交后由进程内信号立即唤醒
+ * （run-event-notifier），这里只覆盖漏信号的写入路径（外部写库等），放宽至 5s。
  */
-const RUN_STREAM_FALLBACK_POLL_MS = 1_000
+const RUN_STREAM_FALLBACK_POLL_MS = 5_000
 
 /**
  * SSE delivery loop. The team branch (1A-T5) re-verifies the viewer's read
@@ -608,7 +603,7 @@ export async function streamRunEvents(
   response: RunEventStreamResponse,
   lastEventHeader: string | string[] | undefined,
   runId: string,
-  runs: Pick<RunRepository, 'readEventsAfterEvent' | 'getRun'>,
+  runs: Pick<RunRepository, 'readEventsAfterEvent' | 'getRun'> & Partial<Pick<RunRepository, 'readRunStreamBatch'>>,
   pollIntervalMs = RUN_STREAM_FALLBACK_POLL_MS,
   heartbeatIntervalMs = 15_000,
   teamAccess?: TeamStreamAccess,
@@ -641,7 +636,13 @@ export async function streamRunEvents(
   try {
     while (!closed) {
       waiter.reset()
-      const events = await runs.readEventsAfterEvent(tenantId, runId, cursor)
+      const batch = runs.readRunStreamBatch
+        ? await runs.readRunStreamBatch(tenantId, runId, cursor)
+        : {
+            events: await runs.readEventsAfterEvent(tenantId, runId, cursor),
+            run: undefined,
+          }
+      const events = batch.events
       if (events.length > 0 && !(await canDeliver())) break
       for (const event of events) {
         cursor = event.id
@@ -661,7 +662,7 @@ export async function streamRunEvents(
           trace_id: event.traceId,
         })}\n\n`)
       }
-      const run = await runs.getRun(tenantId, runId)
+      const run = batch.run !== undefined ? batch.run : await runs.getRun(tenantId, runId)
       // 没有 Attempt 就结束的 Run（发消息后在后台准备执行时失败或被停止，审核报告 2.4.4）没有任何运行事件
       // （run_events 以 Attempt 为外键）。补发一条不落库的终态事件，页面才会结束等待，而不是反复重连。
       if (run && !run.currentAttemptId && !cursor && events.length === 0 && (run.status === 'failed' || run.status === 'cancelled')) {
@@ -758,27 +759,25 @@ interface WorkspaceSessionActivitySource {
 }
 
 /**
- * 空间会话活动流的轮询间隔。没有任何变化时每个被打开的团队空间也按此频率
- * 查活动集，常驻成本≈被打开的空间数 × 活动查询单价（实测见
- * docs/design/architecture-audit-baseline-2026-11-28.md「团队空间会话流」）。
- * 2s 下单人订阅的变化可见时延 ≤2s，多人订阅叠加快照年龄 ≤3s。
+ * 空间会话活动流的兜底轮询间隔：进程内写入（新会话、归档、新消息、修订号变更）
+ * 会经 `workspace-activity-notifier` 立即唤醒订阅者并失效共享快照，这里只做低频兜底。
  */
-const WORKSPACE_SESSION_POLL_INTERVAL_MS = 2_000
+const WORKSPACE_SESSION_POLL_INTERVAL_MS = 10_000
 
 /**
- * 同一空间的活动查询在多个 SSE 订阅者之间共享：TTL 窗口内的轮询命中
- * 同一份快照、并发在途查询合并为一次——订阅者数量不再线性放大 DB 压力。
- * TTL 必须随轮询间隔同步放大：间隔变长而 TTL 不变时，人多的空间里错峰
- * 的订阅者各自错过快照，每空间刷新频率仍逼近 1/TTL，拉长间隔几乎不省。
- * 取间隔的一半，把每空间刷新上限压到 1 次/秒，快照年龄不超过半个间隔。
- * 不改变逐批复权口径（每个订阅者仍独立做读轨检查）。快照行只读，跨订阅者复用安全。
+ * 同一空间的活动查询在多个 SSE 订阅者之间共享：1 秒窗口内复用快照、并发在途合并为一次；
+ * 收到进程内活动通知时立即清除对应空间快照，确保毫秒级推送。
  */
-const SESSION_ACTIVITY_SNAPSHOT_TTL_MS = WORKSPACE_SESSION_POLL_INTERVAL_MS / 2
+const SESSION_ACTIVITY_SNAPSHOT_TTL_MS = 1_000
 const sessionActivitySnapshots = new Map<string, {
   at: number
   rows?: WorkspaceSessionActivityPage
   pending?: Promise<WorkspaceSessionActivityPage>
 }>()
+
+onWorkspaceActivity((workspaceId) => {
+  sessionActivitySnapshots.delete(workspaceId)
+})
 
 function sharedSessionActivitySource(conversations: WorkspaceSessionActivitySource): WorkspaceSessionActivitySource {
   return {
@@ -854,12 +853,15 @@ export async function streamWorkspaceSessionEvents(
   })
   response.flushHeaders()
   let closed = false
-  response.on('close', () => { closed = true })
+  const closeSignal = new AbortController()
+  response.on('close', () => { closed = true; closeSignal.abort() })
   let heartbeatAt = Date.now()
   const archivedSince = clientSince ?? new Date()
   let snapshot: Map<string, number> | null = null
   let lastRevision: number | null = null
   let lastResyncSignature: string | null = null
+  let lastArchiveScanAt = 0
+  let wokenBySignal = true
   /**
    * 归档跟踪（评审中4 + M-R4），三路互补、各有上界：
    * 1. everSeenActive：本流曾观测为活跃的会话（上限 TRACKED_CAP，超出
@@ -907,82 +909,96 @@ export async function streamWorkspaceSessionEvents(
     response.write(`data: ${JSON.stringify({ reason })}\n\n`)
   }
 
-  while (!closed) {
-    const page = await conversations.listWorkspaceSessionActivity(workspaceId)
-    const current = new Map(page.sessions.map(row => [row.sessionId, sessionActivityMarker(row)]))
-    const gone = [...everSeenActive].filter(id => !current.has(id))
-    const evicted = rememberActive(current.keys())
-    const seenArchived = gone.length > 0
-      ? await conversations.listArchivedSessionIdsAmong(workspaceId, gone)
-      : []
-    const watermarkArchived = clientSince != null
-      ? await conversations.listRecentlyArchivedSessionIds(workspaceId, archivedSince)
-      : { ids: [], truncated: false }
-    const revisionChanged = lastRevision !== null && page.revision !== undefined && page.revision !== lastRevision
-    const sweptArchived = revisionChanged && clientSince != null
-      ? await conversations.listArchivedSessionIds(workspaceId)
-      : { ids: [], truncated: false }
-    lastRevision = page.revision ?? lastRevision
-    const removed = [...new Set([...seenArchived, ...watermarkArchived.ids, ...sweptArchived.ids])]
-      .filter(id => !notifiedArchived.has(id))
-    // 截断/淘汰恢复协议（四审）：归档查询超限或跟踪集合淘汰后，逐 id 事件
-    // 不再构成完整性依据——发明确的 session.resync 要求客户端整体重取，
-    // 已知 id 仍作为加速提示先行推送。
-    // 恢复代际签名去重（五审）：持续截断下同一修订号的恢复状态只通知一次；
-    // 修订号变化（新归档已提交）或原因切换仍再次触发——不按 reason 永久去重，
-    // 也不前移 since 水位线（那会重新引入事务时间洞）。
-    const resyncReason = watermarkArchived.truncated || sweptArchived.truncated
-      ? 'truncated'
-      : evicted ? 'tracking' : null
-    const resyncSignature = resyncReason ? `${resyncReason}:${page.revision ?? 'na'}` : null
-    const emitResyncNow = resyncSignature !== null && resyncSignature !== lastResyncSignature
-    if (snapshot !== null) {
-      const baseline = snapshot
-      const changed = page.sessions.filter(row => baseline.get(row.sessionId) !== sessionActivityMarker(row))
-      if ((changed.length > 0 || removed.length > 0 || emitResyncNow) && !(await canDeliver())) break
-      for (const row of changed) {
-        response.write('event: session.updated\n')
-        response.write(`data: ${JSON.stringify({
-          session_id: row.sessionId,
-          activity_at: row.activityAt.toISOString(),
-        })}\n\n`)
+  const waiter = armWorkspaceActivityWaiter(workspaceId, closeSignal.signal)
+  try {
+    while (!closed) {
+      waiter.reset()
+      const page = await conversations.listWorkspaceSessionActivity(workspaceId)
+      const current = new Map(page.sessions.map(row => [row.sessionId, sessionActivityMarker(row)]))
+      const gone = [...everSeenActive].filter(id => !current.has(id))
+      const evicted = rememberActive(current.keys())
+      const seenArchived = gone.length > 0
+        ? await conversations.listArchivedSessionIdsAmong(workspaceId, gone)
+        : []
+      const revisionChanged = lastRevision !== null && page.revision !== undefined && page.revision !== lastRevision
+      const now = Date.now()
+      const shouldScanWatermark = clientSince != null && (
+        snapshot === null
+        || wokenBySignal
+        || revisionChanged
+        || now - lastArchiveScanAt >= pollIntervalMs
+      )
+      const watermarkArchived = shouldScanWatermark
+        ? await conversations.listRecentlyArchivedSessionIds(workspaceId, archivedSince)
+        : { ids: [], truncated: false }
+      if (shouldScanWatermark) lastArchiveScanAt = now
+      const sweptArchived = revisionChanged && clientSince != null
+        ? await conversations.listArchivedSessionIds(workspaceId)
+        : { ids: [], truncated: false }
+      lastRevision = page.revision ?? lastRevision
+      const removed = [...new Set([...seenArchived, ...watermarkArchived.ids, ...sweptArchived.ids])]
+        .filter(id => !notifiedArchived.has(id))
+      // 截断/淘汰恢复协议（四审）：归档查询超限或跟踪集合淘汰后，逐 id 事件
+      // 不再构成完整性依据——发明确的 session.resync 要求客户端整体重取，
+      // 已知 id 仍作为加速提示先行推送。
+      // 恢复代际签名去重（五审）：持续截断下同一修订号的恢复状态只通知一次；
+      // 修订号变化（新归档已提交）或原因切换仍再次触发——不按 reason 永久去重，
+      // 也不前移 since 水位线（那会重新引入事务时间洞）。
+      const resyncReason = watermarkArchived.truncated || sweptArchived.truncated
+        ? 'truncated'
+        : evicted ? 'tracking' : null
+      const resyncSignature = resyncReason ? `${resyncReason}:${page.revision ?? 'na'}` : null
+      const emitResyncNow = resyncSignature !== null && resyncSignature !== lastResyncSignature
+      if (snapshot !== null) {
+        const baseline = snapshot
+        const changed = page.sessions.filter(row => baseline.get(row.sessionId) !== sessionActivityMarker(row))
+        if ((changed.length > 0 || removed.length > 0 || emitResyncNow) && !(await canDeliver())) break
+        for (const row of changed) {
+          response.write('event: session.updated\n')
+          response.write(`data: ${JSON.stringify({
+            session_id: row.sessionId,
+            activity_at: row.activityAt.toISOString(),
+          })}\n\n`)
+        }
+        for (const sessionId of removed) {
+          notifiedArchived.add(sessionId)
+          response.write('event: session.archived\n')
+          response.write(`data: ${JSON.stringify({ session_id: sessionId })}\n\n`)
+        }
+        if (emitResyncNow && resyncReason) {
+          emitResync(resyncReason)
+          lastResyncSignature = resyncSignature
+        }
+      } else {
+        // 基线轮：补推客户端水位线之后（或曾活跃集合中刚消失就归档）的会话。
+        // session.updated 仍不补（客户端自身快照即为基线）。
+        if (!(await canDeliver())) break
+        for (const sessionId of removed) {
+          notifiedArchived.add(sessionId)
+          response.write('event: session.archived\n')
+          response.write(`data: ${JSON.stringify({ session_id: sessionId })}\n\n`)
+        }
+        // 基线握手（四审）：onopen 只代表 HTTP 头已发，不代表服务端已建立
+        // 基线。首份快照落库后显式通知客户端作废在途读取并重取——「首拉返回
+        // active、归档先于基线提交」的窗口由水位线补推 + 本次重取双重兜住。
+        emitResync('baseline')
+        if (emitResyncNow && resyncReason) {
+          emitResync(resyncReason)
+          lastResyncSignature = resyncSignature
+        }
       }
-      for (const sessionId of removed) {
-        notifiedArchived.add(sessionId)
-        response.write('event: session.archived\n')
-        response.write(`data: ${JSON.stringify({ session_id: sessionId })}\n\n`)
+      snapshot = current
+      if (Date.now() - heartbeatAt >= heartbeatIntervalMs) {
+        // Same contract as streamRunEvents: the heartbeat authorization probe is
+        // the only extra query, so check the interval before paying for it.
+        if (!(await canDeliver())) break
+        response.write(`: heartbeat ${Date.now()}\n\n`)
+        heartbeatAt = Date.now()
       }
-      if (emitResyncNow && resyncReason) {
-        emitResync(resyncReason)
-        lastResyncSignature = resyncSignature
-      }
-    } else {
-      // 基线轮：补推客户端水位线之后（或曾活跃集合中刚消失就归档）的会话。
-      // session.updated 仍不补（客户端自身快照即为基线）。
-      if (!(await canDeliver())) break
-      for (const sessionId of removed) {
-        notifiedArchived.add(sessionId)
-        response.write('event: session.archived\n')
-        response.write(`data: ${JSON.stringify({ session_id: sessionId })}\n\n`)
-      }
-      // 基线握手（四审）：onopen 只代表 HTTP 头已发，不代表服务端已建立
-      // 基线。首份快照落库后显式通知客户端作废在途读取并重取——「首拉返回
-      // active、归档先于基线提交」的窗口由水位线补推 + 本次重取双重兜住。
-      emitResync('baseline')
-      if (emitResyncNow && resyncReason) {
-        emitResync(resyncReason)
-        lastResyncSignature = resyncSignature
-      }
+      wokenBySignal = await waiter.wait(pollIntervalMs)
     }
-    snapshot = current
-    if (Date.now() - heartbeatAt >= heartbeatIntervalMs) {
-      // Same contract as streamRunEvents: the heartbeat authorization probe is
-      // the only extra query, so check the interval before paying for it.
-      if (!(await canDeliver())) break
-      response.write(`: heartbeat ${Date.now()}\n\n`)
-      heartbeatAt = Date.now()
-    }
-    await wait(pollIntervalMs)
+  } finally {
+    waiter.dispose()
   }
   if (!closed) response.end()
 }
@@ -993,8 +1009,4 @@ interface RunEventStreamResponse {
   write(chunk: string): boolean
   end(): unknown
   on(event: 'close', listener: () => void): unknown
-}
-
-function wait(milliseconds: number) {
-  return new Promise<void>((resolve) => setTimeout(resolve, milliseconds))
 }

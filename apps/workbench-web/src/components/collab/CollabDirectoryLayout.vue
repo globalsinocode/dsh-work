@@ -3,7 +3,7 @@ import { useRoute } from 'vue-router'
 
 import { useContainerPageTitle } from '@/composables/useContainerPageTitle'
 import { useMediaQuery } from '@/composables/useMediaQuery'
-import { isDingTalkContainer } from '@/container/dingtalk'
+import { hostHasNativeNavigation, NARROW_SCREEN_QUERY } from '@/container/host'
 
 /**
  * 协作模式目录页的共享两栏布局（D25：AI 同事页与群组页相同，样式按 B 原型）。
@@ -25,11 +25,11 @@ const keyword = defineModel<string>('keyword', { default: '' })
 const emit = defineEmits<{ back: [] }>()
 
 /**
- * 钉钉内窄屏把 AI 同事与群组合并为“通讯录”（功能规则：B 主导航的钉钉例外）：两页顶部显示
- * “AI 同事 / 群组”切换，钉钉导航栏标题为“通讯录”。钉钉外与宽屏不显示切换。
+ * 窄屏（浏览器与钉钉相同）把 AI 同事与群组合并为“通讯录”（功能规则：B 主导航的窄屏例外）：两页顶部显示
+ * “AI 同事 / 群组”切换（样式只在窄屏显示），页面标题为“通讯录”。宽屏与 Android App（导航由原生提供）不显示切换。
  */
 const route = useRoute()
-const contactsSwitch = isDingTalkContainer()
+const contactsSwitch = !hostHasNativeNavigation()
 const contactTabs = [
   { label: 'AI 同事', path: '/c/agents' },
   { label: '群组', path: '/c/groups' },
@@ -37,8 +37,8 @@ const contactTabs = [
 function isCurrent(path: string) {
   return route.path === path || route.path.startsWith(`${path}/`)
 }
-// 钉钉宽屏（PC 客户端）仍是左侧图标栏的两个入口，标题保持“AI 同事”“群组”。
-const narrow = useMediaQuery('(max-width: 820px)')
+// 宽屏（含钉钉 PC 客户端）仍是左侧图标栏的两个入口，标题保持“AI 同事”“群组”。
+const narrow = useMediaQuery(NARROW_SCREEN_QUERY)
 useContainerPageTitle(() => (narrow.value ? '通讯录' : undefined))
 </script>
 
@@ -136,7 +136,7 @@ useContainerPageTitle(() => (narrow.value ? '通讯录' : undefined))
 }
 .dir-layout :deep(.dir-status) { margin: 8px 6px; color: var(--dsh-color-subtle); font-size: var(--dsh-font-size-caption); }
 
-/* 通讯录切换只在窄屏显示（钉钉宽屏仍是左侧图标栏的两个入口）。 */
+/* 通讯录切换只在窄屏显示（宽屏仍是左侧图标栏的两个入口）。 */
 .dir-layout__switch { display: none; }
 
 @media (max-width: 820px) {
@@ -152,7 +152,7 @@ useContainerPageTitle(() => (narrow.value ? '通讯录' : undefined))
   }
   .dir-layout__switch-item.is-current { background: #fff; box-shadow: 0 1px 2px rgb(0 0 0 / 8%); font-weight: 650; }
 
-  /* 壳层在窄屏留出顶栏（52px）与底部标签栏（60px）。 */
+  /* 壳层在窄屏留出底部标签栏（60px）与安全区。 */
   .dir-layout {
     height: calc(100vh - var(--collab-chrome-height, 112px));
     height: calc(100dvh - var(--collab-chrome-height, 112px));

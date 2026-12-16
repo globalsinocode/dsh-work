@@ -9,6 +9,11 @@ export type ToolConcurrencyPolicy = 'concurrent' | 'serialized'
 export type ToolCompletionSemantics = 'completed' | 'accepted'
 
 export interface PlatformToolContract {
+  /**
+   * 给模型看的工具说明（英文）。与 inputSchema（含各字段的 description）一起是 DSH 侧注册的唯一来源：
+   * 工具策略插件按 `platformToolDefinitions()` 注册，不再手写清单。
+   */
+  description: string
   inputSchema: Record<string, unknown>
   outputSchema: Record<string, unknown>
   effect: ToolEffect

@@ -15,7 +15,6 @@ import {
   hasAdminModuleAccess,
   hasModuleAdministrationAccess,
   isManagementPermission,
-  missingDataScopes,
   missingPermissions,
 } from './admin-permissions.ts'
 
@@ -40,7 +39,7 @@ test('audience: module codes and audit:read enter the admin console; terms alone
   assert.ok(hasAdminAudienceAccess(['admin:model:read']))
   assert.ok(hasAdminAudienceAccess(['audit:read']))
   assert.ok(!hasAdminAudienceAccess(['data-protection:terms']))
-  assert.ok(!hasAdminAudienceAccess(['workbench:use', 'knowledge:bases']))
+  assert.ok(!hasAdminAudienceAccess(['workbench:use']))
   assert.ok(!hasModuleAdministrationAccess(['audit:read']))
 })
 
@@ -149,18 +148,17 @@ test('routes: an Agent writer reads candidate lists in selector view only', () =
 })
 
 test('grant ceiling: implied codes are expanded before comparing', () => {
-  assert.deepEqual(missingPermissions(['knowledge:docs', 'workbench:use'], ['knowledge:bases', 'workbench:use']), [])
+  assert.deepEqual(missingPermissions(['admin:knowledge:read', 'workbench:use'], ['admin:knowledge:write', 'workbench:use']), [])
   assert.deepEqual(missingPermissions(['admin:agent:read'], ['admin:write']), [])
-  assert.deepEqual(missingPermissions(['knowledge:bases'], ['knowledge:docs']), ['knowledge:bases'])
+  assert.deepEqual(missingPermissions(['admin:knowledge:write'], ['admin:knowledge:read']), ['admin:knowledge:write'])
   assert.deepEqual(missingPermissions(['anything'], ['admin:*']), [])
-  assert.deepEqual(missingDataScopes(['enterprise:authorized', 'workspace:authorized'], ['enterprise:authorized']), ['workspace:authorized'])
 })
 
 test('management prefixes and Run purposes', () => {
   assert.ok(isManagementPermission('admin:knowledge:read'))
   assert.ok(isManagementPermission('audit:read'))
   assert.ok(isManagementPermission('data-protection:terms'))
-  assert.ok(!isManagementPermission('knowledge:bases'))
+  assert.ok(!isManagementPermission('workbench:use'))
   assert.equal(adminModuleForPurpose('admin-skill-install'), 'skill')
   assert.equal(adminModuleForPurpose('agent-release-trial'), 'agent')
   assert.equal(adminModuleForPurpose('admin-platform-operations'), 'connector')
@@ -183,7 +181,7 @@ test('admin-web module helpers stay in sync with the server permission tables', 
     ADMIN_MODULES.filter(module => web.READ_ONLY_MODULES.has(module)),
     ADMIN_MODULES.filter(module => !allAdminModulePermissions().includes(adminModulePermission(module, 'write'))),
   )
-  const codes = ['admin:*', 'admin:read', 'admin:write', ...allAdminModulePermissions(), 'audit:read', 'data-protection:terms', 'knowledge:view', 'knowledge:docs', 'knowledge:bases', 'workbench:use']
+  const codes = ['admin:*', 'admin:read', 'admin:write', ...allAdminModulePermissions(), 'audit:read', 'data-protection:terms', 'workbench:use']
   for (const granted of codes) {
     for (const held of codes) {
       assert.deepEqual(web.permissionsBeyond([granted], [held]), missingPermissions([granted], [held]), `${granted} vs ${held}`)

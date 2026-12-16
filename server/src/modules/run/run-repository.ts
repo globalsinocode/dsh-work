@@ -109,6 +109,8 @@ export interface RunRepository {
   markEventLate(tenantId: string, eventId: string): Promise<void>
   readEvents(tenantId: string, runId: string, afterSequence?: number): Promise<StoredRunEvent[]>
   readEventsAfterEvent(tenantId: string, runId: string, afterEventId?: string): Promise<StoredRunEvent[]>
+  /** 单条 SQL 同时读取增量事件与 Run 当前状态，供 SSE 运行流减少一半往返。 */
+  readRunStreamBatch?(tenantId: string, runId: string, afterEventId?: string): Promise<{ run: RunRecord | null; events: StoredRunEvent[] }>
   recoverAfterRestart(tenantId: string, runtimeId: string): Promise<RestartRecoveryResult>
   /**
    * Active (queued/running/waiting/cancel_requested) runs of one user in one

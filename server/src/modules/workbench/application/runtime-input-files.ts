@@ -1,3 +1,4 @@
+import { tenantId } from '../../../domain/tenant.ts'
 import { extname } from 'node:path'
 
 import type { DatabaseClient } from '../../../infrastructure/postgres/database.ts'
@@ -11,7 +12,6 @@ import { TEXT_EXTRACTOR_VERSIONS } from './artifact-text-preview.ts'
 // Run 输入文件：校验本人可访问、准备挂载（解析文本与原始文件引用）、执行前复核与读取原始字节。
 // 从 PostgresContentService 拆出（审核 30），对外入口仍由 PostgresContentService 转发。
 
-const tenantId = 'tenant-dsh-work'
 /** 每次 Run 的输入文件上限：文件数与解析文本合计字节。 */
 const maxRuntimeFiles = 5
 const maxRuntimeTextBytes = 1024 * 1024

@@ -33,7 +33,7 @@ let connectionId = ''
 function identity(userId: string, audience: ApiAudience): RequestIdentity {
   return {
     audience, applicationId: 'knowledge-test', sessionHash: `session-${userId}`, userId, subject: userId,
-    profile: { id: userId, name: userId, title: '员工', department: '', avatarText: '员', role: 'employee', dataScopes: [] },
+    profile: { id: userId, name: userId, title: '员工', department: '', avatarText: '员', role: 'employee'},
     roleIds: [], permissions: ['workbench:use'], dataScopes: [], authorizationVersion: 1, identityProvider: 'local-password',
   }
 }
@@ -64,7 +64,7 @@ async function addUser(id: string, roles: string[]) {
     values (${id}, ${tenantId}, ${`test:${id}`}, ${id}, 'active')
   `
   for (const role of roles) {
-    await database`insert into user_roles (tenant_id, user_id, role_id) values (${tenantId}, ${id}, ${role})`
+    await database`insert into user_roles (tenant_id, user_id, role_id) values (${tenantId}, ${id}, ${role}) on conflict do nothing`
   }
 }
 
@@ -165,11 +165,10 @@ before(async () => {
 
   await database`
     insert into roles (id, tenant_id, code, name, permissions) values
-      ('role-kb-docs', ${tenantId}, 'kb_docs', '知识库文档管理', '["workbench:use","knowledge:docs"]'),
-      ('role-kb-bases', ${tenantId}, 'kb_bases', '知识库管理', '["workbench:use","knowledge:bases"]')
+      ('role-kb-bases', ${tenantId}, 'kb_bases', '知识库模块管理员', '["admin:knowledge:write"]')
   `
   await addUser(users.viewer, ['role-employee'])
-  await addUser(users.docs, ['role-employee', 'role-kb-docs'])
+  await addUser(users.docs, ['role-employee'])
   await addUser(users.bases, ['role-employee', 'role-kb-bases'])
   await addUser(users.nodept, ['role-employee', 'role-kb-bases'])
   await addUser(users.outsider, ['role-employee', 'role-kb-bases'])
@@ -208,6 +207,7 @@ test('KB-02 新建知识库：归属部门默认授给本部门含下级，WeKno
   planBase = created.id
   assert.equal(created.ownerDepartmentName, '计划组')
   assert.equal(created.canManageBase, true)
+  assert.equal(created.canManageDocuments, true, '员工端新建的知识库由创建人维护文档（RO-S5b）')
   assert.deepEqual(created.grants.map((grant: any) => [grant.departmentName, grant.includeDescendants, grant.grantedVia]), [['计划组', true, 'employee']])
   const [request] = [...double.knowledgeBases.values()]
   assert.equal(request?.embedding_model_id, 'embed-1')
@@ -218,6 +218,10 @@ test('KB-02 新建知识库：归属部门默认授给本部门含下级，WeKno
   assert.equal((await api(users.docs, 'POST', `${base}/knowledge-bases`, { name: '无权新建', ownerDepartmentId: 'dept-plan' })).status, 403)
   assert.equal((await api(users.nodept, 'POST', `${base}/knowledge-bases`, { name: '没有部门', ownerDepartmentId: 'dept-plan' })).status, 422)
   assert.equal((await api(users.bases, 'POST', `${base}/knowledge-bases`, { name: '   ', ownerDepartmentId: 'dept-plan' })).status, 422)
+  // 管理员在管理端指定的维护人（RO-S5b）；此处直接写入。
+  await database`
+    insert into external_knowledge_base_maintainers (tenant_id, knowledge_base_id, user_id) values (${tenantId}, ${planBase}, ${users.docs})
+  `
 })
 
 test('KB-01 可见范围按部门与“包含下级”计算，没有部门时为空', async () => {
@@ -234,13 +238,13 @@ test('KB-01 可见范围按部门与“包含下级”计算，没有部门时�
   assert.deepEqual(status, { enabled: true, level: 'view' })
 })
 
-test('KB-01 操作权限：查看、文档管理与知识库管理只对归属本人所在部门的知识库生效', async () => {
+test('KB-01 操作权限：文档管理只属于维护人，知识库管理只对归属本人所在部门的知识库生效（RO-S5b）', async () => {
   const file = Buffer.from('安全库存按七天用量计算。')
   const upload = (user: string, id: string, name: string) =>
     api(user, 'POST', `${base}/knowledge-bases/${id}/documents`, file, { 'X-File-Name': encodeURIComponent(name), 'Content-Type': 'text/plain' })
   assert.equal((await upload(users.viewer, planBase, 'a.txt')).status, 403)
-  assert.equal((await upload(users.docs, 'kb-supply', 'a.txt')).status, 403, '可见但归属上级部门的知识库不能管理')
-  assert.equal((await upload(users.docs, 'kb-all', 'a.txt')).status, 403, '管理员授给全员的知识库不能管理')
+  assert.equal((await upload(users.docs, 'kb-supply', 'a.txt')).status, 403, '可见但不是维护人的知识库不能管理文档')
+  assert.equal((await upload(users.docs, 'kb-all', 'a.txt')).status, 403, '可见但不是维护人的知识库不能管理文档')
   const uploaded = await upload(users.docs, planBase, '安全库存口径.txt')
   assert.equal(uploaded.status, 201, uploaded.text)
   assert.equal(uploaded.data.status, 'parsing')
@@ -249,6 +253,21 @@ test('KB-01 操作权限：查看、文档管理与知识库管理只对归属�
   assert.equal((await api(users.docs, 'PATCH', `${base}/knowledge-bases/${planBase}`, { name: '改名' })).status, 403)
   assert.equal((await api(users.docs, 'POST', `${base}/knowledge-bases/${planBase}/grants`, { departmentId: 'dept-proc' })).status, 403)
   assert.equal((await api(users.bases, 'PATCH', `${base}/knowledge-bases/kb-supply`, { name: '改名' })).status, 403)
+
+  // 维护人不受部门限制，本人总能看到所维护的知识库：财务部的员工维护供应链部内部库。
+  assert.equal((await api(users.outsider, 'GET', `${base}/knowledge-bases/kb-supply-only`)).status, 404)
+  await database`
+    insert into external_knowledge_base_maintainers (tenant_id, knowledge_base_id, user_id) values (${tenantId}, 'kb-supply-only', ${users.outsider})
+  `
+  try {
+    const maintained = await ok(users.outsider, 'GET', `${base}/knowledge-bases/kb-supply-only`)
+    assert.equal(maintained.canManageDocuments, true)
+    assert.equal(maintained.canManageBase, false)
+    const other = await upload(users.outsider, 'kb-supply-only', '内部流程.txt')
+    assert.equal(other.status, 201, other.text)
+  } finally {
+    await database`delete from external_knowledge_base_maintainers where tenant_id = ${tenantId} and knowledge_base_id = 'kb-supply-only'`
+  }
 })
 
 test('KB-04 文档列表、修改、重新解析、删除、预览与下载；文档必须属于该知识库', async () => {
@@ -299,7 +318,8 @@ test('KB-04 文档列表、修改、重新解析、删除、预览与下载；�
     select action from audit_events where tenant_id = ${tenantId} and action like 'knowledge.document.%' order by occurred_at
   `
   assert.deepEqual(actions.map(row => row.action), [
-    'knowledge.document.upload', 'knowledge.document.update', 'knowledge.document.reparse',
+    // 两条上传：本部门维护人，以及 KB-01 中跨部门维护人的上传。
+    'knowledge.document.upload', 'knowledge.document.upload', 'knowledge.document.update', 'knowledge.document.reparse',
     'knowledge.document.download', 'knowledge.document.delete',
   ])
 })

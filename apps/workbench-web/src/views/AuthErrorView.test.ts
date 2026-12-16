@@ -27,7 +27,7 @@ describe('authentication error recovery', () => {
     expect(wrapper.text()).toContain('完成后返回当前应用')
     expect(wrapper.get('button').text()).toBe('切换账号')
     await wrapper.get('button').trigger('click')
-    expect(assign).toHaveBeenCalledWith('/auth/workbench/switch-account?return_to=%2Fworkbench')
+    expect(assign).toHaveBeenCalledWith('/auth/workbench/switch-account?return_to=%2Fc%2Fchats')
     wrapper.unmount()
   })
 
@@ -42,7 +42,7 @@ describe('authentication error recovery', () => {
     expect(wrapper.text()).toContain('暂时无法校验登录会话')
     expect(wrapper.get('button').text()).toBe('重新登录')
     await wrapper.get('button').trigger('click')
-    expect(assign).toHaveBeenCalledWith('/auth/workbench/login?return_to=%2Fworkbench')
+    expect(assign).toHaveBeenCalledWith('/auth/workbench/login?return_to=%2Fc%2Fchats')
     wrapper.unmount()
   })
 })

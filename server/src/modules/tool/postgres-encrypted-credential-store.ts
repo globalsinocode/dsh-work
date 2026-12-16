@@ -7,8 +7,14 @@ const ALGORITHM = 'aes-256-gcm'
 const NONCE_BYTES = 12
 const AUTH_TAG_BYTES = 16
 const MAX_BEARER_TOKEN_BYTES = 8192
-/** 通用密封值（如删除占位固定的旧端点）信封版本。 */
+/** 应用层加密配置值（sealValue/openValue）的信封版本。 */
 const SEALED_VALUE_VERSION = 'v1'
+
+/** 员工 OAuth 的令牌（MCP 员工个人授权方案 5.3）：访问令牌与刷新令牌合为一份密文。 */
+export interface McpOAuthTokens {
+  accessToken: string
+  refreshToken: string | null
+}
 
 interface EncryptedCredentialRow {
   algorithm: typeof ALGORITHM
@@ -39,7 +45,29 @@ export class PostgresEncryptedCredentialStore {
     transaction: DatabaseTransaction,
     input: { tenantId: string; credentialRefId: string; bearerToken: string; actorId: string },
   ): Promise<void> {
-    const encrypted = this.encrypt(input.tenantId, input.credentialRefId, input.bearerToken)
+    await this.insert(transaction, input, normalizeBearerToken(input.bearerToken), credentialAad(input.tenantId, input.credentialRefId))
+  }
+
+  /** 员工 OAuth 令牌：附加数据与 Bearer 不同，`readBearerToken` 读它时校验失败，不会把整份内容当作 Token 发出。 */
+  async createOAuthTokens(
+    transaction: DatabaseTransaction,
+    input: { tenantId: string; credentialRefId: string; tokens: McpOAuthTokens; actorId: string },
+  ): Promise<void> {
+    const { accessToken, refreshToken } = input.tokens
+    const plaintext = JSON.stringify({
+      accessToken: normalizeBearerToken(accessToken),
+      refreshToken: refreshToken === null ? null : normalizeBearerToken(refreshToken),
+    })
+    await this.insert(transaction, input, plaintext, oauthTokensAad(input.tenantId, input.credentialRefId))
+  }
+
+  private async insert(
+    transaction: DatabaseTransaction,
+    input: { tenantId: string; credentialRefId: string; actorId: string },
+    plaintext: string,
+    aad: Buffer,
+  ): Promise<void> {
+    const encrypted = this.encrypt(plaintext, aad)
     await transaction`
       insert into credential_secrets (
         tenant_id, credential_ref_id, algorithm, key_id, version,
@@ -55,7 +83,7 @@ export class PostgresEncryptedCredentialStore {
     transaction: DatabaseTransaction,
     input: { tenantId: string; credentialRefId: string; bearerToken: string; actorId: string },
   ): Promise<void> {
-    const encrypted = this.encrypt(input.tenantId, input.credentialRefId, input.bearerToken)
+    const encrypted = this.encrypt(normalizeBearerToken(input.bearerToken), credentialAad(input.tenantId, input.credentialRefId))
     const result = await transaction<{ credentialRefId: string }[]>`
       update credential_secrets
          set algorithm = ${ALGORITHM}, key_id = ${this.keyId}, version = version + 1,
@@ -67,9 +95,14 @@ export class PostgresEncryptedCredentialStore {
     if (!result[0]) throw notFound('Bearer 凭据不存在，不能轮换')
   }
 
-  async readBearerToken(tenantId: string, credentialRefId: string): Promise<string> {
-    const row = await this.readRow(tenantId, credentialRefId)
-    return this.decrypt(tenantId, credentialRefId, row)
+  /** 传入事务时在该事务内读取（删除凭据前取出，用于事后撤销）。 */
+  async readBearerToken(tenantId: string, credentialRefId: string, sql: DatabaseClient | DatabaseTransaction = this.database): Promise<string> {
+    return this.decrypt(sql, tenantId, credentialRefId, credentialAad(tenantId, credentialRefId))
+  }
+
+  async readOAuthTokens(tenantId: string, credentialRefId: string, sql: DatabaseClient | DatabaseTransaction = this.database): Promise<McpOAuthTokens> {
+    const value = JSON.parse(await this.decrypt(sql, tenantId, credentialRefId, oauthTokensAad(tenantId, credentialRefId))) as McpOAuthTokens
+    return { accessToken: value.accessToken, refreshToken: value.refreshToken }
   }
 
   /**
@@ -77,11 +110,14 @@ export class PostgresEncryptedCredentialStore {
    * 版本已被轮换（或行不存在/密文不可解密）时抛出，不静默使用当前版本。
    */
   async readBearerTokenAtVersion(tenantId: string, credentialRefId: string, expectedVersion: number): Promise<string> {
-    const row = await this.readRow(tenantId, credentialRefId)
+    const [row] = await this.database<{ version: number }[]>`
+      select version from credential_secrets where tenant_id = ${tenantId} and credential_ref_id = ${credentialRefId}
+    `
+    if (!row) throw stateConflict('MCP Bearer 凭据未配置')
     if (row.version !== expectedVersion) {
       throw stateConflict(`Bearer 凭据版本已变化（期望 ${expectedVersion}，当前 ${row.version}），不能按原快照读取`)
     }
-    return this.decrypt(tenantId, credentialRefId, row)
+    return this.decrypt(this.database, tenantId, credentialRefId, credentialAad(tenantId, credentialRefId), expectedVersion)
   }
 
   /**
@@ -129,23 +165,23 @@ export class PostgresEncryptedCredentialStore {
     }
   }
 
-  private async readRow(tenantId: string, credentialRefId: string): Promise<EncryptedCredentialRow> {
-    const [row] = await this.database<EncryptedCredentialRow[]>`
+  /** `expectedVersion` 给出时在同一次读取里核对版本，避免核对后到解密前被轮换。 */
+  private async decrypt(sql: DatabaseClient | DatabaseTransaction, tenantId: string, credentialRefId: string, aad: Buffer, expectedVersion?: number): Promise<string> {
+    const [row] = await sql<EncryptedCredentialRow[]>`
       select algorithm, key_id as "keyId", version, ciphertext, nonce, auth_tag as "authTag"
         from credential_secrets
        where tenant_id = ${tenantId} and credential_ref_id = ${credentialRefId}
     `
     if (!row) throw stateConflict('MCP Bearer 凭据未配置')
-    return row
-  }
-
-  private decrypt(tenantId: string, credentialRefId: string, row: EncryptedCredentialRow): string {
+    if (expectedVersion !== undefined && row.version !== expectedVersion) {
+      throw stateConflict(`Bearer 凭据版本已变化（期望 ${expectedVersion}，当前 ${row.version}），不能按原快照读取`)
+    }
     if (row.algorithm !== ALGORITHM || row.keyId !== this.keyId) {
       throw new Error(`MCP Bearer 凭据使用了当前服务无法解密的密钥版本：${row.keyId}`)
     }
     try {
       const decipher = createDecipheriv(ALGORITHM, this.masterKey, Buffer.from(row.nonce), { authTagLength: AUTH_TAG_BYTES })
-      decipher.setAAD(credentialAad(tenantId, credentialRefId))
+      decipher.setAAD(aad)
       decipher.setAuthTag(Buffer.from(row.authTag))
       return Buffer.concat([decipher.update(Buffer.from(row.ciphertext)), decipher.final()]).toString('utf8')
     } catch {
@@ -153,12 +189,11 @@ export class PostgresEncryptedCredentialStore {
     }
   }
 
-  private encrypt(tenantId: string, credentialRefId: string, bearerToken: string) {
-    const token = normalizeBearerToken(bearerToken)
+  private encrypt(plaintext: string, aad: Buffer) {
     const nonce = randomBytes(NONCE_BYTES)
     const cipher = createCipheriv(ALGORITHM, this.masterKey, nonce, { authTagLength: AUTH_TAG_BYTES })
-    cipher.setAAD(credentialAad(tenantId, credentialRefId))
-    const ciphertext = Buffer.concat([cipher.update(token, 'utf8'), cipher.final()])
+    cipher.setAAD(aad)
+    const ciphertext = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()])
     return { ciphertext, nonce, authTag: cipher.getAuthTag() }
   }
 }
@@ -193,6 +228,10 @@ function parseKeyId(value: string) {
 
 function credentialAad(tenantId: string, credentialRefId: string) {
   return Buffer.from(`dsh-work:mcp-bearer:v1:${tenantId}:${credentialRefId}`, 'utf8')
+}
+
+function oauthTokensAad(tenantId: string, credentialRefId: string) {
+  return Buffer.from(`dsh-work:mcp-oauth:v1:${tenantId}:${credentialRefId}`, 'utf8')
 }
 
 function sealedValueAad(tenantId: string, purpose: string) {

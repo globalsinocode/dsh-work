@@ -7,6 +7,7 @@ import { adminApi } from '@/api/client'
 import { useAuthStore } from '@/stores/auth'
 import type { SkillSubmissionReviewDetail, SkillSubmissionReviewItem } from '@/types/domain'
 import SkillSubmissionReviewPanel from './SkillSubmissionReviewPanel.vue'
+import VisibilityPicker from './VisibilityPicker.vue'
 
 const wrappers: VueWrapper[] = []
 afterEach(() => {
@@ -35,8 +36,11 @@ function detail(overrides: Partial<SkillSubmissionReviewDetail> = {}): SkillSubm
   }
 }
 
+const sales = { all: false, departments: [{ id: 'dept-sales', name: '销售部', includeDescendants: true, active: true }], users: [] }
+
 async function render(canManage = true) {
   vi.spyOn(adminApi, 'getSkillCategories').mockResolvedValue({ categories: ['通用协作', '文档办公'] })
+  vi.spyOn(adminApi, 'getVisibilityOptions').mockResolvedValue({ departments: [{ id: 'dept-sales', parentId: null, name: '销售部' }], employees: [] })
   const pinia = createPinia()
   setActivePinia(pinia)
   useAuthStore().$patch({ permissions: canManage ? ['admin:write'] : ['admin:read'] })
@@ -47,6 +51,7 @@ async function render(canManage = true) {
       // the category contract is covered by API/component assertions, so keep this test on review behavior.
       stubs: {
         teleport: true,
+        ElTreeSelect: { template: '<div />' },
         ElSelect: { props: ['modelValue'], emits: ['update:modelValue'], template: '<div class="el-select-stub"><slot /></div>' },
         ElOption: { props: ['label'], template: '<span>{{ label }}</span>' },
       },
@@ -98,47 +103,49 @@ describe('Skill 提交审核', () => {
     expect(reject).toHaveBeenCalledWith('skill-submission-1', { versionId: 'skill-submission-version-1', note: '请写清数据来源。' })
   })
 
-  it('通过时选择指定角色须至少勾选一个', async () => {
+  it('通过时选择指定部门和人员须至少选一个（VIS-02）', async () => {
     vi.spyOn(adminApi, 'getSkillSubmissions').mockResolvedValue([item()])
     vi.spyOn(adminApi, 'getSkillSubmission').mockResolvedValue(detail())
     vi.spyOn(adminApi, 'getSkillSubmissionFile').mockResolvedValue({ path: 'SKILL.md', size: 120, content: 'x' })
-    vi.spyOn(adminApi, 'getIdentityRoles').mockResolvedValue([
-      { id: 'role-sales', code: 'sales', name: '销售部', description: '', status: 'active', permissions: [], dataScopes: [], userCount: 3, system: false, updatedAt: '' },
-    ])
     const approve = vi.spyOn(adminApi, 'approveSkillSubmission').mockResolvedValue({ ...detail({ status: 'approved' }), skill: {} as never })
     const wrapper = await render()
     await button(wrapper, '审核').trigger('click')
     await flushPromises()
     await button(wrapper, '通过并发布').trigger('click')
     await flushPromises()
-    await wrapper.findAll('input[type="radio"]').find(input => (input.element as HTMLInputElement).value === 'roles')!.setValue(true)
+    expect(wrapper.text()).not.toContain('角色')
+    await wrapper.findAll('input[type="radio"]').find(input => (input.element as HTMLInputElement).value === 'some')!.setValue(true)
     await flushPromises()
     expect(button(wrapper, '确认发布').attributes('disabled')).toBeDefined()
-    await wrapper.findAll('input[type="checkbox"]').find(input => (input.element as HTMLInputElement).value === 'role-sales')!.setValue(true)
+    wrapper.getComponent(VisibilityPicker).vm.$emit('update:modelValue', { all: false, departments: [{ id: 'dept-sales', includeDescendants: true }], userIds: [] })
+    await flushPromises()
     await button(wrapper, '确认发布').trigger('click')
     await flushPromises()
-    expect(approve).toHaveBeenCalledWith('skill-submission-1', { versionId: 'skill-submission-version-1', visibleRoleIds: ['role-sales'] })
+    expect(approve).toHaveBeenCalledWith('skill-submission-1', {
+      versionId: 'skill-submission-version-1',
+      visibility: { all: false, departments: [{ id: 'dept-sales', includeDescendants: true }], userIds: [] },
+    })
     expect(wrapper.emitted('published')).toHaveLength(1)
   })
 
   it('审核已发布 Skill 的修订时默认沿用当前可见范围', async () => {
-    const revision = detail({ publishedSkillId: 'skill-1', publishedVisibleRoleIds: ['role-sales'] })
-    vi.spyOn(adminApi, 'getSkillSubmissions').mockResolvedValue([item({ publishedSkillId: 'skill-1', publishedVisibleRoleIds: ['role-sales'] })])
+    const revision = detail({ publishedSkillId: 'skill-1', publishedVisibility: sales })
+    vi.spyOn(adminApi, 'getSkillSubmissions').mockResolvedValue([item({ publishedSkillId: 'skill-1', publishedVisibility: sales })])
     vi.spyOn(adminApi, 'getSkillSubmission').mockResolvedValue(revision)
     vi.spyOn(adminApi, 'getSkillSubmissionFile').mockResolvedValue({ path: 'SKILL.md', size: 120, content: 'x' })
-    vi.spyOn(adminApi, 'getIdentityRoles').mockResolvedValue([
-      { id: 'role-sales', code: 'sales', name: '销售部', description: '', status: 'active', permissions: [], dataScopes: [], userCount: 3, system: false, updatedAt: '' },
-    ])
     const approve = vi.spyOn(adminApi, 'approveSkillSubmission').mockResolvedValue({ ...revision, status: 'approved', skill: {} as never })
     const wrapper = await render()
     await button(wrapper, '审核').trigger('click')
     await flushPromises()
     await button(wrapper, '通过并发布').trigger('click')
     await flushPromises()
-    expect(wrapper.text()).toContain('当前可见范围：销售部')
+    expect(wrapper.get('[data-testid="visibility-chosen-department"]').text()).toContain('销售部')
     await button(wrapper, '确认发布').trigger('click')
     await flushPromises()
-    expect(approve).toHaveBeenCalledWith('skill-submission-1', { versionId: 'skill-submission-version-1', visibleRoleIds: ['role-sales'] })
+    expect(approve).toHaveBeenCalledWith('skill-submission-1', {
+      versionId: 'skill-submission-version-1',
+      visibility: { all: false, departments: [{ id: 'dept-sales', includeDescendants: true }], userIds: [] },
+    })
   })
 
   it('其他管理员发起、已结束待查看的试运行：说明原因并可重新试运行', async () => {

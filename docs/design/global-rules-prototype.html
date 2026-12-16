@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>全局规则 · 管理端原型</title>
+<style>
+  :root {
+    --brand: #3564e8; --brand-soft: #edf2ff; --ink: #172033; --text: #3b4456; --muted: #7a8294;
+    --line: #e6e8ee; --bg: #f5f6f9; --surface: #fff; --danger: #c93a3a; --danger-soft: #fdeeee; --radius: 12px;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.6 -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif; color: var(--text); background: var(--bg); }
+  .shell { display: flex; min-height: 100vh; }
+  aside { width: 216px; flex: none; padding: 18px 12px; background: var(--surface); border-right: 1px solid var(--line); }
+  .logo { display: flex; align-items: center; gap: 8px; padding: 0 8px 16px; color: var(--ink); font-weight: 700; }
+  .logo i { width: 26px; height: 26px; border-radius: 8px; background: var(--brand); }
+  .nav-group { margin: 14px 8px 6px; color: var(--muted); font-size: 12px; }
+  .nav-item { display: block; padding: 7px 10px; border-radius: 8px; color: var(--text); text-decoration: none; }
+  .nav-item.active { color: var(--brand); background: var(--brand-soft); font-weight: 600; }
+  main { flex: 1; min-width: 0; }
+  .topbar { display: flex; align-items: center; justify-content: space-between; height: 60px; padding: 0 28px; background: var(--surface); border-bottom: 1px solid var(--line); }
+  .topbar h1 { margin: 0; color: var(--ink); font-size: 18px; }
+  .topbar-actions { display: flex; align-items: center; gap: 14px; }
+  .usage { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+  .usage.over { color: var(--danger); font-weight: 600; }
+  .content { max-width: 960px; padding: 24px 28px; }
+  button { font: inherit; cursor: pointer; }
+  .btn { height: 34px; padding: 0 14px; border: 1px solid var(--line); border-radius: 8px; color: var(--text); background: var(--surface); }
+  .btn:hover { border-color: #c9cfdb; }
+  .btn-primary { border-color: var(--brand); color: #fff; background: var(--brand); }
+  .btn-primary:hover { background: #2a55d2; }
+  .btn-primary:disabled { opacity: .45; cursor: not-allowed; }
+  .btn-danger-text { border: 0; color: var(--danger); background: none; }
+  .rules { display: flex; flex-direction: column; gap: 10px; margin: 0; padding: 0; list-style: none; }
+  .rule { display: flex; align-items: flex-start; gap: 12px; padding: 16px 18px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); transition: box-shadow .15s, border-color .15s, opacity .15s; }
+  .rule:hover { border-color: #d3d8e3; box-shadow: 0 6px 18px rgb(23 32 51 / 5%); }
+  .rule.off .rule-body { opacity: .5; }
+  .rule.dragging { opacity: .4; }
+  .rule.drop-target { border-color: var(--brand); }
+  .handle { padding-top: 2px; color: #b4bac7; cursor: grab; user-select: none; letter-spacing: -2px; }
+  .readonly .handle { visibility: hidden; }
+  .index { width: 22px; flex: none; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .rule-body { min-width: 0; flex: 1; cursor: pointer; }
+  .readonly .rule-body { cursor: default; }
+  .rule-name { margin: 0 0 4px; color: var(--ink); font-weight: 600; }
+  .rule-text { display: -webkit-box; margin: 0; overflow: hidden; color: var(--muted); font-size: 13px; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+  .count { flex: none; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; padding-top: 2px; }
+  .switch { position: relative; width: 36px; height: 20px; flex: none; margin-top: 1px; border: 0; border-radius: 999px; background: #cdd2dc; transition: background .15s; }
+  .switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; transition: transform .15s; }
+  .switch[aria-checked="true"] { background: var(--brand); }
+  .switch[aria-checked="true"]::after { transform: translateX(16px); }
+  .switch:disabled { cursor: not-allowed; opacity: .6; }
+  .empty { padding: 64px 0; color: var(--muted); text-align: center; }
+  .empty .btn-primary { margin-top: 12px; }
+  .mask { position: fixed; inset: 0; background: rgb(15 20 30 / 28%); opacity: 0; pointer-events: none; transition: opacity .2s; }
+  .mask.open { opacity: 1; pointer-events: auto; }
+  .drawer { position: fixed; top: 0; right: 0; bottom: 0; display: flex; width: 520px; max-width: 100%; flex-direction: column; background: var(--surface); box-shadow: -12px 0 32px rgb(15 20 30 / 12%); transform: translateX(100%); transition: transform .22s ease; }
+  .drawer.open { transform: none; }
+  .drawer header { display: flex; align-items: center; justify-content: space-between; padding: 18px 22px; border-bottom: 1px solid var(--line); }
+  .drawer header h2 { margin: 0; color: var(--ink); font-size: 16px; }
+  .close { border: 0; color: var(--muted); background: none; font-size: 20px; line-height: 1; }
+  .drawer .form { flex: 1; overflow: auto; padding: 20px 22px; }
+  label { display: block; margin: 0 0 6px; color: var(--ink); font-weight: 600; font-size: 13px; }
+  .field { margin-bottom: 18px; }
+  input[type=text], textarea { width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; color: var(--ink); font: inherit; outline: none; }
+  input[type=text]:focus, textarea:focus { border-color: var(--brand); box-shadow: 0 0 0 3px var(--brand-soft); }
+  textarea { min-height: 260px; resize: vertical; line-height: 1.7; }
+  .field-meta { display: flex; justify-content: space-between; margin-top: 4px; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+  .error { color: var(--danger); }
+  .invalid { border-color: var(--danger) !important; }
+  .drawer footer { display: flex; align-items: center; gap: 10px; padding: 14px 22px; border-top: 1px solid var(--line); }
+  .drawer footer .spacer { flex: 1; }
+  .toast { position: fixed; top: 18px; left: 50%; padding: 8px 16px; border-radius: 8px; color: #fff; background: #1f2a3d; font-size: 13px; transform: translate(-50%, -60px); transition: transform .2s; }
+  .toast.show { transform: translate(-50%, 0); }
+  .proto { position: fixed; left: 16px; bottom: 16px; z-index: 0; display: flex; gap: 6px; padding: 6px; border: 1px dashed #b4bac7; border-radius: 10px; background: #fffbe6; font-size: 12px; }
+  .proto button { padding: 3px 8px; border: 1px solid transparent; border-radius: 6px; background: none; }
+  .proto button.on { border-color: #d9c46a; background: #fff3bf; font-weight: 600; }
+  dialog { width: 380px; padding: 22px; border: 0; border-radius: var(--radius); box-shadow: 0 18px 48px rgb(15 20 30 / 20%); }
+  dialog::backdrop { background: rgb(15 20 30 / 28%); }
+  dialog h3 { margin: 0 0 8px; color: var(--ink); font-size: 15px; }
+  dialog p { margin: 0 0 18px; }
+  dialog .row { display: flex; justify-content: flex-end; gap: 8px; }
+  .btn-danger { border-color: var(--danger); color: #fff; background: var(--danger); }
+</style>
+</head>
+<body>
+<div class="shell">
+  <aside>
+    <div class="logo"><i></i>dsh-work</div>
+    <div class="nav-group">Agent 治理</div>
+    <a class="nav-item" href="#">Agent 管理</a>
+    <a class="nav-item active" href="#">全局规则</a>
+    <a class="nav-item" href="#">Skill 管理</a>
+    <a class="nav-item" href="#">MCP 连接器</a>
+    <a class="nav-item" href="#">调用对账</a>
+    <a class="nav-item" href="#">经验迭代</a>
+    <div class="nav-group">安全与运维</div>
+    <a class="nav-item" href="#">平台配置</a>
+  </aside>
+  <main id="page">
+    <div class="topbar">
+      <h1>全局规则</h1>
+      <div class="topbar-actions">
+        <span id="usage" class="usage"></span>
+        <button id="add" class="btn btn-primary">新建规则</button>
+      </div>
+    </div>
+    <div class="content">
+      <ol id="rules" class="rules" aria-label="全局规则"></ol>
+      <div id="empty" class="empty" hidden>
+        <div>暂无规则</div>
+        <button id="add-empty" class="btn btn-primary">新建规则</button>
+      </div>
+    </div>
+  </main>
+</div>
+
+<div id="mask" class="mask"></div>
+<section id="drawer" class="drawer" aria-labelledby="drawer-title" role="dialog">
+  <header><h2 id="drawer-title">新建规则</h2><button class="close" id="close" aria-label="关闭">×</button></header>
+  <div class="form">
+    <div class="field">
+      <label for="name">名称</label>
+      <input id="name" type="text" maxlength="40" />
+      <div class="field-meta"><span></span><span id="name-count">0 / 40</span></div>
+    </div>
+    <div class="field">
+      <label for="content">内容</label>
+      <textarea id="content"></textarea>
+      <div class="field-meta"><span id="content-error" class="error"></span><span id="content-count">0 / 2000</span></div>
+    </div>
+  </div>
+  <footer>
+    <button id="delete" class="btn btn-danger-text">删除</button>
+    <span class="spacer"></span>
+    <button id="cancel" class="btn">取消</button>
+    <button id="save" class="btn btn-primary">保存</button>
+  </footer>
+</section>
+
+<dialog id="confirm">
+  <h3 id="confirm-title"></h3>
+  <p>删除后，所有 AI 同事从下一次运行起不再遵守这条规则。</p>
+  <div class="row"><button class="btn" id="confirm-cancel">取消</button><button class="btn btn-danger" id="confirm-ok">删除</button></div>
+</dialog>
+
+<div id="toast" class="toast"></div>
+
+<div class="proto" aria-label="原型切换">
+  <button data-role="admin" class="on">平台管理员</button>
+  <button data-role="viewer">只有查看权限</button>
+  <button id="proto-empty">清空</button>
+</div>
+
+<script>
+const ITEM_MAX = 2000, TOTAL_MAX = 4000, COUNT_MAX = 20
+let rules = [
+  { id: 1, name: '应用统一用 Ferry 发布', enabled: true, content: '员工想做一个多人使用、需要保存数据、长期在线访问的应用（例如报名表、登记表、审批单、台账、看板）时，如果你自己装配了 Ferry 的工具，就按“应用开发”方法制作并发布到 Ferry。否则这类应用要由“应用开发专家”制作：能推荐 AI 同事时推荐它；不能推荐时，告诉员工到“应用”页点“新建应用”，看不到这个按钮就请管理员开通应用开发专家。不要用 HTML 文件代替，也不要推荐其他托管或部署方式。一次性的报告页面、数据看板文件不受此限，照常交付 HTML 文件。' },
+  { id: 2, name: '对外文字用公司全称', enabled: true, content: '对外发出的文字（邮件、公告、合同草稿）中第一次提到公司时用全称，之后可以用简称。' },
+  { id: 3, name: '金额保留两位小数', enabled: false, content: '回答中出现金额时统一保留两位小数并注明币种。' },
+]
+let nextId = 4, editing = null, readonly = false, dragId = null
+const $ = id => document.getElementById(id)
+const len = s => [...s].length
+const enabledTotal = (list = rules) => list.filter(r => r.enabled).reduce((n, r) => n + len(r.content), 0)
+const SECRET = /(sk-[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----|ghp_[A-Za-z0-9]{20,})/
+
+function toast(text) { const t = $('toast'); t.textContent = text; t.classList.add('show'); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), 1800) }
+
+function render() {
+  $('page').classList.toggle('readonly', readonly)
+  const total = enabledTotal()
+  $('usage').textContent = `${total} / ${TOTAL_MAX}`
+  $('usage').classList.toggle('over', total > TOTAL_MAX)
+  $('add').hidden = readonly || !rules.length
+  $('add').disabled = rules.length >= COUNT_MAX
+  $('empty').hidden = rules.length > 0
+  $('add-empty').hidden = readonly
+  const list = $('rules'); list.innerHTML = ''
+  rules.forEach((r, i) => {
+    const li = document.createElement('li')
+    li.className = 'rule' + (r.enabled ? '' : ' off'); li.dataset.id = r.id; li.draggable = !readonly
+    li.innerHTML = `<span class="handle" aria-hidden="true">⋮⋮</span><span class="index">${i + 1}</span>
+      <div class="rule-body" role="button" tabindex="${readonly ? -1 : 0}"><p class="rule-name"></p><p class="rule-text"></p></div>
+      <span class="count">${len(r.content)}</span>
+      <button class="switch" role="switch" aria-checked="${r.enabled}" aria-label="启用 ${r.name}" ${readonly ? 'disabled' : ''}></button>`
+    li.querySelector('.rule-name').textContent = r.name
+    li.querySelector('.rule-text').textContent = r.content
+    li.querySelector('.rule-body').onclick = () => !readonly && openDrawer(r)
+    li.querySelector('.rule-body').onkeydown = e => { if (!readonly && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); openDrawer(r) } }
+    li.querySelector('.switch').onclick = () => toggle(r)
+    li.ondragstart = () => { dragId = r.id; li.classList.add('dragging') }
+    li.ondragend = () => { dragId = null; render() }
+    li.ondragover = e => { e.preventDefault(); li.classList.add('drop-target') }
+    li.ondragleave = () => li.classList.remove('drop-target')
+    li.ondrop = e => { e.preventDefault(); move(dragId, r.id) }
+    list.appendChild(li)
+  })
+}
+
+function toggle(r) {
+  if (!r.enabled && enabledTotal() + len(r.content) > TOTAL_MAX) { toast(`启用后合计超过 ${TOTAL_MAX} 字`); return }
+  r.enabled = !r.enabled; render(); toast(r.enabled ? '已启用，下一次运行起生效' : '已停用，下一次运行起生效')
+}
+
+function move(fromId, toId) {
+  if (fromId == null || fromId === toId) return render()
+  const from = rules.findIndex(r => r.id === fromId), to = rules.findIndex(r => r.id === toId)
+  const [item] = rules.splice(from, 1); rules.splice(to, 0, item); render(); toast('顺序已保存')
+}
+
+function openDrawer(rule) {
+  editing = rule
+  $('drawer-title').textContent = rule ? '编辑规则' : '新建规则'
+  $('name').value = rule?.name ?? ''; $('content').value = rule?.content ?? ''
+  $('delete').hidden = !rule
+  validate(); $('mask').classList.add('open'); $('drawer').classList.add('open'); setTimeout(() => $('name').focus(), 200)
+}
+function closeDrawer() { $('mask').classList.remove('open'); $('drawer').classList.remove('open'); editing = null }
+
+function validate() {
+  const name = $('name').value.trim(), content = $('content').value.trim()
+  $('name-count').textContent = `${len($('name').value)} / 40`
+  $('content-count').textContent = `${len($('content').value)} / ${ITEM_MAX}`
+  let error = ''
+  if (len(content) > ITEM_MAX) error = `超过 ${ITEM_MAX} 字`
+  else if (SECRET.test(content)) error = '内容含有密钥，不能保存'
+  else {
+    const others = rules.filter(r => r !== editing)
+    const willEnable = editing ? editing.enabled : true
+    if (willEnable && enabledTotal(others) + len(content) > TOTAL_MAX) error = `已启用规则合计将超过 ${TOTAL_MAX} 字`
+  }
+  $('content-error').textContent = error
+  $('content').classList.toggle('invalid', Boolean(error))
+  $('save').disabled = !name || !content || Boolean(error)
+}
+
+function save() {
+  const name = $('name').value.trim(), content = $('content').value.trim()
+  if (editing) Object.assign(editing, { name, content })
+  else rules.push({ id: nextId++, name, content, enabled: true })
+  closeDrawer(); render(); toast('已保存，下一次运行起生效')
+}
+
+$('add').onclick = $('add-empty').onclick = () => openDrawer(null)
+$('close').onclick = $('cancel').onclick = $('mask').onclick = closeDrawer
+$('name').oninput = $('content').oninput = validate
+$('save').onclick = save
+$('delete').onclick = () => { $('confirm-title').textContent = `删除「${editing.name}」`; $('confirm').showModal() }
+$('confirm-cancel').onclick = () => $('confirm').close()
+$('confirm-ok').onclick = () => { rules = rules.filter(r => r !== editing); $('confirm').close(); closeDrawer(); render(); toast('已删除') }
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && $('drawer').classList.contains('open')) closeDrawer() })
+document.querySelectorAll('.proto [data-role]').forEach(b => b.onclick = () => {
+  readonly = b.dataset.role === 'viewer'
+  document.querySelectorAll('.proto [data-role]').forEach(x => x.classList.toggle('on', x === b)); render()
+})
+$('proto-empty').onclick = () => { rules = []; render() }
+render()
+</script>
+</body>
+</html>

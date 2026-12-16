@@ -5,7 +5,6 @@ import { ElMessage } from 'element-plus'
 
 import { useCollabConversationStore } from '@/stores/collab-conversations'
 import { useNotificationStore, type NotificationTab } from '@/stores/notifications'
-import { useUiModeStore } from '@/stores/ui-mode'
 import type { UserNotification } from '@/types/domain'
 import { formatActivityTime } from '@/utils/activity-time'
 import { notificationGlyph, notificationLocation, notificationPlainText, notificationText } from '@/utils/notifications'
@@ -15,7 +14,6 @@ import { notificationGlyph, notificationLocation, notificationPlainText, notific
  * 由 App 底部“通知”标签打开这一页。点一条标为已读并跳转；页面重新可见时刷新（不新增推送通道）。
  */
 const router = useRouter()
-const uiMode = useUiModeStore()
 const notifications = useNotificationStore()
 const conversations = useCollabConversationStore()
 
@@ -46,7 +44,7 @@ async function readAll() {
 }
 
 async function openItem(item: UserNotification) {
-  const location = notificationLocation(item, uiMode.mode)
+  const location = notificationLocation(item)
   const wasUnreadMention = item.kind === 'mention' && !item.read
   void notifications.markRead(item).then(() => {
     if (wasUnreadMention) syncConversationMentions()

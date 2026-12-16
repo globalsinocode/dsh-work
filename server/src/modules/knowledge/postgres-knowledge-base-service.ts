@@ -1,3 +1,4 @@
+import { tenantId } from '../../domain/tenant.ts'
 import { randomUUID } from 'node:crypto'
 
 import { inspectDocumentRetrieval, invalidateDocumentRetrieval } from './document-retrieval-health.ts'
@@ -27,8 +28,7 @@ import { expandKnowledgeScope, normalizeSessionKnowledgeBases } from './knowledg
 import { summarizeKnowledgeTree, type KnowledgeSubtreeStatistics } from './knowledge-tree-statistics.ts'
 import { WeKnoraRequestError, WeKnoraUnavailableError, type WeKnoraClient, type WeKnoraDocument } from './weknora-client.ts'
 
-const tenantId = 'tenant-dsh-work'
-const levelRank: Record<KnowledgeLevel, number> = { none: 0, view: 1, docs: 2, bases: 3 }
+const levelRank: Record<KnowledgeLevel, number> = { none: 0, view: 1, bases: 2 }
 const maxPreviewBytes = 200 * 1024
 
 interface BaseRow {
@@ -44,6 +44,7 @@ interface BaseRow {
   ownerName: string | null
   ownedByMe: boolean
   parentId: string | null
+  maintainedByMe: boolean
 }
 
 interface GrantRow extends KnowledgeGrantView {
@@ -265,6 +266,11 @@ export class PostgresKnowledgeBaseService implements KnowledgeBaseService {
             values (${`knowledge-grant-${randomUUID()}`}, ${tenantId}, ${id}, ${department.id}, ${includeDescendants}, ${userId}, 'employee')
           `
         }
+        // 员工端新建的知识库由创建人维护文档（RO-S5b），之后由管理员在管理端调整维护人。
+        await query`
+          insert into external_knowledge_base_maintainers (tenant_id, knowledge_base_id, user_id, assigned_by)
+          values (${tenantId}, ${id}, ${userId}, ${userId})
+        `
       })
     } catch (error) {
       // 平台侧没有记录，就只用创建时的原客户端删除新建的远端库；失败或结果未知时登记受控孤库对账事实。
@@ -579,7 +585,14 @@ export class PostgresKnowledgeBaseService implements KnowledgeBaseService {
                   where m.tenant_id = kb.tenant_id and m.user_id = ${userId} and m.department_id = kb.owner_department_id
                )
                or kb.owner_user_id = ${userId}
-             ) as "ownedByMe"
+             ) as "ownedByMe",
+             (
+               exists (
+                 select 1 from external_knowledge_base_maintainers mt
+                  where mt.tenant_id = kb.tenant_id and mt.knowledge_base_id = kb.id and mt.user_id = ${userId}
+               )
+               or kb.owner_user_id = ${userId}
+             ) as "maintainedByMe"
         from external_knowledge_bases kb
         left join org_departments d on d.tenant_id = kb.tenant_id and d.id = kb.owner_department_id
         left join users u on u.tenant_id = kb.tenant_id and u.id = kb.owner_user_id
@@ -596,15 +609,18 @@ export class PostgresKnowledgeBaseService implements KnowledgeBaseService {
     return row
   }
 
-  /** 管理只对归属部门是本人直接所属部门的知识库生效，不沿部门树继承（5.2）。 */
+  /**
+   * 文档管理只属于该知识库的维护人（RO8）；知识库管理（改名、可见部门、删除）属于知识库模块管理员，
+   * 员工端只对归属本人直接所属部门的知识库开放，其余在管理端“企业知识库”处理（5.2）。
+   */
   private async requireManage(userId: string, knowledgeBaseId: string, minimum: 'docs' | 'bases'): Promise<BaseRow> {
     const level = await this.requireLevel(userId, 'view')
     const row = await this.requireVisible(userId, knowledgeBaseId)
-    if (levelRank[level] < levelRank[minimum] || !row.ownedByMe) {
-      throw accessDenied(minimum === 'docs' ? '只能管理归属你所在部门的知识库中的文档' : '只能管理归属你所在部门的知识库')
-    }
+    if (minimum === 'docs' && !row.maintainedByMe) throw accessDenied('只有该知识库的维护人可以管理文档')
+    if (minimum === 'bases' && (level !== 'bases' || !row.ownedByMe)) throw accessDenied('只能管理归属你所在部门的知识库')
     return row
   }
+
 
   /**
    * 文档必须属于这个知识库：先向 WeKnora 查询文档所属知识库，再执行操作（第 11 节）。用文档元数据批量
@@ -704,7 +720,8 @@ export class PostgresKnowledgeBaseService implements KnowledgeBaseService {
       ownerDepartmentName: row.ownerDepartmentName,
       ownerUserId: row.ownerUserId,
       ownerName: row.ownerName,
-      canManageDocuments: row.ownedByMe && levelRank[level] >= levelRank.docs,
+      // 维护人（RO-S5b）管理文档；个人库的所有者始终能管理自己库里的文档。
+      canManageDocuments: row.maintainedByMe,
       canManageBase: row.ownedByMe && level === 'bases',
       subtreeDocumentCount: summary?.subtreeDocumentCount ?? null,
       subtreeProcessingCount: summary?.subtreeProcessingCount ?? null,

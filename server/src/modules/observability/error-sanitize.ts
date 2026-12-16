@@ -1,3 +1,5 @@
+import { dirname, isAbsolute, relative, resolve, sep } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { stripVTControlCharacters } from 'node:util'
 
 import { detectValues } from '../data-protection/data-protection-detectors.ts'
@@ -9,6 +11,8 @@ import { diagnosticMessage } from '../../security/safe-observability.ts'
  *
  * - 消息：`diagnosticMessage`（首行、凭据、网址、结构化数据）之后，再按数据防护内置规则遮盖密钥与个人信息。
  * - 堆栈：逐行解析为帧，只保留函数名、文件名（去掉路径与查询参数）与行列号；解析不出的行丢弃。
+ * - 服务端堆栈（错误记录定位优化 EL4）：路径改为相对服务端根目录，根目录之外的只留 `<外部>/文件名`，
+ *   `node_modules` 内的留 `node_modules/<包名>/文件名`。
  */
 
 const EMPTY_POLICY = { terms: [], allowlist: [] } as const
@@ -112,4 +116,66 @@ export function normalizeForFingerprint(message: string): string {
 /** 构建产物文件名去掉哈希：`index-3f2a9c.js` → `index.js`。 */
 export function stableFileName(file: string): string {
   return file.replace(/-[A-Za-z0-9_]{6,}(?=\.(?:m?js|css)$)/, '')
+}
+
+/** 服务端根目录（`server/`）：源码与构建产物都在其下（src/…、dist/…）。 */
+const SERVER_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..')
+const OUTSIDE = '<外部>'
+const SAFE_SEGMENT = /^[\w.@-]{1,120}$/
+
+function serverLocation(raw: string, root: string): string | null {
+  let location = raw.replace(/[?#].*$/, '')
+  if (location.startsWith('node:')) return /^node:[\w/.-]{1,120}$/.test(location) ? location : null
+  if (location.startsWith('file://')) {
+    try {
+      location = fileURLToPath(location)
+    } catch {
+      return null
+    }
+  }
+  if (!isAbsolute(location)) return null
+  const segments = location.split(/[\\/]/).filter(Boolean)
+  const base = segments.at(-1) ?? ''
+  if (!SAFE_SEGMENT.test(base)) return null
+  const moduleIndex = segments.lastIndexOf('node_modules')
+  if (moduleIndex >= 0) {
+    const pkg = segments[moduleIndex + 1]?.startsWith('@')
+      ? segments.slice(moduleIndex + 1, moduleIndex + 3).join('/')
+      : segments[moduleIndex + 1]
+    if (pkg && pkg !== base && /^(@[\w.-]{1,80}\/)?[\w.-]{1,80}$/.test(pkg)) return `node_modules/${pkg}/${base}`
+    return `${OUTSIDE}/${base}`
+  }
+  const relativePath = relative(root, location)
+  if (!relativePath || relativePath.startsWith('..') || isAbsolute(relativePath)) return `${OUTSIDE}/${base}`
+  const parts = relativePath.split(sep)
+  return parts.every(part => SAFE_SEGMENT.test(part)) ? parts.join('/') : `${OUTSIDE}/${base}`
+}
+
+/** 服务端堆栈帧：位置为相对服务端根目录的路径。 */
+export function parseServerStackFrames(value: unknown, root = SERVER_ROOT): StackFrame[] {
+  if (typeof value !== 'string' || !value) return []
+  const frames: StackFrame[] = []
+  for (const rawLine of stripVTControlCharacters(value).split(/\r?\n/)) {
+    if (frames.length >= MAX_FRAMES) break
+    const match = V8_FRAME.exec(rawLine)
+    if (!match) continue
+    const file = serverLocation(match[2]!, root)
+    const line = Number(match[3])
+    const column = Number(match[4])
+    if (!file || !Number.isInteger(line) || !Number.isInteger(column)) continue
+    frames.push({ fn: functionName(match[1]), file, line, column })
+  }
+  return frames
+}
+
+export function sanitizeServerStack(value: unknown, root = SERVER_ROOT): string | null {
+  const frames = parseServerStackFrames(value, root)
+  return frames.length ? formatStackFrames(frames) : null
+}
+
+/** 同类判定用的第一个项目源码帧 `相对路径:函数名`（不含行列号）；没有项目源码帧时用第一帧。 */
+export function projectFrameKey(frames: readonly StackFrame[]): string {
+  const frame = frames.find(item => !item.file.startsWith('node_modules/') && !item.file.startsWith(`${OUTSIDE}/`) && !item.file.startsWith('node:'))
+    ?? frames[0]
+  return frame ? `${frame.file}:${frame.fn}` : ''
 }

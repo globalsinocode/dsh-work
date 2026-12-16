@@ -6,7 +6,6 @@ import { Bell, Close } from '@element-plus/icons-vue'
 
 import { useCollabConversationStore } from '@/stores/collab-conversations'
 import { useNotificationStore, type NotificationTab } from '@/stores/notifications'
-import { useUiModeStore } from '@/stores/ui-mode'
 import type { UserNotification } from '@/types/domain'
 import { formatActivityTime } from '@/utils/activity-time'
 import { notificationGlyph, notificationLocation, notificationPlainText, notificationText } from '@/utils/notifications'
@@ -25,7 +24,6 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{ navigate: [] }>()
 
 const router = useRouter()
-const uiMode = useUiModeStore()
 const notifications = useNotificationStore()
 const conversations = useCollabConversationStore()
 const open = ref(false)
@@ -103,7 +101,7 @@ async function readAll() {
 }
 
 async function openItem(item: UserNotification) {
-  const location = notificationLocation(item, uiMode.mode)
+  const location = notificationLocation(item)
   const wasUnreadMention = item.kind === 'mention' && !item.read
   void notifications.markRead(item).then(() => {
     if (wasUnreadMention) syncConversationMentions()

@@ -90,46 +90,33 @@ test('共享文件列表支持名称搜索与游标分页，且不含已移除�
   assert.equal(second.nextCursor, null, '到末尾不再返回游标')
 })
 
-test('可选动作由服务端按角色判定：负责人可移除全部，成员仅自己上传的，只读成员不可移除', async () => {
+test('可选动作由服务端判定：成员都可移除任一文件，非成员被拒', async () => {
   const workspaceId = 'ws-files-perms'
   const ownerId = `${workspaceId}-owner`
   const memberId = `${workspaceId}-member`
-  const viewerId = `${workspaceId}-viewer`
-  await seedUser(ownerId, '权限负责人')
+  const outsiderId = `${workspaceId}-outsider`
+  await seedUser(ownerId, '权限创建人')
   await seedUser(memberId, '权限成员')
-  await seedUser(viewerId, '权限只读')
+  await seedUser(outsiderId, '权限外部人')
   await seedTeamWorkspace(workspaceId, [
     { userId: ownerId, role: 'owner' },
     { userId: memberId, role: 'member' },
-    { userId: viewerId, role: 'viewer' },
   ])
-  await seedFile({ id: `${workspaceId}-by-owner`, workspaceId, name: '负责人上传.xlsx', uploadedBy: ownerId, createdAt: '2026-09-01T00:00:00.000Z' })
+  await seedFile({ id: `${workspaceId}-by-owner`, workspaceId, name: '创建人上传.xlsx', uploadedBy: ownerId, createdAt: '2026-09-01T00:00:00.000Z' })
   await seedFile({ id: `${workspaceId}-by-member`, workspaceId, name: '成员上传.xlsx', uploadedBy: memberId, createdAt: '2026-09-02T00:00:00.000Z' })
 
-  const asOwner = await content.listWorkspaceFiles({ workspaceId, actorUserId: ownerId })
-  assert.deepEqual(asOwner.items.map(item => [item.id, item.removable]), [
-    [`${workspaceId}-by-member`, true],
-    [`${workspaceId}-by-owner`, true],
-  ], '负责人可移除两个文件')
+  for (const actorUserId of [ownerId, memberId]) {
+    const listed = await content.listWorkspaceFiles({ workspaceId, actorUserId })
+    assert.deepEqual(listed.items.map(item => [item.id, item.removable]), [
+      [`${workspaceId}-by-member`, true],
+      [`${workspaceId}-by-owner`, true],
+    ], '成员权限相同，都可移除两个文件')
+  }
 
-  const asMember = await content.listWorkspaceFiles({ workspaceId, actorUserId: memberId })
-  assert.deepEqual(asMember.items.map(item => [item.id, item.removable]), [
-    [`${workspaceId}-by-member`, true],
-    [`${workspaceId}-by-owner`, false],
-  ])
-
-  const asViewer = await content.listWorkspaceFiles({ workspaceId, actorUserId: viewerId })
-  assert.equal(asViewer.items.every(item => item.removable), false, '只读成员不可移除任何文件')
-  assert.equal(asViewer.items.every(item => item.canDownload), true, '只读成员仍可下载')
-
-  await assert.rejects(
-    content.removeWorkspaceFile(workspaceId, `${workspaceId}-by-owner`, memberId),
-    /只有负责人、管理员或上传人本人/,
-  )
-  await assert.rejects(
-    content.removeWorkspaceFile(workspaceId, `${workspaceId}-by-member`, viewerId),
-    /只有负责人、管理员或上传人本人/,
-  )
+  await assert.rejects(content.removeWorkspaceFile(workspaceId, `${workspaceId}-by-owner`, outsiderId))
+  await content.removeWorkspaceFile(workspaceId, `${workspaceId}-by-owner`, memberId)
+  const after = await content.listWorkspaceFiles({ workspaceId, actorUserId: ownerId })
+  assert.deepEqual(after.items.map(item => item.id), [`${workspaceId}-by-member`])
 })
 
 test('逻辑移除保留对象与历史引用，旧 ID 下载被拒绝', async () => {
@@ -949,14 +936,14 @@ async function seedUser(id: string, displayName: string) {
     ) values (${id}, ${tenantId}, ${`directory:${id}`}, ${displayName}, null, 'active', 'local', true)
   `
   await database`
-    insert into user_roles (tenant_id, user_id, role_id, source_key)
-    values (${tenantId}, ${id}, 'role-employee', 'local') on conflict do nothing
+    insert into user_roles (tenant_id, user_id, role_id)
+    values (${tenantId}, ${id}, 'role-employee') on conflict do nothing
   `
 }
 
 async function seedTeamWorkspace(
   workspaceId: string,
-  members: Array<{ userId: string; role: 'owner' | 'admin' | 'member' | 'viewer' }>,
+  members: Array<{ userId: string; role: 'owner' | 'member' }>,
 ) {
   const ownerId = members[0]?.userId ?? 'U00001'
   await database`

@@ -44,7 +44,6 @@ const emit = defineEmits<{
   submit: [payload: { prompt: string; files: File[]; workspaceId: string; mentions: string[]; confirm: () => void }]
   stop: []
   'remove-reference': [fileId: string]
-  'open-files': []
   'clear-skill': []
 }>()
 </script>
@@ -80,7 +79,6 @@ const emit = defineEmits<{
     :selected-skill-name="selectedSkillName"
     :prompt-enhancement-enabled="promptEnhancementEnabled"
     :pin-expanded="pinExpanded"
-    @open-files="emit('open-files')"
     @clear-skill="emit('clear-skill')"
     @submit="emit('submit', $event)"
     @stop="emit('stop')"

@@ -201,6 +201,19 @@ test('admin list endpoints paginate and filter on the server', async () => {
   assert.equal(byOther.total, 0)
   assert.equal(byOther.filterUser, null)
   assert.equal(sessionPage.filterUser, undefined)
+  // 按运行编号定位（错误记录定位优化 EL3）：只列该运行所在的会话；找不到时列表为空、located 为 null。
+  const byRun = await operations.getSessions({ runId })
+  assert.equal(byRun.total, 1)
+  assert.equal(byRun.located?.runId, runId)
+  assert.equal(byRun.items[0]!.id, byRun.located?.sessionId)
+  const bySession = await operations.getSessions({ sessionId: byRun.located!.sessionId })
+  assert.deepEqual([bySession.total, bySession.located?.runId], [1, null])
+  // 定位时忽略员工、状态与搜索词等其余筛选。
+  const filteredAway = await operations.getSessions({ runId, user: 'user-not-here', status: 'failed', query: 'no-such-title' })
+  assert.deepEqual([filteredAway.total, filteredAway.items[0]?.id], [1, byRun.located?.sessionId])
+  const missing = await operations.getSessions({ runId: 'run-does-not-exist' })
+  assert.deepEqual([missing.total, missing.located], [0, null])
+  assert.equal(sessionPage.located, undefined)
   // 没有传终端的运行记为“无终端”（UO-S1）。
   const [terminal] = await database<{ clientTerminal: string | null }[]>`select client_terminal as "clientTerminal" from runs where id = ${runId}`
   assert.equal(terminal?.clientTerminal, 'none')

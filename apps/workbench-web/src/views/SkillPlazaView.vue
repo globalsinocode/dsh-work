@@ -44,7 +44,7 @@ const visibleSkills = computed(() => {
 })
 
 function useSkill(skill: WorkbenchSkill) {
-  void router.push({ path: '/workbench', query: { skill: `${skill.id}@${skill.version}` } })
+  void router.push({ name: 'collab-chats', query: { skill: skill.id } })
 }
 
 function showDetails(skill: WorkbenchSkill) {

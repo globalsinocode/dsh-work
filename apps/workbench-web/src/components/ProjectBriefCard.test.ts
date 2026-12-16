@@ -53,7 +53,7 @@ describe('ProjectBriefCard（项目空间 S1）', () => {
     expect(wrapper.find('[data-testid="project-brief-edit"]').exists()).toBe(true)
   })
 
-  it('invites editors to write the first brief and tells others who can', async () => {
+  it('invites editors to write the first brief', async () => {
     vi.spyOn(workbenchApi, 'getProjectBrief').mockResolvedValue(null)
     const editor = mountCard()
     await flushPromises()
@@ -62,7 +62,6 @@ describe('ProjectBriefCard（项目空间 S1）', () => {
     const reader = mountCard({ canEdit: false })
     await flushPromises()
     expect(reader.find('[data-testid="project-brief-create"]').exists()).toBe(false)
-    expect(reader.text()).toContain('负责人或管理员可以填写简报')
   })
 
   it('saves a new version, clears the due date, and keeps input when saving fails', async () => {

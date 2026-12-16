@@ -56,7 +56,6 @@ after(async () => { if (database) await database.dispose() })
 
 async function employee(name = `员工${++sequence}`) {
   const { userId } = await local.createAccount({ username: `dt.e.${++sequence}@example.invalid`, name, password }, adminId)
-  await administration.grantRole({ userId, roleId: 'role-employee', actorId: adminId })
   return userId
 }
 
@@ -167,11 +166,9 @@ test('不能为管理类账号代绑；非平台管理员不能代绑；单个�
   const target = member('第二管理员')
   assert.equal(await code(service.preview(secondAdminId, { mobile: target.phone }, adminId)), 'dingtalk_admin_account')
   const auditor = await employee()
-  const [auditRole] = await database.client<{ id: string }[]>`select id from roles where permissions ? 'audit:read' and id <> 'role-platform-admin' limit 1`
-  if (auditRole) {
-    await administration.grantRole({ userId: auditor, roleId: auditRole.id, actorId: adminId })
-    assert.equal(await code(service.preview(auditor, { mobile: target.phone }, adminId)), 'dingtalk_admin_account')
-  }
+  const auditRole = await administration.createRole({ name: '审计查看', permissions: ['audit:read'], actorId: adminId })
+  await administration.grantRole({ userId: auditor, roleId: auditRole.id, actorId: adminId })
+  assert.equal(await code(service.preview(auditor, { mobile: target.phone }, adminId)), 'dingtalk_admin_account')
   const plain = await employee()
   assert.equal(await code(service.preview(plain, { mobile: target.phone }, plain)), 'permission_denied')
 

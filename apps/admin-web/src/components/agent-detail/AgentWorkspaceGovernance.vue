@@ -6,6 +6,7 @@ import { StatusTag } from '@dsh-work/ui-core'
 import { useListPagination } from '@/composables/use-list-pagination'
 import { useContentStore } from '@/stores/content'
 import type { AgentDefinition } from '@/types/domain'
+import { formatDateTime } from '@/utils/format'
 
 const props = defineProps<{ agent: AgentDefinition; canManage: boolean }>()
 
@@ -52,22 +53,15 @@ async function toggle(next: boolean) {
   }
 }
 
-function formatTime(value: string) {
-  const parsed = new Date(value)
-  return Number.isFinite(parsed.getTime()) ? parsed.toLocaleString('zh-CN', { hour12: false }) : value
-}
 
 watch(() => props.agent.id, load)
 onMounted(load)
 </script>
 
 <template>
-  <section class="content-panel workspace-governance" aria-label="项目空间">
+  <section class="workspace-governance" aria-label="项目空间">
     <div class="governance-row">
-      <div>
-        <strong>允许加入项目空间</strong>
-        <p>关闭后该 Agent 不再出现在项目空间的「添加 Agent」搜索结果中，也不能被加入；已加入的空间、成员关联与既有授权不受影响。</p>
-      </div>
+      <strong>允许加入项目空间</strong>
       <el-switch
         v-if="canManage"
         :model-value="agent.allowWorkspaceJoin"
@@ -88,17 +82,16 @@ onMounted(load)
       <el-table-column label="固定版本" width="100"><template #default="scope"><span class="mono">v{{ scope.row.version }}</span></template></el-table-column>
       <el-table-column label="成员状态" width="110"><template #default="scope"><StatusTag :status="scope.row.memberStatus === 'available' ? 'published' : 'disabled'" :label="scope.row.memberStatus === 'available' ? '可用' : '已停用'" /></template></el-table-column>
       <el-table-column prop="addedBy" label="加入人" min-width="120" />
-      <el-table-column label="加入时间" width="165"><template #default="scope">{{ formatTime(scope.row.createdAt) }}</template></el-table-column>
+      <el-table-column label="加入时间" width="165"><template #default="scope">{{ formatDateTime(scope.row.createdAt) }}</template></el-table-column>
     </el-table>
     <el-pagination v-model:current-page="currentPage" class="list-pagination" background hide-on-single-page layout="prev, pager, next" :total="joinedWorkspaces.length" :page-size="10" />
   </section>
 </template>
 
 <style scoped>
-.workspace-governance { margin-top: 14px; padding: 18px; }
-.workspace-governance h3 { margin: 16px 0 9px; color: var(--color-text-heading); font-size: var(--font-size-body); }
-.governance-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 18px; padding: 14px; border: 1px solid var(--color-border); border-radius: var(--radius-button); background: var(--color-bg-subtle); }
+.workspace-governance { display: flex; flex-direction: column; }
+.workspace-governance h3 { margin: 14px 0 8px; color: var(--color-text-heading); font-size: var(--font-size-body); }
+.governance-row { display: flex; align-items: center; justify-content: space-between; gap: 18px; }
 .governance-row strong { color: var(--color-text-heading); font-size: var(--font-size-caption); }
-.governance-row p { margin: 5px 0 0; color: var(--color-text-secondary); font-size: var(--font-size-badge); line-height: 1.6; }
 .mono { font-family: monospace; }
 </style>

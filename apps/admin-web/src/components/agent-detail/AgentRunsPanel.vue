@@ -4,6 +4,7 @@ import { onMounted, ref, watch } from 'vue'
 import { StatusTag } from '@dsh-work/ui-core'
 import { adminApi } from '@/api/client'
 import type { AgentRunSource, AgentRunSummary } from '@/types/domain'
+import { formatDateTime } from '@/utils/format'
 
 const props = defineProps<{ agentId: string }>()
 
@@ -33,11 +34,6 @@ async function load() {
   }
 }
 
-function formatTime(value: string | null) {
-  if (!value) return '—'
-  const parsed = new Date(value)
-  return Number.isFinite(parsed.getTime()) ? parsed.toLocaleString('zh-CN', { hour12: false }) : value
-}
 
 function duration(run: AgentRunSummary) {
   if (!run.startedAt || !run.endedAt) return '—'
@@ -53,14 +49,14 @@ onMounted(load)
 <template>
   <section class="detail-section" aria-label="运行记录">
     <header class="detail-section__head">
-      <div><h3>运行记录</h3><p>以该 Agent 身份运行的最近 20 个 Run，包括员工对话、主动任务、自动任务与验证；排队中尚未开始的 Run 不在此列。</p></div>
+      <div><h3>运行记录</h3></div>
       <el-button size="small" :loading="loading" @click="load">刷新</el-button>
     </header>
     <el-alert v-if="loadError" type="error" :closable="false" :title="loadError">
       <el-button link type="primary" @click="load">重新读取</el-button>
     </el-alert>
     <el-table v-else v-loading="loading" class="data-table" :data="runs" empty-text="还没有运行记录">
-      <el-table-column label="开始时间" width="170"><template #default="scope">{{ formatTime(scope.row.startedAt ?? scope.row.createdAt) }}</template></el-table-column>
+      <el-table-column label="开始时间" width="170"><template #default="scope">{{ formatDateTime(scope.row.startedAt ?? scope.row.createdAt) }}</template></el-table-column>
       <el-table-column label="来源" width="100"><template #default="scope">{{ sourceLabel[scope.row.source as AgentRunSource] }}</template></el-table-column>
       <el-table-column label="内容" min-width="200"><template #default="scope"><span>{{ scope.row.sessionTitle ?? '—' }}</span><small class="cell-sub">发起人：{{ scope.row.requestedBy }}</small></template></el-table-column>
       <el-table-column label="版本" width="90"><template #default="scope"><span class="mono">{{ scope.row.version ? `v${scope.row.version}` : '—' }}</span></template></el-table-column>

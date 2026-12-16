@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { ChatDotRound, Notebook, Plus, Search, Upload } from '@element-plus/icons-vue'
+import { Notebook, Plus, Search, Upload } from '@element-plus/icons-vue'
 
 import { StatusTag } from '@dsh-work/ui-core'
 import { workbenchApi } from '@/api/client'
@@ -12,7 +12,6 @@ import KnowledgeBaseMoveDialog from '@/components/knowledge/KnowledgeBaseMoveDia
 import KnowledgeGrantDialog from '@/components/knowledge/KnowledgeGrantDialog.vue'
 import type { KnowledgeBase, KnowledgeDocument, KnowledgeDocumentStatus } from '@/types/knowledge'
 import { notifyActionFailure } from '@/utils/feedback'
-import { useUiModeStore } from '@/stores/ui-mode'
 import { describeKnowledgeGrants, formatKnowledgeDate, formatKnowledgeDateTime } from '@/utils/knowledge'
 import { saveBlobAsFile } from '@/utils/save-file'
 
@@ -23,7 +22,6 @@ const route = useRoute()
 const router = useRouter()
 const knowledgeBaseId = computed(() => String(route.params.id ?? ''))
 // B 协作模式没有不指定 AI 同事的新对话，“用这个知识库提问”只在 A 模式显示；B 在单聊输入框中添加。
-const uiMode = useUiModeStore()
 
 const base = ref<KnowledgeBase | null>(null)
 const loadError = ref('')
@@ -67,7 +65,7 @@ const statusLabels: Record<KnowledgeDocumentStatus, { label: string; tone: 'succ
   parsing: { label: '解析中', tone: 'warning' },
   failed: { label: '解析失败', tone: 'failed' },
 }
-const myRight = computed(() => base.value?.canManageBase ? '知识库管理' : base.value?.canManageDocuments ? '文档管理' : '仅查看')
+const myRight = computed(() => base.value?.canManageBase ? '知识库管理' : base.value?.canManageDocuments ? '维护人' : '仅查看')
 const visibleDepartments = computed(() => describeKnowledgeGrants(base.value?.grants ?? []))
 
 let baseToken = 0
@@ -185,11 +183,6 @@ async function watchDeletingState(name: string) {
       deleteWatchTimer = setTimeout(() => { void watchDeletingState(name) }, 4000)
     }
   }
-}
-
-function askWithBase() {
-  if (!base.value) return
-  void router.push({ path: '/workbench', query: { new: String(Date.now()), knowledgeBase: base.value.id } })
 }
 
 function chooseFile() {
@@ -414,7 +407,6 @@ onBeforeUnmount(() => { ++baseToken; ++documentToken; clearTimeout(searchTimer);
           <strong class="knowledge-crumbs__current" aria-current="page">{{ base?.name ?? '知识库' }}</strong>
           <StatusTag v-if="hasHiddenParent" status="warning" label="上级库不可见" />
         </nav>
-        <el-button v-if="base && uiMode.mode !== 'collab'" :icon="ChatDotRound" @click="askWithBase">用这个知识库提问</el-button>
       </div>
 
       <el-alert

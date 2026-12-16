@@ -1,3 +1,4 @@
+import { tenantId } from '../../domain/tenant.ts'
 import { createHash } from 'node:crypto'
 
 import type { DatabaseClient, DatabaseTransaction } from '../../infrastructure/postgres/database.ts'
@@ -19,6 +20,7 @@ import type { PostgresContentService } from '../workbench/application/postgres-c
 import type { PostgresConversationRepository } from '../workbench/application/postgres-conversation-repository.ts'
 import { nextSlotUtc, normalizeSchedule } from '../../domain/execution-schedule.ts'
 import type { RunRecord } from '../run/run-types.ts'
+import { RESTART_RETRY_WINDOW_MS } from '../../domain/restart-retry.ts'
 import type { PostgresAutomationRepository } from './postgres-automation-repository.ts'
 import {
   AutomationReasonCodes,
@@ -33,7 +35,6 @@ import {
 } from './automation-types.ts'
 import { RequestError, invalidRequest, stateConflict } from '../../domain/request-errors.ts'
 
-const tenantId = 'tenant-dsh-work'
 
 function sha256(value: string): string {
   return createHash('sha256').update(value).digest('hex')
@@ -114,7 +115,9 @@ export interface UpdateAutomationInput {
 
 interface AdmissionRequest {
   automationId: string
-  kind: 'scheduled' | 'manual'
+  kind: 'scheduled' | 'manual' | 'retry'
+  /** kind = 'retry'：被自动重试的执行。 */
+  retryOfExecutionId?: string
   triggerId: string
   plannedSlotUtc: string
   requestFingerprint?: string
@@ -525,6 +528,30 @@ export class AutomationService {
   }
 
   /**
+   * 无人值守重试（domain/restart-retry.ts）：服务重启中断、或受理后未开始就中断的定时执行，
+   * 由启动恢复之后调用，作为一次新的触发重新受理（同样经过状态、重叠、配额与授权检查）。
+   * 触发 ID 由原执行派生，重放只返回已有记录；每次执行最多重试一次。
+   */
+  async retryAfterRestart(): Promise<number> {
+    let retried = 0
+    for (const original of await this.automations.listRestartRetryCandidates(RESTART_RETRY_WINDOW_MS)) {
+      try {
+        const execution = await this.admit({
+          automationId: original.automationId,
+          kind: 'retry',
+          triggerId: sha256(`retry|${original.id}`),
+          plannedSlotUtc: original.plannedSlotUtc ?? new Date().toISOString(),
+          retryOfExecutionId: original.id,
+        })
+        if (execution?.admissionStatus === 'accepted') retried += 1
+      } catch (error) {
+        console.error(`automation ${original.automationId} restart retry failed`, error)
+      }
+    }
+    return retried
+  }
+
+  /**
    * 受理核心：任务行锁内完成 去重 → 状态/游标复核 → 重叠 → 配额 →
    * 当前授权 ∩ 上限 → Session/Run/执行关联/游标推进，全部原子提交。
    * 任何一步不通过都落一条带 reason 的终态执行记录（不创建 Run）。
@@ -569,6 +596,7 @@ export class AutomationService {
           requestFingerprint: request.requestFingerprint ?? null,
           admissionStatus: 'skipped',
           reasonCode,
+          retryOfExecutionId: request.retryOfExecutionId ?? null,
         })
         await this.advanceCursorInTx(transaction, request, task)
         return { kind: 'recorded' as const, execution }
@@ -672,6 +700,7 @@ export class AutomationService {
         sessionId: session.id,
         runId: run.id,
         admissionStatus: 'accepted',
+        retryOfExecutionId: request.retryOfExecutionId ?? null,
       })
       await this.advanceCursorInTx(transaction, request, task)
       if (!execution) throw new Error('执行记录创建失败')

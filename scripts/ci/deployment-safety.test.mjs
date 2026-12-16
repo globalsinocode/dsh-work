@@ -32,7 +32,7 @@ const [release, releaseWait, restore, backup, build, preflight, compose, nginxTe
   readFile(releaseWorkflowPath, 'utf8'),
 ])
 
-const upgradeStart = release.indexOf('if [[ -n "${old_release}" && -d "${old_release}" ]]; then\n  if launchctl')
+const upgradeStart = release.indexOf('if [[ -n "${old_release}" && -d "${old_release}" ]]; then\n  if ! stop_launchd_job')
 const upgradeEnd = release.indexOf('\nnode_bin=', upgradeStart)
 assert.notEqual(upgradeStart, -1, 'release upgrade block is missing')
 assert.notEqual(upgradeEnd, -1, 'release upgrade block is incomplete')
@@ -115,6 +115,17 @@ assert.match(build, /release-wait\.mjs/)
   }
 }
 
+{
+  // The OAuth callback address carries a one-time authorization code: keep it out of the access log,
+  // both as the request itself and as the Referer of the files that page loads.
+  const nginx = await readFile(join(projectRoot, 'deploy/nginx/default.conf.template'), 'utf8')
+  const workbench = nginx.split(/\nserver \{/).find(block => block.includes('\n  root /srv/workbench;'))
+  assert.match(nginx, /map \$request_uri \$dsh_work_access_log \{\n {2}default 1;\n {2}~\^\/oauth\/mcp\/callback\\\? 0;\n\}/)
+  assert.match(nginx, /map \$request_uri \$dsh_work_referrer_policy \{\n {2}default "same-origin";\n {2}~\^\/oauth\/mcp\/callback\\\? "strict-origin";\n\}/)
+  assert.match(workbench, /\n {2}access_log \/var\/log\/nginx\/access\.log main if=\$dsh_work_access_log;\n/)
+  assert.match(workbench, /\n {2}add_header Referrer-Policy \$dsh_work_referrer_policy always;\n/)
+}
+
 for (const [script, version] of [[buildPath, '0.1.0'], [releasePath, '2026.9.7-01']]) {
   const result = spawnSync('bash', [script, version], { encoding: 'utf8' })
   assert.notEqual(result.status, 0, `${script} accepted non-stable version ${version}`)
@@ -125,6 +136,7 @@ const fixtureRoot = await mkdtemp(join(tmpdir(), 'dsh-work-deployment-safety.'))
 try {
   await verifyDestructiveRestoreFailsClosed(join(fixtureRoot, 'restore'))
   await verifySameFilesystemBackupIsRejected(join(fixtureRoot, 'backup'))
+  await verifyBackupWaitsForServerExit(join(fixtureRoot, 'backup-wait'))
   await verifySensitiveBuildInputIsRejected(join(fixtureRoot, 'build'), build)
   await verifyEndpointRenderer(join(fixtureRoot, 'endpoints'))
   await verifyEndpointConfigurator(join(fixtureRoot, 'endpoint-config'))
@@ -307,6 +319,10 @@ exit 0
   assert.match(result.stderr, /must use a filesystem distinct/)
   const launchctlCalled = await readFile(launchctlLog, 'utf8').then(() => true, () => false)
   assert.equal(launchctlCalled, false, 'backup entered maintenance before validating off-host storage')
+}
+
+for (const [name, source] of [['release.sh', release], ['restore.sh', restore], ['backup.sh', backup]]) {
+  assert.doesNotMatch(source, /launchctl bootout/, `${name} must stop the server through stop_launchd_job, which waits for it to exit`)
 }
 
 console.log('deployment safety contract tests passed')
@@ -597,4 +613,66 @@ printf 'docker\\n' >> ${shellQuote(join(fixture, 'docker.log'))}
 
 function shellQuote(value) {
   return `'${value.replaceAll("'", `'"'"'`)}'`
+}
+
+async function verifyBackupWaitsForServerExit(fixture) {
+  // launchd unloads asynchronously: bootout returns while `print` still finds the job for a few
+  // calls. pg_dump must not start until the job has gone, or it races the server's shutdown writes.
+  const binRoot = join(fixture, 'bin')
+  const currentRoot = join(fixture, 'current')
+  const offHostRoot = join(fixture, 'off-host')
+  const log = join(fixture, 'calls.log')
+  const state = join(fixture, 'launchd.state')
+  await mkdir(join(currentRoot, 'deploy'), { recursive: true })
+  await mkdir(join(currentRoot, 'scripts/deploy'), { recursive: true })
+  await mkdir(binRoot, { recursive: true })
+  await mkdir(offHostRoot, { recursive: true })
+  await writeFile(join(currentRoot, 'deploy/compose.yaml'), 'name: backup-test\nservices: {}\n')
+  await writeFile(state, 'loaded\n')
+  await writeFile(join(fixture, 'runtime.env'), [
+    `PATH=${shellQuote(`${binRoot}:${process.env.PATH ?? '/usr/bin:/bin'}`)}`,
+    `DSH_WORK_OFF_HOST_BACKUP_DIRECTORY=${shellQuote(offHostRoot)}`,
+    `DSH_WORK_DATA_ROOT=${shellQuote(join(fixture, 'data'))}`,
+    'DSH_WORK_POSTGRES_USER=dsh_work',
+    'DSH_WORK_POSTGRES_DB=dsh_work',
+    '',
+  ].join('\n'), { mode: 0o600 })
+  await writeExecutable(join(binRoot, 'df'), `#!/usr/bin/env bash
+case "$2" in
+  ${shellQuote(offHostRoot)}) device=/dev/disk2 ;;
+  *) device=/dev/disk1 ;;
+esac
+printf '%s\\n' 'Filesystem 1024-blocks Used Available Capacity Mounted on' "$device 100 1 99 1% /"
+`)
+  await writeExecutable(join(binRoot, 'launchctl'), `#!/usr/bin/env bash
+state=${shellQuote(state)}
+current=$(cat "$state")
+case "$1" in
+  print)
+    case "$current" in
+      loaded) echo print:loaded >> ${shellQuote(log)}; exit 0 ;;
+      unloading:0) echo gone > "$state"; echo print:gone >> ${shellQuote(log)}; exit 113 ;;
+      unloading:*) echo "unloading:$(( \${current#unloading:} - 1 ))" > "$state"; echo print:unloading >> ${shellQuote(log)}; exit 0 ;;
+      *) echo print:gone >> ${shellQuote(log)}; exit 113 ;;
+    esac ;;
+  bootout) echo bootout >> ${shellQuote(log)}; echo unloading:2 > "$state"; exit 0 ;;
+esac
+exit 0
+`)
+  await writeExecutable(join(binRoot, 'docker'), `#!/usr/bin/env bash
+echo docker >> ${shellQuote(log)}
+exit 42
+`)
+  await writeExecutable(join(currentRoot, 'scripts/deploy/render-endpoint-compose.sh'), `#!/usr/bin/env bash
+printf '%s\\n' ${shellQuote(join(fixture, 'compose.endpoints.yaml'))}
+`)
+  await writeExecutable(join(currentRoot, 'scripts/deploy/install-launchd.sh'), `#!/usr/bin/env bash
+echo restart >> ${shellQuote(log)}
+`)
+
+  const result = spawnSync('bash', [backupPath, fixture, currentRoot], { encoding: 'utf8' })
+  assert.notEqual(result.status, 0, 'the fake pg_dump fails, so the backup must fail')
+  const calls = (await readFile(log, 'utf8')).trim().split('\n')
+  assert.deepEqual(calls, ['print:loaded', 'print:loaded', 'bootout', 'print:unloading', 'print:unloading', 'print:gone', 'docker', 'restart'],
+    'backup must wait until launchd has unloaded the server before pg_dump, then restart it')
 }

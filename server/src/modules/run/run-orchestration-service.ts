@@ -34,7 +34,6 @@ import { withContinuationOutputs } from './orchestration/continuation.ts'
 import { buildConversationContext } from '../../domain/conversation-context.ts'
 import type { ClientTerminal } from '../../domain/usage-analytics.ts'
 import { SessionSummaryEntry } from './orchestration/session-summary-entry.ts'
-import { ProjectArchiveEntry } from './orchestration/project-archive-entry.ts'
 import { PromptEnhancementEntry } from './orchestration/prompt-enhancement-entry.ts'
 import type { PromptEnhancementService } from '../prompt-enhancement/postgres-prompt-enhancement-service.ts'
 import { ExecutionAuthorizationGate } from './orchestration/execution-authorization-gate.ts'
@@ -66,7 +65,6 @@ export class RunOrchestrationService {
   private readonly admin: AdminRunEntry
   private readonly trials: ReleaseTrialEntry
   private readonly background: BackgroundRunEntry
-  private readonly archivist: ProjectArchiveEntry
   readonly promptEnhancements?: PromptEnhancementEntry
 
   constructor(
@@ -98,7 +96,6 @@ export class RunOrchestrationService {
       /** 项目空间 S1：任务线程端口。 */
       projectTasks?: OrchestrationDependencies['projectTasks']
       /** 项目空间 S2：项目档案与档案员整理批次。 */
-      projectArchive?: OrchestrationDependencies['projectArchive']
       /** Platform default IANA timezone for a run's current time; defaults to Asia/Shanghai. */
       timezone?: string
       /** 平台内置 Skill；未接线（测试替身等）时员工侧运行不装配内置 Skill。 */
@@ -121,7 +118,6 @@ export class RunOrchestrationService {
       tasks: options?.tasks,
       memory: options?.memory,
       projectTasks: options?.projectTasks,
-      projectArchive: options?.projectArchive,
       builtinSkills: options?.builtinSkills,
       modelUsage: options?.modelUsage,
       inputPolicy: options?.inputPolicy,
@@ -136,16 +132,11 @@ export class RunOrchestrationService {
     this.trials = new ReleaseTrialEntry(this.deps, this.dispatcher, this.cancellation)
     this.background = new BackgroundRunEntry(this.deps, this.dispatcher)
     this.deps.sessionSummaries = new SessionSummaryEntry(this.deps, this.dispatcher, budget)
-    this.archivist = new ProjectArchiveEntry(this.deps, this.dispatcher, budget)
-    this.deps.projectArchivist = this.archivist
     if (options?.promptEnhancementService) {
       this.promptEnhancements = new PromptEnhancementEntry(this.deps, this.dispatcher, budget, options.promptEnhancementService)
       this.deps.promptEnhancements = this.promptEnhancements
     }
   }
-
-  /** 项目空间 S2：员工任务完成后触发档案员；不抛错。 */
-  scheduleProjectArchive(workspaceId: string, requestedBy: string) { return this.archivist.schedule(workspaceId, requestedBy) }
 
   /** EX-02: first message, summary and recent messages carried by a workbench turn. */
   private async conversationContext(sessionId: string, runId: string) {
@@ -236,7 +227,7 @@ export class RunOrchestrationService {
 
   /**
    * Session access shared by read/write paths (TW-10). Team sessions are shared
-   * discussions: any current member may read; only non-viewer members may write
+   * discussions: any current member may read; any current member may write
    * (send messages, trigger runs). Archived team workspaces keep read access
    * (3-T1 read track) while writes stay fail-closed. Personal/standalone
    * sessions keep the creator-only gate.
@@ -251,7 +242,7 @@ export class RunOrchestrationService {
       await this.deps.authorization.requireTeamRole(
         session.workspaceId,
         userId,
-        mode === 'write' ? ['owner', 'admin', 'member'] : ['owner', 'admin', 'member', 'viewer'],
+        ['owner', 'member'],
         mode === 'read' ? { purpose: 'read' } : {},
       )
     } else if (session.createdBy !== userId) {
@@ -269,7 +260,7 @@ export class RunOrchestrationService {
     const session = await this.requireSessionAccess(sessionId, userId, 'read')
     const thread = await this.deps.conversations.getSessionThread(sessionId, before ? { before } : undefined)
     if (!thread) throw authorizationDenied(`Session 不存在或不可访问：${sessionId}`)
-    // 附带调用者的当前成员角色（读轨）：前端据此对只读成员禁用输入框；
+    // 附带调用者的当前成员角色（读轨）：前端据此对非成员禁用输入框；
     // 个人会话恒为 null，可写性由 createdBy === userId 判断。
     const currentUserRole = this.deps.authorization
       ? await this.deps.authorization.teamRoleOf(session.workspaceId, userId)
@@ -280,7 +271,7 @@ export class RunOrchestrationService {
   /**
    * Discussion message without a Run (TW-10): the message is persisted with
    * sender attribution and run_id=null; it never invokes a model. Only
-   * non-viewer members of an active team workspace may post.
+   * members of an active team workspace may post.
    */
   async postDiscussionMessage(input: {
     userId: string
@@ -312,17 +303,18 @@ export class RunOrchestrationService {
       .update(JSON.stringify([tenantId, session.id, input.userId, key]))
       .digest('hex').slice(0, 32)
     const messageId = `message-discussion-${session.id}-${keyHash}`
+    const projectTasks = this.deps.projectTasks
     const committed = await this.deps.conversations.appendDiscussionMessage({
       sessionId: session.id,
       userId: input.userId,
       content,
       messageId,
       mentionedUserIds,
+      // 项目空间 S3 / TK-S1：任务对话中承接人的发言推进员工任务状态并写为当前进展，与发言同一事务。
+      afterInsert: projectTasks && !input.skipProjectTaskSync
+        ? (transaction) => projectTasks.noteTaskConversationMessage(transaction, session.id, input.userId, content)
+        : undefined,
     })
-    // 项目空间 S3：任务对话中的发言可能推进员工任务状态（承接人首次发言）。
-    if (committed.created && !input.skipProjectTaskSync) {
-      await this.deps.projectTasks?.noteTaskConversationMessage(session.id, input.userId)
-    }
     return { messageId: committed.messageId, sessionId: session.id, created: committed.created }
   }
 

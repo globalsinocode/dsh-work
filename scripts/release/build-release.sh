@@ -55,6 +55,7 @@ mkdir -p \
   "${bundle}/server" \
   "${bundle}/server/config/dsh" \
   "${bundle}/server/config/execution" \
+  "${bundle}/server/config/egress-proxy" \
   "${bundle}/apps/workbench-web" \
   "${bundle}/apps/admin-web" \
   "${bundle}/scripts/deploy" \
@@ -75,6 +76,8 @@ cp "${project_root}/server/config/dsh/runtime-lock.json" "${bundle}/server/confi
 cp "${project_root}/server/config/dsh/execution-container.cordis.patch.yml" "${bundle}/server/config/dsh/"
 cp "${project_root}/server/config/dsh/dsh-work-remote-subprocess.js" "${bundle}/server/config/dsh/"
 cp "${project_root}/server/config/execution/extract_artifact_text.py" "${bundle}/server/config/execution/"
+# 执行容器出站代理（出站白名单方案 5.2）：服务启动时只读挂载进代理容器。
+cp "${project_root}/server/config/egress-proxy/egress_proxy.py" "${bundle}/server/config/egress-proxy/"
 # 平台内置 Skill 随代码发布；服务启动时按 versions.lock.json 校验，缺失或不一致时不启动。
 cp -R "${project_root}/server/config/builtin-skills" "${bundle}/server/config/builtin-skills"
 # Agent 预置定义（功能规则 5.6）：服务启动时读取，缺失时服务不启动。
@@ -93,6 +96,7 @@ deployment_scripts=(
   install-launchd.sh
   install-release-watcher.sh
   issue-intranet-certificate.sh
+  launchd-job.sh
   preflight.sh
   release-version.sh
   render-endpoint-compose.mjs

@@ -21,11 +21,11 @@ const pending = ref<{ bindingToken: string; name: string | null; department: str
 const message = ref(inContainer && loggedOut ? '已退出登录。从钉钉工作台重新打开 dsh-work 时会再次自动登录。' : '')
 const changeTicket = ref<string | null>(changePassword.value && inContainer ? peekBindingTicket() : null)
 const returnTo = (() => {
-  const value = new URLSearchParams(window.location.search).get('return_to') ?? '/workbench'
+  const value = new URLSearchParams(window.location.search).get('return_to') ?? '/c/chats'
   try {
     const target = new URL(value, window.location.origin)
-    return target.origin === window.location.origin ? `${target.pathname}${target.search}${target.hash}` : '/workbench'
-  } catch { return '/workbench' }
+    return target.origin === window.location.origin ? `${target.pathname}${target.search}${target.hash}` : '/c/chats'
+  } catch { return '/c/chats' }
 })()
 
 async function dingtalkLogin() {

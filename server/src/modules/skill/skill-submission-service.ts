@@ -1,3 +1,4 @@
+import { tenantId } from '../../domain/tenant.ts'
 import type { PythonModuleIndex } from '../runtime/execution-backend.ts'
 import { randomUUID } from 'node:crypto'
 import { lstat, readdir, readFile } from 'node:fs/promises'
@@ -20,7 +21,6 @@ import type { SkillArtifactStore } from './skill-artifact-store.ts'
 import { releaseSubmissionDraft } from './skill-submission-review-service.ts'
 import { installationKey } from './skill-identity.ts'
 
-const tenantId = 'tenant-dsh-work'
 const MAX_LISTED_SKILLS = 50
 /** 每位员工同时待审核的提交上限（功能规则 5.6，原型确认为 5）。 */
 export const MAX_PENDING_SUBMISSIONS = 5
@@ -77,10 +77,10 @@ export class SkillSubmissionService {
   async listAvailableSkills(manifest: RuntimeManifest, input: Record<string, unknown>) {
     assertConversation(manifest)
     const query = typeof input['query'] === 'string' ? input['query'].trim().toLowerCase() : ''
-    const context = await this.authorization.authorizeWorkbench({ userId: manifest.user_context.user_id })
-    const installed = (await this.skills.listWorkbenchSkills(context.roleIds))
+    await this.authorization.authorizeWorkbench({ userId: manifest.user_context.user_id })
+    const installed = (await this.skills.listWorkbenchSkills(manifest.user_context.user_id))
       .map(skill => ({ name: skill.name, description: skill.description, source: 'skill-plaza' as const }))
-    const builtin = (this.builtinSkills?.skills ?? [])
+    const builtin = (this.builtinSkills?.skills ?? []).filter(skill => !skill.agentId)
       .map(skill => ({ name: skill.name, description: skill.description, source: 'platform-builtin' as const }))
     const matches = [...installed, ...builtin]
       .filter(skill => !query || `${skill.name}\n${skill.description}`.toLowerCase().includes(query))

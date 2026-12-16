@@ -28,6 +28,7 @@ describe('admin authentication routes', () => {
 
   it('serves local login and mandatory password changes without an authenticated session', () => {
     expect(router.resolve('/login').meta.public).toBe(true)
+    expect(router.resolve('/setup').meta.public).toBe(true)
     expect(router.resolve('/change-password').meta.public).toBe(true)
   })
 
@@ -48,16 +49,13 @@ describe('admin authentication routes', () => {
     expect(route.meta.subtitle).toContain('不会自动修改 Soul、Skill 或权限')
   })
 
-  it('keeps Agent detail read-only and sends editing addresses into the draft flow', async () => {
-    expect(router.resolve('/agents/agent-a/draft').name).toBe('agent-draft')
+  it('serves creating and managing an Agent from one page and maps the old draft and release addresses', async () => {
+    expect(router.resolve('/agents/new').name).toBe('agent-detail')
+    const draft = router.resolve('/agents/agent-a/draft?step=audience')
+    const toDraft = draft.matched[0]!.redirect as (to: unknown) => unknown
+    expect(toDraft(draft)).toMatchObject({ name: 'agent-detail', params: { agentId: 'agent-a' }, query: { section: 'audience' } })
     const legacy = router.resolve('/agents/agent-a/release/trial')
-    const redirect = legacy.matched[0]!.redirect as (to: unknown) => unknown
-    expect(redirect(legacy)).toMatchObject({ name: 'agent-draft', params: { agentId: 'agent-a' }, query: { step: 'release' } })
-
-    const release = router.resolve('/agents/agent-a?section=release')
-    const guard = router.getRoutes().find(route => route.name === 'agent-detail')!.beforeEnter as (to: unknown) => unknown
-    expect(guard(release)).toMatchObject({ name: 'agent-draft', params: { agentId: 'agent-a' }, query: { step: 'release' } })
-    expect(guard(router.resolve('/agents/agent-a?section=profile'))).toMatchObject({ name: 'agent-detail', query: { section: 'overview' } })
-    expect(guard(router.resolve('/agents/agent-a?section=runs'))).toBe(true)
+    const toRelease = legacy.matched[0]!.redirect as (to: unknown) => unknown
+    expect(toRelease(legacy)).toMatchObject({ name: 'agent-detail', params: { agentId: 'agent-a' }, query: { section: 'release' } })
   })
 })

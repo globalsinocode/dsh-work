@@ -57,7 +57,7 @@ export interface AutomationRecord {
   updatedAt: string
 }
 
-export type AutomationExecutionKind = 'scheduled' | 'manual' | 'missed'
+export type AutomationExecutionKind = 'scheduled' | 'manual' | 'missed' | 'retry'
 
 export type AutomationAdmissionStatus = 'accepted' | 'skipped' | 'interrupted'
 
@@ -112,6 +112,8 @@ export interface AutomationExecutionRecord {
   runId: string | null
   admissionStatus: AutomationAdmissionStatus
   reasonCode: string | null
+  /** kind = 'retry' 时：被自动重试的那次执行。 */
+  retryOfExecutionId: string | null
   createdAt: string
   updatedAt: string
   /** 列表投影：关联 Run 的当前状态（未受理为 null）。 */

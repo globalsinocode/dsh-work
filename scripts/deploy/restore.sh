@@ -5,6 +5,9 @@ deploy_root=${1:?Usage: restore.sh DEPLOY_ROOT BACKUP_DIR --confirm}
 backup_dir=${2:?Usage: restore.sh DEPLOY_ROOT BACKUP_DIR --confirm}
 confirmation=${3:-}
 umask 077
+script_directory=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=launchd-job.sh
+source "${script_directory}/launchd-job.sh"
 [[ "${confirmation}" == --confirm ]] || { echo "restore is destructive; repeat with --confirm" >&2; exit 1; }
 
 runtime_env="${deploy_root}/runtime.env"
@@ -38,9 +41,7 @@ cleanup() {
   if [[ "${destructive_started}" == true ]]; then
     label=com.company.dsh-work.server
     service_target="gui/${UID}/${label}"
-    if launchctl print "${service_target}" >/dev/null 2>&1; then
-      launchctl bootout "${service_target}" >/dev/null 2>&1 || true
-    fi
+    stop_launchd_job "${service_target}" >/dev/null 2>&1 || true
     run_compose stop web >/dev/null 2>&1 || true
     echo "restore failed after database replacement began; services remain stopped so partial data is not exposed" >&2
   else
@@ -57,9 +58,8 @@ label=com.company.dsh-work.server
 service_target="gui/${UID}/${label}"
 maintenance_started=true
 trap cleanup EXIT
-if launchctl print "${service_target}" >/dev/null 2>&1; then
-  launchctl bootout "${service_target}"
-fi
+# dropdb --force below must not race connections the exiting server still holds.
+stop_launchd_job "${service_target}"
 run_compose stop web
 
 destructive_started=true

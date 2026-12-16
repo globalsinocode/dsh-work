@@ -1,6 +1,5 @@
 import { normalizeSkillTestScenario } from '../../domain/skill-test-scenario.ts'
 import { MODEL_KEY_PATTERN } from '../../domain/model-key.ts'
-import { archiveDigest, normalizeArchiveItems } from '../../domain/project-archive.ts'
 import { MAX_SKILL_FILES, MAX_SKILL_BYTES } from '../../domain/skill-package-limits.ts'
 import { SKILL_ARTIFACT_REF_PATTERN } from '../../domain/skill-artifact-ref.ts'
 import { isBuiltinSkillReference } from '../../domain/builtin-skill-ref.ts'
@@ -23,7 +22,6 @@ const ARTIFACT_REF_PATTERN = SKILL_ARTIFACT_REF_PATTERN
 const SKILL_FIELDS = new Set(['id', 'name', 'description', 'version', 'instructions', 'artifact_ref', 'instructions_sha256', 'dependencies', 'disable_model_invocation', 'files'])
 const SKILL_FILE_FIELDS = new Set(['path', 'content', 'sha256', 'size'])
 const PROJECT_BRIEF_FIELDS = new Set(['version_id', 'version_no', 'content', 'content_sha256', 'due_date'])
-const PROJECT_ARCHIVE_FIELDS = new Set(['version_id', 'version_no', 'items', 'items_sha256'])
 
 function assertId(name: string, value: string): void {
   if (typeof value !== 'string' || !ID_PATTERN.test(value)) throw new TypeError(`${name} is invalid`)
@@ -216,9 +214,6 @@ export function compileRuntimeManifest(input: RuntimeManifest): CompiledRuntimeM
   if ((input.purpose === 'session-summary') !== (input.summary_target !== undefined)) {
     throw new TypeError('summary_target is required for and only allowed with the session-summary purpose')
   }
-  if ((input.purpose === 'project-archive') !== (input.archive_target !== undefined)) {
-    throw new TypeError('archive_target is required for and only allowed with the project-archive purpose')
-  }
   if ((input.purpose === 'prompt-enhancement') !== (input.prompt_enhancement_target !== undefined)) {
     throw new TypeError('prompt_enhancement_target is required for and only allowed with the prompt-enhancement purpose')
   }
@@ -234,17 +229,6 @@ export function compileRuntimeManifest(input: RuntimeManifest): CompiledRuntimeM
       || input.tools.length || input.skills.length || input.mcp_connections?.length || input.data_scopes.length
       || input.input.file_mounts.length || history.length || summary !== undefined || input.project_context !== undefined) {
       throw new TypeError('prompt-enhancement runs carry no Agent, Workspace, Session, tools, data scopes, files or history')
-    }
-  }
-  if (input.purpose === 'project-archive') {
-    const target = input.archive_target!
-    if (!target || Object.keys(target).some(key => key !== 'workspace_id' && key !== 'update_id')) throw new TypeError('archive_target is invalid')
-    assertId('archive_target.workspace_id', target.workspace_id)
-    assertId('archive_target.update_id', target.update_id)
-    if (input.agent_version_id !== null || input.workspace_id !== '' || input.session_id !== null
-      || input.tools.length || input.skills.length || input.mcp_connections?.length || input.data_scopes.length
-      || input.input.file_mounts.length || history.length || summary !== undefined || input.project_context !== undefined) {
-      throw new TypeError('project-archive runs carry no Agent, Workspace, Session, tools, data scopes, files or history')
     }
   }
   if (input.purpose === 'session-summary') {
@@ -326,7 +310,7 @@ export function compileRuntimeManifest(input: RuntimeManifest): CompiledRuntimeM
   if (mountedBytes > 1024 * 1024) throw new RangeError('mounted extracted text must not exceed 1 MB')
   assertOriginalMounts(input)
 
-  if (input.knowledge_context.length > 3) throw new RangeError('knowledge_context must contain at most 3 documents')
+  if (input.knowledge_context.length > 6) throw new RangeError('knowledge_context must contain at most 6 documents')
   for (const document of input.knowledge_context) {
     assertId('knowledge_context.documentId', document.documentId)
     if (!document.title.trim() || !document.version.trim()) throw new TypeError('knowledge document title and version are required')
@@ -378,8 +362,8 @@ export function compileRuntimeManifest(input: RuntimeManifest): CompiledRuntimeM
 
   if (input.project_context !== undefined) {
     const context = input.project_context
-    if (!context || typeof context !== 'object' || Object.keys(context).some(key => key !== 'brief' && key !== 'archive')
-      || (context.brief === undefined && context.archive === undefined)) throw new TypeError('project_context is invalid')
+    if (!context || typeof context !== 'object' || Object.keys(context).some(key => key !== 'brief')
+      || context.brief === undefined) throw new TypeError('project_context is invalid')
     const brief = context.brief
     if (brief !== undefined) {
       if (!brief || Object.keys(brief).some(key => !PROJECT_BRIEF_FIELDS.has(key))) throw new TypeError('project_context brief has unknown fields')
@@ -388,16 +372,6 @@ export function compileRuntimeManifest(input: RuntimeManifest): CompiledRuntimeM
       if (typeof brief.content !== 'string' || !brief.content.trim() || brief.content.length > 8000) throw new TypeError('project brief content is invalid')
       if (brief.content_sha256 !== sha256(brief.content)) throw new TypeError('project brief content_sha256 does not match content')
       if (brief.due_date !== null && !/^\d{4}-\d{2}-\d{2}$/.test(brief.due_date)) throw new TypeError('project brief due_date is invalid')
-    }
-    const archive = context.archive
-    if (archive !== undefined) {
-      if (!archive || Object.keys(archive).some(key => !PROJECT_ARCHIVE_FIELDS.has(key))) throw new TypeError('project_context archive has unknown fields')
-      assertId('project_context.archive.version_id', archive.version_id)
-      if (!Number.isInteger(archive.version_no) || archive.version_no < 1) throw new TypeError('project archive version_no is invalid')
-      const normalized = normalizeArchiveItems(archive.items)
-      if ('error' in normalized || normalized.items.length !== archive.items.length
-        || normalized.items.some((item, index) => item !== archive.items[index])) throw new TypeError('project archive items are invalid')
-      if (archive.items_sha256 !== archiveDigest(archive.items)) throw new TypeError('project archive items_sha256 does not match items')
     }
   }
 
@@ -417,7 +391,7 @@ export function compileRuntimeManifest(input: RuntimeManifest): CompiledRuntimeM
     if (!['http:', 'https:'].includes(endpoint.protocol) || endpoint.username || endpoint.password || endpoint.hash || endpoint.search) {
       throw new TypeError('mcp_connections[].endpoint 无效')
     }
-    if (!['none', 'bearer'].includes(connection.auth_type)) throw new TypeError('mcp_connections[].auth_type 无效')
+    if (!['none', 'bearer', 'user_token', 'user_oauth'].includes(connection.auth_type)) throw new TypeError('mcp_connections[].auth_type 无效')
     if (!/^[a-f0-9]{64}$/.test(connection.capability_digest)) throw new TypeError('mcp_connections[].capability_digest 必须是 sha256 摘要')
     if (pinnedMcpConnectors.has(connection.connector_id) || pinnedMcpNames.has(connection.server_name)) {
       throw new TypeError('mcp_connections 不允许重复连接器或 server_name')

@@ -19,7 +19,7 @@ function routine(overrides: Partial<AgentRoutine> = {}): AgentRoutine {
     workspaceId: 'ws-purchase', recipientUserId: 'U00002', name: '每日巡检',
     schedule: { kind: 'manual', timezone: 'Asia/Shanghai' }, scheduleRevision: 1,
     nextSlotUtc: null, inputTemplate: { prompt: '检查采购单', budget: {} },
-    approvedRoleIds: [], approvedDataScopes: [], revision: 1, status: 'enabled',
+    revision: 1, status: 'enabled',
     lastAdmissionStatus: null, lastReasonCode: null, createdBy: 'U00001',
     approvedBy: 'U00001', approvedAt: '2026-10-20T00:00:00.000Z',
     createdAt: '2026-10-20T00:00:00.000Z', updatedAt: '2026-10-20T00:00:00.000Z',
@@ -38,6 +38,7 @@ function joined(overrides: Partial<AgentJoinedWorkspaceRecord>): AgentJoinedWork
 describe('AgentRoutinePanel', () => {
   it('offers only project spaces the Agent has joined and can still work in', async () => {
     vi.spyOn(adminApi, 'getAgentRoutines').mockResolvedValue([])
+    vi.spyOn(adminApi, 'getAgentVersionHistory').mockResolvedValue({ items: [] })
     vi.spyOn(adminApi, 'getIdentityUsers').mockResolvedValue({ items: [] } as never)
     const allSpaces = vi.spyOn(adminApi, 'getWorkspaces')
     const joinedSpaces = vi.spyOn(adminApi, 'getAgentJoinedWorkspaces').mockResolvedValue({ items: [
@@ -46,7 +47,7 @@ describe('AgentRoutinePanel', () => {
       joined({ workspaceId: 'ws-disabled', workspaceName: '已停用成员项目', memberStatus: 'disabled' }),
     ] })
     const wrapper = mount(AgentRoutinePanel, {
-      props: { agentId: 'purchase-analyst', versions: [], canManage: true },
+      props: { agentId: 'purchase-analyst', canManage: true },
       global: { plugins: [ElementPlus], stubs: { teleport: true } },
     })
     wrappers.push(wrapper)
@@ -64,6 +65,7 @@ describe('AgentRoutinePanel', () => {
       routine({ id: 'routine-2', name: '不受控 detail', lastAdmissionStatus: 'interrupted', lastReasonCode: 'dispatch_interrupted:token=secret' }),
     ])
     vi.spyOn(adminApi, 'getAgentJoinedWorkspaces').mockResolvedValue({ items: [] } as never)
+    vi.spyOn(adminApi, 'getAgentVersionHistory').mockResolvedValue({ items: [] })
     const wrapper = mount(AgentRoutinePanel, {
       props: { agentId: 'purchase-analyst', versions: [], canManage: false },
       global: { plugins: [ElementPlus], stubs: { teleport: true } },

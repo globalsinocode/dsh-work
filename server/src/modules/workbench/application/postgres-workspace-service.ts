@@ -1,9 +1,9 @@
+import { tenantId } from '../../../domain/tenant.ts'
 import type { DatabaseClient, DatabaseTransaction } from '../../../infrastructure/postgres/database.ts'
 import { authorizationDenied, workspaceAccessDenied } from '../../../domain/authorization-errors.ts'
 import { normalizeWorkspaceId } from '../../../domain/workspace-id.ts'
 import { notFound } from '../../../domain/request-errors.ts'
 
-const tenantId = 'tenant-dsh-work'
 
 export type WorkspaceType = 'personal' | 'team'
 
@@ -12,11 +12,28 @@ export interface AccessibleWorkspace {
   type: WorkspaceType
 }
 
+const KNOWN_PERSONAL_WORKSPACE_CACHE_MAX = 4_096
+
 export class PostgresWorkspaceService {
   private readonly database: DatabaseClient
+  /** 已确认拥有个人空间的 userId 集合（个人空间不可删除，仅用于跳过 listWorkspaces 的重复预检）。 */
+  private readonly knownPersonalWorkspaces = new Set<string>()
 
   constructor(database: DatabaseClient) {
     this.database = database
+  }
+
+  hasKnownPersonalWorkspace(userId: string): boolean {
+    return this.knownPersonalWorkspaces.has(userId)
+  }
+
+  private rememberPersonalWorkspace(userId: string) {
+    if (this.knownPersonalWorkspaces.has(userId)) return
+    if (this.knownPersonalWorkspaces.size >= KNOWN_PERSONAL_WORKSPACE_CACHE_MAX) {
+      const oldest = this.knownPersonalWorkspaces.values().next()
+      if (!oldest.done) this.knownPersonalWorkspaces.delete(oldest.value)
+    }
+    this.knownPersonalWorkspaces.add(userId)
   }
 
   async ensurePersonalWorkspace(userId: string): Promise<AccessibleWorkspace> {
@@ -37,7 +54,10 @@ export class PostgresWorkspaceService {
          and m.user_id = u.id and m.member_role = 'owner'
        where u.tenant_id = ${tenantId} and u.id = ${userId} and u.status = 'active'
     `
-    if (ready) return { id: ready.id, type: 'personal' }
+    if (ready) {
+      this.rememberPersonalWorkspace(userId)
+      return { id: ready.id, type: 'personal' }
+    }
     // An already-provisioned workspace does not override account/tenant revocation.
     const [actor] = await this.database`select u.id from users u join tenants t on t.id = u.tenant_id
       where u.tenant_id = ${tenantId} and u.id = ${userId} and u.status = 'active' and t.status = 'active'`
@@ -74,6 +94,7 @@ export class PostgresWorkspaceService {
       on conflict (tenant_id, workspace_id, user_id) do update
         set member_role = 'owner', added_by = excluded.added_by
     `
+    this.rememberPersonalWorkspace(userId)
     return { id: workspace.id, type: 'personal' }
   }
 

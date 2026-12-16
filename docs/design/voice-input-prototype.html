@@ -1,0 +1,2046 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>dsh-work 语音输入 P0 交互原型</title>
+  <style>
+    :root {
+      --bg: #f4f5f3;
+      --surface: #ffffff;
+      --surface-subtle: #f7f8f6;
+      --border: #dedfdd;
+      --border-strong: #b8bbb7;
+      --text: #222522;
+      --text-secondary: #585f59;
+      --text-muted: #8b8f8b;
+      --accent: #176750;
+      --accent-hover: #0f5f4c;
+      --accent-soft: #e8f5f0;
+      --accent-border: #c9e6d9;
+      --danger: #b42318;
+      --danger-soft: #ffedef;
+      --danger-border: #f5c2c7;
+      --warn: #9a6700;
+      --warn-soft: #fff6db;
+      --dark: #242724;
+      --radius-lg: 16px;
+      --radius-md: 12px;
+      --radius-sm: 8px;
+      --shadow-card: 0 10px 30px rgb(24 25 24 / 6%);
+      --shadow-float: 0 14px 36px rgb(24 25 24 / 13%), 0 2px 8px rgb(24 25 24 / 6%);
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* Top prototype bar */
+    .proto-header {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      background: #1d201d;
+      color: #f4f5f3;
+      padding: 10px 18px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      border-bottom: 1px solid rgb(255 255 255 / 10%);
+    }
+
+    .proto-brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 13px;
+      font-weight: 650;
+      letter-spacing: -0.01em;
+    }
+
+    .proto-badge {
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: rgb(47 179 128 / 22%);
+      color: #7ee2b8;
+      font-size: 11px;
+      font-weight: 600;
+    }
+
+    .view-tabs {
+      display: inline-flex;
+      background: rgb(255 255 255 / 8%);
+      padding: 3px;
+      border-radius: 10px;
+      gap: 2px;
+    }
+
+    .view-tab {
+      border: 0;
+      background: transparent;
+      color: #c5cac6;
+      padding: 6px 12px;
+      border-radius: 8px;
+      font-size: 12.5px;
+      font-weight: 550;
+      cursor: pointer;
+      transition: background 140ms ease, color 140ms ease;
+    }
+
+    .view-tab:hover { color: #fff; }
+    .view-tab.active {
+      background: #ffffff;
+      color: #1d201d;
+      font-weight: 650;
+    }
+
+    /* Main workspace layout */
+    .proto-layout {
+      flex: 1;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 316px;
+      gap: 16px;
+      padding: 16px;
+      max-width: 1360px;
+      width: 100%;
+      margin: 0 auto;
+    }
+
+    @media (max-width: 980px) {
+      .proto-layout {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    /* Stage container */
+    .stage {
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .desktop-shell {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      box-shadow: var(--shadow-card);
+      display: flex;
+      flex-direction: column;
+      min-height: 620px;
+      overflow: hidden;
+    }
+
+    .shell-topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 12px 18px;
+      border-bottom: 1px solid #eceeed;
+      background: #fbfcfb;
+    }
+
+    .shell-title {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      font-size: 14px;
+      font-weight: 650;
+    }
+
+    .agent-dot {
+      width: 28px;
+      height: 28px;
+      border-radius: 9px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      display: grid;
+      place-items: center;
+    }
+
+    .shell-meta {
+      font-size: 12px;
+      color: var(--text-muted);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 600;
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+    .status-pill.warn { background: var(--warn-soft); color: var(--warn); }
+    .status-pill.muted { background: #eff0ee; color: var(--text-secondary); }
+
+    /* Chat messages */
+    .chat-scroll {
+      flex: 1;
+      overflow-y: auto;
+      padding: 20px 22px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      max-height: 410px;
+    }
+
+    .msg {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      max-width: 82%;
+    }
+
+    .msg--user {
+      align-self: flex-end;
+      align-items: flex-end;
+    }
+
+    .msg--agent {
+      align-self: flex-start;
+      align-items: flex-start;
+    }
+
+    .msg-bubble {
+      padding: 10px 14px;
+      border-radius: 14px;
+      font-size: 13.5px;
+      line-height: 1.6;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    .msg--user .msg-bubble {
+      background: #242724;
+      color: #ffffff;
+      border-bottom-right-radius: 4px;
+    }
+
+    .msg--agent .msg-bubble {
+      background: var(--surface-subtle);
+      border: 1px solid #e7e9e6;
+      color: var(--text);
+      border-bottom-left-radius: 4px;
+    }
+
+    .msg-tag {
+      font-size: 11px;
+      color: var(--text-muted);
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+
+    .msg-tag-auto {
+      color: var(--accent);
+      background: var(--accent-soft);
+      padding: 1px 6px;
+      border-radius: 999px;
+      font-weight: 600;
+    }
+
+    /* Browser permission mock banner */
+    .perm-banner {
+      margin: 0 18px 8px;
+      padding: 10px 14px;
+      border-radius: 12px;
+      background: #f0f7f4;
+      border: 1px solid var(--accent-border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      font-size: 12.5px;
+    }
+
+    .perm-actions { display: flex; gap: 6px; flex-shrink: 0; }
+
+    /* Composer (mirrors TaskComposer.vue) */
+    .composer-wrap {
+      padding: 0 18px 18px;
+      position: relative;
+    }
+
+    .composer {
+      position: relative;
+      width: 100%;
+    }
+
+    /* Live voice floating overlay */
+    .voice-overlay {
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: calc(100% + 10px);
+      z-index: 20;
+      background: #ffffff;
+      border: 1px solid var(--accent-border);
+      border-radius: 14px;
+      padding: 12px 14px;
+      box-shadow: var(--shadow-float);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      transition: border-color 140ms ease, background 140ms ease;
+    }
+
+    .voice-overlay.canceling {
+      background: #fff5f6;
+      border-color: var(--danger-border);
+    }
+
+    .voice-overlay-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .voice-wave {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      height: 18px;
+    }
+
+    .voice-wave span {
+      display: block;
+      width: 3px;
+      border-radius: 99px;
+      background: var(--accent);
+      height: 6px;
+      animation: wavePulse 0.9s ease-in-out infinite;
+    }
+
+    .voice-overlay.canceling .voice-wave span {
+      background: var(--danger);
+      animation-play-state: paused;
+      height: 5px;
+    }
+
+    .voice-wave span:nth-child(2) { animation-delay: 0.12s; }
+    .voice-wave span:nth-child(3) { animation-delay: 0.24s; }
+    .voice-wave span:nth-child(4) { animation-delay: 0.36s; }
+    .voice-wave span:nth-child(5) { animation-delay: 0.48s; }
+
+    @keyframes wavePulse {
+      0%, 100% { height: 5px; }
+      50% { height: 17px; }
+    }
+
+    .voice-timer {
+      font-size: 12px;
+      font-variant-numeric: tabular-nums;
+      font-weight: 650;
+      color: var(--accent);
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .voice-overlay.canceling .voice-timer { color: var(--danger); }
+    .voice-timer.countdown { color: var(--danger); }
+
+    .voice-transcript {
+      font-size: 14px;
+      color: var(--text);
+      min-height: 22px;
+      line-height: 1.55;
+    }
+
+    .voice-partial {
+      color: #6c736d;
+    }
+
+    .voice-cancel-icon {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 26px;
+      height: 26px;
+      border-radius: 50%;
+      background: var(--danger);
+      color: #fff;
+    }
+
+    .composer-surface {
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      background: #ffffff;
+      box-shadow: 0 8px 26px rgb(24 25 24 / 5%);
+      overflow: hidden;
+      transition: border-color 140ms ease, box-shadow 140ms ease;
+    }
+
+    .composer-surface:focus-within {
+      border-color: var(--border-strong);
+      box-shadow: 0 0 0 3px rgb(23 103 80 / 6%), 0 10px 28px rgb(24 25 24 / 6%);
+    }
+
+    .composer-files {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      padding: 11px 13px 0;
+    }
+
+    .file-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 6px 3px 9px;
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      background: var(--surface-subtle);
+      font-size: 12px;
+      color: #4e554f;
+    }
+
+    .file-chip button {
+      border: 0;
+      background: transparent;
+      color: #818681;
+      cursor: pointer;
+      width: 18px;
+      height: 18px;
+      border-radius: 4px;
+      display: grid;
+      place-items: center;
+    }
+
+    .file-chip button:hover { color: var(--danger); background: var(--danger-soft); }
+
+    .composer-input {
+      display: block;
+      width: 100%;
+      min-height: 76px;
+      padding: 14px 16px 6px;
+      border: 0;
+      outline: 0;
+      resize: none;
+      font-family: inherit;
+      font-size: 14px;
+      line-height: 1.65;
+      color: var(--text);
+      background: transparent;
+    }
+
+    .composer-input::placeholder { color: #969a96; }
+
+    .composer-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 6px 10px 10px 11px;
+      gap: 10px;
+    }
+
+    .composer-leading,
+    .composer-trailing {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .icon-btn {
+      width: 34px;
+      height: 34px;
+      border: 0;
+      border-radius: 9px;
+      background: transparent;
+      color: #4f544f;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: background 120ms ease, color 120ms ease, transform 120ms ease;
+    }
+
+    .icon-btn:hover { background: #f0f1ef; color: #202320; }
+
+    .mic-btn.recording {
+      background: var(--accent);
+      color: #ffffff;
+      border-radius: 50%;
+      box-shadow: 0 0 0 4px rgb(23 103 80 / 18%);
+    }
+
+    .mic-btn.finalizing {
+      background: var(--accent-soft);
+      color: var(--accent);
+      border-radius: 50%;
+    }
+
+    .send-btn {
+      width: 34px;
+      height: 34px;
+      border: 0;
+      border-radius: 50%;
+      background: var(--dark);
+      color: #ffffff;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: background 120ms ease, transform 120ms ease;
+    }
+
+    .send-btn:not(:disabled):hover { background: var(--accent-hover); transform: translateY(-1px); }
+    .send-btn:disabled { background: #b7bab7; cursor: not-allowed; }
+    .send-btn.stop { background: #a63d48; }
+
+    .blocked-msg {
+      margin: 0;
+      font-size: 12px;
+      color: var(--warn);
+      flex: 1;
+    }
+
+    /* Mobile / DingTalk Simulator Frame */
+    .mobile-stage {
+      display: flex;
+      justify-content: center;
+      padding: 6px 0;
+    }
+
+    .phone-frame {
+      width: 390px;
+      max-width: 100%;
+      height: 680px;
+      background: #f5f6f4;
+      border: 8px solid #222522;
+      border-radius: 36px;
+      box-shadow: 0 22px 50px rgb(24 25 24 / 16%);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      position: relative;
+    }
+
+    .phone-statusbar {
+      background: #ffffff;
+      padding: 8px 18px 4px;
+      display: flex;
+      justify-content: space-between;
+      font-size: 11px;
+      font-weight: 600;
+      color: #222522;
+    }
+
+    .phone-header {
+      background: #ffffff;
+      padding: 8px 14px 10px;
+      border-bottom: 1px solid #eceeed;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 14px;
+      font-weight: 650;
+    }
+
+    .dingtalk-pill {
+      font-size: 11px;
+      color: #1677ff;
+      background: #e8f3ff;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-weight: 600;
+    }
+
+    .phone-chat {
+      flex: 1;
+      overflow-y: auto;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .phone-composer-area {
+      padding: 8px 12px 14px;
+      position: relative;
+    }
+
+    .mobile-pill {
+      background: #ffffff;
+      border: 1px solid #eceeed;
+      border-radius: 28px;
+      min-height: 54px;
+      padding: 6px 10px 6px 16px;
+      box-shadow: 0 8px 26px rgb(0 0 0 / 7%), 0 1px 4px rgb(0 0 0 / 4%);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      transition: border-color 140ms ease, background 140ms ease;
+    }
+
+    .mobile-pill.is-recording {
+      background: var(--accent);
+      border-color: var(--accent);
+    }
+
+    .mobile-pill.is-canceling {
+      background: var(--danger);
+      border-color: var(--danger);
+    }
+
+    .mobile-pill-input {
+      flex: 1;
+      min-width: 0;
+      border: 0;
+      background: transparent;
+      padding: 10px 2px;
+      font-size: 15px;
+      color: var(--text);
+      outline: 0;
+      font-family: inherit;
+    }
+
+    .mobile-pill-input::placeholder {
+      color: #8f9490;
+    }
+
+    .mobile-hold-bar {
+      flex: 1;
+      height: 42px;
+      border: 0;
+      border-radius: 22px;
+      background: transparent;
+      color: #8f9490;
+      font-size: 15px;
+      font-weight: 500;
+      text-align: left;
+      padding: 0 2px;
+      cursor: pointer;
+      user-select: none;
+      -webkit-user-select: none;
+      touch-action: none;
+      transition: color 120ms ease;
+    }
+
+    .mobile-hold-bar.recording,
+    .mobile-hold-bar.canceling {
+      color: #ffffff;
+      font-weight: 650;
+      text-align: center;
+    }
+
+    .mobile-hold-bar.finalizing {
+      color: var(--accent);
+      font-weight: 600;
+      text-align: center;
+    }
+
+    .mobile-pill-actions {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    .mobile-circle-btn {
+      width: 32px;
+      height: 32px;
+      padding: 0;
+      border: 0;
+      border-radius: 50%;
+      background: transparent;
+      color: #1f221f;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: background 120ms ease, transform 120ms ease;
+    }
+
+    .mobile-circle-btn:hover { background: #f2f3f1; }
+    .mobile-circle-btn:active { transform: scale(0.95); }
+    .mobile-pill.is-recording .mobile-pill-actions,
+    .mobile-pill.is-canceling .mobile-pill-actions { display: none; }
+
+    /* Admin Model Governance View (with integrated ASR tab) */
+    .gov-overview {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 10px;
+    }
+
+    @media (max-width: 760px) {
+      .gov-overview { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+
+    .gov-stat {
+      background: var(--surface-subtle);
+      border: 1px solid #e7e9e6;
+      border-radius: 12px;
+      padding: 11px 13px;
+    }
+
+    .gov-stat-label { font-size: 11.5px; color: var(--text-muted); }
+    .gov-stat-val { font-size: 17px; font-weight: 700; margin-top: 3px; color: var(--text); font-variant-numeric: tabular-nums; }
+    .gov-stat-sub { font-size: 11px; color: var(--text-muted); margin-top: 2px; }
+
+    .gov-tabs-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      border-bottom: 1px solid #e6e8e5;
+      padding-bottom: 0;
+      flex-wrap: wrap;
+    }
+
+    .gov-tabs {
+      display: flex;
+      gap: 4px;
+    }
+
+    .gov-tab {
+      border: 0;
+      background: transparent;
+      padding: 9px 14px;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--text-secondary);
+      cursor: pointer;
+      border-bottom: 2px solid transparent;
+      margin-bottom: -1px;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: color 120ms ease, border-color 120ms ease;
+    }
+
+    .gov-tab:hover { color: var(--text); }
+    .gov-tab.active {
+      color: var(--accent);
+      border-bottom-color: var(--accent);
+    }
+
+    .gov-tab-tag {
+      font-size: 10.5px;
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-weight: 650;
+    }
+
+    .gov-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12.5px;
+    }
+
+    .gov-table th {
+      text-align: left;
+      font-weight: 600;
+      color: var(--text-muted);
+      padding: 9px 10px;
+      border-bottom: 1px solid #eceeed;
+      font-size: 11.5px;
+    }
+
+    .gov-table td {
+      padding: 11px 10px;
+      border-bottom: 1px solid #f0f1ef;
+      vertical-align: middle;
+    }
+
+    .gov-pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+    }
+
+    .gov-pill.ok { background: var(--accent-soft); color: var(--accent); }
+    .gov-pill.warn { background: var(--warn-soft); color: var(--warn); }
+    .gov-pill.muted { background: #eff0ee; color: var(--text-secondary); }
+
+    .mono-url {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11.5px;
+      color: var(--text-secondary);
+    }
+
+    .asr-notice {
+      padding: 10px 13px;
+      border-radius: 10px;
+      background: #f5f8f6;
+      border: 1px solid #dce9e2;
+      font-size: 12px;
+      color: var(--text-secondary);
+      line-height: 1.55;
+    }
+
+    /* Admin Speech Settings View */
+    .admin-shell {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      box-shadow: var(--shadow-card);
+      padding: 20px 22px;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+
+    .admin-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      border-bottom: 1px solid #eceeed;
+      padding-bottom: 14px;
+    }
+
+    .admin-head h2 { margin: 0; font-size: 17px; font-weight: 700; }
+    .admin-head p { margin: 4px 0 0; font-size: 12.5px; color: var(--text-muted); }
+
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 12px;
+    }
+
+    .kpi-card {
+      background: var(--surface-subtle);
+      border: 1px solid #e7e9e6;
+      border-radius: 12px;
+      padding: 12px 14px;
+    }
+
+    .kpi-label { font-size: 12px; color: var(--text-muted); }
+    .kpi-value { font-size: 20px; font-weight: 700; margin-top: 3px; font-variant-numeric: tabular-nums; }
+
+    .form-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 14px;
+    }
+
+    @media (max-width: 680px) {
+      .form-grid, .kpi-grid { grid-template-columns: 1fr; }
+    }
+
+    .field { display: flex; flex-direction: column; gap: 5px; }
+    .field.full { grid-column: 1 / -1; }
+    .field label { font-size: 12.5px; font-weight: 600; color: var(--text-secondary); display: flex; align-items: center; gap: 6px; }
+    .lock-badge {
+      font-size: 10.5px;
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: #eff0ee;
+      color: var(--text-secondary);
+      font-weight: 600;
+    }
+
+    .input, .select {
+      height: 38px;
+      padding: 0 11px;
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      font-size: 13px;
+      font-family: inherit;
+      color: var(--text);
+      background: #ffffff;
+      outline: 0;
+    }
+
+    .input:focus, .select:focus { border-color: var(--accent); }
+    .input:disabled, .select:disabled { background: #f3f4f2; color: #8b8f8b; cursor: not-allowed; }
+
+    .field-note { font-size: 11.5px; color: var(--text-muted); }
+    .field-error { font-size: 11.5px; color: var(--danger); font-weight: 550; }
+
+    .switch-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 14px;
+      border-radius: 12px;
+      background: #f7f9f8;
+      border: 1px solid #e3ebe7;
+    }
+
+    .toggle {
+      position: relative;
+      width: 42px;
+      height: 24px;
+      border-radius: 999px;
+      border: 0;
+      background: #c7cbc8;
+      cursor: pointer;
+      flex-shrink: 0;
+      transition: background 150ms ease;
+    }
+
+    .toggle::after {
+      content: "";
+      position: absolute;
+      top: 3px;
+      left: 3px;
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      background: #ffffff;
+      transition: transform 150ms ease;
+    }
+
+    .toggle.on { background: var(--accent); }
+    .toggle.on::after { transform: translateX(18px); }
+
+    /* Right control panel */
+    .sim-panel {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .panel-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .panel-card h3 {
+      margin: 0;
+      font-size: 13.5px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .sim-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 12.5px;
+      color: var(--text-secondary);
+    }
+
+    .btn {
+      height: 34px;
+      padding: 0 13px;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: #ffffff;
+      color: var(--text);
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .btn:hover { background: #f4f5f3; }
+    .btn-primary { background: var(--accent); border-color: var(--accent); color: #ffffff; }
+    .btn-primary:hover { background: var(--accent-hover); }
+    .btn-sm { height: 28px; padding: 0 10px; font-size: 12px; }
+
+    .trace-box {
+      background: #1d201d;
+      color: #d6e2db;
+      border-radius: 10px;
+      padding: 10px;
+      font-size: 11px;
+      line-height: 1.5;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      max-height: 210px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    .toast-host {
+      position: fixed;
+      top: 64px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 90;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      pointer-events: none;
+    }
+
+    .toast {
+      padding: 8px 14px;
+      border-radius: 10px;
+      background: #242724;
+      color: #ffffff;
+      font-size: 12.5px;
+      font-weight: 550;
+      box-shadow: 0 8px 24px rgb(0 0 0 / 18%);
+    }
+
+    .toast.warn { background: #8a5300; }
+    .toast.err { background: var(--danger); }
+    .toast.ok { background: var(--accent); }
+
+    .spin {
+      animation: spin 0.9s linear infinite;
+    }
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <header class="proto-header">
+    <div class="proto-brand">
+      <span>dsh-work</span>
+      <span class="proto-badge">P0 交互原型 · voice-input-plan</span>
+    </div>
+    <nav class="view-tabs" aria-label="原型视图切换">
+      <button type="button" class="view-tab active" data-view="desktop">桌面端（点击启停）</button>
+      <button type="button" class="view-tab" data-view="mobile">移动端 / 钉钉（长按手势）</button>
+      <button type="button" class="view-tab" data-view="admin">管理端「模型治理」整合页</button>
+    </nav>
+  </header>
+
+  <div id="toastHost" class="toast-host" aria-live="polite"></div>
+
+  <main class="proto-layout">
+    <section class="stage">
+      <!-- View 1: Desktop Workbench -->
+      <div id="viewDesktop" class="desktop-shell">
+        <div class="shell-topbar">
+          <div class="shell-title">
+            <span class="agent-dot" aria-hidden="true">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M9 9h6v6H9z"/></svg>
+            </span>
+            <span>研发与运营助手</span>
+          </div>
+        </div>
+
+        <div id="desktopChat" class="chat-scroll"></div>
+
+        <div id="desktopPermBanner" class="perm-banner hidden">
+          <span>浏览器请求麦克风权限（首次点击只授权，不立即开始录音）</span>
+          <div class="perm-actions">
+            <button type="button" class="btn btn-sm" id="btnDenyPermDesktop">拒绝</button>
+            <button type="button" class="btn btn-sm btn-primary" id="btnAllowPermDesktop">允许麦克风</button>
+          </div>
+        </div>
+
+        <div class="composer-wrap">
+          <div class="composer">
+            <div id="desktopVoiceOverlay" class="voice-overlay hidden">
+              <div class="voice-overlay-top">
+                <div class="voice-wave" aria-hidden="true">
+                  <span></span><span></span><span></span><span></span><span></span>
+                </div>
+                <span id="desktopVoiceTimer" class="voice-timer">00:00 / 01:00</span>
+              </div>
+              <div id="desktopVoiceText" class="voice-transcript"></div>
+            </div>
+
+            <div class="composer-surface">
+              <div id="desktopFiles" class="composer-files hidden"></div>
+              <textarea
+                id="desktopInput"
+                class="composer-input"
+                placeholder="继续提问，可 @ 提及 Agent"
+              ></textarea>
+              <div class="composer-row">
+                <div class="composer-leading">
+                  <button type="button" class="icon-btn" id="desktopAddFile" title="添加示例附件（测试有附件时不自动发送）" aria-label="添加示例附件">
+                    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>
+                  </button>
+                </div>
+                <p id="desktopBlocked" class="blocked-msg hidden"></p>
+                <div class="composer-trailing">
+                  <button type="button" class="icon-btn mic-btn" id="desktopMicBtn" title="语音输入（点击开始/结束）" aria-label="语音输入">
+                    <svg id="desktopMicIcon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><path d="M12 19v3"/></svg>
+                  </button>
+                  <button type="button" class="send-btn" id="desktopSendBtn" aria-label="发送消息">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- View 2: Mobile / DingTalk H5 -->
+      <div id="viewMobile" class="mobile-stage hidden">
+        <div class="phone-frame">
+          <div class="phone-statusbar">
+            <span>10:32</span>
+            <span>5G · 94%</span>
+          </div>
+          <div class="phone-header">
+            <span>研发与运营助手</span>
+            <span class="dingtalk-pill">钉钉 H5 · HTTPS</span>
+          </div>
+
+          <div id="mobileChat" class="phone-chat"></div>
+
+          <div id="mobilePermBanner" class="perm-banner hidden" style="margin: 0 10px 6px; padding: 8px 10px; font-size: 11.5px;">
+            <span>首次使用需授权麦克风</span>
+            <div class="perm-actions">
+              <button type="button" class="btn btn-sm" id="btnDenyPermMobile">拒绝</button>
+              <button type="button" class="btn btn-sm btn-primary" id="btnAllowPermMobile">允许</button>
+            </div>
+          </div>
+
+          <div class="phone-composer-area">
+            <!-- Mobile overlay: zero instructional text, only live text + wave + timer / red cancel state -->
+            <div id="mobileVoiceOverlay" class="voice-overlay hidden" style="left: 12px; right: 12px; bottom: calc(100% + 4px);">
+              <div class="voice-overlay-top">
+                <div class="voice-wave" aria-hidden="true">
+                  <span></span><span></span><span></span><span></span><span></span>
+                </div>
+                <span id="mobileVoiceTimer" class="voice-timer">00:00</span>
+                <span id="mobileCancelIcon" class="voice-cancel-icon hidden" aria-hidden="true">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M18 6 6 18M6 6l12 12"/></svg>
+                </span>
+              </div>
+              <div id="mobileVoiceText" class="voice-transcript"></div>
+            </div>
+
+            <div id="mobileFiles" class="composer-files hidden" style="padding: 0 4px 6px;"></div>
+            <p id="mobileBlocked" class="blocked-msg hidden" style="padding: 0 6px 6px;"></p>
+
+            <div id="mobilePill" class="mobile-pill">
+              <input id="mobileTextInput" class="mobile-pill-input" type="text" placeholder="发消息..." />
+              <button id="mobileHoldBtn" class="mobile-hold-bar hidden" type="button">按住说话</button>
+
+              <div class="mobile-pill-actions">
+                <button type="button" class="mobile-circle-btn" id="mobileModeToggle" aria-label="切换到文字输入" title="切换到文字输入">
+                  <svg width="26" height="26" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="14" cy="14" r="11.5"/><rect x="8.5" y="10" width="11" height="8" rx="1.6"/><path d="M11 12.6h.01M14 12.6h.01M17 12.6h.01M11.5 15.6h5" stroke-linecap="round"/></svg>
+                </button>
+
+                <button type="button" class="mobile-circle-btn" id="mobileAddFile" aria-label="添加示例附件" title="添加示例附件">
+                  <svg width="26" height="26" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="14" cy="14" r="11.5"/><path d="M14 9.5v9M9.5 14h9" stroke-linecap="round"/></svg>
+                </button>
+
+                <button type="button" class="send-btn hidden" id="mobileSendBtn" aria-label="发送消息">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- View 3: Admin Model Governance (with integrated ASR tab) -->
+      <div id="viewAdmin" class="admin-shell hidden">
+        <div class="admin-head">
+          <div>
+            <h2>模型治理</h2>
+            
+          </div>
+          <div style="display: flex; align-items: center; gap: 8px;">
+            <span style="font-size: 12px; color: var(--text-muted);">当前操作角色：</span>
+            <select id="adminRoleSelect" class="select" style="height: 32px;">
+              <option value="platform_admin">平台管理员（全权限）</option>
+              <option value="module_admin">模型模块管理员（只改开关与模型）</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="gov-overview">
+          <div class="gov-stat">
+            <div class="gov-stat-label">启用对话 Provider</div>
+            <div class="gov-stat-val">2</div>
+            <div class="gov-stat-sub">共 2 个 · 凭据已配置</div>
+          </div>
+          <div class="gov-stat">
+            <div class="gov-stat-label">默认对话路由</div>
+            <div class="gov-stat-val" style="font-size: 14px; padding-top: 3px;">DeepSeek 官方</div>
+            <div class="gov-stat-sub">经模型网关与数据防护</div>
+          </div>
+          <div class="gov-stat">
+            <div class="gov-stat-label">语音识别</div>
+            <div id="govSpeechStatusVal" class="gov-stat-val" style="font-size: 14px; padding-top: 3px; color: var(--accent);">已开启</div>
+            <div id="govSpeechStatusSub" class="gov-stat-sub">阿里云百炼 · paraformer-realtime-v2</div>
+          </div>
+          <div class="gov-stat">
+            <div class="gov-stat-label">语音累计时长</div>
+            <div id="govSpeechDurVal" class="gov-stat-val">148.6 秒</div>
+            <div id="govSpeechCallsSub" class="gov-stat-sub">12 次调用 · 失败率 8.3%</div>
+          </div>
+        </div>
+
+        <div class="gov-tabs-bar">
+          <div class="gov-tabs" role="tablist" aria-label="模型治理标签页">
+            <button type="button" class="gov-tab" data-gov-tab="providers" role="tab">Provider 与模型</button>
+            <button type="button" class="gov-tab" data-gov-tab="routes" role="tab">模型路由</button>
+            <button type="button" class="gov-tab active" data-gov-tab="speech" role="tab">
+              语音识别
+            </button>
+          </div>
+        </div>
+
+        <!-- Sub-tab 1: Existing LLM Providers -->
+        <div id="govPaneProviders" class="hidden" style="display: flex; flex-direction: column; gap: 12px;">
+          <table class="gov-table">
+            <thead>
+              <tr>
+                <th>Provider</th>
+                <th>服务地址</th>
+                <th>密钥</th>
+                <th>状态</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>DeepSeek 官方</strong><br /><span style="font-size: 11px; color: var(--text-muted);">deepseek · 外部</span></td>
+                <td><span class="mono-url">https://api.deepseek.com</span></td>
+                <td><span class="gov-pill ok">已配置</span></td>
+                <td><span class="gov-pill ok">启用</span></td>
+              </tr>
+              <tr>
+                <td><strong>内部部署模型</strong><br /><span style="font-size: 11px; color: var(--text-muted);">openai-compatible · 内部</span></td>
+                <td><span class="mono-url">http://10.20.4.12:8000/v1</span></td>
+                <td><span class="gov-pill ok">已配置</span></td>
+                <td><span class="gov-pill ok">启用</span></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <!-- Sub-tab 2: Existing LLM Routes -->
+        <div id="govPaneRoutes" class="hidden" style="display: flex; flex-direction: column; gap: 12px;">
+          <table class="gov-table">
+            <thead>
+              <tr>
+                <th>路由</th>
+                <th>路由目标</th>
+                <th>状态</th>
+                <th>说明</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>平台默认模型路由</strong><br /><span style="font-size: 11px; color: var(--text-muted);">primary-model</span></td>
+                <td><strong>DeepSeek Chat</strong><br /><span style="font-size: 11px; color: var(--text-muted);">DeepSeek 官方 / deepseek-chat</span></td>
+                <td><span class="gov-pill ok">当前默认</span></td>
+                <td style="font-size: 12px; color: var(--text-secondary);">—</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <!-- Sub-tab 3: Integrated Speech (ASR) Tab -->
+        <div id="govPaneSpeech" style="display: flex; flex-direction: column; gap: 16px;">
+          <div class="switch-row">
+            <div>
+              <div style="font-size: 13.5px; font-weight: 650;">启用员工端语音输入</div>
+              <div style="font-size: 12px; color: var(--text-secondary); margin-top: 2px;">
+                语音音频实时发往云端识别服务，不经数据防护遮盖
+              </div>
+            </div>
+            <button type="button" id="adminEnabledToggle" class="toggle on" aria-label="启用员工端语音输入"></button>
+          </div>
+
+          <div class="form-grid">
+            <div class="field">
+              <label>服务商</label>
+              <select id="adminProvider" class="select">
+                <option value="dashscope">阿里云百炼</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>识别模型</label>
+              <select id="adminModel" class="select">
+                <option value="paraformer-realtime-v2">paraformer-realtime-v2</option>
+                <option value="fun-asr-realtime">fun-asr-realtime</option>
+              </select>
+            </div>
+            <div class="field full">
+              <label>上游地址</label>
+              <input id="adminWsUrl" class="input" type="text" value="wss://dashscope.aliyuncs.com/api-ws/v1/inference" />
+              <span id="adminWsUrlError" class="field-error hidden"></span>
+            </div>
+            <div class="field">
+              <label>API Key</label>
+              <input id="adminApiKey" class="input" type="password" placeholder="已加密保存（末尾 9f2a），输入新值以覆盖" />
+            </div>
+            <div class="field">
+              <label>单次最长时长（秒）</label>
+              <input id="adminMaxDuration" class="input" type="number" min="10" max="120" value="60" />
+            </div>
+          </div>
+
+          <div class="kpi-grid">
+            <div class="kpi-card">
+              <div class="kpi-label">语音调用次数</div>
+              <div id="kpiCalls" class="kpi-value">12</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">累计有效时长</div>
+              <div id="kpiDuration" class="kpi-value">148.6 秒</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">失败率</div>
+              <div id="kpiFailRate" class="kpi-value">8.3%</div>
+            </div>
+          </div>
+
+          <div style="display: flex; justify-content: flex-end; gap: 8px;">
+            <button type="button" class="btn" id="adminTestBadUrlBtn">填入非法地址测试拦截</button>
+            <button type="button" class="btn btn-primary" id="adminSaveBtn">保存语音配置</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Right Simulator & Protocol Trace Panel -->
+    <aside class="sim-panel">
+      <div class="panel-card">
+        <h3>场景与边界模拟</h3>
+        <div class="field">
+          <label for="simScenario">本次语音识别结果模拟</label>
+          <select id="simScenario" class="select">
+            <option value="normal">正常定稿 → 自动发送给 Agent</option>
+            <option value="max_duration">达到最长时长 → 正常 completed 自动发送</option>
+            <option value="timeout">收尾 4.5s 超时兜底 → 只填输入框不发送</option>
+            <option value="short">说话过短（&lt; 500ms）→ 拦截取消</option>
+            <option value="upstream_err">上游异常 → 报错并记入错误记录</option>
+          </select>
+        </div>
+
+        <div class="sim-item">
+          <span>安全上下文（HTTPS）</span>
+          <button type="button" id="simHttps" class="toggle on" aria-label="切换 HTTPS 安全上下文"></button>
+        </div>
+        <div class="sim-item">
+          <span>模拟首次未授权（prompt）</span>
+          <button type="button" id="simPrompt" class="toggle" aria-label="模拟首次未授权"></button>
+        </div>
+        <div class="sim-item">
+          <span>团队空间 blockedReason 拦截</span>
+          <button type="button" id="simBlocked" class="toggle" aria-label="切换团队空间拦截"></button>
+        </div>
+        <div class="sim-item">
+          <span>模拟 Agent 执行中（running）</span>
+          <button type="button" id="simRunning" class="toggle" aria-label="切换 Agent 执行中"></button>
+        </div>
+        <div style="display: flex; gap: 6px; padding-top: 2px;">
+          <button type="button" class="btn btn-sm" id="simPrefillDraft" style="flex: 1;">预填草稿测试</button>
+          <button type="button" class="btn btn-sm" id="simResetChat" style="flex: 1;">重置对话</button>
+        </div>
+      </div>
+
+      <div class="panel-card">
+        <h3>
+          <span>WS 协议与状态轨迹</span>
+          <button type="button" class="btn btn-sm" id="clearTraceBtn">清空</button>
+        </h3>
+        <div id="traceBox" class="trace-box"></div>
+      </div>
+    </aside>
+  </main>
+
+  <script>
+    (() => {
+      const SAMPLE_SCRIPTS = [
+        [
+          { committed: '', partial: '帮我查一下' },
+          { committed: '', partial: '帮我查一下上周华东区' },
+          { committed: '帮我查一下上周华东区的销售日报，', partial: '' },
+          { committed: '帮我查一下上周华东区的销售日报，', partial: '顺便对比一下' },
+          { committed: '帮我查一下上周华东区的销售日报，顺便对比一下同比变化。', partial: '' },
+        ],
+        [
+          { committed: '', partial: '整理一下昨天' },
+          { committed: '整理一下昨天项目例会的待办事项，', partial: '' },
+          { committed: '整理一下昨天项目例会的待办事项，', partial: '按负责人分组输出' },
+          { committed: '整理一下昨天项目例会的待办事项，按负责人分组输出。', partial: '' },
+        ],
+      ]
+
+      const state = {
+        view: 'admin', // desktop | mobile | admin
+        mobileInputMode: (() => { try { return localStorage.getItem('voiceProtoMobileMode') === 'voice' ? 'voice' : 'keyboard' } catch { return 'keyboard' } })(), // 默认文字输入，记住上次选择
+        voiceStatus: 'idle', // idle | requesting_mic | connecting | recording | finalizing
+        canceling: false,
+        startedWithDraftOrFiles: false,
+        startedAt: 0,
+        elapsedSec: 0,
+        committedText: '',
+        partialText: '',
+        scriptIdx: 0,
+        stepIdx: 0,
+        timerId: null,
+        streamId: null,
+        finalizeId: null,
+        agentReplyId: null,
+        // Settings & simulator
+        adminRole: 'platform_admin',
+        govTab: 'speech', // providers | routes | speech
+        speechEnabled: true,
+        wsUrl: 'wss://dashscope.aliyuncs.com/api-ws/v1/inference',
+        model: 'paraformer-realtime-v2',
+        maxDuration: 60,
+        isSecureContext: true,
+        micPermission: 'granted', // granted | prompt | denied
+        micGrantedInSession: true,
+        blocked: false,
+        running: false,
+        scenario: 'normal',
+        files: [],
+        draft: '',
+        messages: [
+          { role: 'agent', text: '你好，我是研发与运营助手。你可以直接打字，或使用语音快速发起查询与任务。', auto: false },
+        ],
+        stats: { calls: 12, durationSec: 148.6, errors: 1 },
+        traces: [],
+      }
+
+      const $ = (id) => document.getElementById(id)
+
+      function addTrace(dir, msg) {
+        const ts = new Date().toTimeString().slice(0, 8)
+        state.traces.push(`[${ts}] ${dir} ${msg}`)
+        if (state.traces.length > 60) state.traces.shift()
+        $('traceBox').textContent = state.traces.join('\n')
+        $('traceBox').scrollTop = $('traceBox').scrollHeight
+      }
+
+      function toast(msg, kind = '') {
+        const el = document.createElement('div')
+        el.className = `toast ${kind}`
+        el.textContent = msg
+        $('toastHost').appendChild(el)
+        setTimeout(() => el.remove(), 2600)
+      }
+
+      function voiceAvailable() {
+        return state.speechEnabled && state.isSecureContext && !state.running
+      }
+
+      function formatTimer(sec) {
+        const s = Math.max(0, Math.floor(sec))
+        const mm = String(Math.floor(s / 60)).padStart(2, '0')
+        const ss = String(s % 60).padStart(2, '0')
+        return `${mm}:${ss}`
+      }
+
+      function clearTimers() {
+        if (state.timerId) { clearInterval(state.timerId); state.timerId = null }
+        if (state.streamId) { clearInterval(state.streamId); state.streamId = null }
+        if (state.finalizeId) { clearTimeout(state.finalizeId); state.finalizeId = null }
+      }
+
+      function renderMessages() {
+        const html = state.messages.map((m) => `
+          <div class="msg msg--${m.role}">
+            <div class="msg-bubble">${escapeHtml(m.text)}</div>
+            <div class="msg-tag">
+              ${m.role === 'user' ? '员工' : 'Agent'}
+              
+            </div>
+          </div>
+        `).join('')
+        $('desktopChat').innerHTML = html
+        $('mobileChat').innerHTML = html
+        $('desktopChat').scrollTop = $('desktopChat').scrollHeight
+        $('mobileChat').scrollTop = $('mobileChat').scrollHeight
+      }
+
+      function renderFiles() {
+        const hasFiles = state.files.length > 0
+        const html = state.files.map((f, i) => `
+          <span class="file-chip">
+            <span>${escapeHtml(f)}</span>
+            <button type="button" data-rm-file="${i}" aria-label="移除 ${escapeHtml(f)}">×</button>
+          </span>
+        `).join('')
+        $('desktopFiles').innerHTML = html
+        $('mobileFiles').innerHTML = html
+        $('desktopFiles').classList.toggle('hidden', !hasFiles)
+        $('mobileFiles').classList.toggle('hidden', !hasFiles)
+      }
+
+      function renderComposerStates() {
+        const avail = voiceAvailable()
+        const isRec = state.voiceStatus === 'recording' || state.voiceStatus === 'connecting'
+        const isFin = state.voiceStatus === 'finalizing'
+        const activeOverlay = isRec || isFin
+
+        // Sync inputs
+        if ($('desktopInput').value !== state.draft) $('desktopInput').value = state.draft
+        if ($('mobileTextInput').value !== state.draft) $('mobileTextInput').value = state.draft
+
+        // Blocked bar
+        const blockedText = state.blocked ? '团队空间尚未选中可用 Agent 成员' : ''
+        $('desktopBlocked').textContent = blockedText
+        $('desktopBlocked').classList.toggle('hidden', !state.blocked)
+        $('mobileBlocked').textContent = blockedText
+        $('mobileBlocked').classList.toggle('hidden', !state.blocked)
+
+        // Desktop Mic button
+        const dMic = $('desktopMicBtn')
+        dMic.classList.toggle('hidden', !avail)
+        dMic.classList.toggle('recording', isRec)
+        dMic.classList.toggle('finalizing', isFin)
+        if (isFin) {
+          dMic.innerHTML = `<svg class="spin" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 12a9 9 0 1 1-6.2-8.56"/></svg>`
+        } else if (isRec) {
+          dMic.innerHTML = `<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="5" width="14" height="14" rx="3"/></svg>`
+        } else {
+          dMic.innerHTML = `<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><path d="M12 19v3"/></svg>`
+        }
+
+        // Desktop Send / Stop button
+        const dSend = $('desktopSendBtn')
+        const canSend = state.draft.trim().length > 0 && !state.blocked && !state.running
+        dSend.classList.toggle('stop', state.running)
+        dSend.disabled = state.running ? false : !canSend
+        dSend.innerHTML = state.running
+          ? `<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>`
+          : `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 19V5M5 12l7-7 7 7"/></svg>`
+
+        // Desktop Overlay
+        const dOverlay = $('desktopVoiceOverlay')
+        dOverlay.classList.toggle('hidden', !(state.view === 'desktop' && activeOverlay))
+        const remain = Math.max(0, state.maxDuration - state.elapsedSec)
+        const dTimer = $('desktopVoiceTimer')
+        dTimer.textContent = isFin ? '收尾定稿中…' : `${formatTimer(state.elapsedSec)} / ${formatTimer(state.maxDuration)}`
+        dTimer.classList.toggle('countdown', !isFin && remain <= 10)
+        $('desktopVoiceText').innerHTML = `${escapeHtml(state.committedText)}<span class="voice-partial">${escapeHtml(state.partialText)}</span>` || '<span class="voice-partial">正在聆听…</span>'
+
+        // Mobile Controls (reference screenshot: airy white capsule + right circular voice/keyboard & + icons)
+        const showMobileVoice = avail
+        const mPill = $('mobilePill')
+        const mToggle = $('mobileModeToggle')
+        const mAdd = $('mobileAddFile')
+        const mSend = $('mobileSendBtn')
+        mToggle.classList.toggle('hidden', !showMobileVoice)
+        const useVoiceBar = showMobileVoice && state.mobileInputMode === 'voice'
+        $('mobileTextInput').classList.toggle('hidden', useVoiceBar)
+        $('mobileHoldBtn').classList.toggle('hidden', !useVoiceBar)
+
+        mPill.classList.toggle('is-recording', isRec && !state.canceling)
+        mPill.classList.toggle('is-canceling', isRec && state.canceling)
+
+        if (useVoiceBar) {
+          mToggle.setAttribute('aria-label', '切换到文字输入')
+          mToggle.setAttribute('title', '切换到文字输入')
+          mToggle.innerHTML = `<svg width="26" height="26" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="14" cy="14" r="11.5"/><rect x="8.5" y="10" width="11" height="8" rx="1.6"/><path d="M11 12.6h.01M14 12.6h.01M17 12.6h.01M11.5 15.6h5" stroke-linecap="round"/></svg>`
+        } else {
+          mToggle.setAttribute('aria-label', '切换到语音输入')
+          mToggle.setAttribute('title', '切换到语音输入')
+          mToggle.innerHTML = `<svg width="26" height="26" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="14" cy="14" r="11.5"/><circle cx="10.2" cy="14" r="1.4" fill="currentColor" stroke="none"/><path d="M13.5 11.4a3.8 3.8 0 0 1 0 5.2M16.4 9.3a6.8 6.8 0 0 1 0 9.4" stroke-linecap="round"/></svg>`
+        }
+
+        const mHold = $('mobileHoldBtn')
+        mHold.classList.toggle('recording', isRec && !state.canceling)
+        mHold.classList.toggle('canceling', isRec && state.canceling)
+        mHold.classList.toggle('finalizing', isFin)
+        mHold.textContent = isFin ? '识别收尾中…' : (isRec ? (state.canceling ? '松开取消' : '正在说话') : '按住说话')
+
+        const showSendInMobile = state.running || (!useVoiceBar && state.draft.trim().length > 0)
+        mAdd.classList.toggle('hidden', showSendInMobile)
+        mSend.classList.toggle('hidden', !showSendInMobile)
+        mSend.classList.toggle('stop', state.running)
+        mSend.disabled = state.running ? false : !canSend
+        mSend.innerHTML = dSend.innerHTML
+
+        // Mobile Overlay (zero instructional text per review #10)
+        const mOverlay = $('mobileVoiceOverlay')
+        mOverlay.classList.toggle('hidden', !(state.view === 'mobile' && activeOverlay))
+        mOverlay.classList.toggle('canceling', state.canceling)
+        $('mobileCancelIcon').classList.toggle('hidden', !state.canceling)
+        const mTimer = $('mobileVoiceTimer')
+        mTimer.textContent = isFin ? '…' : formatTimer(state.elapsedSec)
+        mTimer.classList.toggle('countdown', !isFin && remain <= 10)
+        $('mobileVoiceText').innerHTML = `${escapeHtml(state.committedText)}<span class="voice-partial">${escapeHtml(state.partialText)}</span>`
+
+        // Permission banners
+        const showPerm = state.voiceStatus === 'requesting_mic'
+        $('desktopPermBanner').classList.toggle('hidden', !(showPerm && state.view === 'desktop'))
+        $('mobilePermBanner').classList.toggle('hidden', !(showPerm && state.view === 'mobile'))
+      }
+
+      function renderAdmin() {
+        const isPlatformAdmin = state.adminRole === 'platform_admin'
+        $('adminEnabledToggle').classList.toggle('on', state.speechEnabled)
+        $('adminProvider').disabled = !isPlatformAdmin
+        $('adminWsUrl').disabled = !isPlatformAdmin
+        $('adminApiKey').disabled = !isPlatformAdmin
+        // 最长时长属「平台配置」，需平台配置修改权限；模型模块管理员只读
+        $('adminMaxDuration').disabled = !isPlatformAdmin
+        $('adminMaxDuration').value = String(state.maxDuration)
+        $('adminModel').value = state.model
+
+        $('kpiCalls').textContent = String(state.stats.calls)
+        $('kpiDuration').textContent = `${state.stats.durationSec.toFixed(1)} 秒`
+        const rate = state.stats.calls > 0 ? ((state.stats.errors / state.stats.calls) * 100).toFixed(1) : '0.0'
+        $('kpiFailRate').textContent = `${rate}%`
+
+        $('govSpeechStatusVal').textContent = state.speechEnabled ? '已开启' : '已关闭'
+        $('govSpeechStatusVal').style.color = state.speechEnabled ? 'var(--accent)' : 'var(--text-muted)'
+        $('govSpeechStatusSub').textContent = `阿里云百炼 · ${state.model}`
+        $('govSpeechDurVal').textContent = `${state.stats.durationSec.toFixed(1)} 秒`
+        $('govSpeechCallsSub').textContent = `${state.stats.calls} 次调用 · 失败率 ${rate}%`
+
+        $('govPaneProviders').classList.toggle('hidden', state.govTab !== 'providers')
+        $('govPaneRoutes').classList.toggle('hidden', state.govTab !== 'routes')
+        $('govPaneSpeech').classList.toggle('hidden', state.govTab !== 'speech')
+        document.querySelectorAll('.gov-tab').forEach((btn) => {
+          btn.classList.toggle('active', btn.dataset.govTab === state.govTab)
+        })
+      }
+
+      function renderAll() {
+        $('viewDesktop').classList.toggle('hidden', state.view !== 'desktop')
+        $('viewMobile').classList.toggle('hidden', state.view !== 'mobile')
+        $('viewAdmin').classList.toggle('hidden', state.view !== 'admin')
+        document.querySelectorAll('.view-tab').forEach((btn) => {
+          btn.classList.toggle('active', btn.dataset.view === state.view)
+        })
+        $('simHttps').classList.toggle('on', state.isSecureContext)
+        $('simPrompt').classList.toggle('on', state.micPermission === 'prompt')
+        $('simBlocked').classList.toggle('on', state.blocked)
+        $('simRunning').classList.toggle('on', state.running)
+        renderMessages()
+        renderFiles()
+        renderComposerStates()
+        renderAdmin()
+      }
+
+      function submitMessage(text, isVoiceAuto = false) {
+        const trimmed = text.trim()
+        if (!trimmed) return
+        if (state.blocked) {
+          state.draft = trimmed
+          toast('命中团队空间拦截，语音文字已保留在输入框', 'warn')
+          renderComposerStates()
+          return
+        }
+        state.messages.push({ role: 'user', text: trimmed, auto: isVoiceAuto })
+        state.draft = ''
+        state.files = []
+        state.running = true
+        renderAll()
+        addTrace('APP', `submit() → Run/Attempt → DSH (${isVoiceAuto ? '语音自动发送' : '手动发送'})`)
+
+        if (state.agentReplyId) clearTimeout(state.agentReplyId)
+        state.agentReplyId = setTimeout(() => {
+          state.messages.push({
+            role: 'agent',
+            text: `已收到指令：「${trimmed}」\n\n（模拟 DSH 执行完成，本轮执行期间语音按钮已自动隐藏，结束后恢复可用。）`,
+            auto: false,
+          })
+          state.running = false
+          renderAll()
+        }, 1800)
+      }
+
+      function startVoice(pressedAt = performance.now()) {
+        if (!voiceAvailable() || state.voiceStatus !== 'idle') return
+
+        // Check first-time permission flow (§5.2)
+        if (state.micPermission === 'prompt' && !state.micGrantedInSession) {
+          state.voiceStatus = 'requesting_mic'
+          addTrace('MIC', 'permissions.query → prompt，仅触发授权弹窗，不开始录音')
+          renderComposerStates()
+          return
+        }
+        if (state.micPermission === 'denied') {
+          toast('麦克风权限已被拒绝，请在浏览器或系统设置中开启', 'err')
+          addTrace('MIC', 'permissions.query → denied')
+          return
+        }
+
+        state.startedWithDraftOrFiles = state.draft.trim().length > 0 || state.files.length > 0
+        state.voiceStatus = 'connecting'
+        state.canceling = false
+        state.startedAt = performance.now()
+        state.pressedAt = pressedAt // 短按判定从按下起算
+        state.elapsedSec = state.scenario === 'max_duration' ? Math.max(0, state.maxDuration - 3) : 0
+        state.committedText = ''
+        state.partialText = ''
+        state.stepIdx = 0
+
+        addTrace('WS →', 'GET /api/workbench/v1/speech/stream (Origin 强校验 + Cookie 鉴权通过)')
+        addTrace('WS →', '{ type: "start", languageHints: ["zh", "en"] }')
+        renderComposerStates()
+
+        setTimeout(() => {
+          if (state.voiceStatus !== 'connecting') return
+          if (state.scenario === 'upstream_err') {
+            state.stats.calls += 1
+            state.stats.errors += 1
+            addTrace('WS ←', '{ type: "error", code: "speech_upstream_unavailable" } (写入错误记录)')
+            state.voiceStatus = 'idle'
+            toast('语音识别服务暂时不可用，请稍后重试', 'err')
+            renderAll()
+            return
+          }
+          state.voiceStatus = 'recording'
+          addTrace('WS ←', '{ type: "ready" } · 开始推送 16kHz PCM 帧')
+          renderComposerStates()
+
+          const script = SAMPLE_SCRIPTS[state.scriptIdx % SAMPLE_SCRIPTS.length]
+          state.scriptIdx += 1
+
+          state.streamId = setInterval(() => {
+            if (state.voiceStatus !== 'recording') return
+            const frame = script[state.stepIdx]
+            if (!frame) return
+            state.committedText = frame.committed
+            state.partialText = frame.partial
+            state.stepIdx += 1
+            if (frame.partial) addTrace('WS ←', `{ type: "partial", text: "${frame.partial}" }`)
+            else addTrace('WS ←', `{ type: "final", committedText: "${frame.committed}" }`)
+            renderComposerStates()
+          }, 700)
+
+          state.timerId = setInterval(() => {
+            if (state.voiceStatus !== 'recording') return
+            state.elapsedSec += 1
+            renderComposerStates()
+            if (state.elapsedSec >= state.maxDuration) {
+              addTrace('SRV', `达到最长时长 ${state.maxDuration}s，服务端主动 finish-task`)
+              stopVoice('max_duration')
+            }
+          }, 1000)
+        }, 220)
+      }
+
+      function cancelVoice(reason = '用户取消') {
+        if (state.voiceStatus === 'idle') return
+        clearTimers()
+        addTrace('WS →', `{ type: "cancel" } (${reason}) · 释放麦克风与上游连接`)
+        state.voiceStatus = 'idle'
+        state.canceling = false
+        state.committedText = ''
+        state.partialText = ''
+        renderComposerStates()
+      }
+
+      function stopVoice(reason = 'user_stop') {
+        if (state.voiceStatus !== 'recording' && state.voiceStatus !== 'connecting') return
+        const heldMs = performance.now() - (state.pressedAt || state.startedAt)
+        clearTimers()
+
+        if (state.canceling) {
+          cancelVoice('上滑取消')
+          return
+        }
+        if ((state.scenario === 'short' || heldMs < 500) && reason === 'user_stop') {
+          cancelVoice('说话时间太短 < 500ms')
+          toast('说话时间太短', 'warn')
+          return
+        }
+
+        state.voiceStatus = 'finalizing'
+        if (reason === 'user_stop') addTrace('WS →', '{ type: "stop" } · 等待上游定稿（兜底 4.5s）')
+        renderComposerStates()
+
+        const waitMs = state.scenario === 'timeout' ? 1400 : 450
+        state.finalizeId = setTimeout(() => {
+          const finalText = (state.committedText + state.partialText).trim() || '帮我查一下上周华东区的销售日报。'
+          const sec = Math.max(1.2, Number((heldMs / 1000).toFixed(1)))
+          state.stats.calls += 1
+          state.stats.durationSec += sec
+          state.voiceStatus = 'idle'
+          state.committedText = ''
+          state.partialText = ''
+
+          if (state.scenario === 'timeout') {
+            addTrace('CLI', '4.5s 收尾超时兜底 → 仅填入输入框，不自动发送')
+            state.draft = state.draft.trim() ? `${state.draft.trim()} ${finalText}` : finalText
+            toast('已填入输入框', 'warn')
+            renderAll()
+            return
+          }
+
+          addTrace('WS ←', `{ type: "completed", reason: "${reason}", text: "${finalText}" }`)
+
+          if (state.startedWithDraftOrFiles) {
+            state.draft = state.draft.trim() ? `${state.draft.trim()} ${finalText}` : finalText
+            toast('已追加到输入框', 'ok')
+            renderAll()
+            return
+          }
+
+          if (state.blocked) {
+            state.draft = finalText
+            toast('已保留在输入框', 'warn')
+            renderAll()
+            return
+          }
+
+          submitMessage(finalText, true)
+        }, waitMs)
+      }
+
+      function escapeHtml(str) {
+        return String(str).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
+      }
+
+      // ---- Event bindings ----
+      document.querySelectorAll('.view-tab').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          if (state.voiceStatus !== 'idle') cancelVoice('切换视图')
+          state.view = btn.dataset.view
+          renderAll()
+        })
+      })
+
+      // Desktop composer
+      $('desktopInput').addEventListener('input', (e) => {
+        state.draft = e.target.value
+        renderComposerStates()
+      })
+      $('desktopInput').addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !e.shiftKey) {
+          e.preventDefault()
+          submitMessage(state.draft, false)
+        }
+      })
+      $('desktopMicBtn').addEventListener('click', () => {
+        if (state.voiceStatus === 'idle') startVoice()
+        else if (state.voiceStatus === 'recording' || state.voiceStatus === 'connecting') stopVoice('user_stop')
+      })
+      $('desktopSendBtn').addEventListener('click', () => {
+        if (state.running) {
+          if (state.agentReplyId) clearTimeout(state.agentReplyId)
+          state.running = false
+          toast('已停止本轮执行')
+          renderAll()
+        } else {
+          submitMessage(state.draft, false)
+        }
+      })
+
+      // Esc cancels desktop recording
+      window.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && (state.voiceStatus === 'recording' || state.voiceStatus === 'connecting')) {
+          e.preventDefault()
+          cancelVoice('按 Esc 取消')
+        }
+      })
+
+      // Mobile composer
+      $('mobileTextInput').addEventListener('input', (e) => {
+        state.draft = e.target.value
+        renderComposerStates()
+      })
+      $('mobileTextInput').addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault()
+          submitMessage(state.draft, false)
+        }
+      })
+      $('mobileModeToggle').addEventListener('click', () => {
+        state.mobileInputMode = state.mobileInputMode === 'voice' ? 'keyboard' : 'voice'
+        try { localStorage.setItem('voiceProtoMobileMode', state.mobileInputMode) } catch {}
+        renderComposerStates()
+        if (state.mobileInputMode === 'keyboard') $('mobileTextInput').focus()
+      })
+      $('mobileSendBtn').addEventListener('click', () => {
+        if (state.running) {
+          if (state.agentReplyId) clearTimeout(state.agentReplyId)
+          state.running = false
+          renderAll()
+        } else {
+          submitMessage(state.draft, false)
+        }
+      })
+
+      let pointerStartY = 0
+      const mHold = $('mobileHoldBtn')
+      mHold.addEventListener('contextmenu', (e) => e.preventDefault())
+      // 按下即同步创建 AudioContext 并采集（iOS 钉钉要求在手势同步阶段）；按住满 500ms 才建 WebSocket
+      let holdTimer = null
+      mHold.addEventListener('pointerdown', (e) => {
+        e.preventDefault()
+        pointerStartY = e.clientY
+        try { mHold.setPointerCapture(e.pointerId) } catch {}
+        const needsPermission = state.micPermission === 'prompt' && !state.micGrantedInSession
+        if (needsPermission || !voiceAvailable() || state.voiceStatus !== 'idle') { startVoice(); return }
+        const pressedAt = performance.now()
+        addTrace('MIC', '按下：同步创建并 resume() AudioContext、getUserMedia，开始缓冲 PCM')
+        holdTimer = setTimeout(() => { holdTimer = null; startVoice(pressedAt) }, 500)
+      })
+      mHold.addEventListener('pointermove', (e) => {
+        if (state.voiceStatus !== 'recording' && state.voiceStatus !== 'connecting') return
+        const nextCancel = (pointerStartY - e.clientY) > 56
+        if (nextCancel !== state.canceling) {
+          state.canceling = nextCancel
+          renderComposerStates()
+        }
+      })
+      mHold.addEventListener('pointerup', () => {
+        if (holdTimer) {
+          clearTimeout(holdTimer)
+          holdTimer = null
+          addTrace('MIC', '不足 500ms：停止音轨、关闭 AudioContext，不建连、不记用量')
+          toast('说话时间太短', 'warn')
+          return
+        }
+        if (state.voiceStatus === 'recording' || state.voiceStatus === 'connecting') stopVoice('user_stop')
+      })
+      mHold.addEventListener('pointercancel', () => {
+        if (holdTimer) { clearTimeout(holdTimer); holdTimer = null; addTrace('MIC', '手势中断：停止音轨、关闭 AudioContext'); return }
+        cancelVoice('手势中断')
+      })
+
+      // Files add/remove
+      function addSampleFile() {
+        const name = `华东销售数据_${state.files.length + 1}.xlsx`
+        state.files.push(name)
+        renderFiles()
+        toast(`已添加附件 ${name}（此时语音结束只追加不自动发送）`)
+      }
+      $('desktopAddFile').addEventListener('click', addSampleFile)
+      $('mobileAddFile').addEventListener('click', addSampleFile)
+      document.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-rm-file]')
+        if (!btn) return
+        state.files.splice(Number(btn.dataset.rmFile), 1)
+        renderFiles()
+      })
+
+      // Permission mock buttons
+      function allowMic() {
+        state.micPermission = 'granted'
+        state.micGrantedInSession = true
+        state.voiceStatus = 'idle'
+        addTrace('MIC', '用户允许麦克风（已记录会话授权，再次触发直接开录）')
+        toast('已授权麦克风，请再次点击或按住开始说话', 'ok')
+        renderAll()
+      }
+      function denyMic() {
+        state.micPermission = 'denied'
+        state.voiceStatus = 'idle'
+        addTrace('MIC', '用户拒绝麦克风权限')
+        toast('未授予麦克风权限', 'err')
+        renderAll()
+      }
+      $('btnAllowPermDesktop').addEventListener('click', allowMic)
+      $('btnDenyPermDesktop').addEventListener('click', denyMic)
+      $('btnAllowPermMobile').addEventListener('click', allowMic)
+      $('btnDenyPermMobile').addEventListener('click', denyMic)
+
+      // Admin controls
+      document.querySelectorAll('.gov-tab').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          state.govTab = btn.dataset.govTab
+          renderAdmin()
+        })
+      })
+      $('adminRoleSelect').addEventListener('change', (e) => {
+        state.adminRole = e.target.value
+        renderAdmin()
+      })
+      $('adminEnabledToggle').addEventListener('click', () => {
+        state.speechEnabled = !state.speechEnabled
+        addTrace('ADM', `总开关切换为 ${state.speechEnabled ? '开启' : '关闭'}`)
+        renderAll()
+      })
+      $('adminTestBadUrlBtn').addEventListener('click', () => {
+        if (state.adminRole !== 'platform_admin') {
+          toast('当前角色无权修改上游地址', 'warn')
+          return
+        }
+        $('adminWsUrl').value = 'wss://evil.example.com/steal-key'
+        $('adminSaveBtn').click()
+      })
+      $('adminSaveBtn').addEventListener('click', () => {
+        const errEl = $('adminWsUrlError')
+        errEl.classList.add('hidden')
+        const url = $('adminWsUrl').value.trim()
+        const dur = Number($('adminMaxDuration').value)
+        if (state.adminRole === 'platform_admin') {
+          let parsed
+          try { parsed = new URL(url) } catch { parsed = null }
+          const validHost = parsed && parsed.protocol === 'wss:' && (parsed.hostname === 'dashscope.aliyuncs.com' || parsed.hostname.endsWith('.aliyuncs.com'))
+          if (!validHost) {
+            errEl.textContent = '保存失败：上游地址只接受 wss:// 且主机必须为 dashscope.aliyuncs.com 或 *.aliyuncs.com'
+            errEl.classList.remove('hidden')
+            addTrace('ADM', `422 拦截非法上游地址: ${url}`)
+            return
+          }
+          state.wsUrl = url
+        }
+        state.model = $('adminModel').value
+        if (state.adminRole === 'platform_admin') state.maxDuration = Math.min(120, Math.max(10, Number.isFinite(dur) ? dur : 60))
+        if ($('adminApiKey').value.trim()) $('adminApiKey').value = ''
+        addTrace('ADM', `保存语音设置成功 (model=${state.model}, maxDuration=${state.maxDuration}s)`)
+        toast('语音输入设置已保存', 'ok')
+        renderAll()
+      })
+
+      // Simulator controls
+      $('simScenario').addEventListener('change', (e) => { state.scenario = e.target.value })
+      $('simHttps').addEventListener('click', () => {
+        state.isSecureContext = !state.isSecureContext
+        addTrace('SIM', `window.isSecureContext = ${state.isSecureContext}`)
+        renderAll()
+      })
+      $('simPrompt').addEventListener('click', () => {
+        state.micPermission = state.micPermission === 'prompt' ? 'granted' : 'prompt'
+        state.micGrantedInSession = state.micPermission === 'granted'
+        renderAll()
+      })
+      $('simBlocked').addEventListener('click', () => {
+        state.blocked = !state.blocked
+        renderAll()
+      })
+      $('simRunning').addEventListener('click', () => {
+        state.running = !state.running
+        renderAll()
+      })
+      $('simPrefillDraft').addEventListener('click', () => {
+        state.draft = '请重点看华东区数据，'
+        toast('已预填草稿（此时语音结束只追加不自动发送）')
+        renderAll()
+      })
+      $('simResetChat').addEventListener('click', () => {
+        state.messages = [{ role: 'agent', text: '你好，我是研发与运营助手。你可以直接打字，或使用语音快速发起查询与任务。', auto: false }]
+        state.draft = ''
+        state.files = []
+        state.running = false
+        renderAll()
+      })
+      $('clearTraceBtn').addEventListener('click', () => {
+        state.traces = []
+        $('traceBox').textContent = ''
+      })
+
+      addTrace('INIT', 'GET /api/workbench/v1/speech/config → { enabled: true, maxDurationSeconds: 60 }')
+      renderAll()
+    })()
+  </script>
+</body>
+</html>

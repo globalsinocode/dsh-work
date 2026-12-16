@@ -40,10 +40,8 @@ test('LOCAL-AUTH-P1 administrator provisions an employee, changes revoke session
   const row = page.getByRole('tabpanel', { name: '员工授权' }).getByRole('row').filter({ hasText: username })
   await row.getByRole('button', { name: '配置', exact: true }).click()
   const drawer = page.getByRole('dialog', { name: '员工授权配置' })
-  await drawer.getByRole('combobox', { name: '选择要分配的角色' }).click()
-  await page.getByRole('option', { name: '普通员工', exact: true }).click()
-  await drawer.getByRole('button', { name: '分配角色', exact: true }).click()
-  await expect(drawer.getByText('普通员工', { exact: true })).toBeVisible()
+  // 新账号自动持有“员工”，不需要分配（RO-S4）。
+  await expect(drawer.locator('.assigned-role').getByText('员工', { exact: true })).toBeVisible()
   await drawer.getByRole('button', { name: 'Close this dialog' }).click()
 
   const employeeContext = await browser.newContext()
@@ -123,7 +121,7 @@ test('LOCAL-AUTH-P1 administrator provisions an employee, changes revoke session
     await expect(drawer.getByRole('button', { name: '停用账号', exact: true })).toBeVisible()
     await signIn(employee, username, privatePassword)
     await expect(employee.getByRole('heading', { name: '用户中心', exact: true })).toBeVisible()
-    await employee.getByRole('button', { name: '打开用户中心' }).click()
+    await employee.getByRole('button', { name: '打开用户菜单' }).click()
     await employee.getByRole('menuitem', { name: '退出登录', exact: true }).click()
     await expect(employee).toHaveURL(`${workbenchUrl}/login`)
     await drawer.getByRole('button', { name: 'Close this dialog' }).click()
@@ -136,7 +134,7 @@ test('LOCAL-AUTH-P1 administrator provisions an employee, changes revoke session
     await drawer.getByRole('button', { name: 'Close this dialog' }).click()
     await page.reload()
     await expect(row).toBeVisible()
-    await expect(row.getByText('普通员工', { exact: true })).toBeVisible()
+    await expect(row.getByText('尚未授权', { exact: true })).toBeVisible()
     await expect(row.getByText('有效', { exact: true })).toBeVisible()
     await page.screenshot({ path: testInfo.outputPath('local-account-management.png'), fullPage: true, animations: 'disabled' })
     expect(unexpectedRequests).toEqual([])
@@ -236,26 +234,30 @@ test('LOCAL-AUTH-P1 phone accounts accept +86 and prevent duplicate equivalent n
   }
 })
 
-// AMP-P1-02（e2e/catalog/admin-permissions.md）：平台管理员按模块新建角色，编码由系统生成。
+// AMP-P1-02（e2e/catalog/admin-permissions.md）：平台管理员新建模块管理员角色；内置角色只有平台管理员与员工（RO-S4）。
 test('AMP-P1-02 administrator creates a role by module without entering a code', async ({ page }) => {
   const name = `知识库管理员-${randomUUID().slice(0, 6)}`
   await page.goto(`${adminUrl}/identity`)
   await signIn(page, 'browser.admin@example.invalid', 'AdminPass123')
   await expect(page).toHaveURL(`${adminUrl}/identity`)
   await page.getByRole('tab', { name: '角色与权限' }).click()
-  await page.getByRole('button', { name: '新建角色', exact: true }).click()
-  const dialog = page.getByRole('dialog', { name: '新建角色' })
+  await expect(page.getByRole('row').filter({ hasText: '全部在职员工' })).toContainText('内置')
+  await page.getByRole('button', { name: '新建模块管理员角色', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '新建模块管理员角色' })
   await expect(dialog.getByText('系统自动生成，不需要填写')).toBeVisible()
   await expect(dialog.getByRole('region', { name: '员工与权限' })).toBeVisible()
-  await expect(dialog.getByRole('radiogroup', { name: '员工端企业知识库级别' })).toBeVisible()
+  await expect(dialog.getByRole('region', { name: '员工工作台' })).toHaveCount(0)
+  // RO-S5b：知识库没有单独的权限码，角色编辑器不再有员工端知识库级别。
+  await expect(dialog.getByRole('radiogroup', { name: '员工端企业知识库级别' })).toHaveCount(0)
   await dialog.getByLabel('角色名称').fill(name)
   const knowledge = dialog.getByRole('region', { name: '企业知识库' })
   // Element Plus 的复选框原生输入框不可见，点击其标签文字勾选。
-  await knowledge.getByText('管理端修改', { exact: false }).click()
-  await expect(knowledge.getByRole('checkbox', { name: /管理端修改/ })).toBeChecked()
+  await knowledge.getByText('修改', { exact: false }).click()
+  await expect(knowledge.getByRole('checkbox', { name: /修改/ })).toBeChecked()
   await dialog.getByRole('button', { name: '创建角色' }).click()
   await expect(dialog).toBeHidden()
   const row = page.getByRole('row').filter({ hasText: name })
   await expect(row.getByText('企业知识库·修改')).toBeVisible()
   await expect(row.getByText(/^role_[0-9a-f]{8}$/)).toBeVisible()
+  await expect(row.getByText('按需新增')).toBeVisible()
 })

@@ -30,6 +30,9 @@ import { registerWorkspaceMemberRoutes } from './workbench/workspace-member-rout
 import { PostgresWorkspaceMemberService } from '../modules/workbench/application/postgres-workspace-member-service.ts'
 import { registerConversationRoutes } from './workbench/conversation-routes.ts'
 import { LocalObjectStorage } from '../infrastructure/storage/local-object-storage.ts'
+import { fixtureAgentSpec } from '../testing/agent-spec-fixture.ts'
+import { approveAgentCapabilities, approveVersionCapabilities } from '../testing/capability-fixture.ts'
+import { grantRoleVisibility } from '../testing/visibility-fixture.ts'
 
 const databaseUrl = process.env.DSH_WORK_TEST_DATABASE_URL
 if (!databaseUrl) throw new Error('DSH_WORK_TEST_DATABASE_URL 未配置')
@@ -167,7 +170,7 @@ test('负责人分页搜索可加入的 Agent 候选，仅返回最小字段并�
   assert.ok(!afterJoinIds.includes(created[0]?.id ?? ''))
 })
 
-test('Agent 候选搜索拒绝无效分页游标与越界 limit，成员不可查询', async () => {
+test('Agent 候选搜索拒绝无效分页游标与越界 limit，成员可查询', async () => {
   const workspaceId = 'ws-1a-ag-cand-params'
   const ownerId = 'user-1a-ag-candp-owner'
   const memberId = 'user-1a-ag-candp-member'
@@ -187,8 +190,7 @@ test('Agent 候选搜索拒绝无效分页游标与越界 limit，成员不可�
   assert.match(errorMessage(badLimit), /limit/)
 
   const asMember = await api('GET', `/api/workbench/v1/workspaces/${workspaceId}/agent-candidates`, { as: memberId })
-  assert.equal(asMember.status, 403)
-  assert.match(errorMessage(asMember), /无权执行/)
+  assert.equal(asMember.status, 200, '成员权限相同，都可查询候选')
 })
 
 // ---------------------------------------------------------------------------
@@ -370,21 +372,15 @@ test('非移除状态的重复加入返回明确冲突，移出后重新加入�
 // Agent 成员列表与允许动作
 // ---------------------------------------------------------------------------
 
-test('成员列表仅返回非移除成员，并按当前角色给出允许动作', async () => {
+test('成员列表仅返回非移除成员，成员看到相同的允许动作', async () => {
   const workspaceId = 'ws-1a-ag-list'
   const ownerId = 'user-1a-ag-list-owner'
-  const adminId = 'user-1a-ag-list-admin'
   const memberId = 'user-1a-ag-list-member'
-  const viewerId = 'user-1a-ag-list-viewer'
-  await createDirectoryUser(ownerId, 'Agent列表负责人')
-  await createDirectoryUser(adminId, 'Agent列表管理员')
+  await createDirectoryUser(ownerId, 'Agent列表创建人')
   await createDirectoryUser(memberId, 'Agent列表成员')
-  await createDirectoryUser(viewerId, 'Agent列表只读')
   await createTeamWorkspace(workspaceId, [
     { userId: ownerId, role: 'owner' },
-    { userId: adminId, role: 'admin' },
     { userId: memberId, role: 'member' },
-    { userId: viewerId, role: 'viewer' },
   ])
   await createSkill({ id: 'skill-1a-list' })
   const agent = await createPublishedAgent({
@@ -394,39 +390,27 @@ test('成员列表仅返回非移除成员，并按当前角色给出允许动�
     skillRefs: ['skill-1a-list@1.0.0'],
   })
   const joined = await api('POST', `/api/workbench/v1/workspaces/${workspaceId}/agent-members`, {
-    as: ownerId,
+    as: memberId,
     body: { agentId: agent.id },
   })
-  assert.equal(joined.status, 201)
+  assert.equal(joined.status, 201, '成员也能加入 Agent')
   const wamId = (joined.body.data as { id: string }).id
 
-  const asOwner = await api('GET', `/api/workbench/v1/workspaces/${workspaceId}/agent-members`, { as: ownerId })
-  assert.equal(asOwner.status, 200)
-  const ownerItems = asOwner.body.data as Array<Record<string, unknown>>
-  assert.equal(ownerItems.length, 1)
-  const [ownerItem] = ownerItems
-  assert.deepEqual(Object.keys(ownerItem ?? {}).sort(), ['addedBy', 'agentId', 'allowedActions', 'createdAt', 'deliverableDataScopes', 'description', 'id', 'name', 'status', 'unavailableReason', 'version'].sort())
-  assert.equal(ownerItem?.id, wamId)
-  assert.equal(ownerItem?.name, '列表Agent')
-  assert.deepEqual(ownerItem?.allowedActions, ['start_conversation', 'disable', 'upgrade', 'remove'])
+  for (const as of [ownerId, memberId]) {
+    const listed = await api('GET', `/api/workbench/v1/workspaces/${workspaceId}/agent-members`, { as })
+    assert.equal(listed.status, 200)
+    const items = listed.body.data as Array<Record<string, unknown>>
+    assert.equal(items.length, 1)
+    const [item] = items
+    assert.deepEqual(Object.keys(item ?? {}).sort(), ['addedBy', 'agentId', 'allowedActions', 'createdAt', 'deliverableDataScopes', 'description', 'id', 'name', 'status', 'unavailableReason', 'version'].sort())
+    assert.equal(item?.id, wamId)
+    assert.equal(item?.name, '列表Agent')
+    assert.deepEqual(item?.allowedActions, ['start_conversation', 'disable', 'upgrade', 'remove'])
+  }
 
-  const asAdmin = await api('GET', `/api/workbench/v1/workspaces/${workspaceId}/agent-members`, { as: adminId })
-  const [adminItem] = asAdmin.body.data as Array<Record<string, unknown>>
-  assert.deepEqual(adminItem?.allowedActions, ['start_conversation'])
-  assert.ok(Array.isArray(adminItem?.deliverableDataScopes), '管理员可见可交付数据范围')
-
-  const asMember = await api('GET', `/api/workbench/v1/workspaces/${workspaceId}/agent-members`, { as: memberId })
-  const [memberItem] = asMember.body.data as Array<Record<string, unknown>>
-  assert.deepEqual(memberItem?.allowedActions, ['start_conversation'])
-  assert.equal('deliverableDataScopes' in (memberItem ?? {}), false, '普通成员不返回治理信息')
-
-  const asViewer = await api('GET', `/api/workbench/v1/workspaces/${workspaceId}/agent-members`, { as: viewerId })
-  const [viewerItem] = asViewer.body.data as Array<Record<string, unknown>>
-  assert.deepEqual(viewerItem?.allowedActions, [])
-
-  // 停用后成员不可开始对话，负责人保留管理动作。
+  // 停用后不可开始对话，保留管理动作。
   const disabled = await api('PATCH', `/api/workbench/v1/workspaces/${workspaceId}/agent-members/${wamId}`, {
-    as: ownerId,
+    as: memberId,
     body: { action: 'disable' },
   })
   assert.equal(disabled.status, 200)
@@ -434,67 +418,45 @@ test('成员列表仅返回非移除成员，并按当前角色给出允许动�
   const [disabledItem] = afterDisable.body.data as Array<Record<string, unknown>>
   assert.equal(disabledItem?.status, 'disabled')
   assert.deepEqual(disabledItem?.allowedActions, ['enable', 'remove'])
-  const memberAfterDisable = await api('GET', `/api/workbench/v1/workspaces/${workspaceId}/agent-members`, { as: memberId })
-  assert.deepEqual((memberAfterDisable.body.data as Array<Record<string, unknown>>)[0]?.allowedActions, [])
 
   // 移出后不再出现在列表。
   await keepAnotherAgentMember(workspaceId)
-  const removed = await api('DELETE', `/api/workbench/v1/workspaces/${workspaceId}/agent-members/${wamId}`, { as: ownerId })
+  const removed = await api('DELETE', `/api/workbench/v1/workspaces/${workspaceId}/agent-members/${wamId}`, { as: memberId })
   assert.equal(removed.status, 200)
   const afterRemove = await api('GET', `/api/workbench/v1/workspaces/${workspaceId}/agent-members`, { as: ownerId })
   // 只剩为满足“至少一个 Agent 成员”而放入的锚点 Agent。
   assert.deepEqual((afterRemove.body.data as Array<{ agentId: string }>).map(item => item.agentId), ['agent-s5d-anchor'])
 })
 
-test('项目空间 S0：名册返回可交付数据范围，添加成员前可预览收紧影响', async () => {
+test('数据范围已停用（RO-S1）：名册不再给出可交付数据范围，加人预览没有收紧影响', async () => {
   const workspaceId = 'ws-s0-impact'
   const ownerId = 'user-s0-impact-owner'
   const memberId = 'user-s0-impact-member'
   const narrowId = 'user-s0-impact-narrow'
-  const scopeA = 'scope-s0-impact-a'
-  const scopeB = 'scope-s0-impact-b'
   await createDirectoryUser(ownerId, 'S0影响负责人')
   await createDirectoryUser(memberId, 'S0影响成员')
   await createDirectoryUser(narrowId, 'S0影响窄范围员工')
-  for (const [userId, scopes] of [[ownerId, [scopeA, scopeB]], [memberId, [scopeA, scopeB]], [narrowId, [scopeA]]] as const) {
-    for (const scope of scopes) {
-      await database`
-        insert into data_scope_grants (id, tenant_id, subject_type, subject_id, scope_code, scope_value)
-        values (${`grant-${userId}-${scope}`}, ${tenantId}, 'user', ${userId}, 'capability', ${scope})
-      `
-    }
-  }
   await createTeamWorkspace(workspaceId, [
     { userId: ownerId, role: 'owner' },
     { userId: memberId, role: 'member' },
   ])
   const agent = await createPublishedAgent({ id: 'agent-s0-impact', name: '范围Agent' })
-  for (const scope of [scopeA, scopeB]) {
-    await database`
-      insert into agent_principal_scope_grants (tenant_id, principal_id, scope_value)
-      values (${tenantId}, ${`principal-agent-${agent.id}`}, ${scope})
-    `
-  }
   const joined = await api('POST', `/api/workbench/v1/workspaces/${workspaceId}/agent-members`, { as: ownerId, body: { agentId: agent.id } })
   assert.equal(joined.status, 201)
   const wamId = (joined.body.data as { id: string }).id
 
   const listed = await api('GET', `/api/workbench/v1/workspaces/${workspaceId}/agent-members`, { as: ownerId })
-  const [item] = listed.body.data as Array<{ deliverableDataScopes: string[] }>
-  assert.ok(item?.deliverableDataScopes.includes(scopeA) && item.deliverableDataScopes.includes(scopeB))
+  const [item] = listed.body.data as Array<{ id: string; deliverableDataScopes?: string[] }>
+  assert.equal(item?.id, wamId)
+  assert.deepEqual(item?.deliverableDataScopes ?? [], [])
 
+  // 旧授权行仍在库中，但加入范围更小的员工不再产生任何收紧影响。
   const impact = await api('GET', `/api/workbench/v1/workspaces/${workspaceId}/agent-members/disclosure-impact?userId=${narrowId}`, { as: ownerId })
   assert.equal(impact.status, 200)
-  assert.deepEqual(impact.body.data, [{ agentMemberId: wamId, name: '范围Agent', lostDataScopes: [scopeB] }])
-  // 预览不改变状态。
-  const unchanged = await api('GET', `/api/workbench/v1/workspaces/${workspaceId}/agent-members`, { as: ownerId })
-  assert.ok((unchanged.body.data as Array<{ deliverableDataScopes: string[] }>)[0]?.deliverableDataScopes.includes(scopeB))
-  // 已具备全部范围的候选人不产生影响。
-  const none = await api('GET', `/api/workbench/v1/workspaces/${workspaceId}/agent-members/disclosure-impact?userId=${memberId}`, { as: ownerId })
-  assert.deepEqual(none.body.data, [])
-  // 普通成员不能预览。
-  const denied = await api('GET', `/api/workbench/v1/workspaces/${workspaceId}/agent-members/disclosure-impact?userId=${narrowId}`, { as: memberId })
-  assert.equal(denied.status, 403)
+  assert.deepEqual(impact.body.data, [])
+  // 成员权限相同：其他成员同样可预览。
+  const asMember = await api('GET', `/api/workbench/v1/workspaces/${workspaceId}/agent-members/disclosure-impact?userId=${narrowId}`, { as: memberId })
+  assert.equal(asMember.status, 200)
 })
 
 // ---------------------------------------------------------------------------
@@ -552,8 +514,8 @@ test('Agent 成员不可用原因按「版本失效 → 平台未授权 → Runt
     assert.equal(versionReason.unavailableReason, '版本失效：Agent 版本已下架')
     assert.ok(!versionReason.allowedActions.includes('start_conversation'), '不可用时不得给出开始对话')
     assert.deepEqual(versionReason.allowedActions, ['disable', 'upgrade', 'remove'])
-    // 管理员/成员在不可用时没有任何动作（不渲染开始对话入口）。
-    assert.deepEqual((await onlyAgentMember(workspaceId, memberId)).allowedActions, [])
+    // 成员权限相同：其他成员看到同样的动作。
+    assert.deepEqual((await onlyAgentMember(workspaceId, memberId)).allowedActions, ['disable', 'upgrade', 'remove'])
 
     // 1b) 成员固定版本恢复 published，但所属 Agent 非 published 同样判定「版本失效」。
     await database`
@@ -769,15 +731,15 @@ test('停用→启用→停用只产生一行 agent_disabled 事件（去重由�
 // 事务内角色复核（TOCTOU）
 // ---------------------------------------------------------------------------
 
-test('加入 Agent 时若负责人转交发生在前置检查与加锁之间，旧负责人写入被拒绝', async () => {
+test('加入 Agent 时若操作人在前置检查与加锁之间被移出空间，写入被拒绝', async () => {
   const workspaceId = 'ws-1a-ag-lock-role'
-  const oldOwnerId = 'user-1a-ag-lock-role-old'
-  const newOwnerId = 'user-1a-ag-lock-role-new'
-  await createDirectoryUser(oldOwnerId, '转交前负责人')
-  await createDirectoryUser(newOwnerId, '转交后负责人')
+  const ownerId = 'user-1a-ag-lock-role-owner'
+  const actorId = 'user-1a-ag-lock-role-actor'
+  await createDirectoryUser(ownerId, '加锁创建人')
+  await createDirectoryUser(actorId, '被移出成员')
   await createTeamWorkspace(workspaceId, [
-    { userId: oldOwnerId, role: 'owner' },
-    { userId: newOwnerId, role: 'admin' },
+    { userId: ownerId, role: 'owner' },
+    { userId: actorId, role: 'member' },
   ])
   await createSkill({ id: 'skill-1a-lockrole' })
   const agent = await createPublishedAgent({
@@ -786,13 +748,13 @@ test('加入 Agent 时若负责人转交发生在前置检查与加锁之间，�
     skillRefs: ['skill-1a-lockrole@1.0.0'],
   })
 
-  // 旧负责人的前置角色检查已通过；在其事务拿到空间锁之后、事务内角色复核之前
-  // 提交负责人转交。旧负责人不得再写入成员与授权（P1-4）。
+  // 操作人的前置成员检查已通过；在其事务拿到空间锁之后、事务内身份复核之前
+  // 将其移出空间。被移出的人不得再写入成员与授权（P1-4）。
   //
   // 事务内的探针调用顺序固定（与 addAgentMember 一致）：
   //   1) lockWorkspaceRow（select ... for update）
   //   2) 事务内 requireActorRole（select member_role ...）
-  // 在第 2 次探针调用前提交转交，即可精确制造「加锁后、复核前」的窗口。
+  // 在第 2 次探针调用前移出操作人，即可精确制造「加锁后、复核前」的窗口。
   const originalBegin = database.begin.bind(database)
   let transferred = false
   let probeCalls = 0
@@ -808,12 +770,9 @@ test('加入 Agent 时若负责人转交发生在前置检查与加锁之间，�
           if (!transferred && probeCalls === 2) {
             transferred = true
             return transaction.unsafe(
-              `update workspace_members set member_role = 'admin'
-                where tenant_id = '${tenantId}' and workspace_id = '${workspaceId}' and user_id = '${oldOwnerId}'`,
-            ).then(() => transaction.unsafe(
-              `update workspace_members set member_role = 'owner'
-                where tenant_id = '${tenantId}' and workspace_id = '${workspaceId}' and user_id = '${newOwnerId}'`,
-            )).then(() => transaction(strings, ...values))
+              `delete from workspace_members
+                where tenant_id = '${tenantId}' and workspace_id = '${workspaceId}' and user_id = '${actorId}'`,
+            ).then(() => transaction(strings, ...values))
           }
           return transaction(strings, ...values)
         }) as unknown as DatabaseTransaction
@@ -825,16 +784,16 @@ test('加入 Agent 时若负责人转交发生在前置检查与加锁之间，�
 
   const racingService = new PostgresWorkspaceAgentMemberService(racingDatabase, authorization, agents)
   await assert.rejects(
-    racingService.addAgentMember(workspaceId, agent.id, oldOwnerId, ['role-employee']),
-    /当前用户角色没有权限执行此操作|当前用户不是该空间的成员/,
-    '拿到空间锁后必须复核当前角色',
+    racingService.addAgentMember(workspaceId, agent.id, actorId, ['role-employee']),
+    /当前用户不是该空间的成员/,
+    '拿到空间锁后必须复核成员资格',
   )
-  assert.equal(transferred, true, '转交应当在事务内角色复核前提交')
+  assert.equal(transferred, true, '移出应当在事务内复核前提交')
   const members = await database<{ id: string }[]>`
     select id from workspace_agent_members
      where tenant_id = ${tenantId} and workspace_id = ${workspaceId}
   `
-  assert.equal(members.length, 0, '旧负责人不得写入成员关系')
+  assert.equal(members.length, 0, '被移出的人不得写入成员关系')
 })
 
 test('HTTP：提交负责人不可见的 Agent 返回 403 而不是 500', async () => {
@@ -859,13 +818,13 @@ test('HTTP：提交负责人不可见的 Agent 返回 403 而不是 500', async 
   assert.equal((result.body.error as { code: string } | undefined)?.code, 'permission_denied')
 })
 
-test('加入 Agent 时复核角色可见范围：提交负责人不可见的 Agent 被拒绝', async () => {
+test('加入 Agent 时复核可见范围：提交负责人不可见的 Agent 被拒绝', async () => {
   const workspaceId = 'ws-1a-ag-role-scope'
   const ownerId = 'user-1a-ag-role-scope-owner'
   await createDirectoryUser(ownerId, '可见范围负责人')
   await createTeamWorkspace(workspaceId, [{ userId: ownerId, role: 'owner' }])
   await createSkill({ id: 'skill-1a-role-scope' })
-  // 该 Agent 只对平台管理员角色可见，而负责人的会话角色是 role-employee。
+  // 该 Agent 只对平台管理员可见，负责人不在可见范围内。
   const hidden = await createPublishedAgent({
     id: 'agent-1a-role-scope',
     name: '不可见 Agent',
@@ -875,8 +834,8 @@ test('加入 Agent 时复核角色可见范围：提交负责人不可见的 Age
 
   await assert.rejects(
     agentMembers.addAgentMember(workspaceId, hidden.id, ownerId, ['role-employee']),
-    /当前用户角色不可使用所选 Agent/,
-    '候选列表只负责展示，写入前必须按添加人角色复核可见范围',
+    /你不在所选 Agent 的可见范围内/,
+    '候选列表只负责展示，写入前必须按添加人复核可见范围',
   )
   const members = await database<{ id: string }[]>`
     select id from workspace_agent_members
@@ -1032,19 +991,16 @@ test('移出撤销授权来源并写入 agent_removed 事件，新会话被阻�
 // 权限边界
 // ---------------------------------------------------------------------------
 
-test('管理员与成员不能加入或管理 Agent，非成员不可访问；个人工作空间全部端点被拒绝', async () => {
+test('成员都能加入与管理 Agent，非成员不可访问；个人工作空间全部端点被拒绝', async () => {
   const workspaceId = 'ws-1a-ag-perm'
   const ownerId = 'user-1a-ag-perm-owner'
-  const adminId = 'user-1a-ag-perm-admin'
   const memberId = 'user-1a-ag-perm-member'
   const outsiderId = 'user-1a-ag-perm-outsider'
-  await createDirectoryUser(ownerId, 'Agent权限负责人')
-  await createDirectoryUser(adminId, 'Agent权限管理员')
+  await createDirectoryUser(ownerId, 'Agent权限创建人')
   await createDirectoryUser(memberId, 'Agent权限成员')
   await createDirectoryUser(outsiderId, 'Agent权限非成员')
   await createTeamWorkspace(workspaceId, [
     { userId: ownerId, role: 'owner' },
-    { userId: adminId, role: 'admin' },
     { userId: memberId, role: 'member' },
   ])
   await createSkill({ id: 'skill-1a-perm' })
@@ -1054,25 +1010,23 @@ test('管理员与成员不能加入或管理 Agent，非成员不可访问；�
     skillRefs: ['skill-1a-perm@1.0.0'],
   })
 
-  const adminJoin = await api('POST', `/api/workbench/v1/workspaces/${workspaceId}/agent-members`, { as: adminId, body: { agentId: agent.id } })
-  assert.equal(adminJoin.status, 403)
-  assert.match(errorMessage(adminJoin), /无权执行/)
+  for (const request of [
+    () => api('GET', `/api/workbench/v1/workspaces/${workspaceId}/agent-members`, { as: outsiderId }),
+    () => api('POST', `/api/workbench/v1/workspaces/${workspaceId}/agent-members`, { as: outsiderId, body: { agentId: agent.id } }),
+    () => api('PATCH', `/api/workbench/v1/workspaces/${workspaceId}/agent-members/wam-bogus`, { as: outsiderId, body: { action: 'disable' } }),
+    () => api('DELETE', `/api/workbench/v1/workspaces/${workspaceId}/agent-members/wam-bogus`, { as: outsiderId }),
+  ]) {
+    const denied = await request()
+    assert.equal(denied.status, 403)
+    assert.match(errorMessage(denied), /不是成员/)
+  }
+  assert.equal((await agentMemberRows(workspaceId)).length, 0)
 
   const memberJoin = await api('POST', `/api/workbench/v1/workspaces/${workspaceId}/agent-members`, { as: memberId, body: { agentId: agent.id } })
-  assert.equal(memberJoin.status, 403)
-
-  const memberPatch = await api('PATCH', `/api/workbench/v1/workspaces/${workspaceId}/agent-members/wam-bogus`, { as: memberId, body: { action: 'disable' } })
-  assert.equal(memberPatch.status, 403)
-
-  const memberDelete = await api('DELETE', `/api/workbench/v1/workspaces/${workspaceId}/agent-members/wam-bogus`, { as: memberId })
-  assert.equal(memberDelete.status, 403)
-
-  const outsiderList = await api('GET', `/api/workbench/v1/workspaces/${workspaceId}/agent-members`, { as: outsiderId })
-  assert.equal(outsiderList.status, 403)
-  assert.equal(outsiderList.body.error?.code, 'workspace_access_denied')
-  assert.match(errorMessage(outsiderList), /工作空间不存在、已归档或当前用户无权访问/)
-
-  assert.equal((await agentMemberRows(workspaceId)).length, 0)
+  assert.equal(memberJoin.status, 201, '成员权限相同，可加入 Agent')
+  const wamId = (memberJoin.body.data as { id: string }).id
+  const memberPatch = await api('PATCH', `/api/workbench/v1/workspaces/${workspaceId}/agent-members/${wamId}`, { as: memberId, body: { action: 'disable' } })
+  assert.equal(memberPatch.status, 200)
 
   // 个人工作空间：5 个成员端点全部拒绝，个人空间行为不变。
   const personalWorkspaceId = 'ws-personal-U00001'
@@ -1091,15 +1045,15 @@ test('管理员与成员不能加入或管理 Agent，非成员不可访问；�
   }
 })
 
-test('成员变更操作在服务层重新校验负责人角色（TOCTOU）', async () => {
+test('Agent 成员变更在服务层重新校验成员资格（TOCTOU）', async () => {
   const workspaceId = 'ws-1a-ag-toctou'
   const ownerId = 'user-1a-ag-toc-owner'
-  const demotedAdminId = 'user-1a-ag-toc-admin'
-  await createDirectoryUser(ownerId, 'Agent TOCTOU 负责人')
-  await createDirectoryUser(demotedAdminId, 'Agent TOCTOU 管理员')
+  const removedId = 'user-1a-ag-toc-removed'
+  await createDirectoryUser(ownerId, 'Agent TOCTOU 创建人')
+  await createDirectoryUser(removedId, 'Agent TOCTOU 成员')
   await createTeamWorkspace(workspaceId, [
     { userId: ownerId, role: 'owner' },
-    { userId: demotedAdminId, role: 'admin' },
+    { userId: removedId, role: 'member' },
   ])
   await createSkill({ id: 'skill-1a-toc' })
   const agent = await createPublishedAgent({
@@ -1108,17 +1062,16 @@ test('成员变更操作在服务层重新校验负责人角色（TOCTOU）', as
     skillRefs: ['skill-1a-toc@1.0.0'],
   })
 
-  // 守卫通过后被降级为成员：服务层必须重新校验并拒绝。
+  // 守卫通过后被移出空间：服务层必须重新校验并拒绝。
   await database`
-    update workspace_members
-       set member_role = 'member'
+    delete from workspace_members
      where tenant_id = ${tenantId}
        and workspace_id = ${workspaceId}
-       and user_id = ${demotedAdminId}
+       and user_id = ${removedId}
   `
   await assert.rejects(
-    agentMembers.addAgentMember(workspaceId, agent.id, demotedAdminId),
-    /当前用户角色没有权限执行此操作/,
+    agentMembers.addAgentMember(workspaceId, agent.id, removedId),
+    /当前用户不是该空间的成员/,
   )
   assert.equal((await agentMemberRows(workspaceId)).length, 0)
 })
@@ -1240,12 +1193,16 @@ test('创建团队空间自动加入默认 Agent 成员并派生 agent_member �
   assert.equal(created.status, 201)
   const workspace = created.body.data as { id: string }
 
-  const members = await database<AgentMemberRow[]>`
+  // 方案 14.4：内置规划助手随新空间加入（与所选 Agent 同一组写入）。
+  const allMembers = await database<AgentMemberRow[]>`
     select id, agent_id as "agentId", agent_version_id as "agentVersionId",
            status, added_by as "addedBy"
       from workspace_agent_members
      where tenant_id = ${tenantId} and workspace_id = ${workspace.id}
   `
+  assert.deepEqual(allMembers.map(member => member.agentId).sort(), ['agent-dsh-work-assistant', 'agent-project-planner'])
+  assert.ok(allMembers.every(member => member.status === 'available' && member.addedBy === ownerId))
+  const members = allMembers.filter(member => member.agentId === 'agent-dsh-work-assistant')
   assert.equal(members.length, 1)
   assert.equal(members[0]?.agentId, 'agent-dsh-work-assistant')
   assert.equal(members[0]?.status, 'available')
@@ -1261,7 +1218,7 @@ test('创建团队空间自动加入默认 Agent 成员并派生 agent_member �
   for (const source of sources) {
     assert.equal(source.sourceType, 'agent_member')
     assert.equal(source.status, 'active')
-    assert.equal(source.sourceRefId, members[0]?.id)
+    assert.ok(allMembers.some(member => member.id === source.sourceRefId))
   }
   assert.ok(sources.some(source => source.capabilityType === 'agent' && source.capabilityVersionId === members[0]?.agentVersionId))
 })
@@ -1312,40 +1269,32 @@ test('新建项目空间加入所选 Agent；未选择或不可加入的 Agent �
   const workspace = created.body.data as { id: string; name: string }
   assert.equal(workspace.name, '新品上市')
   const rows = await agentMemberRows(workspace.id)
-  assert.deepEqual(rows.map(row => [row.agentId, row.status, row.addedBy]), [[agent.id, 'available', ownerId]])
+  // 方案 14.4：内置规划助手随新空间加入。
+  assert.deepEqual(
+    rows.map(row => [row.agentId, row.status, row.addedBy]).sort(),
+    [[agent.id, 'available', ownerId], ['agent-project-planner', 'available', ownerId]].sort(),
+  )
+  const planner = rows.find(row => row.agentId === 'agent-project-planner')!
+  const removedPlanner = await api('DELETE', `/api/workbench/v1/workspaces/${workspace.id}/agent-members/${planner.id}`, { as: ownerId })
+  assert.equal(removedPlanner.status, 200)
 
-  const last = await api('DELETE', `/api/workbench/v1/workspaces/${workspace.id}/agent-members/${rows[0]!.id}`, { as: ownerId })
+  const selected = rows.find(row => row.agentId === agent.id)!
+  const last = await api('DELETE', `/api/workbench/v1/workspaces/${workspace.id}/agent-members/${selected.id}`, { as: ownerId })
   assert.equal(last.status, 409)
   assert.match(errorMessage(last), /至少需要保留一个 Agent 成员/)
 })
 
-test('新建项目空间时一并加入同事：候选不含本人、创建前预览数据范围影响、同事与 Agent 同一事务', async () => {
+test('新建项目空间时一并加入同事：候选不含本人、数据范围停用后预览无影响、同事与 Agent 同一事务', async () => {
   const ownerId = 'user-create-people-owner'
   const wideId = 'user-create-people-wide'
   const narrowId = 'user-create-people-narrow'
   const disabledId = 'user-create-people-disabled'
-  const scopeA = 'scope-create-people-a'
-  const scopeB = 'scope-create-people-b'
   await createDirectoryUser(ownerId, '建群人员负责人')
   await createDirectoryUser(wideId, '建群人员宽范围')
   await createDirectoryUser(narrowId, '建群人员窄范围')
   await createDirectoryUser(disabledId, '建群人员已停用')
   await database`update users set status = 'disabled' where tenant_id = ${tenantId} and id = ${disabledId}`
-  for (const [userId, scopes] of [[ownerId, [scopeA, scopeB]], [wideId, [scopeA, scopeB]], [narrowId, [scopeA]]] as const) {
-    for (const scope of scopes) {
-      await database`
-        insert into data_scope_grants (id, tenant_id, subject_type, subject_id, scope_code, scope_value)
-        values (${`grant-${userId}-${scope}`}, ${tenantId}, 'user', ${userId}, 'capability', ${scope})
-      `
-    }
-  }
   const agent = await createPublishedAgent({ id: 'agent-create-people', name: '建群范围Agent' })
-  for (const scope of [scopeA, scopeB]) {
-    await database`
-      insert into agent_principal_scope_grants (tenant_id, principal_id, scope_value)
-      values (${tenantId}, ${`principal-agent-${agent.id}`}, ${scope})
-    `
-  }
 
   // 候选：工作台级，不含本人与停用员工。
   const candidates = await api('GET', '/api/workbench/v1/member-candidates?query=建群人员', { as: ownerId })
@@ -1355,12 +1304,12 @@ test('新建项目空间时一并加入同事：候选不含本人、创建前�
     [narrowId, wideId].sort(),
   )
 
-  // 预览：窄范围同事会让 Agent 失去 scopeB；宽范围同事没有影响；不改变状态。
+  // 数据范围已停用（RO-S1）：窄范围同事也不再让 Agent 失去什么。
   const impact = await api('POST', '/api/workbench/v1/workspaces/disclosure-impact', {
     as: ownerId, body: { agentIds: [agent.id], memberUserIds: [wideId, narrowId] },
   })
   assert.equal(impact.status, 200)
-  assert.deepEqual(impact.body.data, [{ agentId: agent.id, name: '建群范围Agent', lostDataScopes: [scopeB] }])
+  assert.deepEqual(impact.body.data, [])
   const noImpact = await api('POST', '/api/workbench/v1/workspaces/disclosure-impact', {
     as: ownerId, body: { agentIds: [agent.id], memberUserIds: [wideId] },
   })
@@ -1402,7 +1351,7 @@ test('新建项目空间时一并加入同事：候选不含本人、创建前�
     { userId: narrowId, role: 'member', addedBy: ownerId },
     { userId: wideId, role: 'member', addedBy: ownerId },
   ].sort((a, b) => a.userId.localeCompare(b.userId)))
-  assert.deepEqual((await agentMemberRows(workspaceId)).map(row => row.agentId), [agent.id])
+  assert.deepEqual((await agentMemberRows(workspaceId)).map(row => row.agentId).sort(), [agent.id, 'agent-project-planner'].sort())
   const activity = await database<{ objectId: string }[]>`
     select object_id as "objectId" from workspace_activity_events
      where tenant_id = ${tenantId} and workspace_id = ${workspaceId} and kind = 'member_added' order by object_id`
@@ -1482,13 +1431,13 @@ async function createDirectoryUser(id: string, displayName: string) {
     )
   `
   await database`
-    insert into user_roles (tenant_id, user_id, role_id, source_key)
-    values (${tenantId}, ${id}, 'role-employee', 'local')
+    insert into user_roles (tenant_id, user_id, role_id)
+    values (${tenantId}, ${id}, 'role-employee')
     on conflict do nothing
   `
 }
 
-async function createTeamWorkspace(workspaceId: string, members: Array<{ userId: string; role: 'owner' | 'admin' | 'member' | 'viewer' }>) {
+async function createTeamWorkspace(workspaceId: string, members: Array<{ userId: string; role: 'owner' | 'member' }>) {
   await database`
     insert into workspaces (id, tenant_id, name, description, workspace_type, created_by, status)
     values (${workspaceId}, ${tenantId}, '1A Agent 成员测试团队空间', '', 'team', 'U00001', 'active')
@@ -1530,6 +1479,8 @@ async function createPublishedAgent(input: {
         skillRefs: input.skillRefs ?? [],
         roleIds,
         activate: false,
+        name: input.name,
+        description: input.description,
       })
     : await createAgentVersion({
         agentId: input.id,
@@ -1537,17 +1488,11 @@ async function createPublishedAgent(input: {
         skillRefs: input.skillRefs ?? [],
         roleIds,
         versionStatus: input.versionStatus,
+        name: input.name,
+        description: input.description,
       })
-  for (const roleId of roleIds) {
-    await database`
-      insert into agent_principal_role_grants (tenant_id, principal_id, role_id)
-      values (${tenantId}, ${`principal-agent-${input.id}`}, ${roleId})
-    `
-  }
-  await database`
-    insert into agent_principal_scope_grants (tenant_id, principal_id, scope_value)
-    values (${tenantId}, ${`principal-agent-${input.id}`}, 'enterprise:authorized')
-  `
+  // 能力授权（RO-S3）：相当于管理员「全部批准」。
+  await approveAgentCapabilities(database, input.id)
   if (input.updatedAtSecondsAgo !== undefined) {
     await database`
       update agents set updated_at = now() - make_interval(secs => ${input.updatedAtSecondsAgo})
@@ -1564,21 +1509,19 @@ async function createAgentVersion(input: {
   roleIds: string[]
   activate?: boolean
   versionStatus?: 'published' | 'draft'
+  name?: string
+  description?: string
 }) {
   const versionId = `agent-version-${input.agentId}-${input.version.replaceAll('.', '-')}`
   await database`
     insert into agent_versions (
-      id, tenant_id, agent_id, version, name, description, welcome_message,
-      example_prompts, system_prompt, max_output_bytes, max_tool_calls,
-      timeout_seconds, skill_refs, status, created_by, change_summary
+      id, tenant_id, agent_id, version, status, created_by, change_summary, agent_spec
     ) values (
-      ${versionId}, ${tenantId}, ${input.agentId}, ${input.version}, 'T4 测试 Agent', 'T4 Agent 成员集成测试。',
-      '', ${database.json(['测试'] as string[])}, '你是 T4 集成测试 Agent。',
-      65536, 20, 300, ${database.json(input.skillRefs)},
-      ${input.versionStatus ?? 'published'}, 'U00008', 'T4 测试版本'
+      ${versionId}, ${tenantId}, ${input.agentId}, ${input.version}, ${input.versionStatus ?? 'published'}, 'U00008', 'T4 测试版本', ${database.json(fixtureAgentSpec({ agentId: input.agentId, version: input.version, name: input.name ?? 'T4 测试 Agent', description: input.description ?? 'T4 Agent 成员集成测试。', welcomeMessage: '', examplePrompts: ['测试'] as string[], systemPrompt: '你是 T4 集成测试 Agent。', maxOutputBytes: 65536, maxToolCalls: 20, timeoutSeconds: 300, skills: input.skillRefs }))}
     )
   `
-  await database`update agents set visible_role_ids = ${database.json(input.roleIds)} where tenant_id = ${tenantId} and id = ${input.agentId}`
+  await grantRoleVisibility(database, 'agent', input.agentId, input.roleIds)
+  await approveVersionCapabilities(database, versionId)
   if (input.activate ?? true) {
     await database`
       update agents set active_version_id = ${versionId}

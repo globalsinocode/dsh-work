@@ -30,6 +30,9 @@ import { Router } from './router.ts'
 import { registerConversationRoutes } from './workbench/conversation-routes.ts'
 import { registerWorkspaceAgentMemberRoutes } from './workbench/workspace-agent-member-routes.ts'
 import { LocalObjectStorage } from '../infrastructure/storage/local-object-storage.ts'
+import { fixtureAgentSpec } from '../testing/agent-spec-fixture.ts'
+import { approveAgentCapabilities } from '../testing/capability-fixture.ts'
+import { grantRoleVisibility } from '../testing/visibility-fixture.ts'
 
 const tenantId = 'tenant-dsh-work'
 
@@ -45,7 +48,7 @@ let authorization: PostgresAuthorizationService
 // TW-10 空间共享讨论与 @Agent 触发
 // ---------------------------------------------------------------------------
 
-test('团队共享讨论：成员可读他人会话线程、可发不产生 Run 的讨论消息，viewer 与非成员被拒', async () => {
+test('团队共享讨论：成员可读他人会话线程、可发不产生 Run 的讨论消息，非成员被拒', async () => {
   const workspaceId = 'ws-tw10-discussion'
   const ownerId = `${workspaceId}-owner`
   const memberId = `${workspaceId}-member`
@@ -58,7 +61,7 @@ test('团队共享讨论：成员可读他人会话线程、可发不产生 Run 
   await createTeamWorkspace(workspaceId, [
     { userId: ownerId, role: 'owner' },
     { userId: memberId, role: 'member' },
-    { userId: viewerId, role: 'viewer' },
+    { userId: viewerId, role: 'member' },
   ])
 
   // 会话创建入口同样把非对象/非字符串字段归为 422，而不是 500。
@@ -150,13 +153,13 @@ test('团队共享讨论：成员可读他人会话线程、可发不产生 Run 
     body: { content: 123, idempotencyKey: 'discussion-malformed' },
   })
   assert.equal(malformed.status, 422)
+  // 其他成员同样可读可发言（成员权限相同）。
+  assert.equal((await api('GET', `/api/workbench/v1/sessions/${session.id}`, { as: viewerId })).status, 200)
   const viewerPost = await api('POST', `/api/workbench/v1/sessions/${session.id}/messages`, {
     as: viewerId,
-    body: { content: '只读成员发言', idempotencyKey: 'discussion-viewer' },
+    body: { content: '另一位成员发言', idempotencyKey: 'discussion-viewer' },
   })
-  assert.equal(viewerPost.status, 403, '只读成员不得发讨论消息')
-  // viewer 可读。
-  assert.equal((await api('GET', `/api/workbench/v1/sessions/${session.id}`, { as: viewerId })).status, 200)
+  assert.equal(viewerPost.status, 201)
 
   // 非成员：读与写都拒绝。
   assert.equal((await api('GET', `/api/workbench/v1/sessions/${session.id}`, { as: outsiderId })).status, 403)
@@ -311,7 +314,7 @@ test('@Agent 触发：成员在共享会话中按成员固定版本发起 Run，
   await createTeamWorkspace(workspaceId, [
     { userId: ownerId, role: 'owner' },
     { userId: memberId, role: 'member' },
-    { userId: viewerId, role: 'viewer' },
+    { userId: viewerId, role: 'member' },
   ])
   await createSkill({ id: 'skill-tw10', toolRefs: ['read@1.0.0'] })
   const agent = await createPublishedAgent({
@@ -367,13 +370,6 @@ test('@Agent 触发：成员在共享会话中按成员固定版本发起 Run，
   })
   assert.equal(noMention.status, 422)
   assert.match(errorMessage(noMention), /通过 @Agent 成员发起执行/)
-
-  // viewer 即使 @ 也不得发起执行。
-  const viewerRun = await api('POST', `/api/workbench/v1/sessions/${sessionId}/runs`, {
-    as: viewerId,
-    body: { prompt: '@欠料追踪助手 查一下', workspaceAgentMemberId: wamId, idempotencyKey: `${sessionId}-viewer` },
-  })
-  assert.equal(viewerRun.status, 403, '只读成员不得触发 Agent 执行')
 
   // 成员在他人发起的会话中 @ 触发：按成员固定版本执行（非平台当前版本）。
   const started = await api('POST', `/api/workbench/v1/sessions/${sessionId}/runs`, {
@@ -547,7 +543,7 @@ test('团队会话执行权限沿用成员能力边界：@ 已停用 Agent 成�
   assert.ok(denied.status >= 400)
 })
 
-test('共享会话取消/重试：写轨成员均可操作他人发起的 Run，viewer 与非成员拒绝', async () => {
+test('共享会话取消/重试：成员均可操作他人发起的 Run，非成员拒绝', async () => {
   const workspaceId = 'ws-tw10-runctl'
   const ownerId = `${workspaceId}-owner`
   const memberId = `${workspaceId}-member`
@@ -560,7 +556,7 @@ test('共享会话取消/重试：写轨成员均可操作他人发起的 Run，
   await createTeamWorkspace(workspaceId, [
     { userId: ownerId, role: 'owner' },
     { userId: memberId, role: 'member' },
-    { userId: viewerId, role: 'viewer' },
+    { userId: viewerId, role: 'member' },
   ])
   const agent = await createPublishedAgent({ id: 'agent-tw10-runctl', name: '共享控制助手' })
   const joined = await api('POST', `/api/workbench/v1/workspaces/${workspaceId}/agent-members`, {
@@ -586,8 +582,8 @@ test('共享会话取消/重试：写轨成员均可操作他人发起的 Run，
   const runId = (started.body.data as { id: string }).id
   await waitForRun(runId)
 
-  // viewer / 非成员：取消与重试都走写轨，一律拒绝。
-  for (const actor of [viewerId, outsiderId]) {
+  // 非成员：取消与重试都走写轨，一律拒绝。
+  for (const actor of [outsiderId]) {
     assert.equal(
       (await api('POST', `/api/workbench/v1/runs/${runId}/cancel`, { as: actor })).status,
       403,
@@ -720,23 +716,20 @@ function testApiAuthenticator(request: import('node:http').IncomingMessage): Pro
   })
 }
 
-test('POST /sessions 四种空间拒绝返回同一 workspace_access_denied body，viewer 保持角色拒绝', async () => {
+test('POST /sessions 四种空间拒绝返回同一 workspace_access_denied body', async () => {
   const suffix = randomUUID().slice(0, 8)
   const activeId = `ws-acl-active-${suffix}`
   const archivedId = `ws-acl-archived-${suffix}`
   const ownerId = `acl-owner-${suffix}`
   const outsiderId = `acl-outsider-${suffix}`
-  const viewerId = `acl-viewer-${suffix}`
   const otherUserId = `acl-other-${suffix}`
   // users 触发器会为每个 active 用户创建个人空间，这里复用该空间作为“他人个人空间”。
   const personalId = `ws-personal-${otherUserId}`
   await createDirectoryUser(ownerId, 'ACL 负责人')
   await createDirectoryUser(outsiderId, 'ACL 外部人')
-  await createDirectoryUser(viewerId, 'ACL 只读')
   await createDirectoryUser(otherUserId, 'ACL 他人')
   await createTeamWorkspace(activeId, [
     { userId: ownerId, role: 'owner' },
-    { userId: viewerId, role: 'viewer' },
   ])
   await createTeamWorkspace(archivedId, [{ userId: ownerId, role: 'owner' }])
   await database`update workspaces set status = 'archived' where tenant_id = ${tenantId} and id = ${archivedId}`
@@ -771,12 +764,6 @@ test('POST /sessions 四种空间拒绝返回同一 workspace_access_denied body
   assert.equal(outsider.status, 403)
   assert.equal(outsider.body.error?.code, 'workspace_access_denied')
 
-  // viewer 是成员但角色不足：保持 permission_denied 与角色文案。
-  const viewer = await api('POST', '/api/workbench/v1/sessions', { as: viewerId, body: { title: '只读', workspaceId: activeId } })
-  assert.equal(viewer.status, 403)
-  assert.equal(viewer.body.error?.code, 'permission_denied')
-  assert.match(errorMessage(viewer), /角色无权执行此操作/)
-
   // 正常成员与个人空间（省略/空串/standalone/空白）行为不变。
   assert.equal((await api('POST', '/api/workbench/v1/sessions', { as: ownerId, body: { title: '正常', workspaceId: activeId } })).status, 201)
   for (const workspaceId of [undefined, '', 'standalone', '   ']) {
@@ -795,13 +782,13 @@ async function createDirectoryUser(id: string, displayName: string) {
     )
   `
   await database`
-    insert into user_roles (tenant_id, user_id, role_id, source_key)
-    values (${tenantId}, ${id}, 'role-employee', 'local')
+    insert into user_roles (tenant_id, user_id, role_id)
+    values (${tenantId}, ${id}, 'role-employee')
     on conflict do nothing
   `
 }
 
-async function createTeamWorkspace(workspaceId: string, members: Array<{ userId: string; role: 'owner' | 'admin' | 'member' | 'viewer' }>) {
+async function createTeamWorkspace(workspaceId: string, members: Array<{ userId: string; role: 'owner' | 'member' }>) {
   const ownerId = members[0]?.userId ?? 'U00001'
   await database`
     insert into workspaces (id, tenant_id, name, description, workspace_type, created_by, status)
@@ -832,30 +819,19 @@ async function createPublishedAgent(input: {
   const versionId = `agent-version-${input.id}-1-0-0`
   await database`
     insert into agent_versions (
-      id, tenant_id, agent_id, version, name, description, welcome_message,
-      example_prompts, system_prompt, max_output_bytes, max_tool_calls,
-      timeout_seconds, skill_refs, status, created_by, change_summary
+      id, tenant_id, agent_id, version, status, created_by, change_summary, agent_spec
     ) values (
-      ${versionId}, ${tenantId}, ${input.id}, '1.0.0', ${input.name ?? 'TW10 测试 Agent'}, 'TW-10 测试。',
-      '', ${database.json(['测试'] as string[])}, '你是 TW-10 集成测试 Agent。',
-      65536, 20, 300, ${database.json(input.skillRefs ?? [])},
-      'published', 'U00008', 'TW-10 测试版本'
+      ${versionId}, ${tenantId}, ${input.id}, '1.0.0', 'published', 'U00008', 'TW-10 测试版本', ${database.json(fixtureAgentSpec({ agentId: input.id, version: '1.0.0', name: input.name ?? 'TW10 测试 Agent', description: 'TW-10 测试。', welcomeMessage: '', examplePrompts: ['测试'] as string[], systemPrompt: '你是 TW-10 集成测试 Agent。', maxOutputBytes: 65536, maxToolCalls: 20, timeoutSeconds: 300, skills: input.skillRefs ?? [] }))}
     )
   `
-  await database`update agents set visible_role_ids = ${database.json(['role-employee'] as string[])} where tenant_id = ${tenantId} and id = ${input.id}`
+  await grantRoleVisibility(database, 'agent', input.id, ['role-employee'])
   await database`
     update agents set active_version_id = ${versionId}
      where tenant_id = ${tenantId} and id = ${input.id}
   `
   // The Agent executes with its own principal, not the triggering member's.
-  await database`
-    insert into agent_principal_role_grants (tenant_id, principal_id, role_id)
-    values (${tenantId}, ${`principal-agent-${input.id}`}, 'role-employee')
-  `
-  await database`
-    insert into agent_principal_scope_grants (tenant_id, principal_id, scope_value)
-    values (${tenantId}, ${`principal-agent-${input.id}`}, 'enterprise:authorized')
-  `
+  // 能力授权（RO-S3）：相当于管理员「全部批准」。
+  await approveAgentCapabilities(database, input.id)
   return { id: input.id, versionId }
 }
 

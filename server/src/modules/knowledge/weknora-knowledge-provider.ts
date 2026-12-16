@@ -1,10 +1,12 @@
+import { tenantId } from '../../domain/tenant.ts'
 import { createHash, randomUUID } from 'node:crypto'
 
 import type { AuditTrail } from '../../domain/audit-trail.ts'
 import type { DatabaseClient } from '../../infrastructure/postgres/database.ts'
 import { toolPreconditionFailed, toolUnavailable } from '../runtime/platform-tool-contract.ts'
 import type { RuntimeKnowledgeDocument } from '../runtime/runtime-types.ts'
-import { knowledgeViewLevel, visibleBaseIdsSql } from './knowledge-access.ts'
+import { employeeCanRetrieveSql, visibleBaseIdsSql } from './knowledge-access.ts'
+import { knowledgeApprovedSql } from '../authorization/agent-capability-approvals.ts'
 import type { KnowledgeCitation, KnowledgeProvider, KnowledgeResolution, KnowledgeToolResult } from './knowledge-provider.ts'
 import { maxSessionKnowledgeBases } from './knowledge-base-service.ts'
 import type { KnowledgeRetrievalObservation, KnowledgeRetrievalObserver } from './knowledge-retrieval-observation.ts'
@@ -14,11 +16,10 @@ import type { PostgresKnowledgeConnection } from './knowledge-connection.ts'
 import { WeKnoraRequestError, WeKnoraUnavailableError, type WeKnoraClient, type WeKnoraFailureReason, type RetrievalBudget } from './weknora-client.ts'
 import { knowledgeFooterHeading, knowledgeFooterNotes } from '../../domain/citation-footer.ts'
 
-const tenantId = 'tenant-dsh-work'
-const maxContextDocuments = 3
-const searchMatchCount = 10
+const maxContextDocuments = 6
+const searchMatchCount = 16
 /** Agent 知识检索工具每个 Attempt 最多调用的次数（KS3）。 */
-export const maxKnowledgeToolCalls = 3
+export const maxKnowledgeToolCalls = 6
 /**
  * WeKnora 分值在 0～1 之间（重排序或混合检索）。低于该值的分段不注入，避免每次都带上弱相关内容
  * （4.4 第 1 步）。2026-11-02 在 WeKnora v0.9.0、未配置重排序时校准：命中文档 0.56～0.83，无关提问最高
@@ -96,24 +97,14 @@ export class WeKnoraKnowledgeProvider implements KnowledgeProvider {
           select 1 from external_knowledge_connections c
            where c.tenant_id = ${tenantId} and c.id = ${this.connectionId} and c.status = 'active'
         ) as connection,
-        exists (
-          select 1 from users u
-            join user_roles ur on ur.tenant_id = u.tenant_id and ur.user_id = u.id
-             and (ur.valid_until is null or ur.valid_until > now())
-             and (ur.source_key = 'local' or ur.source_key like 'department:%')
-            join roles r on r.tenant_id = ur.tenant_id and r.id = ur.role_id and r.status = 'active'
-           where u.tenant_id = ${tenantId} and u.id = ${input.userId} and u.status = 'active'
-             and r.permissions ?| ${knowledgeViewLevel}::text[]
-        ) as employee,
-        exists (
+        ${employeeCanRetrieveSql(this.database, input.userId)} as employee,
+        -- Agent 须已批准“检索企业知识库”（RO-S3），且执行身份有效。
+        (${knowledgeApprovedSql(this.database, input.agentVersionId)} and exists (
           select 1 from agent_versions av
             join execution_principals ep on ep.tenant_id = av.tenant_id and ep.agent_id = av.agent_id
              and ep.kind = 'agent' and ep.status = 'active'
-            join agent_principal_role_grants g on g.tenant_id = ep.tenant_id and g.principal_id = ep.id
-            join roles r on r.tenant_id = g.tenant_id and r.id = g.role_id and r.status = 'active'
            where av.tenant_id = ${tenantId} and av.id = ${input.agentVersionId}
-             and r.permissions ?| ${knowledgeViewLevel}::text[]
-        ) as agent
+        )) as agent
     `
     const selected: SelectedBaseRow[] = await this.database<SelectedBaseRow[]>`
       select kb.id, kb.external_id as "externalId", kb.name,
@@ -620,7 +611,7 @@ export class WeKnoraKnowledgeProvider implements KnowledgeProvider {
         title,
         version: formatVersion(updatedAt),
         effectiveDate: formatDate(updatedAt),
-        dataScope: `knowledge:${base.name}`,
+        source: `knowledge:${base.name}`,
         contentChecksum,
         excerpt,
       })

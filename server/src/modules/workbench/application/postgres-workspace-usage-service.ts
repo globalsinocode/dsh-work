@@ -1,3 +1,4 @@
+import { tenantId } from '../../../domain/tenant.ts'
 import type { DatabaseClient } from '../../../infrastructure/postgres/database.ts'
 import {
   AuthorizationDeniedError,
@@ -8,7 +9,6 @@ import {
 import type { PostgresAuthorizationService } from '../../authorization/postgres-authorization-service.ts'
 import type { PostgresWorkspaceService } from './postgres-workspace-service.ts'
 
-const tenantId = 'tenant-dsh-work'
 
 /** 冻结契约（批次 4 §2）：只接受 7d / 30d，缺省 7d。 */
 const rangeDaysByValue: Record<string, number> = { '7d': 7, '30d': 30 }
@@ -57,7 +57,7 @@ interface UsageDayRow {
 /**
  * 空间用量（批次 4 / 4-T1 / TW-09，AC-30）。
  *
- * 只读聚合面：仅负责人/管理员可读，读取轨（归档空间仍可读），个人空间 422，
+ * 只读聚合面：空间成员可读，读取轨（归档空间仍可读），个人空间 422，
  * 非成员与不存在空间不可枚举。数据源是 `model_usage_events`（每次 attempt 的对话一行、联网搜索另一行，
  * 由 DSH 上报或平台估算），严格按该空间会话所属 Run 过滤；不展示金额、币种、
  * provider/model 或员工身份（最小必要面）。
@@ -203,13 +203,13 @@ export class PostgresWorkspaceUsageService {
    */
   private async assertUsageRole(workspaceId: string, actorUserId: string): Promise<void> {
     try {
-      await this.authorization.requireTeamRole(workspaceId, actorUserId, ['owner', 'admin'], { purpose: 'read' })
+      await this.authorization.requireTeamRole(workspaceId, actorUserId, ['owner', 'member'], { purpose: 'read' })
     } catch (error) {
       // 空间不存在/已归档/非成员不是“角色不足”，必须保留空间拒绝的固定 code/文案，
       // 否则会把非成员误报成仅负责人可看。
       if (isWorkspaceAccessDenial(error)) throw error
       if (error instanceof AuthorizationDeniedError && error.status === 403) {
-        throw authorizationDenied('仅负责人或管理员可以查看空间用量')
+        throw authorizationDenied('仅空间成员可以查看空间用量')
       }
       throw error
     }

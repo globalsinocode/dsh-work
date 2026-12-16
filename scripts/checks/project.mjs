@@ -26,9 +26,12 @@ export function checkProject(check) {
     'playwright.config.ts', 'e2e/mvp-smoke.spec.ts',
   ])
   const docs = resolve(check.root, 'docs')
-  const markdownFiles = ['README.md', ...(existsSync(docs)
-    ? readdirSync(docs, { recursive: true }).filter(file => file.endsWith('.md')).map(file => `docs/${file}`)
-    : [])]
+  const e2e = resolve(check.root, 'e2e')
+  const markdownIn = (directory, base) => existsSync(directory)
+    ? readdirSync(directory, { recursive: true }).filter(file => file.endsWith('.md')).map(file => `${base}/${file}`)
+    : []
+  const markdownFiles = ['README.md', 'AGENTS.md', ...markdownIn(docs, 'docs'), ...markdownIn(e2e, 'e2e')]
+    .filter(file => existsSync(resolve(check.root, file)))
   for (const file of markdownFiles) {
     const markdown = check.read(file).replace(/```[^\n]*\n[\s\S]*?```/g, '')
     for (const match of markdown.matchAll(/\[[^\]]+\]\(([^)]+)\)/g)) {

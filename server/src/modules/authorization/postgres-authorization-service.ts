@@ -1,7 +1,9 @@
+import { tenantId } from '../../domain/tenant.ts'
 import { randomUUID } from 'node:crypto'
 
 import type { DatabaseClient } from '../../infrastructure/postgres/database.ts'
 import { unavailableSkillTools } from '../runtime/builtin-tools.ts'
+import { capabilityFlagsFromSpec, type AgentCapabilityField, type AgentCapabilityFlags } from '../../domain/agent-capabilities.ts'
 import { redactSensitiveText } from '../../security/safe-observability.ts'
 import { authorizationDenied, workspaceAccessDenied } from '../../domain/authorization-errors.ts'
 import { normalizeWorkspaceId } from '../../domain/workspace-id.ts'
@@ -9,10 +11,12 @@ import { installedSkillReferences, type KnownBuiltinSkill } from '../../domain/b
 import { loadLocalAdminPermissions, requireAdminAccessActor, requireAdminModuleActor } from './admin-actor.ts'
 import { adminModuleForPurpose, type AdminLevel, type AdminModule } from '../../domain/admin-permissions.ts'
 import { resolveAudienceCeiling, type AudienceCeiling } from './agent-audience-ceiling.ts'
+import { capabilityLabelsForKeys, declaredCapabilityKeys, unapprovedCapabilityLabels } from './agent-capability-approvals.ts'
+import { grantMatchesUserSql, isVisibleToUser } from './resource-visibility.ts'
 import type { RuntimeManifest } from '../runtime/runtime-types.ts'
 import { invalidRequest, notFound } from '../../domain/request-errors.ts'
+import { readVerifiedIdentityToken } from '../../domain/verified-identity.ts'
 
-const tenantId = 'tenant-dsh-work'
 
 export interface IdentityRow {
   id: string
@@ -20,12 +24,14 @@ export interface IdentityRow {
   permissions: string[]
 }
 
-interface AgentAuthorizationRow {
+/** agent_spec 中授权需要的部分：Skill 引用与能力开关。 */
+type SpecCapabilities = { capabilities: { skills: string[] } }
+
+/** 能力开关由 agent_spec 按注册表映射，Skill 所需工具据此判断（agent-capabilities.ts）。 */
+interface AgentAuthorizationRow extends AgentCapabilityFlags {
   agentId: string
   versionId: string
   skillReferences: string[]
-  webSearchEnabled: boolean
-  visibleRoleIds: string[]
 }
 
 interface CapabilityVersion {
@@ -71,7 +77,8 @@ export interface SessionAuthorizationContext {
   dataScopes: string[]
 }
 
-export type TeamMemberRole = 'owner' | 'admin' | 'member' | 'viewer'
+/** 空间身份（设计方案 14.6）：创建人与成员，权限相同，归档、恢复与转交仅创建人。 */
+export type TeamMemberRole = 'owner' | 'member'
 
 /**
  * Track selector for team-workspace authorization (batch 3 / 3-T1).
@@ -117,6 +124,8 @@ export class PostgresAuthorizationService {
    * re-run full authorization on every batch.
    */
   private readonly teamReadAccessCache = new Map<string, { revision: number; authFingerprint: string; checkedAt: number }>()
+  /** 并发在途去重（Singleflight，0 TTL）：相同参数的并发运行期复权合并为一次查库，完成后立即清除。 */
+  private readonly inflightRuntimeAuth = new Map<string, Promise<RuntimeAuthorizationDecision>>()
   private readonly knownBuiltinSkill?: KnownBuiltinSkill
 
   constructor(
@@ -150,6 +159,7 @@ export class PostgresAuthorizationService {
     allowArchived?: boolean
   }) {
     const workspaceId = normalizeWorkspaceId(input.workspaceId)
+    const allowArchived = input.allowArchived === true
     try {
       // 带 workspaceId 的读/写路由不得把纯空白 id 归一成 personal 后放行：
       // 读接口若回退到个人空间会触发个人空间创建（写副作用）。空串/standalone
@@ -157,15 +167,38 @@ export class PostgresAuthorizationService {
       if (typeof input.workspaceId === 'string' && input.workspaceId.length > 0 && input.workspaceId.trim() === '') {
         throw workspaceAccessDenied()
       }
-      const identity = await this.requireIdentity(input.userId, input.roleIds)
+      const verified = readVerifiedIdentityToken(input, input.userId, input.roleIds)
+      if (verified) {
+        if (!verified.permissions.includes('workbench:use')) {
+          throw authorizationDenied('当前用户没有员工工作台使用权限')
+        }
+        const workspaceType = workspaceId
+          ? await this.requireWorkspaceMembership(input.userId, workspaceId, allowArchived)
+          : null
+        const dataScopes = await this.resolveDataScopes(verified, workspaceId, input.dataScopes)
+        return { ...verified, workspaceId, workspaceType, dataScopes }
+      }
+      if (!workspaceId) {
+        const identity = await this.requireIdentity(input.userId, input.roleIds)
+        if (!identity.permissions.includes('workbench:use')) {
+          throw authorizationDenied('当前用户没有员工工作台使用权限')
+        }
+        const dataScopes = await this.resolveDataScopes(identity, null, input.dataScopes)
+        return { ...identity, workspaceId: null, workspaceType: null, dataScopes }
+      }
+      // 有 workspaceId 且无单请求令牌时，合并用户/角色校验与空间成员校验为 1 条 SQL。
+      const { identity, workspaceType } = await this.loadIdentityAndWorkspace(
+        input.userId,
+        workspaceId,
+        allowArchived,
+        input.roleIds,
+      )
       if (!identity.permissions.includes('workbench:use')) {
-        // 5-T4：授权拒绝统一类型化，HTTP 仍是 403 permission_denied，只是不再依赖
-        // 「没有…权限」这条中文正则。
         throw authorizationDenied('当前用户没有员工工作台使用权限')
       }
-      const workspaceType = workspaceId
-        ? await this.requireWorkspaceMembership(input.userId, workspaceId, input.allowArchived === true)
-        : null
+      if (!workspaceType) {
+        throw authorizationDenied('工作空间不存在、已归档或当前用户不是成员')
+      }
       const dataScopes = await this.resolveDataScopes(identity, workspaceId, input.dataScopes)
       return { ...identity, workspaceId, workspaceType, dataScopes }
     } catch (error) {
@@ -190,15 +223,17 @@ export class PostgresAuthorizationService {
      */
     scopeCeiling?: RuntimeScopeCeiling
   }): Promise<RuntimeAuthorizationDecision> {
-    try {
-      // 授权通过不再逐次写 success 审计：一个 Run 受理到执行会复权约 30 次，
-      // 这类行曾占 audit_events 的 76%。通过的证据由 run.create 审计与 Manifest
-      // 中的授权快照承担；这里只记录被拦截的决策。
-      return await this.authorizeRuntimeDecision(input)
-    } catch (error) {
-      await this.recordDecision(input.userId, input.agentVersionId, 'authorization.runtime', 'blocked', error)
-      throw error
-    }
+    return this.runSingleflightRuntimeAuth('runtime', input, async () => {
+      try {
+        // 授权通过不再逐次写 success 审计：一个 Run 受理到执行会复权约 30 次，
+        // 这类行曾占 audit_events 的 76%。通过的证据由 run.create 审计与 Manifest
+        // 中的授权快照承担；这里只记录被拦截的决策。
+        return await this.authorizeRuntimeDecision(input)
+      } catch (error) {
+        await this.recordDecision(input.userId, input.agentVersionId, 'authorization.runtime', 'blocked', error)
+        throw error
+      }
+    })
   }
 
   async authorizeAgentRoutine(input: AgentRoutineAuthorizationInput): Promise<RuntimeAuthorizationDecision> {
@@ -208,7 +243,6 @@ export class PostgresAuthorizationService {
     const principal = await this.requireAgentPrincipalGrants(input.agentVersionId)
     const roleIds = principal.roleIds.filter(role => input.scopeCeiling.roleIds?.includes(role))
     const dataScopes = principal.dataScopes.filter(scope => input.scopeCeiling.dataScopes?.includes(scope))
-    if (!roleIds.length) throw authorizationDenied('Agent 主动任务的已批准角色已全部失效')
     const workspaceType = await this.workspaceTypeOf(input.workspaceId)
     if (!workspaceType) throw authorizationDenied('主动任务工作空间不存在或已归档')
     // The recipient is only a disclosure boundary. It cannot supply execution
@@ -216,9 +250,7 @@ export class PostgresAuthorizationService {
     const recipient = await this.authorizeWorkbench({
       userId: input.recipientUserId, workspaceId: input.workspaceId,
     })
-    if (dataScopes.some(scope => !recipient.dataScopes.includes(scope))) {
-      throw authorizationDenied('结果接收人的当前数据范围不足')
-    }
+    void recipient
     const permissions = await this.permissionsForRoles(roleIds)
     if (workspaceType === 'team') {
       const [member] = await this.database<{ status: string }[]>`
@@ -250,12 +282,11 @@ export class PostgresAuthorizationService {
     }
     const [source] = await this.database<{
       agentVersionId: string; workspaceId: string; recipientUserId: string;
-      roleIds: string[]; dataScopes: string[]; status: string;
+      status: string;
       principalId: string; configRevision: string; executionRevision: string
     }[]>`
       select routine.agent_version_id as "agentVersionId", routine.workspace_id as "workspaceId",
              routine.recipient_user_id as "recipientUserId",
-             routine.approved_role_ids as "roleIds", routine.approved_data_scopes as "dataScopes",
              routine.status, task.initiated_by_principal_id as "principalId",
              routine.confirmed_config_revision as "configRevision",
              execution.execution_config->>'configRevision' as "executionRevision"
@@ -279,7 +310,7 @@ export class PostgresAuthorizationService {
       agentVersionId: source.agentVersionId,
       workspaceId: source.workspaceId,
       recipientUserId: source.recipientUserId,
-      scopeCeiling: { roleIds: source.roleIds, dataScopes: source.dataScopes },
+      scopeCeiling: { roleIds: [], dataScopes: [] },
       additionalSkillReferences: this.installedSkillReferences(manifest.skills),
     })
     if (!manifest.principal_context
@@ -287,81 +318,311 @@ export class PostgresAuthorizationService {
       || manifest.principal_context.initiated_by !== decision.executorPrincipalId
       || manifest.principal_context.executed_as !== decision.executorPrincipalId
       || manifest.principal_context.disclosure_user_id !== source.recipientUserId
-      || manifest.user_context.role_ids.some(role => !decision.roleIds.includes(role))
-      || manifest.data_scopes.some(scope => !decision.dataScopes.includes(scope))) {
+      || manifest.user_context.role_ids.some(role => !decision.roleIds.includes(role))) {
+      // 数据范围已停用（RO-S1）：旧快照中的 data_scopes 不再参与复核。
       throw authorizationDenied('Agent 主动任务执行身份或授权快照已失效')
     }
     return decision
   }
 
   /**
-   * Runtime 授权决策本体，不直接写决策审计。团队执行复核需要把成员/Agent
-   * 关联检查并入同一次 authorization.runtime 决策，拦截时只记一条 blocked。
+   * Runtime 授权决策本体，不直接写决策审计。将原先 8～11 条串行查询（身份、空间归属、
+   * Agent 执行身份、Agent 版本、Skill 版本解析、能力审批、可见范围、可选 Skill 可见范围、
+   * 团队能力授权与团队成员/Agent 成员状态）合并为 1 条综合 SQL。所有拒绝顺序与文案保持与原实现完全一致。
    */
-  private async authorizeRuntimeDecision(input: {
-    userId: string
-    workspaceId?: string | null
-    agentVersionId: string
-    roleIds?: string[]
-    dataScopes?: string[]
-    additionalSkillReferences?: string[]
-    selectedSkillReference?: string | null
-    scopeCeiling?: RuntimeScopeCeiling
-  }): Promise<RuntimeAuthorizationDecision> {
+  private async authorizeRuntimeDecision(
+    input: {
+      userId: string
+      workspaceId?: string | null
+      agentVersionId: string
+      roleIds?: string[]
+      dataScopes?: string[]
+      additionalSkillReferences?: string[]
+      selectedSkillReference?: string | null
+      scopeCeiling?: RuntimeScopeCeiling
+    },
+    teamOptions?: {
+      enforceTeamExecution: boolean
+      requireAgentMember?: boolean
+    },
+  ): Promise<RuntimeAuthorizationDecision> {
     const workspaceId = normalizeWorkspaceId(input.workspaceId)
-    const context = await this.authorizeWorkbench({
-      userId: input.userId,
-      workspaceId,
-      roleIds: input.roleIds,
-      dataScopes: input.dataScopes,
-    })
-    const principal = await this.requireAgentPrincipalGrants(input.agentVersionId)
-    // 项目空间 S0：团队空间的回复对全体成员可见，交付边界是全体现任成员而不是发起人。
-    // 角色只取 Agent 授权（成员只是交付边界，不提供执行角色）；数据范围取全体成员的交集。
-    const team = workspaceId !== null && context.workspaceType === 'team'
-    const audienceRoleIds = team ? principal.roleIds : context.roleIds
-    const audienceDataScopes = team ? await this.resolveTeamCommonDataScopes(workspaceId) : context.dataScopes
-    const roleIds = audienceRoleIds.filter(id => principal.roleIds.includes(id)
+    const requestedRoleIds = input.roleIds !== undefined ? unique(input.roleIds) : null
+    const filterByRoleIds = requestedRoleIds !== null
+    const roleFilterArray = requestedRoleIds ?? []
+    const parsedSelectedSkillId = tryParseReferenceId(input.selectedSkillReference)
+    const extraSkillRefs = (input.additionalSkillReferences ?? [])
+      .map(ref => ref.trim())
+      .filter(Boolean)
+
+    type ResolvedSkillRow = {
+      skillId: string
+      version: string
+      versionId: string
+      toolReferences: string[]
+    }
+
+    type RuntimeSnapshotRow = {
+      userActive: boolean
+      userRoleIds: string[]
+      userPermissions: string[]
+      workspaceType: 'personal' | 'team' | null
+      memberRole: TeamMemberRole | null
+      principalId: string | null
+      principalAgentId: string | null
+      principalAuthVersion: number | null
+      agentPublished: boolean
+      agentSpec: (SpecCapabilities & { capabilities: Record<string, unknown> }) | null
+      mcpScope: { mode?: string; connectorIds?: unknown } | null
+      approvedCapabilities: string[]
+      resolvedSkills: ResolvedSkillRow[]
+      agentVisible: boolean
+      selectedSkillExists: boolean
+      selectedSkillVisible: boolean
+      agentMemberStatus: string | null
+      workspaceGrants: Array<{ capabilityType: 'agent' | 'skill'; capabilityVersionId: string }>
+    }
+
+    const [snapshot] = await this.database<RuntimeSnapshotRow[]>`
+      with target_user as (
+        select u.id,
+               coalesce(authz."roleIds", '[]'::jsonb) as "roleIds",
+               coalesce(authz.permissions, '[]'::jsonb) as permissions
+          from users u
+          left join lateral (
+            select coalesce(jsonb_agg(distinct r.id) filter (where r.id is not null), '[]'::jsonb) as "roleIds",
+                   coalesce(jsonb_agg(distinct permission.value) filter (where permission.value is not null), '[]'::jsonb) as permissions
+              from user_roles ur
+              join roles r on r.tenant_id = ur.tenant_id and r.id = ur.role_id and r.status = 'active'
+              left join lateral jsonb_array_elements_text(coalesce(r.permissions, '[]')) permission(value) on true
+             where ur.tenant_id = u.tenant_id and ur.user_id = u.id
+               and (ur.valid_until is null or ur.valid_until > now())
+               and (not ${filterByRoleIds} or r.id = any(${roleFilterArray}::text[]))
+          ) authz on true
+         where u.tenant_id = ${tenantId} and u.id = ${input.userId} and u.status = 'active'
+           and exists (select 1 from tenants t where t.id = u.tenant_id and t.status = 'active')
+      ),
+      target_workspace as (
+        select w.id, w.workspace_type as type,
+               case
+                 when w.workspace_type = 'personal' and w.created_by = ${input.userId} then true
+                 when w.workspace_type = 'team' and wm.user_id is not null then true
+                 else false
+               end as "isMember",
+               wm.member_role as "memberRole"
+          from workspaces w
+          left join workspace_members wm
+            on wm.tenant_id = w.tenant_id and wm.workspace_id = w.id and wm.user_id = ${input.userId}
+         where ${workspaceId !== null}
+           and w.tenant_id = ${tenantId} and w.id = ${workspaceId ?? ''} and w.status = 'active'
+      ),
+      target_agent as (
+        select av.id as "versionId", av.agent_id as "agentId",
+               av.status as "versionStatus", a.status as "agentStatus",
+               av.agent_spec as "agentSpec", av.mcp_scope as "mcpScope",
+               ep.id as "principalId", ep.authorization_version as "principalAuthVersion",
+               ep.status as "principalStatus"
+          from agent_versions av
+          left join agents a on a.tenant_id = av.tenant_id and a.id = av.agent_id
+          left join execution_principals ep
+            on ep.tenant_id = av.tenant_id and ep.agent_id = av.agent_id and ep.kind = 'agent'
+         where av.tenant_id = ${tenantId} and av.id = ${input.agentVersionId}
+      ),
+      requested_skill_refs as (
+        select distinct trim(raw_ref) as ref
+          from (
+            select jsonb_array_elements_text(
+              case
+                when jsonb_typeof((select "agentSpec" #> '{capabilities,skills}' from target_agent)) = 'array'
+                then (select "agentSpec" #> '{capabilities,skills}' from target_agent)
+                else '[]'::jsonb
+              end
+            ) as raw_ref
+            union all
+            select unnest(${extraSkillRefs}::text[]) as raw_ref
+          ) combined
+         where trim(raw_ref) like '%@%'
+      ),
+      parsed_skill_refs as (
+        select left(ref, length(ref) - position('@' in reverse(ref))) as skill_id,
+               right(ref, position('@' in reverse(ref)) - 1) as version
+          from requested_skill_refs
+         where position('@' in reverse(ref)) > 1
+           and length(ref) - position('@' in reverse(ref)) > 0
+      )
+      select exists(select 1 from target_user) as "userActive",
+             coalesce((select "roleIds" from target_user), '[]'::jsonb) as "userRoleIds",
+             coalesce((select permissions from target_user), '[]'::jsonb) as "userPermissions",
+             (select type from target_workspace where "isMember") as "workspaceType",
+             (select "memberRole" from target_workspace) as "memberRole",
+             (select "principalId" from target_agent where "principalStatus" = 'active') as "principalId",
+             (select "agentId" from target_agent where "principalStatus" = 'active') as "principalAgentId",
+             (select "principalAuthVersion" from target_agent where "principalStatus" = 'active') as "principalAuthVersion",
+             coalesce((
+               select ("versionStatus" = 'published' and "agentStatus" = 'published' and "principalStatus" = 'active')
+                 from target_agent
+             ), false) as "agentPublished",
+             (select "agentSpec" from target_agent) as "agentSpec",
+             (select "mcpScope" from target_agent) as "mcpScope",
+             coalesce(array(
+               select aca.capability_key
+                 from agent_capability_approvals aca
+                where aca.tenant_id = ${tenantId}
+                  and aca.agent_id = (select "agentId" from target_agent)
+             ), '{}'::text[]) as "approvedCapabilities",
+             coalesce((
+               select jsonb_agg(jsonb_build_object(
+                 'skillId', s.id,
+                 'version', sv.version,
+                 'versionId', sv.id,
+                 'toolReferences', coalesce(sv.tool_refs, '[]'::jsonb)
+               ))
+                 from parsed_skill_refs psr
+                 join skills s on s.tenant_id = ${tenantId} and s.id = psr.skill_id and s.status = 'published'
+                 join skill_versions sv
+                   on sv.tenant_id = s.tenant_id and sv.skill_id = s.id
+                  and sv.version = psr.version and sv.status = 'published'
+             ), '[]'::jsonb) as "resolvedSkills",
+             exists (
+               select 1 from resource_visibility_grants vg
+                where vg.tenant_id = ${tenantId} and vg.resource_type = 'agent'
+                  and vg.resource_id = (select "agentId" from target_agent)
+                  and ${grantMatchesUserSql(this.database, 'vg', input.userId)}
+             ) as "agentVisible",
+             exists (
+               select 1 from skills s
+                where ${parsedSelectedSkillId !== null}
+                  and s.tenant_id = ${tenantId} and s.id = ${parsedSelectedSkillId ?? ''}
+             ) as "selectedSkillExists",
+             exists (
+               select 1 from resource_visibility_grants vg
+                where ${parsedSelectedSkillId !== null}
+                  and vg.tenant_id = ${tenantId} and vg.resource_type = 'skill'
+                  and vg.resource_id = ${parsedSelectedSkillId ?? ''}
+                  and ${grantMatchesUserSql(this.database, 'vg', input.userId)}
+             ) as "selectedSkillVisible",
+             (
+               select wam.status
+                 from workspace_agent_members wam
+                where ${workspaceId !== null}
+                  and wam.tenant_id = ${tenantId} and wam.workspace_id = ${workspaceId ?? ''}
+                  and wam.agent_id = (select "agentId" from target_agent)
+                order by case when wam.status = 'available' then 0 else 1 end, wam.created_at asc
+                limit 1
+             ) as "agentMemberStatus",
+             coalesce((
+               select jsonb_agg(jsonb_build_object(
+                 'capabilityType', wcg.capability_type,
+                 'capabilityVersionId', wcg.capability_version_id
+               ))
+                 from workspace_capability_grants wcg
+                where ${workspaceId !== null}
+                  and (select type from target_workspace where "isMember") = 'team'
+                  and wcg.tenant_id = ${tenantId} and wcg.workspace_id = ${workspaceId ?? ''}
+                  and wcg.capability_type in ('agent', 'skill')
+             ), '[]'::jsonb) as "workspaceGrants"
+    `
+
+    if (!snapshot || !snapshot.userActive) {
+      throw authorizationDenied('当前用户不存在、已停用或所属企业不可用')
+    }
+    if (!snapshot.userPermissions.includes('workbench:use')) {
+      throw authorizationDenied('当前用户没有员工工作台使用权限')
+    }
+    if (workspaceId && !snapshot.workspaceType) {
+      throw authorizationDenied('工作空间不存在、已归档或当前用户不是成员')
+    }
+    if (!snapshot.principalId || !snapshot.principalAgentId || snapshot.principalAuthVersion === null) {
+      throw authorizationDenied('Agent 执行身份不存在或已停用')
+    }
+
+    const team = workspaceId !== null && snapshot.workspaceType === 'team'
+    // 岗位角色与数据范围已停用（RO-S1/RO-S3）：principal.roleIds 与 principal.dataScopes 恒为空。
+    const principalRoleIds: string[] = []
+    const principalDataScopes: string[] = []
+    const audienceRoleIds = team ? principalRoleIds : snapshot.userRoleIds
+    const roleIds = audienceRoleIds.filter(id => principalRoleIds.includes(id)
       && (input.scopeCeiling?.roleIds === undefined || input.scopeCeiling.roleIds.includes(id)))
-    // The Agent works with its own grants; what reaches the audience never exceeds
-    // the audience's own data scopes.
-    const dataScopes = audienceDataScopes.filter(scope => principal.dataScopes.includes(scope)
+    const dataScopes = principalDataScopes.filter(scope => principalDataScopes.includes(scope)
       && (input.scopeCeiling?.dataScopes === undefined || input.scopeCeiling.dataScopes.includes(scope)))
-    // AG-03：permissions 由角色派生，上限裁掉角色后必须重算——否则被裁
-    // 角色的权限仍随完整集合进入 Manifest，「后来涨权不扩大旧任务」在
-    // permissions 维度失守。
     const permissions = await this.permissionsForRoles(roleIds)
-    const { agent, skillVersions } = await this.assertAgentDependencyClosure(
-      input.agentVersionId,
-      input.additionalSkillReferences ?? [],
+
+    if (!snapshot.agentPublished || !snapshot.agentSpec) {
+      throw authorizationDenied('Agent Version 不存在、未发布或 Agent 执行身份已停用')
+    }
+    const agentSkillReferences = Array.isArray(snapshot.agentSpec.capabilities?.skills)
+      ? snapshot.agentSpec.capabilities.skills
+      : []
+    const agentFlags = capabilityFlagsFromSpec(snapshot.agentSpec.capabilities)
+    const mergedSkillReferences = mergeSkillReferences(agentSkillReferences, input.additionalSkillReferences ?? [])
+    const skillByKey = new Map(
+      snapshot.resolvedSkills.map(row => [`${row.skillId}\u0000${row.version}`, row]),
     )
-    // Catalog visibility belongs to the human user. Agent execution roles are
-    // independent grants and may be empty for a text-only Agent.
-    if (!intersects(context.roleIds, agent.visibleRoleIds)) {
-      // 5-T4 发现、父代理修复：这是真授权拒绝，但文案不含 403 正则里的任何片段
-      // （「不可使用」不在 `/没有.*权限|不可访问|不是成员|不可调用|未授权|不是平台管理员/`），
-      // 因此此前经 HTTP 暴露会落 500 operation_failed——那是误分类。现改为类型化 403。
-      throw authorizationDenied('当前用户角色不可使用所选 Agent')
+    const skillVersions: CapabilityVersion[] = mergedSkillReferences.map((reference) => {
+      const { id, version } = parseReference(reference, 'Skill')
+      const row = skillByKey.get(`${id}\u0000${version}`)
+      if (!row) {
+        throw authorizationDenied(`Skill 不存在、未发布或已停用：${reference}`, {
+          status: 404,
+          code: 'resource_not_found',
+          suggestion: '返回列表确认对象仍存在，然后重新选择。',
+        })
+      }
+      return { reference, versionId: row.versionId, toolReferences: row.toolReferences }
+    })
+    const declared = declaredCapabilityKeys({
+      agentSpec: snapshot.agentSpec,
+      mcpScope: snapshot.mcpScope,
+    })
+    if (declared.length) {
+      const approved = new Set(snapshot.approvedCapabilities)
+      const missing = declared.filter(key => !approved.has(key))
+      if (missing.length) {
+        const labels = await capabilityLabelsForKeys(this.database, missing)
+        throw authorizationDenied(`Agent 有未批准的能力：${missing.map(key => labels.get(key) ?? key).join('、')}`)
+      }
     }
-    // Skill 可见范围同样属于发起的人：只复核员工选择的根 Skill，按其本人当前角色（团队空间里
-    // audienceRoleIds 是 Agent 角色，不能用）。Agent 固定引用与依赖 Skill 不受可见范围限制。
+    const missingSkillTools = unavailableSkillTools(skillVersions.flatMap(skill => skill.toolReferences ?? []), agentFlags)
+    if (missingSkillTools.length) {
+      throw authorizationDenied(`所选 Skill 需要的工具不可用：${missingSkillTools.join('、')}`, { status: 422, code: 'invalid_request', suggestion: '按提示调整输入内容或文件后重新提交。' })
+    }
+
+    if (!snapshot.agentVisible) {
+      throw authorizationDenied('你不在所选 Agent 的可见范围内，不可使用')
+    }
     if (input.selectedSkillReference) {
-      await this.assertSelectedSkillVisible(input.selectedSkillReference, context.roleIds)
+      const { id } = parseReference(input.selectedSkillReference, 'Skill ')
+      if (!snapshot.selectedSkillExists) {
+        throw authorizationDenied(`所选 Skill 不存在：${id}`)
+      }
+      if (!snapshot.selectedSkillVisible) {
+        throw authorizationDenied('你不在所选 Skill 的可见范围内，不可使用')
+      }
     }
-    // Data collections enforce the scopes they actually require; built-in tools only touch
-    // the Run workspace and are not role-gated.
-    if (workspaceId && context.workspaceType === 'team') {
-      await this.requireWorkspaceCapabilities(workspaceId, {
+
+    if (workspaceId && team) {
+      validateWorkspaceCapabilities(snapshot.workspaceGrants, {
         agent: [{ reference: input.agentVersionId, versionId: input.agentVersionId }],
         skill: skillVersions,
       })
     }
 
+    if (teamOptions?.enforceTeamExecution === true) {
+      if (!snapshot.memberRole) throw authorizationDenied('当前用户已不是该团队空间成员')
+      if (!snapshot.agentMemberStatus) {
+        if (teamOptions.requireAgentMember === true) {
+          throw authorizationDenied('Agent 未加入该团队空间，不能继续执行任务')
+        }
+      } else if (snapshot.agentMemberStatus !== 'available') {
+        throw authorizationDenied('Agent 成员已停用或已移出该团队空间，不能继续执行任务')
+      }
+    }
+
     return {
       userId: input.userId,
       workspaceId,
-      executorPrincipalId: principal.id,
-      executorAuthorizationVersion: principal.authorizationVersion,
+      executorPrincipalId: snapshot.principalId,
+      executorAuthorizationVersion: snapshot.principalAuthVersion,
       roleIds,
       permissions,
       dataScopes,
@@ -371,9 +632,9 @@ export class PostgresAuthorizationService {
 
   /**
    * Execution-time re-check for team-workspace runs (1A-T5): the same
-   * closure as authorizeRuntime plus the team role predicate — a viewer
-   * (只读成员) cannot run or continue runs (plan §5 权限矩阵), so a demotion
-   * must stop in-flight execution. Personal/standalone callers must skip this
+   * closure as authorizeRuntime plus the team membership predicate — a user
+   * removed from the space cannot run or continue runs, so removal must stop
+   * in-flight execution. Personal/standalone callers must skip this
    * method entirely and keep the existing path (AC-23).
    */
   async authorizeTeamRunExecution(input: {
@@ -388,50 +649,88 @@ export class PostgresAuthorizationService {
     /** AG-03：自动任务必须显式绑定该空间的 Agent 成员；历史交互会话保留无成员行的兼容路径。 */
     requireAgentMember?: boolean
   }): Promise<RuntimeAuthorizationDecision> {
-    try {
-      const decision = await this.authorizeRuntimeDecision(input)
-      const [member] = await this.database<{ role: TeamMemberRole }[]>`
-        select member_role as role from workspace_members
-         where tenant_id = ${tenantId} and workspace_id = ${input.workspaceId}
-           and user_id = ${input.userId}
-      `
-      // 5-T4 发现、父代理修复：下面两处同为授权拒绝，此前分类都不是 403——
-      // 「不是该团队空间成员」里「不是成员」不连续 → 500 operation_failed；
-      // 「只读…不能继续执行任务」先命中 `/当前状态|只有.*可以|不能/` → 409 state_conflict。
-      // 按权限矩阵它们都是「无权限」，现统一类型化为 403（消息文本不变，避免枚举空间）。
-      if (!member) throw authorizationDenied('当前用户已不是该团队空间成员')
-      if (member.role === 'viewer') throw authorizationDenied('当前用户角色为只读，不能继续执行任务')
-
-      // Agent 关联状态必须与能力授权分开校验：对账把 legacy 来源改写为 manual 后，
-      // 停用 Agent 成员不会删除该 grant，仅靠 requireWorkspaceCapabilities 会放行已
-      // 停用/移出的关联，导致既有会话继续续写或重试。
-      //
-      // 必须通过「版本所属 Agent」定位成员，而不是按成员的当前 agent_version_id 匹配：
-      // Agent 从 v1 升级到 v2 后成员行指向 v2，v1 会话会查不到关联而被误当作历史无关联
-      // 场景放行。升级后旧版本是否仍可执行由成员状态决定（1A 保留旧版本授权）。
-      const [agentMember] = await this.database<{ status: string }[]>`
-        select wam.status
-          from workspace_agent_members wam
-          join agent_versions av
-            on av.tenant_id = wam.tenant_id and av.id = ${input.agentVersionId}
-         where wam.tenant_id = ${tenantId} and wam.workspace_id = ${input.workspaceId}
-           and wam.agent_id = av.agent_id
-         order by case when wam.status = 'available' then 0 else 1 end, wam.created_at asc
-         limit 1
-      `
-      if (!agentMember) {
-        if (input.requireAgentMember === true) {
-          throw authorizationDenied('Agent 未加入该团队空间，不能继续执行任务')
-        }
-      } else if (agentMember.status !== 'available') {
-        throw authorizationDenied('Agent 成员已停用或已移出该团队空间，不能继续执行任务')
+    return this.runSingleflightRuntimeAuth('team', input, async () => {
+      try {
+        return await this.authorizeRuntimeDecision(input, {
+          enforceTeamExecution: true,
+          requireAgentMember: input.requireAgentMember,
+        })
+      } catch (error) {
+        await this.recordDecision(input.userId, input.agentVersionId, 'authorization.runtime', 'blocked', error)
+        throw error
       }
-      // 与 authorizeRuntime 一致：通过不写 success 审计，只记录拦截。
-      return decision
-    } catch (error) {
-      await this.recordDecision(input.userId, input.agentVersionId, 'authorization.runtime', 'blocked', error)
-      throw error
+    })
+  }
+
+  /**
+   * 供 `assertCurrentExecutionAuthorization` 使用的前置上下文查询：1 条 SQL 同时读取
+   * active 工作空间类型与会话所选根 Skill，随后仍经公开的 `authorizeRuntime` /
+   * `authorizeTeamRunExecution` 完成复权（兼容测试代理拦截，同时将 14 条 SQL 压至 2 条）。
+   */
+  async resolveExecutionContext(
+    workspaceId: string,
+    sessionId?: string | null,
+  ): Promise<{ workspaceType: 'personal' | 'team' | null; selectedSkillReference: string | null }> {
+    const id = normalizeWorkspaceId(workspaceId)
+    if (!id) return { workspaceType: null, selectedSkillReference: null }
+    const [row] = await this.database<{
+      workspaceType: 'personal' | 'team' | null
+      selectedSkillReference: string | null
+    }[]>`
+      select
+        (
+          select w.workspace_type from workspaces w
+           where w.tenant_id = ${tenantId} and w.id = ${id} and w.status = 'active'
+        ) as "workspaceType",
+        (
+          select sv.skill_id || '@' || sv.version
+            from sessions s
+            join skill_versions sv on sv.tenant_id = s.tenant_id and sv.id = s.selected_skill_version_id
+           where ${Boolean(sessionId)}
+             and s.tenant_id = ${tenantId} and s.id = ${sessionId ?? ''}
+        ) as "selectedSkillReference"
+    `
+    return {
+      workspaceType: row?.workspaceType ?? null,
+      selectedSkillReference: row?.selectedSkillReference ?? null,
     }
+  }
+
+  private runSingleflightRuntimeAuth(
+    mode: 'runtime' | 'team',
+    input: {
+      userId: string
+      workspaceId?: string | null
+      agentVersionId: string
+      roleIds?: string[]
+      additionalSkillReferences?: string[]
+      selectedSkillReference?: string | null
+      scopeCeiling?: RuntimeScopeCeiling
+      requireAgentMember?: boolean
+    },
+    execute: () => Promise<RuntimeAuthorizationDecision>,
+  ): Promise<RuntimeAuthorizationDecision> {
+    const key = JSON.stringify([
+      mode,
+      input.userId,
+      normalizeWorkspaceId(input.workspaceId),
+      input.agentVersionId,
+      input.roleIds ? [...input.roleIds].sort() : null,
+      input.additionalSkillReferences ? [...input.additionalSkillReferences].sort() : null,
+      input.selectedSkillReference ?? null,
+      input.scopeCeiling?.roleIds ? [...input.scopeCeiling.roleIds].sort() : null,
+      input.scopeCeiling?.dataScopes ? [...input.scopeCeiling.dataScopes].sort() : null,
+      input.requireAgentMember === true,
+    ])
+    const existing = this.inflightRuntimeAuth.get(key)
+    if (existing) return existing
+    const pending = execute().finally(() => {
+      if (this.inflightRuntimeAuth.get(key) === pending) {
+        this.inflightRuntimeAuth.delete(key)
+      }
+    })
+    this.inflightRuntimeAuth.set(key, pending)
+    return pending
   }
 
   /**
@@ -519,7 +818,6 @@ export class PostgresAuthorizationService {
                  from user_roles ur
                  join roles r on r.tenant_id = ur.tenant_id and r.id = ur.role_id and r.status = 'active'
                 where ur.tenant_id = ${tenantId} and ur.user_id = ${userId}
-                  and (ur.source_key = 'local' or ur.source_key like 'department:%')
                   and (ur.valid_until is null or ur.valid_until > now())
              ), '')) as "authFingerprint"
         from workspaces w
@@ -578,15 +876,15 @@ export class PostgresAuthorizationService {
   }
 
   /**
-   * Re-checks the agent version's role visibility at write time (1A-T4): the
-   * candidate picker filters by visible_role_ids, but a caller can submit an
+   * Re-checks the agent's visibility (RO-S2) at write time (1A-T4): the
+   * candidate picker filters by visibility, but a caller can submit an
    * agent id directly, so the add path must not rely on the picker for
    * authorization. Mirrors the authorizeRuntime check.
    */
-  async assertAgentVersionVisibleToRoles(agentVersionId: string, roleIds: string[], label = '所选 Agent') {
+  async assertAgentVersionVisibleToUser(agentVersionId: string, userId: string) {
     const agent = await this.requireAgentVersion(agentVersionId)
-    if (!intersects(roleIds, agent.visibleRoleIds)) {
-      throw authorizationDenied(`当前用户角色不可使用${label}`)
+    if (!await isVisibleToUser(this.database, 'agent', agent.agentId, userId)) {
+      throw authorizationDenied('你不在所选 Agent 的可见范围内，不可使用')
     }
     return agent
   }
@@ -610,15 +908,42 @@ export class PostgresAuthorizationService {
     return row?.reference ?? null
   }
 
-  private async assertSelectedSkillVisible(reference: string, roleIds: string[]): Promise<void> {
-    const { id } = parseReference(reference, 'Skill ')
-    const [row] = await this.database<{ visibleRoleIds: string[] | null }[]>`
-      select visible_role_ids as "visibleRoleIds" from skills where tenant_id = ${tenantId} and id = ${id}
+  /**
+   * 批量校验指定团队空间（active 或 archived）对用户的读权并返回成员角色，
+   * 供 `GET /tasks` 列表附带 `currentUserRole` 与失权过滤复用，替代逐空间查询。
+   * 同时实时校验用户与租户 active 及 `workbench:use` 权限，保持与 `canReadWorkspaceObject` 一致。
+   */
+  async resolveReadableTeamRoles(
+    workspaceIds: string[],
+    userId: string,
+  ): Promise<Map<string, TeamMemberRole>> {
+    const ids = unique(workspaceIds)
+    const result = new Map<string, TeamMemberRole>()
+    if (ids.length === 0) return result
+    const rows = await this.database<{ workspaceId: string; role: TeamMemberRole }[]>`
+      select wm.workspace_id as "workspaceId", wm.member_role as role
+        from workspace_members wm
+        join workspaces w on w.tenant_id = wm.tenant_id and w.id = wm.workspace_id
+       where wm.tenant_id = ${tenantId}
+         and wm.user_id = ${userId}
+         and wm.workspace_id = any(${ids})
+         and w.workspace_type = 'team'
+         and w.status in ('active', 'archived')
+         and exists (
+           select 1 from users u
+             join tenants t on t.id = u.tenant_id and t.status = 'active'
+            where u.tenant_id = wm.tenant_id and u.id = wm.user_id and u.status = 'active'
+         )
+         and exists (
+           select 1 from user_roles ur
+             join roles r on r.tenant_id = ur.tenant_id and r.id = ur.role_id and r.status = 'active'
+            where ur.tenant_id = wm.tenant_id and ur.user_id = wm.user_id
+              and (ur.valid_until is null or ur.valid_until > now())
+              and coalesce(r.permissions, '[]'::jsonb) ? 'workbench:use'
+         )
     `
-    if (!row) throw authorizationDenied(`所选 Skill 不存在：${id}`)
-    if (row.visibleRoleIds && !intersects(roleIds, row.visibleRoleIds)) {
-      throw authorizationDenied('当前用户角色不可使用所选 Skill')
-    }
+    for (const row of rows) result.set(row.workspaceId, row.role)
+    return result
   }
 
   async assertAgentDependencyClosure(
@@ -629,11 +954,18 @@ export class PostgresAuthorizationService {
     const skillVersions = await this.resolveSkillVersions(
       mergeSkillReferences(agent.skillReferences, additionalSkillReferences),
     )
+    await this.assertCapabilitiesApproved(agentVersionId)
     const missingSkillTools = unavailableSkillTools(skillVersions.flatMap(skill => skill.toolReferences ?? []), agent)
     if (missingSkillTools.length) {
       throw authorizationDenied(`所选 Skill 需要的工具不可用：${missingSkillTools.join('、')}`, { status: 422, code: 'invalid_request', suggestion: '按提示调整输入内容或文件后重新提交。' })
     }
     return { agent, skillVersions }
+  }
+
+  /** 能力授权（RO-S3）：版本声明的能力须全部已批准，否则拒绝执行。 */
+  private async assertCapabilitiesApproved(agentVersionId: string) {
+    const unapproved = await unapprovedCapabilityLabels(this.database, agentVersionId)
+    if (unapproved.length) throw authorizationDenied(`Agent 有未批准的能力：${unapproved.join('、')}`)
   }
 
   /** Includes draft trial Attempts, whose admin purpose skips normal Workspace authorization. */
@@ -650,18 +982,21 @@ export class PostgresAuthorizationService {
   /** Admin release trials have no employee Workspace but still run as the Agent. */
   async assertAgentPrincipalSnapshot(agentVersionId: string, roleIds: string[], dataScopes: string[]): Promise<void> {
     const principal = await this.requireAgentPrincipalGrants(agentVersionId)
-    if (roleIds.some(role => !principal.roleIds.includes(role))
-      || dataScopes.some(scope => !principal.dataScopes.includes(scope))) {
-      throw authorizationDenied('Agent 身份的角色或数据授权已撤销')
+    // 数据范围已停用（RO-S1）：只复核角色，旧快照中的 dataScopes 忽略。
+    void dataScopes
+    if (roleIds.some(role => !principal.roleIds.includes(role))) {
+      throw authorizationDenied('Agent 身份的角色已撤销')
     }
-    const [version] = await this.database<{ webSearchEnabled: boolean; skills: string[] }[]>`
-      select web_search_enabled as "webSearchEnabled", skill_refs as skills
+    await this.assertCapabilitiesApproved(agentVersionId)
+    const [version] = await this.database<{ agentSpec: SpecCapabilities }[]>`
+      select agent_spec as "agentSpec"
         from agent_versions
        where tenant_id = ${tenantId} and id = ${agentVersionId}
     `
     if (!version) throw authorizationDenied('试运行的 Agent Version 不存在')
-    const skillVersions = await this.resolveSkillVersions(version.skills)
-    const missingSkillTools = unavailableSkillTools(skillVersions.flatMap(skill => skill.toolReferences ?? []), version)
+    const skillVersions = await this.resolveSkillVersions(version.agentSpec.capabilities.skills)
+    const missingSkillTools = unavailableSkillTools(skillVersions.flatMap(skill => skill.toolReferences ?? []),
+      capabilityFlagsFromSpec(version.agentSpec.capabilities))
     if (missingSkillTools.length) {
       throw authorizationDenied(`所选 Skill 需要的工具不可用：${missingSkillTools.join('、')}`)
     }
@@ -710,11 +1045,10 @@ export class PostgresAuthorizationService {
       dataScopes: string[]
     }[]>`
       select ep.id, ep.agent_id as "agentId", ep.authorization_version as "authorizationVersion",
-             coalesce((select jsonb_agg(g.role_id) from agent_principal_role_grants g
-                        join roles r on r.tenant_id = g.tenant_id and r.id = g.role_id and r.status = 'active'
-                       where g.tenant_id = ep.tenant_id and g.principal_id = ep.id), '[]'::jsonb) as "roleIds",
-             coalesce((select jsonb_agg(g.scope_value) from agent_principal_scope_grants g
-                       where g.tenant_id = ep.tenant_id and g.principal_id = ep.id), '[]'::jsonb) as "dataScopes"
+             -- 岗位角色已删除（RO-S3）：Agent 只用已批准的能力，不持有角色。
+             '[]'::jsonb as "roleIds",
+             -- 数据范围已停用（角色与组织架构权限方案 RO1，RO-S1）：不再读取 agent_principal_scope_grants。
+             '[]'::jsonb as "dataScopes"
         from agent_versions av
         join execution_principals ep on ep.tenant_id = av.tenant_id and ep.agent_id = av.agent_id
        where av.tenant_id = ${tenantId} and av.id = ${agentVersionId}
@@ -853,38 +1187,39 @@ export class PostgresAuthorizationService {
          and wm.member_role = 'owner'
     `
     if (rows.length !== 1) {
-      throw new Error(`工作空间负责人异常：需要且仅需要一名负责人，当前有 ${rows.length} 名`)
+      throw new Error(`工作空间创建人异常：需要且仅需要一名创建人，当前有 ${rows.length} 名`)
     }
     return rows[0].userId
   }
 
   private async requireIdentity(userId: string, sessionRoleIds?: string[]): Promise<IdentityRow> {
     if (sessionRoleIds !== undefined) {
-      const [user] = await this.database<{ id: string }[]>`
-        select u.id from users u
+      const requestedRoleIds = unique(sessionRoleIds)
+      if (requestedRoleIds.length === 0) {
+        const [user] = await this.database<{ id: string }[]>`
+          select u.id from users u
+           where u.tenant_id = ${tenantId} and u.id = ${userId} and u.status = 'active'
+             and exists (select 1 from tenants t where t.id = u.tenant_id and t.status = 'active')
+        `
+        if (!user) throw authorizationDenied('当前用户不存在、已停用或所属企业不可用')
+        return { id: user.id, roleIds: [], permissions: [] }
+      }
+      const [row] = await this.database<{ id: string; roleIds: string[]; permissions: string[] }[]>`
+        select u.id,
+               coalesce(jsonb_agg(distinct r.id) filter (where r.id is not null), '[]') as "roleIds",
+               coalesce(jsonb_agg(distinct permission.value) filter (where permission.value is not null), '[]') as permissions
+          from users u
+          left join user_roles ur on ur.tenant_id = u.tenant_id and ur.user_id = u.id
+            and (ur.valid_until is null or ur.valid_until > now())
+          left join roles r on r.tenant_id = ur.tenant_id and r.id = ur.role_id
+            and r.status = 'active' and r.id = any(${requestedRoleIds})
+          left join lateral jsonb_array_elements_text(coalesce(r.permissions, '[]')) permission(value) on true
          where u.tenant_id = ${tenantId} and u.id = ${userId} and u.status = 'active'
            and exists (select 1 from tenants t where t.id = u.tenant_id and t.status = 'active')
+         group by u.id
       `
-      if (!user) throw authorizationDenied('当前用户不存在、已停用或所属企业不可用')
-      const requestedRoleIds = unique(sessionRoleIds)
-      if (requestedRoleIds.length === 0) return { id: user.id, roleIds: [], permissions: [] }
-      const rows = await this.database<{ id: string; permissions: string[] }[]>`
-        select r.id,
-               coalesce(array_agg(distinct permission.value) filter (where permission.value is not null), '{}') as permissions
-          from user_roles ur
-          join roles r on r.tenant_id = ur.tenant_id and r.id = ur.role_id
-          left join lateral jsonb_array_elements_text(coalesce(r.permissions, '[]')) permission(value) on true
-         where ur.tenant_id = ${tenantId} and ur.user_id = ${userId}
-           and (ur.source_key = 'local' or ur.source_key like 'department:%')
-           and (ur.valid_until is null or ur.valid_until > now())
-           and r.status = 'active' and r.id in ${this.database(requestedRoleIds)}
-         group by r.id
-      `
-      return {
-        id: user.id,
-        roleIds: rows.map(row => row.id),
-        permissions: unique(rows.flatMap(row => row.permissions)),
-      }
+      if (!row) throw authorizationDenied('当前用户不存在、已停用或所属企业不可用')
+      return row
     }
     const [row] = await this.database<{ id: string; roleIds: string[]; permissions: string[] }[]>`
       select u.id,
@@ -893,7 +1228,6 @@ export class PostgresAuthorizationService {
         from users u
         left join user_roles ur on ur.tenant_id = u.tenant_id and ur.user_id = u.id
           and (ur.valid_until is null or ur.valid_until > now())
-          and (ur.source_key = 'local' or ur.source_key like 'department:%')
         left join roles r on r.tenant_id = ur.tenant_id and r.id = ur.role_id
           and r.status = 'active'
         left join lateral jsonb_array_elements_text(coalesce(r.permissions, '[]')) permission(value) on true
@@ -903,6 +1237,64 @@ export class PostgresAuthorizationService {
     `
     if (!row) throw authorizationDenied('当前用户不存在、已停用或所属企业不可用')
     return row
+  }
+
+  /** 合并 requireIdentity 与 requireWorkspaceMembership 为单条 SQL。 */
+  private async loadIdentityAndWorkspace(
+    userId: string,
+    workspaceId: string,
+    allowArchived: boolean,
+    sessionRoleIds?: string[],
+  ): Promise<{ identity: IdentityRow; workspaceType: 'personal' | 'team' | null }> {
+    const requestedRoleIds = sessionRoleIds !== undefined ? unique(sessionRoleIds) : null
+    const filterByRoleIds = requestedRoleIds !== null
+    const roleFilterArray = requestedRoleIds ?? []
+    const [row] = await this.database<{
+      id: string
+      roleIds: string[]
+      permissions: string[]
+      workspaceType: 'personal' | 'team' | null
+    }[]>`
+      select u.id,
+             coalesce(authz."roleIds", '[]'::jsonb) as "roleIds",
+             coalesce(authz.permissions, '[]'::jsonb) as permissions,
+             (
+               select w.workspace_type from workspaces w
+                where w.tenant_id = u.tenant_id and w.id = ${workspaceId}
+                  and ${allowArchived
+                    ? this.database.unsafe(`w.status in ('active', 'archived')`)
+                    : this.database.unsafe(`w.status = 'active'`)}
+                  and (
+                    (w.workspace_type = 'personal' and w.created_by = u.id)
+                    or (
+                      w.workspace_type = 'team'
+                      and exists (
+                        select 1 from workspace_members wm
+                         where wm.tenant_id = w.tenant_id and wm.workspace_id = w.id
+                           and wm.user_id = u.id
+                      )
+                    )
+                  )
+             ) as "workspaceType"
+        from users u
+        left join lateral (
+          select coalesce(jsonb_agg(distinct r.id) filter (where r.id is not null), '[]'::jsonb) as "roleIds",
+                 coalesce(jsonb_agg(distinct permission.value) filter (where permission.value is not null), '[]'::jsonb) as permissions
+            from user_roles ur
+            join roles r on r.tenant_id = ur.tenant_id and r.id = ur.role_id and r.status = 'active'
+            left join lateral jsonb_array_elements_text(coalesce(r.permissions, '[]')) permission(value) on true
+           where ur.tenant_id = u.tenant_id and ur.user_id = u.id
+             and (ur.valid_until is null or ur.valid_until > now())
+             and (not ${filterByRoleIds} or r.id = any(${roleFilterArray}::text[]))
+        ) authz on true
+       where u.tenant_id = ${tenantId} and u.id = ${userId} and u.status = 'active'
+         and exists (select 1 from tenants t where t.id = u.tenant_id and t.status = 'active')
+    `
+    if (!row) throw authorizationDenied('当前用户不存在、已停用或所属企业不可用')
+    return {
+      identity: { id: row.id, roleIds: row.roleIds, permissions: row.permissions },
+      workspaceType: row.workspaceType,
+    }
   }
 
   /**
@@ -954,7 +1346,7 @@ export class PostgresAuthorizationService {
   }
 
   /**
-   * 项目空间 S0：团队空间全体现任成员（含只读成员）共同持有的数据范围。每位成员的范围
+   * 项目空间 S0：团队空间全体现任成员共同持有的数据范围。每位成员的范围
    * 与 resolveDataScopes 同口径（本人授予 ∪ 有效角色授予 ∪ 空间授予）；停用账号不能
    * 读取任何内容，不计入。成员变动推进 team_auth_revision，执行前复核据此收紧在途任务。
    * `includeUserId` 用于添加成员前预览：把候选人视为成员计算。
@@ -964,98 +1356,35 @@ export class PostgresAuthorizationService {
    * `resolveTeamCommonDataScopes` 同一口径，只是成员为给定员工且还没有空间级授权。
    */
   async resolveCommonDataScopesForUsers(userIds: string[]): Promise<string[]> {
-    const unique = [...new Set(userIds)]
-    if (!unique.length) return []
-    const rows = await this.database<{ scopeValue: string }[]>`
-      with members as (
-        select u.id as user_id from users u
-         where u.tenant_id = ${tenantId} and u.status = 'active' and u.id in ${this.database(unique)}
-      ),
-      member_scopes as (
-        select m.user_id, g.scope_value from members m
-          join data_scope_grants g on g.tenant_id = ${tenantId}
-           and g.subject_type = 'user' and g.subject_id = m.user_id
-        union
-        select m.user_id, g.scope_value from members m
-          join user_roles ur on ur.tenant_id = ${tenantId} and ur.user_id = m.user_id
-           and (ur.source_key = 'local' or ur.source_key like 'department:%') and (ur.valid_until is null or ur.valid_until > now())
-          join roles r on r.tenant_id = ur.tenant_id and r.id = ur.role_id and r.status = 'active'
-          join data_scope_grants g on g.tenant_id = ${tenantId}
-           and g.subject_type = 'role' and g.subject_id = ur.role_id
-      )
-      select scope_value as "scopeValue" from member_scopes
-       group by scope_value
-      having count(distinct user_id) = (select count(*) from members)
-       order by scope_value
-    `
-    return rows.map(row => row.scopeValue)
+    // 数据范围已停用（角色与组织架构权限方案 RO1，RO-S1）：没有任何范围可交集。
+    void userIds
+    return []
   }
 
   async resolveTeamCommonDataScopes(workspaceId: string, options: { includeUserId?: string } = {}): Promise<string[]> {
-    const includeUserId = options.includeUserId ?? ''
-    const rows = await this.database<{ scopeValue: string }[]>`
-      with members as (
-        select u.id as user_id from users u
-         where u.tenant_id = ${tenantId} and u.status = 'active'
-           and (
-             exists (
-               select 1 from workspace_members wm
-                where wm.tenant_id = u.tenant_id and wm.workspace_id = ${workspaceId} and wm.user_id = u.id
-             )
-             or u.id = ${includeUserId}
-           )
-      ),
-      member_scopes as (
-        select m.user_id, g.scope_value from members m
-          join data_scope_grants g on g.tenant_id = ${tenantId}
-           and g.subject_type = 'user' and g.subject_id = m.user_id
-        union
-        select m.user_id, g.scope_value from members m
-          join user_roles ur on ur.tenant_id = ${tenantId} and ur.user_id = m.user_id
-           and (ur.source_key = 'local' or ur.source_key like 'department:%') and (ur.valid_until is null or ur.valid_until > now())
-          join roles r on r.tenant_id = ur.tenant_id and r.id = ur.role_id and r.status = 'active'
-          join data_scope_grants g on g.tenant_id = ${tenantId}
-           and g.subject_type = 'role' and g.subject_id = ur.role_id
-        union
-        select m.user_id, g.scope_value from members m
-          join data_scope_grants g on g.tenant_id = ${tenantId}
-           and g.subject_type = 'workspace' and g.subject_id = ${workspaceId}
-      )
-      select scope_value as "scopeValue" from member_scopes
-       group by scope_value
-      having count(distinct user_id) = (select count(*) from members)
-       order by scope_value
-    `
-    return rows.map(row => row.scopeValue)
+    // 数据范围已停用（RO-S1）。
+    void workspaceId
+    void options
+    return []
   }
 
   private async resolveDataScopes(
     identity: IdentityRow,
     workspaceId: string | null,
     sessionDataScopes?: string[],
-  ) {
-    const roleIds = identity.roleIds.length > 0 ? identity.roleIds : ['__no_role__']
-    const grants = await this.database<{ scopeValue: string }[]>`
-      select distinct scope_value as "scopeValue" from data_scope_grants
-       where tenant_id = ${tenantId}
-         and (
-           (${sessionDataScopes === undefined} and subject_type = 'user' and subject_id = ${identity.id})
-           or (subject_type = 'role' and subject_id in ${this.database(roleIds)})
-           or (${workspaceId ?? ''} <> '' and subject_type = 'workspace' and subject_id = ${workspaceId ?? ''})
-         )
-       order by scope_value
-    `
-    return unique([
-      ...(sessionDataScopes ?? []),
-      ...grants.map(grant => grant.scopeValue),
-    ]).sort()
+  ): Promise<string[]> {
+    // 数据范围已停用（角色与组织架构权限方案 RO1，RO-S1）：不再读取 data_scope_grants，
+    // 也不沿用会话缓存中的旧范围。字段保留到 RO-S6 清理。
+    void identity
+    void workspaceId
+    void sessionDataScopes
+    return []
   }
 
   private async requireAgentVersion(versionId: string): Promise<AgentAuthorizationRow> {
-    const [row] = await this.database<AgentAuthorizationRow[]>`
-      select av.agent_id as "agentId", av.id as "versionId", av.skill_refs as "skillReferences",
-             av.web_search_enabled as "webSearchEnabled",
-             a.visible_role_ids as "visibleRoleIds"
+    const [row] = await this.database<(Omit<AgentAuthorizationRow, AgentCapabilityField> & { agentSpec: SpecCapabilities })[]>`
+      select av.agent_id as "agentId", av.id as "versionId", av.agent_spec #> '{capabilities,skills}' as "skillReferences",
+             av.agent_spec as "agentSpec"
         from agent_versions av
         join agents a on a.tenant_id = av.tenant_id and a.id = av.agent_id
         join execution_principals ep on ep.tenant_id = a.tenant_id and ep.agent_id = a.id
@@ -1064,7 +1393,8 @@ export class PostgresAuthorizationService {
          and av.status = 'published' and a.status = 'published'
     `
     if (!row) throw authorizationDenied('Agent Version 不存在、未发布或 Agent 执行身份已停用')
-    return row
+    const { agentSpec, ...rest } = row
+    return { ...rest, ...capabilityFlagsFromSpec(agentSpec.capabilities) }
   }
 
   /** 一次查询解析全部 Skill 引用；任一引用不可用时按引用顺序报告第一个。 */
@@ -1145,11 +1475,30 @@ function parseReference(reference: string, label: string) {
   return { id: reference.slice(0, separator), version: reference.slice(separator + 1) }
 }
 
-
-function intersects(left: string[], right: string[]) {
-  const rightSet = new Set(right)
-  return left.some(value => rightSet.has(value))
+function tryParseReferenceId(reference: string | null | undefined): string | null {
+  if (!reference) return null
+  const separator = reference.lastIndexOf('@')
+  if (separator <= 0 || separator === reference.length - 1) return null
+  return reference.slice(0, separator)
 }
+
+function validateWorkspaceCapabilities(
+  rows: ReadonlyArray<{ capabilityType: 'agent' | 'skill'; capabilityVersionId: string }>,
+  required: Partial<Record<'agent' | 'skill', CapabilityVersion[]>>,
+) {
+  const types = (['agent', 'skill'] as const).filter(type => (required[type]?.length ?? 0) > 0)
+  for (const capabilityType of types) {
+    const allowed = new Set(rows.filter(row => row.capabilityType === capabilityType).map(row => row.capabilityVersionId))
+    if (allowed.size === 0) {
+      throw authorizationDenied(`工作空间未配置${capabilityLabel(capabilityType)}授权`)
+    }
+    const denied = required[capabilityType]!.filter(capability => !allowed.has(capability.versionId))
+    if (denied.length) {
+      throw authorizationDenied(`工作空间未授权${capabilityLabel(capabilityType)}：${denied.map(item => item.reference).join('、')}`)
+    }
+  }
+}
+
 
 function unique(values: string[]) {
   return [...new Set(values.map(value => value.trim()).filter(Boolean))]

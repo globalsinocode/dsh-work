@@ -1,3 +1,4 @@
+import { tenantId } from '../../domain/tenant.ts'
 import type { AutomationInputPolicy } from './automation-service.ts'
 import { createHash, randomUUID } from 'node:crypto'
 
@@ -13,8 +14,8 @@ import { nextSlotUtc, normalizeSchedule, slotsBetween } from '../../domain/execu
 import type { JsonObject } from '../../domain/run-state.ts'
 import type { AutomationBudget, AutomationSchedule } from './automation-types.ts'
 import { RequestError } from '../../domain/request-errors.ts'
+import { interruptedByRestartSql, noRecordedExternalEffectsSql, RESTART_RETRY_WINDOW_MS } from '../../domain/restart-retry.ts'
 
-const tenantId = 'tenant-dsh-work'
 const maxPromptLength = 20_000
 const maxPendingPerAgent = 10
 const maxPendingGlobal = 200
@@ -26,7 +27,7 @@ export interface AgentRoutine {
   id: string; agentId: string; agentVersionId: string; workspaceId: string; recipientUserId: string
   name: string; schedule: AgentRoutineSchedule; scheduleRevision: number; nextSlotUtc: string | null
   inputTemplate: { prompt: string; budget: AutomationBudget }
-  approvedRoleIds: string[]; approvedDataScopes: string[]; confirmedConfigRevision: string
+  confirmedConfigRevision: string
   revision: number; status: 'draft' | 'enabled' | 'paused' | 'disabled'
   lastAdmissionStatus?: 'accepted' | 'skipped' | 'interrupted' | null
   lastReasonCode?: string | null
@@ -35,10 +36,12 @@ export interface AgentRoutine {
 }
 
 export interface AgentRoutineExecution {
-  id: string; routineId: string; triggerId: string; kind: 'scheduled' | 'manual' | 'event' | 'missed'
+  id: string; routineId: string; triggerId: string; kind: 'scheduled' | 'manual' | 'event' | 'missed' | 'retry'
   plannedSlotUtc: string | null; missedFromUtc: string | null; missedToUtc: string | null
   routineRevision: number; scheduleRevision: number; taskId: string | null; runId: string | null
   admissionStatus: 'accepted' | 'skipped' | 'interrupted'; reasonCode: string | null
+  /** kind = 'retry' 时：被自动重试的那次执行。 */
+  retryOfExecutionId: string | null
   triggerEvidence: { actorUserId?: string; eventType?: string; source?: string; eventId?: string }
   runStatus?: string | null; resultOutcome?: string | null; createdAt: string
 }
@@ -59,8 +62,7 @@ type ExecutionRow = Omit<AgentRoutineExecution, 'plannedSlotUtc' | 'missedFromUt
 const routineColumns = `id, agent_id as "agentId", agent_version_id as "agentVersionId",
   workspace_id as "workspaceId", recipient_user_id as "recipientUserId", name,
   schedule, schedule_revision as "scheduleRevision", next_slot_utc as "nextSlotUtc",
-  input_template as "inputTemplate", approved_role_ids as "approvedRoleIds",
-  approved_data_scopes as "approvedDataScopes", confirmed_config_revision as "confirmedConfigRevision",
+  input_template as "inputTemplate", confirmed_config_revision as "confirmedConfigRevision",
   revision, status, created_by as "createdBy", approved_by as "approvedBy",
   approved_at as "approvedAt", created_at as "createdAt", updated_at as "updatedAt"`
 const executionColumns = `e.id, e.routine_id as "routineId", e.trigger_id as "triggerId",
@@ -68,6 +70,7 @@ const executionColumns = `e.id, e.routine_id as "routineId", e.trigger_id as "tr
   e.missed_to_utc as "missedToUtc", e.routine_revision as "routineRevision",
   e.schedule_revision as "scheduleRevision", e.task_id as "taskId", e.run_id as "runId",
   e.admission_status as "admissionStatus", e.reason_code as "reasonCode",
+  e.retry_of_execution_id as "retryOfExecutionId",
   e.trigger_evidence as "triggerEvidence", e.created_at as "createdAt"`
 
 function digest(value: string): string { return createHash('sha256').update(value).digest('hex') }
@@ -249,7 +252,7 @@ export class AgentRoutineService {
   }
 
   async enable(actorUserId: string, agentId: string, id: string,
-    approved: { roleIds: string[]; dataScopes: string[]; expectedRevision: number }): Promise<AgentRoutine> {
+    approved: { expectedRevision: number }): Promise<AgentRoutine> {
     await this.authorization.requireAdminModule(actorUserId, 'agent', 'write')
     const routine = await this.get(id)
     if (routine.agentId !== agentId) throw missing()
@@ -258,26 +261,21 @@ export class AgentRoutineService {
     if (!['draft', 'paused'].includes(routine.status) || routine.revision !== approved.expectedRevision) {
       throw conflict('任务修订或状态已变化')
     }
-    if (!Array.isArray(approved.roleIds) || !approved.roleIds.length || !Array.isArray(approved.dataScopes)) {
-      throw requestInvalid('启用时必须明确批准角色与数据范围上限')
-    }
-    const roleIds = [...new Set(approved.roleIds)].sort()
-    const dataScopes = [...new Set(approved.dataScopes)].sort()
-    const decision = await this.authorization.authorizeAgentRoutine({
+    // 岗位角色已删除（RO-S3）：启用时不再批准角色上限，执行按 Agent 当前已批准的能力复核。
+    const roleIds: string[] = []
+    // 数据范围已停用（RO-S1）：忽略旧客户端传入的数据范围上限。
+    const dataScopes: string[] = []
+    await this.authorization.authorizeAgentRoutine({
       agentVersionId: routine.agentVersionId, workspaceId: routine.workspaceId,
       recipientUserId: routine.recipientUserId, scopeCeiling: { roleIds, dataScopes },
     })
-    if (decision.roleIds.length !== roleIds.length || decision.dataScopes.length !== dataScopes.length) {
-      throw authorizationDenied('批准上限包含 Agent 当前未获授权的角色或数据范围')
-    }
     const configRevision = digest(JSON.stringify({ agentVersionId: routine.agentVersionId,
       workspaceId: routine.workspaceId, recipientUserId: routine.recipientUserId,
       inputTemplate: routine.inputTemplate, schedule: routine.schedule, roleIds, dataScopes }))
     const next = routine.schedule.kind === 'manual' || routine.schedule.kind === 'event'
       ? null : nextSlotUtc(routine.schedule, new Date())?.toISOString() ?? null
     const [row] = await this.database<{ id: string }[]>`
-      update agent_routines set status = 'enabled', approved_role_ids = ${roleIds}::text[],
-        approved_data_scopes = ${dataScopes}::text[], confirmed_config_revision = ${configRevision},
+      update agent_routines set status = 'enabled', confirmed_config_revision = ${configRevision},
         next_slot_utc = ${next}, approved_by = ${actorUserId}, approved_at = now(), updated_at = now()
        where tenant_id = ${tenantId} and id = ${id} and agent_id = ${agentId}
          and revision = ${approved.expectedRevision} and status in ('draft', 'paused')
@@ -347,8 +345,8 @@ export class AgentRoutineService {
     const visible: RecipientRow[] = []
     for (const row of rows) {
       try {
-        const recipient = await this.authorization.authorizeWorkbench({ userId, workspaceId: row.workspaceId })
-        if (!Array.isArray(row.dataScopes) || !row.dataScopes.every(scope => recipient.dataScopes.includes(scope))) continue
+        // 数据范围已停用（RO-S1）：接收人仍能进入该空间即可查看结果。
+        await this.authorization.authorizeWorkbench({ userId, workspaceId: row.workspaceId })
         visible.push(row)
       }
       catch (error) { if (!isAuthorizationDenial(error)) throw error }
@@ -451,9 +449,10 @@ export class AgentRoutineService {
     })
   }
 
-  private async admit(id: string, triggerId: string, kind: 'scheduled' | 'manual' | 'event', slot: string,
+  private async admit(id: string, triggerId: string, kind: 'scheduled' | 'manual' | 'event' | 'retry', slot: string,
     cursor: { expectedCursor: string; nextCursor: string | null; scheduleRevision: number } | null,
     triggerEvidence: AgentRoutineExecution['triggerEvidence'] = {},
+    retryOfExecutionId: string | null = null,
   ): Promise<AgentRoutineExecution> {
     // 触发时再查一次：预检要用连接池的其他连接，必须在事务之前，不能持有行锁等待。
     // 不可用时向上抛出，不写执行记录、游标不动，下个 tick 重试。
@@ -484,13 +483,13 @@ export class AgentRoutineService {
         const [row] = await tx<ExecutionRow[]>`
           insert into agent_routine_executions (id, tenant_id, routine_id, trigger_id, kind, planned_slot_utc,
             routine_revision, schedule_revision, request_fingerprint, trigger_evidence, execution_config, task_id, run_id,
-            admission_status, reason_code)
+            admission_status, reason_code, retry_of_execution_id)
           values (${executionId}, ${tenantId}, ${id}, ${triggerId}, ${kind}, ${slot},
             ${routine.revision}, ${routine.scheduleRevision}, ${kind === 'manual' ? digest('run-now') : kind === 'event' ? digest('event') : null},
             ${tx.json(triggerEvidence as JsonObject)},
             ${tx.json(run ? { configRevision: routine.confirmedConfigRevision,
               roleIds: decision?.roleIds, dataScopes: decision?.dataScopes } : {})},
-            ${run?.taskId ?? null}, ${run?.id ?? null}, ${run ? 'accepted' : 'skipped'}, ${reason})
+            ${run?.taskId ?? null}, ${run?.id ?? null}, ${run ? 'accepted' : 'skipped'}, ${reason}, ${retryOfExecutionId})
           returning ${tx.unsafe(executionColumns.replaceAll('e.', ''))}
         `
         if (cursor) await tx`update agent_routines set next_slot_utc = ${cursor.nextCursor}, updated_at = now()
@@ -536,7 +535,7 @@ export class AgentRoutineService {
         decision = await this.authorization.authorizeAgentRoutine({
           agentVersionId: routine.agentVersionId, workspaceId: routine.workspaceId,
           recipientUserId: routine.recipientUserId,
-          scopeCeiling: { roleIds: routine.approvedRoleIds, dataScopes: routine.approvedDataScopes },
+          scopeCeiling: { roleIds: [], dataScopes: [] },
         })
       } catch (error) {
         if (!isAuthorizationDenial(error)) throw error
@@ -575,6 +574,40 @@ export class AgentRoutineService {
       }
     }
     return result.execution
+  }
+
+  /**
+   * 无人值守重试（domain/restart-retry.ts）：被服务重启中断、或受理后未开始就中断的定时与事件触发，
+   * 由启动恢复之后调用，作为一次新的触发重新受理；触发 ID 由原执行派生，每次执行最多重试一次。
+   */
+  async retryAfterRestart(): Promise<number> {
+    const since = new Date(Date.now() - RESTART_RETRY_WINDOW_MS)
+    const candidates = await this.database<{ id: string; routineId: string; plannedSlotUtc: Date }[]>`
+      select e.id, e.routine_id as "routineId", e.planned_slot_utc as "plannedSlotUtc"
+        from agent_routine_executions e
+        join runs r on r.tenant_id = e.tenant_id and r.id = e.run_id
+       where e.tenant_id = ${tenantId} and e.kind in ('scheduled', 'event')
+         and (e.admission_status = 'accepted'
+           or (e.admission_status = 'interrupted' and e.reason_code = 'dispatch_interrupted'))
+         and r.created_at >= ${since}
+         and ${this.database.unsafe(interruptedByRestartSql('r'))}
+         and ${this.database.unsafe(noRecordedExternalEffectsSql('r'))}
+         and not exists (
+           select 1 from agent_routine_executions x
+            where x.tenant_id = e.tenant_id and x.retry_of_execution_id = e.id)
+       order by e.created_at asc
+    `
+    let retried = 0
+    for (const original of candidates) {
+      try {
+        const execution = await this.admit(original.routineId, digest(`retry|${original.id}`), 'retry',
+          original.plannedSlotUtc.toISOString(), null, {}, original.id)
+        if (execution.admissionStatus === 'accepted') retried += 1
+      } catch (error) {
+        console.error(`agent routine ${original.routineId} restart retry failed`, error)
+      }
+    }
+    return retried
   }
 
   async recoverInterruptedPreparations(): Promise<number> {

@@ -26,6 +26,7 @@ bash --version | head -n 1
 rg --version | head -n 1 | grep -E '^ripgrep 15\.0\.0( |$)'
 soffice --version
 pdftoppm -v 2>&1 | head -n 1
+curl --version | head -n 1
 pandoc --version | head -n 1
 python -I -c 'import pandas, openpyxl, docx, pptx; print("pandas", pandas.__version__, "openpyxl", openpyxl.__version__)'
 

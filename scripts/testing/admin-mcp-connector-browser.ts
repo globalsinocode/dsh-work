@@ -24,6 +24,9 @@ import { registerToolRoutes } from '../../server/src/http/admin/tool-routes.ts'
 import { registerAgentRoutes } from '../../server/src/http/admin/agent-routes.ts'
 import { registerAgentValidationRoutes } from '../../server/src/http/admin/agent-validation-routes.ts'
 import { registerAgentRoutineRoutes } from '../../server/src/http/admin/agent-routine-routes.ts'
+import { registerVisibilityRoutes } from '../../server/src/http/admin/visibility-routes.ts'
+import { listVisibilityOptions } from '../../server/src/modules/authorization/visibility-options.ts'
+import { previewVisibilityAudience } from '../../server/src/modules/authorization/visibility-audience.ts'
 import { PostgresAuthorizationService } from '../../server/src/modules/authorization/postgres-authorization-service.ts'
 import { AgentRoutineService } from '../../server/src/modules/automation/agent-routine-service.ts'
 import { PostgresRunRepository } from '../../server/src/modules/run/postgres-run-repository.ts'
@@ -75,7 +78,7 @@ const credentialSecrets = new PostgresEncryptedCredentialStore(database.client, 
   keyId: 'p1-browser-v1',
 })
 const mcpService = new PostgresMcpConnectorService(database.client, runtime, undefined, credentialSecrets)
-const agents = new PostgresAgentService(database.client, undefined, undefined, mcpService)
+const agents = new PostgresAgentService(database.client, undefined, mcpService)
 const router = new Router({ authenticateApi: testApiAuthenticator, testOnlyAdminPaths: path => path.startsWith('/api/admin/v1/test/') })
 const base = '/api/admin/v1'
 
@@ -92,6 +95,10 @@ router.get(`${base}/tasks`, () => envelope('admin', [], 'postgres'))
 router.get(`${base}/runtimes`, () => envelope('admin', [], 'postgres'))
 router.get(`${base}/workspaces`, () => envelope('admin', [], 'postgres'))
 registerAgentRoutes(router, agents, new PostgresAgentAccessService(database.client))
+registerVisibilityRoutes(router, {
+  list: () => listVisibilityOptions(database.client),
+  audience: (visibility, actor) => previewVisibilityAudience(database.client, visibility, actor),
+})
 const routineRuns = new PostgresRunRepository(database.client)
 const routineConversations = new PostgresConversationRepository(database.client)
 const routineOrchestration = new RunOrchestrationService(routineRuns, routineConversations,
@@ -112,7 +119,7 @@ router.get(`${base}/test/agent-routine/fixture`, async () => {
 })
 router.get(`${base}/identity/roles`, async () => envelope('admin', await database.client`
   select id, code, name, description, status, permissions,
-    '[]'::jsonb as "dataScopes", 0 as "userCount", false as system, now() as "updatedAt"
+    0 as "userCount", false as system, now() as "updatedAt"
     from roles where tenant_id = 'tenant-dsh-work' order by name
 `, 'postgres'))
 router.get(`${base}/skills`, () => envelope('admin', [], 'postgres'))
@@ -129,13 +136,18 @@ router.get(`${base}/assistant/sessions`, () => envelope('admin', [], 'postgres')
 registerToolRoutes(router, mcpService, async () => ({ tools: builtinTools, disabledTools: [], catalog: null, executionContainer: { status: 'available' } }))
 
 router.get(`${base}/test/agent-principal/evidence`, async (_request, context) => {
-  const agentVersionId = context.url.searchParams.get('agent_version_id') ?? ''
+  const agentId = context.url.searchParams.get('agent_id')
+  // 按 Agent 读取当前版本，能力批准（RO-S3）按该版本声明的能力复核。
+  const [active] = agentId ? await database.client<{ id: string }[]>`
+    select active_version_id as id from agents where id = ${agentId}
+  ` : []
+  const agentVersionId = active?.id ?? context.url.searchParams.get('agent_version_id') ?? ''
   try {
     const decision = await authorization.authorizeRuntime({
       userId: 'U00001', agentVersionId,
     })
     return envelope('admin', { allowed: true, executorPrincipalId: decision.executorPrincipalId,
-      dataScopes: decision.dataScopes }, 'postgres')
+      dataScopes: decision.dataScopes, roleIds: decision.roleIds }, 'postgres')
   } catch {
     return envelope('admin', { allowed: false }, 'postgres')
   }

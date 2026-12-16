@@ -1,3 +1,4 @@
+import { tenantId } from '../../../domain/tenant.ts'
 import { randomUUID } from 'node:crypto'
 
 import type { DatabaseClient, DatabaseTransaction } from '../../../infrastructure/postgres/database.ts'
@@ -12,9 +13,9 @@ import {
 import { recordUserNotification } from '../../notification/user-notification-writer.ts'
 import { RequestError, invalidRequest } from '../../../domain/request-errors.ts'
 
-const tenantId = 'tenant-dsh-work'
 
-export type MemberRole = 'owner' | 'admin' | 'member' | 'viewer'
+/** 空间身份（设计方案 14.6）：创建人（`owner`，可转交）与成员；权限相同，归档、恢复与转交仅创建人。 */
+export type MemberRole = 'owner' | 'member'
 
 export type RevocationEventKind = 'member_removed' | 'member_exit' | 'role_changed'
 
@@ -56,7 +57,7 @@ export interface MemberDirectory {
   currentUserRole: MemberRole | null
 }
 
-const memberRoles: MemberRole[] = ['owner', 'admin', 'member', 'viewer']
+const memberRoles: MemberRole[] = ['owner', 'member']
 
 /**
  * Team-workspace employee member management (1A-T3). Personal workspace
@@ -89,7 +90,7 @@ export class PostgresWorkspaceMemberService {
 
   /**
    * 新建项目空间（群组）时可一并加入的同事：与空间内候选同一口径（在职、业务员工、有员工工作台
-   * 权限），排除创建人本人（创建人自动成为负责人）。
+   * 权限），排除创建人本人（创建人自动成为空间创建人）。
    */
   async listNewSpaceMemberCandidates(
     actorUserId: string,
@@ -156,8 +157,8 @@ export class PostgresWorkspaceMemberService {
   }
 
   /**
-   * Team member roster readable by any current member (owner/admin/member/
-   * viewer) — reading who is in the space is not a management action. Personal
+   * Team member roster readable by any current member (creator or
+   * member) — reading who is in the space is not a management action. Personal
    * workspaces are rejected so team semantics never leak into them, and a
    * non-member is denied rather than shown the roster.
    */
@@ -180,8 +181,7 @@ export class PostgresWorkspaceMemberService {
         from workspace_members wm
         join users u on u.tenant_id = wm.tenant_id and u.id = wm.user_id
        where wm.tenant_id = ${tenantId} and wm.workspace_id = ${workspaceId}
-       order by case wm.member_role
-                  when 'owner' then 0 when 'admin' then 1 when 'member' then 2 else 3 end,
+       order by case wm.member_role when 'owner' then 0 else 1 end,
                 u.display_name asc, wm.user_id asc
     `
     return {
@@ -197,30 +197,25 @@ export class PostgresWorkspaceMemberService {
   }
 
   /**
-   * Adds an employee to the team workspace. Idempotent for identical roles;
-   * a different role for an existing member is rejected so role changes stay
-   * on the dedicated PATCH endpoint. Re-asserts the actor holds owner/admin
-   * at service level so a demotion racing the route guard cannot slip in.
+   * Adds an employee to the team workspace as a member; any current member may
+   * add (设计方案 14.6). Idempotent for an existing member. Re-asserts the
+   * actor's membership at service level so a removal racing the route guard
+   * cannot slip in.
    */
   async addMember(
     workspaceId: string,
     targetUserId: string,
-    role: MemberRole,
     actorUserId: string,
   ): Promise<{ member: MemberRecord; created: boolean }> {
+    const role: MemberRole = 'member'
     await this.assertTeamWorkspace(workspaceId)
-    const actorRole = await this.requireActorRole(workspaceId, actorUserId, ['owner', 'admin'])
+    await this.requireActorRole(workspaceId, actorUserId, memberRoles)
     await this.assertAddableEmployee(targetUserId)
-    if (role === 'owner') throw workspaceStateConflict('负责人不能直接设置，请通过负责人转交功能')
-    if (actorRole === 'admin' && role === 'admin') throw authorizationDenied('管理员没有权限任命管理员')
 
     // Existing-membership check runs outside the transaction as a fast path;
     // the authoritative check is repeated inside the workspace lock below.
     const existing = await this.findMemberRecord(workspaceId, targetUserId)
-    if (existing) {
-      if (existing.role === role) return { member: existing, created: false }
-      throw workspaceStateConflict('该员工已是空间成员，不能直接变更角色，请使用角色调整功能')
-    }
+    if (existing) return { member: existing, created: false }
 
     let created = false
     await this.database.begin(async (transaction) => {
@@ -230,25 +225,8 @@ export class PostgresWorkspaceMemberService {
       // 并在锁内复核空间仍活跃：此前状态只在事务外检查，归档若在此期间提交，
       // 成员变更仍会成功（验证代理 D4 强制时序实测 8/8 复现）。
       await lockWorkspaceRow(transaction, workspaceId)
-      // 锁内复核操作者角色：锁外快照在等锁期间可能已降级/移除，不能直接沿用。
-      const lockedActorRole = await this.requireActorRole(
-        workspaceId, actorUserId, ['owner', 'admin'], transaction)
-      if (lockedActorRole === 'admin' && role === 'admin') {
-        throw authorizationDenied('管理员没有权限任命管理员')
-      }
-      // 锁内复核目标成员关系：并发重复添加同角色按幂等处理，不同角色拒绝——
-      // 不能让后到的请求误报 created 或借竞态覆盖角色。
-      const [lockedExisting] = await transaction<{ existingRole: MemberRole }[]>`
-        select member_role as "existingRole"
-          from workspace_members
-         where tenant_id = ${tenantId}
-           and workspace_id = ${workspaceId}
-           and user_id = ${targetUserId}
-      `
-      if (lockedExisting) {
-        if (lockedExisting.existingRole === role) return
-        throw workspaceStateConflict('该员工已是空间成员，不能直接变更角色，请使用角色调整功能')
-      }
+      // 锁内复核操作者成员关系：锁外快照在等锁期间可能已被移出，不能直接沿用。
+      await this.requireActorRole(workspaceId, actorUserId, memberRoles, transaction)
       // `returning` tells us whether this transaction actually created the
       // membership: a concurrent/duplicate add hits `on conflict do nothing` and
       // must not add a second `member_added` activity (AC-15). The membership
@@ -283,87 +261,6 @@ export class PostgresWorkspaceMemberService {
   }
 
   /**
-   * Changes an existing member's role. The owner role is never assignable
-   * here — owner changes go through the owner transfer endpoint (AC-02).
-   * Re-asserts the actor holds owner/admin at service level so a demotion
-   * racing the route guard cannot slip in; a concurrent owner transfer is
-   * translated into a friendly conflict error by runMembershipMutation.
-   */
-  async changeMemberRole(
-    workspaceId: string,
-    targetUserId: string,
-    role: MemberRole,
-    actorUserId: string,
-  ): Promise<MemberRecord> {
-    await this.assertTeamWorkspace(workspaceId)
-    const actorRole = await this.requireActorRole(workspaceId, actorUserId, ['owner', 'admin'])
-    const member = await this.findMemberRecord(workspaceId, targetUserId)
-    if (!member) throw memberTargetNotFound('目标成员不存在于该空间')
-    this.assertRoleChangeAllowed(actorRole, member.role, role)
-    if (member.role === role) return member
-
-    await this.runMembershipMutation(workspaceId, async (transaction) => {
-      // 角色必须在**事务内、拿到空间行锁之后**重新读：`member.role` 是锁外快照，
-      // 两个并发改角色时败者会把过期的 from 写进撤销事件与动态（质量评审 F2 / 规格
-      // 评审 D5 实测：真实链路 member→admin→viewer，却记成两条 from=member）。
-      // `for update` 同时把该成员的这次转换串行化。行锁顺序不变：workspaces → workspace_members。
-      const [current] = await transaction<{ fromRole: MemberRole }[]>`
-        select member_role as "fromRole"
-          from workspace_members
-         where tenant_id = ${tenantId}
-           and workspace_id = ${workspaceId}
-           and user_id = ${targetUserId}
-         for update
-      `
-      if (!current) return
-      const fromRole = current.fromRole
-      // 锁内同样复核操作者角色：等锁期间操作者可能已被降级或移出，
-      // 不能沿用锁外快照继续授权。
-      const lockedActorRole = await this.requireActorRole(
-        workspaceId, actorUserId, ['owner', 'admin'], transaction)
-      // 用事务内读到的真实角色重跑授权判定：否则锁外快照为 member、实际已是 admin 时，
-      // 管理员可以借竞态把另一个管理员降级（既可过期又可越权）。
-      this.assertRoleChangeAllowed(lockedActorRole, fromRole, role)
-      if (fromRole === role) return
-      // `is distinct from` makes a racing duplicate change a no-op instead of a
-      // second write, so only a real transition writes a revocation event and an
-      // activity row (AC-15). The post-bump auth revision then separates an
-      // A->B->A->B oscillation: the resulting role repeats but the revision does
-      // not, so the second A->B keeps its own activity row.
-      const [changed] = await transaction<{ joinedAt: string }[]>`
-        update workspace_members
-           set member_role = ${role}
-         where tenant_id = ${tenantId}
-           and workspace_id = ${workspaceId}
-           and user_id = ${targetUserId}
-           and member_role is distinct from ${role}
-        returning joined_at::text as "joinedAt"
-      `
-      // 无实际变化不增加授权修订（评审 L1）：并发败者不应触发一次全局读缓存失效。
-      if (!changed) return
-      await bumpTeamAuthRevision(transaction, workspaceId)
-      await this.writeRevocationEvent(transaction, workspaceId, targetUserId, 'role_changed', {
-        from: fromRole,
-        to: role,
-        by: actorUserId,
-      })
-      const revision = await currentTeamAuthRevision(transaction, workspaceId)
-      await recordWorkspaceActivity(transaction, {
-        workspaceId,
-        kind: 'role_changed',
-        actorUserId,
-        objectType: 'member',
-        objectId: targetUserId,
-        dedupeKey: `role_changed:${targetUserId}:${changed.joinedAt}:${fromRole}->${role}:${revision}`,
-        metadata: { userId: targetUserId, from: fromRole, to: role },
-      })
-    })
-    const updated = await this.findMemberRecord(workspaceId, targetUserId)
-    if (!updated) throw memberTargetNotFound('目标成员不存在于该空间')
-    return updated
-  }
-
-  /**
    * Removes a member. Their shared contributions and authorship are kept —
    * only the membership row and the team authorization revision change.
    * Re-asserts the actor holds owner/admin at service level so a demotion
@@ -379,34 +276,21 @@ export class PostgresWorkspaceMemberService {
     actorUserId: string,
   ): Promise<{ userId: string; removed: true }> {
     await this.assertTeamWorkspace(workspaceId, { allowArchived: true })
-    const actorRole = await this.requireActorRole(workspaceId, actorUserId, ['owner', 'admin'])
+    await this.requireActorRole(workspaceId, actorUserId, memberRoles)
     const targetRole = await this.memberRoleOf(workspaceId, targetUserId)
     if (!targetRole) throw memberTargetNotFound('目标成员不存在于该空间')
-    if (targetRole === 'owner') {
-      if (actorRole === 'admin') throw authorizationDenied('管理员没有权限移除管理员或负责人')
-      // Pre-check replaces the deferred single-owner trigger failure with a
-      // friendly message (the trigger would roll the delete back anyway).
-      throw workspaceStateConflict('负责人不能直接移除，请先转交负责人')
-    }
-    if (actorRole === 'admin' && targetRole === 'admin') {
-      throw authorizationDenied('管理员没有权限移除管理员或负责人')
-    }
+    // Pre-check replaces the deferred single-owner trigger failure with a
+    // friendly message (the trigger would roll the delete back anyway).
+    if (targetRole === 'owner') throw workspaceStateConflict('创建人不能直接移除，请先转交创建人')
 
     await this.runMembershipMutation(workspaceId, async (transaction) => {
       // 治理例外：归档空间仍必须能紧急撤权。
-      // 锁内复核操作者与目标角色：等锁期间操作者可能被降级/移出，目标也可能
-      // 刚被提升为管理员或负责人——沿用锁外快照会误删或越权。
-      const lockedActorRole = await this.requireActorRole(
-        workspaceId, actorUserId, ['owner', 'admin'], transaction)
+      // 锁内复核操作者与目标：等锁期间操作者可能被移出，目标也可能刚成为创建人——
+      // 沿用锁外快照会误删或越权。
+      await this.requireActorRole(workspaceId, actorUserId, memberRoles, transaction)
       const lockedTargetRole = await this.memberRoleOf(workspaceId, targetUserId, transaction)
       if (!lockedTargetRole) throw memberTargetNotFound('目标成员不存在于该空间')
-      if (lockedTargetRole === 'owner') {
-        if (lockedActorRole === 'admin') throw authorizationDenied('管理员没有权限移除管理员或负责人')
-        throw workspaceStateConflict('负责人不能直接移除，请先转交负责人')
-      }
-      if (lockedActorRole === 'admin' && lockedTargetRole === 'admin') {
-        throw authorizationDenied('管理员没有权限移除管理员或负责人')
-      }
+      if (lockedTargetRole === 'owner') throw workspaceStateConflict('创建人不能直接移除，请先转交创建人')
       // `returning` 区分「真的删掉了成员」与并发重复删除：只有前者才写撤权事件
       // 与动态；删除行的 joined_at 是成员代际，重加后再移除会得到不同去重键。
       const [deleted] = await transaction<{ joinedAt: string }[]>`
@@ -448,19 +332,19 @@ export class PostgresWorkspaceMemberService {
     const actorRole = await this.requireActorRole(
       workspaceId,
       actorUserId,
-      ['owner', 'admin', 'member', 'viewer'],
+      memberRoles,
     )
-    if (actorRole === 'owner') throw workspaceStateConflict('负责人不能直接退出空间，请先转交负责人')
+    if (actorRole === 'owner') throw workspaceStateConflict('创建人不能直接退出空间，请先转交创建人')
 
     await this.runMembershipMutation(workspaceId, async (transaction) => {
-      // 锁内复核操作者角色：等锁期间可能刚被提升为负责人，
-      // 此时退出会触发单负责人约束失败，应按业务规则拒绝。
+      // 锁内复核操作者角色：等锁期间可能刚被提升为创建人，
+      // 此时退出会触发单创建人约束失败，应按业务规则拒绝。
       const lockedActorRole = await this.requireActorRole(
-        workspaceId, actorUserId, ['owner', 'admin', 'member', 'viewer'], transaction)
+        workspaceId, actorUserId, memberRoles, transaction)
       if (lockedActorRole === 'owner') {
         // 预检时操作者还是普通成员——此处命中说明等锁期间被并发转交提升为
-        // 负责人，按竞态措辞拒绝（与 transferOwnership 的锁内复核一致）。
-        throw workspaceStateConflict('负责人信息已变化，不能继续操作，请刷新后重试')
+        // 创建人，按竞态措辞拒绝（与 transferOwnership 的锁内复核一致）。
+        throw workspaceStateConflict('创建人信息已变化，不能继续操作，请刷新后重试')
       }
       const [deleted] = await transaction<{ joinedAt: string }[]>`
         delete from workspace_members
@@ -507,13 +391,13 @@ export class PostgresWorkspaceMemberService {
   ): Promise<{ workspaceId: string; previousOwnerId: string; newOwnerId: string }> {
     await this.assertTeamWorkspace(workspaceId, { allowArchived: true })
     const previousOwnerId = await this.authorization.resolveWorkspaceOwner(workspaceId)
-    if (previousOwnerId !== actorUserId) throw authorizationDenied('没有权限转交负责人')
-    if (toUserId === previousOwnerId) throw workspaceStateConflict('转交目标不能是当前负责人')
+    if (previousOwnerId !== actorUserId) throw authorizationDenied('没有权限转交创建人')
+    if (toUserId === previousOwnerId) throw workspaceStateConflict('转交目标不能是当前创建人')
     const targetRole = await this.memberRoleOf(workspaceId, toUserId)
     if (!targetRole) throw requestInvalid('转交目标必须是该空间的现有成员')
 
     await this.runMembershipMutation(workspaceId, async (transaction) => {
-      // 治理例外：归档空间仍必须能转交负责人。
+      // 治理例外：归档空间仍必须能转交创建人。
       // Serialize owner transfers per workspace: a second concurrent
       // transfer blocks here until the first commits, then fails the
       // single-owner trigger at commit time.
@@ -522,10 +406,10 @@ export class PostgresWorkspaceMemberService {
          where tenant_id = ${tenantId} and id = ${workspaceId}
          for update
       `
-      // 锁内复核：等锁期间并发转交可能已提交，操作者已不再是负责人；
+      // 锁内复核：等锁期间并发转交可能已提交，操作者已不再是创建人；
       // 转交目标也可能已被移出空间。锁外快照不能直接沿用。
       const lockedActorRole = await this.memberRoleOf(workspaceId, actorUserId, transaction)
-      if (lockedActorRole !== 'owner') throw authorizationDenied('没有权限转交负责人')
+      if (lockedActorRole !== 'owner') throw authorizationDenied('没有权限转交创建人')
       const lockedTargetRole = await this.memberRoleOf(workspaceId, toUserId, transaction)
       if (!lockedTargetRole) throw requestInvalid('转交目标必须是该空间的现有成员')
       await transaction`
@@ -643,17 +527,8 @@ export class PostgresWorkspaceMemberService {
   ): Promise<MemberRole> {
     const role = await this.memberRoleOf(workspaceId, actorUserId, executor)
     if (!role) throw authorizationDenied('当前用户不是该空间的成员')
-    if (!allowedRoles.includes(role)) throw authorizationDenied('当前用户角色没有权限执行此操作')
+    if (!allowedRoles.includes(role)) throw authorizationDenied('当前空间身份没有权限执行此操作')
     return role
-  }
-
-  private assertRoleChangeAllowed(actorRole: MemberRole, targetRole: MemberRole, newRole: MemberRole) {
-    if (targetRole === 'owner') throw authorizationDenied('没有权限调整负责人的角色，请使用负责人转交功能')
-    if (newRole === 'owner') throw workspaceStateConflict('负责人不能直接设置，请通过负责人转交功能')
-    if (actorRole === 'admin') {
-      if (targetRole === 'admin') throw authorizationDenied('管理员没有权限调整管理员的角色')
-      if (newRole === 'admin') throw authorizationDenied('管理员没有权限任命管理员')
-    }
   }
 
   private async findMemberRecord(workspaceId: string, userId: string): Promise<MemberRecord | null> {
@@ -705,7 +580,7 @@ export class PostgresWorkspaceMemberService {
       })
     } catch (error) {
       if (isSingleOwnerViolation(error)) {
-        throw workspaceStateConflict('负责人信息已变化，不能继续操作，请刷新后重试')
+        throw workspaceStateConflict('创建人信息已变化，不能继续操作，请刷新后重试')
       }
       throw error
     }
@@ -739,7 +614,6 @@ const workbenchAccessPredicate = /* sql */ `
     from user_roles ur
     join roles r on r.tenant_id = ur.tenant_id and r.id = ur.role_id
    where ur.tenant_id = u.tenant_id and ur.user_id = u.id
-     and (ur.source_key = 'local' or ur.source_key like 'department:%')
      and (ur.valid_until is null or ur.valid_until > now())
      and r.status = 'active'
      and r.permissions ? 'workbench:use'
@@ -775,10 +649,6 @@ export async function assertAddableEmployees(
     if (row.reason === 'directory') throw workspaceStateConflict(`${who}不属于业务员工目录，不能添加为成员`)
     if (row.reason === 'no_access') throw workspaceStateConflict(`${who}不具备员工工作台使用权限，不能添加为成员`)
   }
-}
-
-export function isMemberRole(value: unknown): value is MemberRole {
-  return typeof value === 'string' && memberRoles.includes(value as MemberRole)
 }
 
 function encodeCandidateCursor(displayName: string, id: string) {

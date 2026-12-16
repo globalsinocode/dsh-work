@@ -12,6 +12,7 @@ deployment_scripts=(
   scripts/deploy/install-launchd.sh
   scripts/deploy/install-release-watcher.sh
   scripts/deploy/issue-intranet-certificate.sh
+  scripts/deploy/launchd-job.sh
   scripts/deploy/preflight.sh
   scripts/deploy/render-endpoint-compose.sh
   scripts/deploy/release.sh

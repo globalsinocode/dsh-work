@@ -7,7 +7,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { workbenchApi } from '@/api/client'
 import { useCollabConversationStore } from '@/stores/collab-conversations'
 import { useNotificationStore } from '@/stores/notifications'
-import { useUiModeStore } from '@/stores/ui-mode'
 import type { UserNotification } from '@/types/domain'
 import NotificationCenter from './NotificationCenter.vue'
 
@@ -60,11 +59,8 @@ async function setup(unread = 1) {
     history: createMemoryHistory(),
     routes: [
       { path: '/workbench', component: page },
-      { path: '/workspaces/:id', name: 'workspace-detail', component: page, children: [
-        { path: 'conversations/:conversationId', name: 'workspace-conversation', component: page },
-        { path: 'tasks/:taskId', name: 'workspace-task', component: page },
-      ] },
       { path: '/c/chats/group/:id', name: 'collab-group-chat', component: page },
+      { path: '/c/chats/group/:id/tasks/:taskId', name: 'collab-group-task', component: page },
     ],
   })
   await router.push('/workbench')
@@ -108,23 +104,16 @@ describe('NotificationCenter', () => {
     wrapper.unmount()
   })
 
-  it('opens a mention as the discussion in work mode and as the group chat in collaboration mode', async () => {
+  it('opens a mention as the group chat', async () => {
     const { wrapper, router } = await setup()
     await wrapper.get('[data-testid="notification-bell"]').trigger('click')
     await flushPromises()
     itemButton('中 @ 了你')!.click()
     await flushPromises()
     expect(workbenchApi.markNotificationRead).toHaveBeenCalledWith('n-mention')
-    expect(router.currentRoute.value.fullPath).toBe('/workspaces/ws-supply/conversations/session-1')
+    expect(router.currentRoute.value.fullPath).toBe('/c/chats/group/ws-supply')
     expect(panel()).toBeNull()
     expect(wrapper.emitted('navigate')).toHaveLength(1)
-
-    useUiModeStore().mode = 'collab'
-    await wrapper.get('[data-testid="notification-bell"]').trigger('click')
-    await flushPromises()
-    itemButton('中 @ 了你')!.click()
-    await flushPromises()
-    expect(router.currentRoute.value.fullPath).toBe('/c/chats/group/ws-supply')
     wrapper.unmount()
   })
 

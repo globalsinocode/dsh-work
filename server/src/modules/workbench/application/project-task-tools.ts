@@ -4,6 +4,8 @@
  * 每次调用按发起人（Manifest.user_context.user_id）复核权限，经既有项目任务服务写入；
  * 归因写入 created_via / 事件 metadata.via（经某 Agent）。不另建任务逻辑。
  */
+import { formatIsoDateInTimezone } from '../../../domain/date-format.ts'
+import { tenantId } from '../../../domain/tenant.ts'
 import type { DatabaseClient } from '../../../infrastructure/postgres/database.ts'
 import { authorizationDenied, requestInvalid } from '../../../domain/authorization-errors.ts'
 import type { RuntimeManifest } from '../../runtime/runtime-types.ts'
@@ -11,7 +13,6 @@ import { resolvePlatformTimezone } from '../../../domain/execution-time.ts'
 import { PlatformToolError, toolPreconditionFailed } from '../../runtime/platform-tool-contract.ts'
 import type { PostgresProjectService, ProjectTask, ProjectTaskAssigneeInput, ProjectTaskVia } from './postgres-project-service.ts'
 
-const tenantId = 'tenant-dsh-work'
 /** 列表按页读取任务再筛选；最多扫描这么多条，超过时如实告知结果不完整。 */
 const LIST_PAGE_SIZE = 100
 const LIST_SCAN_MAX = 1000
@@ -49,8 +50,13 @@ export class ProjectTaskTools {
       matched.push(...page.items.filter(matches))
       cursor = page.nextCursor
     } while (cursor && scanned < LIST_SCAN_MAX)
-    const members = await this.listAssignableMembers(workspaceId)
+    const [members, brief] = await Promise.all([
+      this.listAssignableMembers(workspaceId),
+      this.projects.getBrief(workspaceId, actorUserId),
+    ])
     return {
+      // 2026-12 改进第 4 步：拆解项目需要项目目标，随列表返回当前项目简报。
+      brief: brief ? { content: brief.content, dueDate: brief.dueDate } : null,
       tasks: matched.slice(0, limit).map(summarizeTask),
       members,
       /** 符合条件的任务数；truncated 为 true 时只统计了最近 LIST_SCAN_MAX 条任务。 */
@@ -123,6 +129,37 @@ export class ProjectTaskTools {
     return { task: summarizeTask(task!) }
   }
 
+  /**
+   * TK-S3：project_task_mark_done。只登记“本次执行认为任务已完成”，执行成功收尾时才由平台标记完成。
+   * 只作用于本次执行所在任务对话的任务；是否满足条件（手动规则、未完成、仍由本 Agent 负责）由任务服务复核。
+   */
+  async markDone(input: Record<string, unknown>, manifest: RuntimeManifest, signal: AbortSignal) {
+    this.assertAlive(signal)
+    const { workspaceId, actorUserId } = this.requireEmployeeContext(manifest)
+    const sessionId = manifest.session_id?.trim()
+    if (!sessionId) throw toolPreconditionFailed('project_task_mark_done 只能在任务对话的执行中调用')
+    const via = await this.requireVia(manifest)
+    try {
+      const claim = await this.projects.registerCompletionClaim({
+        workspaceId, sessionId, runId: manifest.run_id, attemptId: manifest.attempt_id, actorUserId,
+        agentMemberId: via.agentMemberId,
+        completionNote: input['completionNote'],
+        deliverableFileIds: input['deliverableFileIds'],
+      })
+      return {
+        registered: true,
+        task: { id: claim.taskId, title: claim.title },
+        message: '已登记：本次执行成功结束后，任务会标记为已完成；执行失败或被停止时不生效。',
+      }
+    } catch (error) {
+      const typed = error as { status?: unknown; message?: unknown }
+      if (typeof typed.status === 'number' && typed.status >= 400 && typed.status < 500) {
+        throw toolPreconditionFailed(typeof typed.message === 'string' ? typed.message : '不能标记完成')
+      }
+      throw error
+    }
+  }
+
   private requireEmployeeContext(manifest: RuntimeManifest) {
     if (manifest.purpose) {
       throw toolPreconditionFailed('项目任务工具不能用于系统或管理运行')
@@ -165,11 +202,11 @@ export class ProjectTaskTools {
         from workspace_members wm
         join users u on u.tenant_id = wm.tenant_id and u.id = wm.user_id
        where wm.tenant_id = ${tenantId} and wm.workspace_id = ${workspaceId}
-         and wm.member_role in ('owner', 'admin', 'member')
+         and wm.member_role in ('owner', 'member')
        order by u.display_name, u.id
     `
-    const agents = await this.database<{ id: string; name: string }[]>`
-      select wam.id, a.name
+    const agents = await this.database<{ id: string; name: string; description: string }[]>`
+      select wam.id, a.name, a.description
         from workspace_agent_members wam
         join agents a on a.tenant_id = wam.tenant_id and a.id = wam.agent_id
        where wam.tenant_id = ${tenantId} and wam.workspace_id = ${workspaceId}
@@ -178,7 +215,7 @@ export class ProjectTaskTools {
     `
     return [
       ...employees.map(row => ({ type: 'employee' as const, id: row.id, name: row.name })),
-      ...agents.map(row => ({ type: 'agent' as const, id: row.id, name: row.name })),
+      ...agents.map(row => ({ type: 'agent' as const, id: row.id, name: row.name, description: row.description })),
     ]
   }
 
@@ -206,6 +243,7 @@ function summarizeTaskDetail(task: ProjectTask) {
   return {
     ...summarizeTask(task),
     description: task.description,
+    follower: task.follower ? { id: task.follower.userId, name: task.follower.displayName } : null,
     schedule: task.schedule,
     scheduleState: task.scheduleState,
     nextRunAt: task.nextRunAt,
@@ -233,10 +271,7 @@ function assertDueDateNotPast(value: unknown, manifest: RuntimeManifest, now: Da
 }
 
 function localDate(instant: Date, timezone: string): string {
-  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-CA', {
-    timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit',
-  }).formatToParts(instant).map(part => [part.type, part.value]))
-  return `${parts['year']}-${parts['month']}-${parts['day']}`
+  return formatIsoDateInTimezone(instant, timezone)
 }
 
 function fieldLabel(key: string): string {

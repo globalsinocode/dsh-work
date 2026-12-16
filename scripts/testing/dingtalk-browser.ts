@@ -151,7 +151,6 @@ try {
   ]
   for (const account of accounts) {
     const { userId } = await authentication.createAccount({ username: account.username, name: account.name, password: fixturePassword }, admin.userId)
-    await administration.grantRole({ userId, roleId: 'role-employee', actorId: admin.userId })
     if (!account.mustChangePassword) await database.client`update local_user_credentials set must_change_password = false where user_id = ${userId}`
     if (account.dingtalk) {
       const member = members.get(account.dingtalk)!

@@ -4,7 +4,9 @@
 
 ## Skill 可见范围（SC4）
 
-### SKC-VIS-01 管理员限定 Skill 可见角色后，只有这些角色的员工能在 Skill 广场选用
+### SKC-VIS-01 管理员限定 Skill 可见范围后，只有范围内的员工能在 Skill 广场选用
+
+> RO-S2 起可见范围按部门与人员设置，见[可见范围](visibility.md) `VIS-02`；本条步骤中的“销售部”即部门可见范围。
 
 **优先级：** P1 · **角色：** 平台管理员、两位不同角色的员工 · **运行层级：** 专用可丢弃 PostgreSQL、受控测试身份、真实 HTTP 接口与浏览器<br>
 **前置数据：** 一个已发布、可见范围为全员的 Skill；员工甲属于“销售部”，员工乙不属于；一个固定引用该 Skill、两位员工都能使用的 Agent<br>
@@ -40,14 +42,13 @@
 
 **优先级：** P0 · **角色：** 员工 · **运行层级：** P0 冒烟服务（测试身份、内存数据）<br>
 **前置数据：** 冒烟数据中一个开启“可创建 Skill”、员工角色可见的 Skill 创建专家；默认停用（不改变其他用例“只有一位 AI 同事”的前提），用例先经管理端接口启用<br>
-**spec：** `e2e/personal-workbench.spec.ts`、`e2e/collab-mode.spec.ts`、`apps/workbench-web/src/views/catalog-views.test.ts`；`canCreateSkills` 取值见 `server/src/infrastructure/postgres/skill-submission.integration.test.ts`
+**spec：** `e2e/collab-mode.spec.ts`、`apps/workbench-web/src/views/catalog-views.test.ts`；`canCreateSkills` 取值见 `server/src/infrastructure/postgres/skill-submission.integration.test.ts`
 
-1. A 工作模式打开 Skill 广场，分类筛选旁有“创建 Skill”。
-2. 点击后进入新对话，已选中 Skill 创建专家，显示其欢迎语，输入框为空。
-3. B 协作模式从头像菜单打开 Skill 广场，点“创建 Skill”进入与 Skill 创建专家的单聊，输入框为空。
-4. 员工可用的 AI 同事中没有开启“可创建 Skill”的，或 AI 同事读取失败时，不显示入口，Skill 列表照常（组件单测）。
+1. 从头像菜单打开 Skill 广场，分类筛选旁有“创建 Skill”。
+2. 点“创建 Skill”进入与 Skill 创建专家的单聊，输入框为空。
+3. 员工可用的 AI 同事中没有开启“可创建 Skill”的，或 AI 同事读取失败时，不显示入口，Skill 列表照常（组件单测）。
 
-**验收：** 入口按“可创建 Skill”开关找到 Agent，不写死标识；两种模式各进入对应的新对话；不预填问题。
+**验收：** 入口按“可创建 Skill”开关找到 Agent，不写死标识；进入与它的单聊；不预填问题。
 
 ### SKC-02 管理员审核员工提交：看内容与试运行证据，通过时选择可见范围或填写原因拒绝
 
@@ -83,9 +84,9 @@
 **前置数据：** 已迁移、尚无开启“可创建 Skill”的 Agent 的数据库；平台管理员账号<br>
 **spec：** `server/src/infrastructure/postgres/skill-creator-preset.integration.test.ts`
 
-1. 服务启动后，Agent 列表出现“Skill 创建专家”，状态为未发布草稿：说明、欢迎语、示例问题、SOUL.md 与 `server/config/agent-presets/skill-creator/` 中的预置定义一致，开启“可创建 Skill”，其余能力关闭，MCP 不使用；可见角色与岗位角色为空；自定义测试问题为预置定义中的五条。
+1. 服务启动后，Agent 列表出现“Skill 创建专家”，状态为未发布草稿：说明、欢迎语、示例问题、SOUL.md 与 `server/config/agent-presets/skill-creator/` 中的预置定义一致，开启“可创建 Skill”，其余能力关闭，MCP 不使用；可见范围为空，能力未批准；自定义测试问题为预置定义中的五条。
 2. 发布前员工看不到它：AI 同事列表中没有它（Skill 广场“创建 Skill”入口与推荐都取自这一列表，入口行为由 `SKC-04` 覆盖）。
-3. 管理员在“角色与权限”选定可见角色与岗位角色后，验证前检查全部通过；之后的验证、判定与发布沿用 Agent 发布流程，真实环境由 `SKC-P2` 留证。
+3. 管理员在“权限”设置可见范围并批准能力后，验证前检查全部通过；之后的验证、判定与发布沿用 Agent 发布流程，真实环境由 `SKC-P2` 留证。
 4. 再次启动服务不会重复预置；数据库中已有开启“可创建 Skill”的 Agent（不论是否发布、是否停用）时不预置；同标识但未开启该开关的 Agent 不被改动。
 5. 上次只建成草稿、未写入测试问题时，下次启动补写；没有本地平台管理员时不预置并记录警告；多实例同时启动只建成一个草稿。
 

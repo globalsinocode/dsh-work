@@ -1,15 +1,18 @@
 import type { AgentDefinition, UpdateAgentDraftInput } from '../../domain/types.ts'
+import { AGENT_CAPABILITIES, type AgentCapabilityFlags } from '../../domain/agent-capabilities.ts'
 import { requestInvalid } from '../../domain/authorization-errors.ts'
 import { canonicalJson } from '../runtime/canonical-json.ts'
 
 /** Copy-only, NOT model instructions. Default deny: additions require a policy review. */
 export const DRAFT_COPY_FIELDS = ['name', 'description', 'welcomeMessage', 'examplePrompts'] as const
 export const DRAFT_COPY_POLICY = 'draft-copy-v1' as const
-const protectedFields = ['owner', 'department', 'systemPrompt',
-  'workInstructions', 'mcpScope', 'maxOutputBytes', 'maxToolCalls', 'timeoutSeconds', 'skills',
-  'webSearchEnabled', 'projectTasksEnabled', 'agentRecommendationEnabled', 'skillCreationEnabled', 'webFetchEnabled'] as const
+const definitionFields = ['owner', 'department', 'systemPrompt',
+  'workInstructions', 'mcpScope', 'maxOutputBytes', 'maxToolCalls', 'timeoutSeconds', 'skills'] as const
+const protectedFields = [...definitionFields, ...AGENT_CAPABILITIES.map(entry => entry.apiField)] as const
 
-type CopyBefore = Pick<AgentDefinition, 'id' | 'status' | typeof DRAFT_COPY_FIELDS[number] | typeof protectedFields[number]>
+/** 草稿当前内容：定义字段 + 展开的能力开关（与 UpdateAgentDraftInput 同形，便于逐字段比较）。 */
+export type CopyBefore = Pick<AgentDefinition, 'id' | 'status' | typeof DRAFT_COPY_FIELDS[number] | typeof definitionFields[number]>
+  & AgentCapabilityFlags
 type CopyAfter = Omit<UpdateAgentDraftInput, 'actor'>
 
 export function assertDraftCopyFields(changes: Record<string, unknown>): void {

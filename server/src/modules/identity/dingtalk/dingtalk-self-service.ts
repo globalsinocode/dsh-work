@@ -1,3 +1,4 @@
+import { tenantId } from '../../../domain/tenant.ts'
 import { randomUUID } from 'node:crypto'
 
 import type { DatabaseClient } from '../../../infrastructure/postgres/database.ts'
@@ -6,7 +7,6 @@ import { invalidateUserBindings } from './dingtalk-bindings.ts'
 import { readOwnBinding, type DingTalkBindingView } from './dingtalk-admin-service.ts'
 import type { DingTalkSettingsProvider } from './dingtalk-settings.ts'
 
-const tenantId = 'tenant-dsh-work'
 
 /** 用户中心 › 钉钉（钉钉接入 DT-S1，原型④）：`enabled` 为部署是否配置了钉钉应用。 */
 export interface DingTalkSelfBindingView extends DingTalkBindingView {

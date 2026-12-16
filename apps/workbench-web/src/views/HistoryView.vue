@@ -33,7 +33,7 @@ async function remove(item: UserSessionSummary) {
 </script>
 <template>
   <PageHeader title="历史对话">
-    <template #actions><el-button type="primary" @click="router.push('/workbench')">新对话</el-button></template>
+    <template #actions><el-button type="primary" @click="router.push('/c/chats')">新对话</el-button></template>
   </PageHeader>
   <section class="history-page page-container">
     <form class="history-filters" @submit.prevent="search">

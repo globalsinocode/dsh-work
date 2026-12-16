@@ -1,3 +1,4 @@
+import { tenantId } from '../../../domain/tenant.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import { lstat, readFile, readdir } from 'node:fs/promises'
 import { extname, resolve } from 'node:path'
@@ -15,7 +16,11 @@ import {
   BINARY_TEXT_TYPES, CONTAINER_EXTRACTOR_VERSION,
   type ArtifactTextExtraction, type ArtifactTextExtractorPort, type BinaryTextType,
 } from './container-artifact-text-extractor.ts'
-import { artifactTextPreviewColumns, TEXT_EXTRACTOR_VERSIONS, withTextPreview, type ArtifactTextPreviewState } from './artifact-text-preview.ts'
+import {
+  TEXT_EXTRACTOR_VERSIONS,
+  withTextPreview,
+  type ArtifactTextPreviewState,
+} from './artifact-text-preview.ts'
 import {
   ARTIFACT_LIMITS, artifactFormat, checkArtifactContent, checkArtifactName, displayArtifactName, isTextArtifactType,
   type ArtifactSkipReason,
@@ -27,8 +32,8 @@ import { recordWorkspaceActivity } from './workspace-activity-writer.ts'
 import { invalidRequest, stateConflict } from '../../../domain/request-errors.ts'
 import type { ObjectStorage } from '../../../domain/object-storage.ts'
 import { assertRealWorkspaceDirectory } from '../../../infrastructure/storage/workspace-directory.ts'
+import { formatMonthDayTimeZh } from '../../../domain/date-format.ts'
 
-const tenantId = 'tenant-dsh-work'
 const allowedExtensions = new Set(['.pdf', '.docx', '.xlsx', '.csv', '.txt', '.md'])
 
 interface FileRow {
@@ -239,11 +244,12 @@ export class PostgresContentService {
     actorUserId: string,
     options: { status?: 'active' | 'archived' | 'all' } = {},
   ): Promise<Workspace[]> {
-    await this.workspaces.ensurePersonalWorkspace(actorUserId)
-    // 与 HTTP 层默认保持一致（all）。服务层若仍默认 active，后续新增调用者漏传
-    // 就会静默只看活动空间，归档空间不可发现。
     const status = options.status ?? 'all'
-    const rows = await this.database<{
+    const skippedEnsure = this.workspaces.hasKnownPersonalWorkspace(actorUserId)
+    if (!skippedEnsure) {
+      await this.workspaces.ensurePersonalWorkspace(actorUserId)
+    }
+    const queryWorkspaces = () => this.database<{
       id: string
       name: string
       description: string
@@ -291,29 +297,34 @@ export class PostgresContentService {
          and (${readableWorkspacePredicate(this.database, actorUserId)})
        order by "updatedAt" desc
     `
+    let rows = await queryWorkspaces()
+    // 跳过预检后若未查到任何空间（可能用户被停用或空间缺失，且非仅查已归档），回退执行一次完整预检确保报错口径一致。
+    if (rows.length === 0 && skippedEnsure && status !== 'archived') {
+      await this.workspaces.ensurePersonalWorkspace(actorUserId)
+      rows = await queryWorkspaces()
+    }
     if (rows.length === 0) return []
-    // 名册与文件摘要批量取（评审 M8）：此前逐空间各发一条查询（2N+1），
-    // 改成各一条 where workspace_id = any(...) 后按空间分组。
+    // 名册与文件摘要三路并行取（替代原先先查名册再查文件的两层串行往返）。
     const workspaceIds = rows.map(row => row.id)
-    const memberRows = await this.database<{ workspaceId: string; name: string }[]>`
-      select wm.workspace_id as "workspaceId", u.display_name as name
-        from workspace_members wm
-        join users u on u.tenant_id = wm.tenant_id and u.id = wm.user_id
-       where wm.tenant_id = ${tenantId} and wm.workspace_id = any(${workspaceIds})
-       order by wm.joined_at asc
-    `
+    const teamIds = rows.filter(row => row.type === 'team').map(row => row.id)
+    const personalIds = rows.filter(row => row.type === 'personal').map(row => row.id)
+    const [memberRows, teamFiles, personalFiles] = await Promise.all([
+      this.database<{ workspaceId: string; name: string }[]>`
+        select wm.workspace_id as "workspaceId", u.display_name as name
+          from workspace_members wm
+          join users u on u.tenant_id = wm.tenant_id and u.id = wm.user_id
+         where wm.tenant_id = ${tenantId} and wm.workspace_id = any(${workspaceIds})
+         order by wm.joined_at asc
+      `,
+      teamIds.length ? this.listTeamWorkspaceFileSummaries(teamIds) : Promise.resolve(new Map<string, WorkspaceFile[]>()),
+      personalIds.length ? this.listPersonalWorkspaceFileSummaries(personalIds) : Promise.resolve(new Map<string, WorkspaceFile[]>()),
+    ])
     const memberNames = new Map<string, string[]>()
     for (const member of memberRows) {
       const list = memberNames.get(member.workspaceId) ?? []
       list.push(member.name)
       memberNames.set(member.workspaceId, list)
     }
-    const teamIds = rows.filter(row => row.type === 'team').map(row => row.id)
-    const personalIds = rows.filter(row => row.type === 'personal').map(row => row.id)
-    const [teamFiles, personalFiles] = await Promise.all([
-      teamIds.length ? this.listTeamWorkspaceFileSummaries(teamIds) : Promise.resolve(new Map<string, WorkspaceFile[]>()),
-      personalIds.length ? this.listPersonalWorkspaceFileSummaries(personalIds) : Promise.resolve(new Map<string, WorkspaceFile[]>()),
-    ])
     return rows.map((row) => ({
       id: row.id,
       name: row.name,
@@ -430,7 +441,7 @@ export class PostgresContentService {
   }
 
   /**
-   * 3-T3 依赖：更新团队空间名称/说明。仅负责人；名称 2–60 字符；说明用 `null`
+   * 3-T3 依赖：更新团队空间名称/说明。空间成员均可；名称 2–60 字符；说明用 `null`
    * 显式清空（方案 3.3：清空必须显式传 null，不用 undefined 表示清空）。
    * 个人空间不提供该入口（沿用团队专用接口惯例）。
    */
@@ -505,37 +516,79 @@ export class PostgresContentService {
       initiatedBy: string | null
       textPreview: ArtifactTextPreviewState | null
       textPreviewError: string | null
+      fileId: string
+      canReference: boolean
     }[]>`
-      select a.id, a.name, a.artifact_type as "artifactType", av.version_no as version, ${artifactTextPreviewColumns(this.database)},
-             f.size_bytes as "sizeBytes", av.created_at as "createdAt",
-             av.source_run_id as "runId", a.workspace_id as "workspaceId",
-             w.workspace_type as "workspaceType", s.status as "sourceSessionStatus",
+      with member_workspaces as materialized (
+        select workspace_id
+          from workspace_members
+         where tenant_id = ${tenantId} and user_id = ${actorUserId}
+      ),
+      visible_artifacts as materialized (
+        select a.id, a.name, a.artifact_type as "artifactType", av.version_no as version,
+               f.id as "fileId", f.size_bytes as "sizeBytes", av.created_at as "createdAt",
+               av.source_run_id as "runId", a.workspace_id as "workspaceId",
+               a.session_id as "sessionId", f.scan_status as "scanStatus", f.removed_at as "fileRemovedAt",
+               w.workspace_type as "workspaceType", s.status as "sourceSessionStatus"
+          from artifacts a
+          join artifact_versions av on av.tenant_id = a.tenant_id and av.artifact_id = a.id
+          join file_objects f on f.tenant_id = av.tenant_id and f.id = av.file_object_id
+          join sessions s on s.tenant_id = a.tenant_id and s.id = a.session_id
+          left join workspaces w on w.tenant_id = a.tenant_id and w.id = a.workspace_id
+         where a.tenant_id = ${tenantId}
+           -- TW-10：团队会话成果对空间成员可见（下方 canReadWorkspaceObject 复核
+           -- 移出/归档口径）；个人会话仍限创建者。
+           and (
+             s.created_by = ${actorUserId}
+             or s.workspace_id in (select workspace_id from member_workspaces)
+           )
+           and (w.workspace_type <> 'personal' or f.removed_at is null)
+         order by av.created_at desc
+      )
+      select va.id, va.name, va."artifactType", va.version,
+             case when va."artifactType" = any(${BINARY_TEXT_TYPES as string[]}) then
+               case
+                 when fe_preview.status = 'succeeded' then 'available'
+                 when fe_preview.status is not null then 'failed'
+                 else 'pending'
+               end
+             end as "textPreview",
+             case when va."artifactType" = any(${BINARY_TEXT_TYPES as string[]}) and fe_preview.status = 'failed'
+               then fe_preview.error_message
+             end as "textPreviewError",
+             va."sizeBytes", va."createdAt", va."runId", va."workspaceId",
+             va."workspaceType", va."sourceSessionStatus",
              pt.id as "taskId", pt.title as "taskTitle",
-             agv.name as "agentName", agv.version as "agentVersion", ru.display_name as "initiatedBy"
-        from artifacts a
-        join artifact_versions av on av.tenant_id = a.tenant_id and av.artifact_id = a.id
-        join file_objects f on f.tenant_id = av.tenant_id and f.id = av.file_object_id
-        join sessions s on s.tenant_id = a.tenant_id and s.id = a.session_id
-        left join workspaces w on w.tenant_id = a.tenant_id and w.id = a.workspace_id
+             agv.agent_spec #>> '{metadata,name}' as "agentName", agv.version as "agentVersion",
+             ru.display_name as "initiatedBy",
+             va."fileId",
+             -- 群组“文件”页签的“引用到对话”（2026-12）：与对话中成果的 canReference 同一口径
+             -- （扫描通过、未移除，且有解析文本或为执行容器可挂载原件的二进制成果）。
+             (va."scanStatus" = 'clean' and va."fileRemovedAt" is null and (
+               va."artifactType" in ('xlsx', 'docx', 'pptx', 'pdf', 'png', 'jpg')
+               or exists (
+                 select 1 from file_extractions fe_ref
+                  where fe_ref.tenant_id = ${tenantId} and fe_ref.file_id = va."fileId"
+                    and fe_ref.status = 'succeeded' and fe_ref.extractor_version = 'm4-basic-v1'
+               )
+             )) as "canReference"
+        from visible_artifacts va
+        left join lateral (
+          select fe.status, fe.error_message
+            from file_extractions fe
+           where va."artifactType" = any(${BINARY_TEXT_TYPES as string[]})
+             and fe.tenant_id = ${tenantId} and fe.file_id = va."fileId"
+             and fe.extractor_version = any(${TEXT_EXTRACTOR_VERSIONS})
+           order by fe.created_at desc, fe.id desc
+           limit 1
+        ) fe_preview on true
         -- 项目空间：成果所属任务（任务线程即会话）、产生它的 Run 的承接 Agent 版本与发起人。
-        left join project_tasks pt on pt.tenant_id = a.tenant_id and pt.session_id = a.session_id and pt.removed_at is null
-        left join runs r on r.tenant_id = av.tenant_id and r.id = av.source_run_id
+        left join project_tasks pt on pt.tenant_id = ${tenantId} and pt.session_id = va."sessionId" and pt.removed_at is null
+        left join runs r on r.tenant_id = ${tenantId} and r.id = va."runId"
         left join users ru on ru.tenant_id = r.tenant_id and ru.id = r.requested_by
         left join run_attempts ra on ra.tenant_id = r.tenant_id and ra.id = r.current_attempt_id
         left join agent_versions agv on agv.tenant_id = ra.tenant_id and agv.id = ra.manifest_agent_version_id
-       where a.tenant_id = ${tenantId}
-         -- TW-10：团队会话成果对空间成员可见（下方 canReadWorkspaceObject 复核
-         -- 移出/归档口径）；个人会话仍限创建者。
-         and (
-           s.created_by = ${actorUserId}
-           or exists (
-             select 1 from workspace_members sm
-              where sm.tenant_id = s.tenant_id and sm.workspace_id = s.workspace_id
-                and sm.user_id = ${actorUserId}
-           )
-         )
-         and (w.workspace_type <> 'personal' or f.removed_at is null)
-       order by av.created_at desc
+       order by va."createdAt" desc
     `
     // 团队成果与团队运行同一读取口径：成果列表同样要复核当前团队读权限，
     // 被移出/退出的成员不能继续看到自己此前在团队空间发布的成果（AC-09）。
@@ -567,6 +620,8 @@ export class PostgresContentService {
       createdAt: formatDateTime(row.createdAt),
       runId: row.runId,
       workspaceId: row.workspaceId,
+      fileId: row.fileId,
+      canReference: row.canReference === true,
       summary: row.sourceSessionStatus === 'archived' ? '原对话已从历史中移除；成果独立保留，下载仍需当前授权。' : '由 DSH Runtime 本轮回答发布，保留来源 Run 与不可覆盖版本。',
       origin: row.workspaceType === 'team' ? {
         projectTask: row.taskId && row.taskTitle ? { id: row.taskId, title: row.taskTitle } : null,
@@ -707,8 +762,8 @@ export class PostgresContentService {
       const stored = await this.storeInputFile({ workspaceId, sessionId: null, name, mimeType, bytes, actorUserId })
       return { ...stored, logicalFileId: null, versionNo: null }
     }
-    // 只读成员不得新建共享文件（方案 §5 / AC-08「直接调用写 API 也被拒绝」）。
-    await this.assertCanWriteWorkspaceFiles(workspaceId, actorUserId, '上传共享文件')
+    // 非成员不得新建共享文件（AC-08「直接调用写 API 也被拒绝」）。
+    await this.assertCanWriteWorkspaceFiles(workspaceId, actorUserId)
 
     // 首次上传采用与 uploadWorkspaceFileVersion 相同的 pending 版本模式：对象 +
     // 逻辑文件 + pending 版本在空间锁内同一事务落库，解析结果只翻转 parse_status。
@@ -720,10 +775,7 @@ export class PostgresContentService {
     const logicalFileId = `wfile-${randomUUID()}`
     await this.database.begin(async (transaction) => {
       // 与上传新版本/移除同口径：事务内先取空间行锁并复核「空间活跃 + 仍是成员 + 非只读」。
-      await this.lockActiveWorkspaceForFileWrite(transaction, workspaceId, actorUserId, {
-        denyViewer: true,
-        viewerAction: '上传共享文件',
-      })
+      await this.lockActiveWorkspaceForFileWrite(transaction, workspaceId, actorUserId)
       await transaction`
         insert into file_objects (
           id, tenant_id, workspace_id, session_id, storage_key, original_name, mime_type,
@@ -820,8 +872,8 @@ export class PostgresContentService {
     `
     const writable = workspaceState?.status === 'active'
     if (access.type === 'personal') throw requestInvalid('仅支持团队工作空间查询共享文件')
-    const role = await this.workspaceMemberRole(input.workspaceId, input.actorUserId)
-    const canManageAll = role === 'owner' || role === 'admin'
+    // 列表只对成员开放；成员权限相同（设计方案 14.6），活动空间的成员可移除任何共享文件。
+    await this.workspaceMemberRole(input.workspaceId, input.actorUserId)
     const limit = Math.min(Math.max(input.limit ?? 20, 1), 100)
     const cursor = input.cursor ? decodeFileCursor(input.cursor) : null
     const pattern = input.query?.trim()
@@ -893,14 +945,9 @@ export class PostgresContentService {
       uploadedBy: row.uploadedBy,
       uploadedAt: formatDateTime(row.createdAt),
       scanStatus: row.scanStatus,
-      // 权限在服务端判定：负责人/管理员可移除任何文件，成员只能移除自己创建或
-      // 展示版本由自己上传的；**只读成员一律不能移除**（设计 §2.3「只读成员不渲染
-      // 移除入口」/ 方案 §5「只读成员仅查看和下载」）——注意历史上传人被降级为
-      // 只读后不再保留移除权，这与「上传」的判定一致（验证代理 D1）。
+      // 成员权限相同（设计方案 14.6）：活动空间的任何成员都可移除共享文件。
       // 归档空间属执行轨（3-T1）：移除会被拒，因此不得回报 removable。
-      removable: writable && role !== 'viewer' && (
-        canManageAll || row.logicalCreatedBy === input.actorUserId || row.uploadedById === input.actorUserId
-      ),
+      removable: writable,
       canDownload: row.scanStatus === 'clean',
       // 评审低1：「扫描通过」≠「可引用给 Agent」——引用要求展示版本解析成功；
       // 失败版本（无成功版本时退化展示的最高版本）parseStatus='failed'，前端据此
@@ -1028,9 +1075,8 @@ export class PostgresContentService {
   }): Promise<UploadedWorkspaceFileVersion> {
     const access = await this.workspaces.resolveAccessibleWorkspace(input.workspaceId, input.actorUserId)
     if (access.type === 'personal') throw requestInvalid('仅支持团队工作空间上传文件版本')
-    // 方案 §5 权限矩阵：只读成员不得上传。上传是执行轨动作，必须查角色，
-    // 不能只靠「空间可访问」（符合性评审 F1：viewer 此前可上传并拿到 201）。
-    await this.assertCanWriteWorkspaceFiles(input.workspaceId, input.actorUserId, '上传文件版本')
+    // 上传是执行轨动作，必须确认仍是成员，不能只靠「空间可访问」（符合性评审 F1）。
+    await this.assertCanWriteWorkspaceFiles(input.workspaceId, input.actorUserId)
 
     // 先在事务外完成校验、安全扫描与落盘：版本行只引用不可变对象，对象写入失败
     // 不会分配版本号。
@@ -1049,10 +1095,7 @@ export class PostgresContentService {
         // 先取空间行锁，再在锁内复核「空间活跃 + 成员角色」：事务外的复核（上面）
         // 与写入之间存在窗口，并发的移除成员/归档会让已被撤权的人写入成功
         // （质量评审 F6，与 3-T2 修掉的成员变更 TOCTOU 同类）。
-        await this.lockActiveWorkspaceForFileWrite(transaction, input.workspaceId, input.actorUserId, {
-          denyViewer: true,
-          viewerAction: '上传文件版本',
-        })
+        await this.lockActiveWorkspaceForFileWrite(transaction, input.workspaceId, input.actorUserId)
         const [logical] = await transaction<{ status: string }[]>`
           select status from workspace_files
            where tenant_id = ${tenantId} and id = ${input.logicalFileId}
@@ -1182,19 +1225,8 @@ export class PostgresContentService {
 
     return this.database.begin(async (transaction) => {
       // 事务内复核（质量评审 F6）：锁空间行后再确认「空间活跃 + 调用者仍是成员」，
-      // 并把最终角色以锁内读到的为准重新计算，避免并发撤权/归档穿透。
-      await this.lockActiveWorkspaceForFileWrite(transaction, workspaceId, actorUserId, {
-        denyViewer: false,
-        viewerAction: '移除共享文件',
-      })
-      const [lockedRole] = await transaction<{ role: string }[]>`
-        select member_role as role from workspace_members
-         where tenant_id = ${tenantId} and workspace_id = ${workspaceId}
-           and user_id = ${actorUserId}
-      `
-      const canManageAllLocked = lockedRole?.role === 'owner' || lockedRole?.role === 'admin'
-      // 只读成员一律不能移除（设计 §2.3 / 方案 §5）：历史上传人被降级后不再保留移除权。
-      const viewerDenied = !lockedRole || lockedRole.role === 'viewer'
+      // 避免并发撤权/归档穿透。成员权限相同（设计方案 14.6），任何成员都可移除。
+      await this.lockActiveWorkspaceForFileWrite(transaction, workspaceId, actorUserId)
       // 先按逻辑文件 ID 解析；兼容既有端点：也用某个版本的对象 ID 定位逻辑文件。
       const [direct] = await transaction<{ id: string; createdBy: string; removedAt: Date | null }[]>`
         select id, created_by as "createdBy", removed_at as "removedAt"
@@ -1222,18 +1254,6 @@ export class PostgresContentService {
 
       if (logical) {
         if (logical.removedAt) return { id: fileId, removed: true }
-        // 鉴权口径必须与列表一致：列表展示的是「最高解析成功版本」（无成功版本时
-        // 退化为最高版本），若这里按最高版本判权，失败的 v3 会让 v2 的上传人
-        // 看到可移除按钮却拿到 403（符合性评审 F2）。
-        const [latest] = await transaction<{ createdBy: string }[]>`
-          select created_by as "createdBy" from workspace_file_versions
-           where tenant_id = ${tenantId} and logical_file_id = ${logical.id}
-           order by (parse_status = 'succeeded') desc, version_no desc
-           limit 1
-        `
-        if (viewerDenied || (!canManageAllLocked && logical.createdBy !== actorUserId && latest?.createdBy !== actorUserId)) {
-          throw authorizationDenied('只有负责人、管理员或上传人本人可以移除该文件')
-        }
         await transaction`
           update workspace_files
              set status = 'removed', removed_at = now(), removed_by = ${actorUserId}, updated_at = now()
@@ -1271,9 +1291,6 @@ export class PostgresContentService {
       `
       if (!file) throw authorizationDenied('文件不存在或不可访问')
       if (file.removedAt) return { id: fileId, removed: true }
-      if (viewerDenied || (!canManageAllLocked && file.uploadedBy !== actorUserId)) {
-        throw authorizationDenied('只有负责人、管理员或上传人本人可以移除该文件')
-      }
       await transaction`
         update file_objects set removed_at = now(), removed_by = ${actorUserId}
          where tenant_id = ${tenantId} and id = ${fileId} and removed_at is null
@@ -1294,7 +1311,7 @@ export class PostgresContentService {
 
   /** Current team role of the actor, or null when not a member. */
   private async workspaceMemberRole(workspaceId: string, actorUserId: string) {
-    const [member] = await this.database<{ role: 'owner' | 'admin' | 'member' | 'viewer' }[]>`
+    const [member] = await this.database<{ role: 'owner' | 'member' }[]>`
       select member_role as role from workspace_members
        where tenant_id = ${tenantId} and workspace_id = ${workspaceId} and user_id = ${actorUserId}
     `
@@ -1315,9 +1332,9 @@ export class PostgresContentService {
     // 否则归档空间仍可上传会话附件（符合性评审 P1-2，实测返回 201）。
     await this.requireActiveWorkspace(session.workspaceId, actorUserId)
     if (session.workspaceType === 'team') {
-      // TW-10 共享会话：任何非只读成员可在共享讨论串中附加文件（与发言同一写轨）。
+      // TW-10 共享会话：任何成员可在共享讨论串中附加文件（与发言同一写轨）。
       // 预检只是尽早失败——真正的复核在 storeTeamSessionInputFile 的空间锁内（H4）。
-      await this.assertCanWriteWorkspaceFiles(session.workspaceId, actorUserId, '向共享会话附加文件')
+      await this.assertCanWriteWorkspaceFiles(session.workspaceId, actorUserId)
       return this.storeTeamSessionInputFile({
         sessionId, workspaceId: session.workspaceId, name, mimeType, bytes, actorUserId,
       })
@@ -1361,9 +1378,7 @@ export class PostgresContentService {
          where tenant_id = ${tenantId} and workspace_id = ${workspaceId}
            and user_id = ${actorUserId}
       `
-      if (!member || member.role === 'viewer') {
-        throw authorizationDenied('只读成员没有权限向共享会话附加文件')
-      }
+      if (!member) throw authorizationDenied('当前用户不是该空间的成员')
       await transaction`
         insert into file_objects (
           id, tenant_id, workspace_id, session_id, storage_key, original_name, mime_type,
@@ -1403,10 +1418,7 @@ export class PostgresContentService {
       // 团队会话附件回收也是执行轨写入：与上传/移除同一事务内复核——空间仍
       // 活跃且调用者仍是成员（上传人本人清理不额外拦只读角色，同移除规则）。
       if (session?.workspaceId) {
-        await this.lockActiveWorkspaceForFileWrite(transaction, session.workspaceId, actorUserId, {
-          denyViewer: false,
-          viewerAction: '',
-        })
+        await this.lockActiveWorkspaceForFileWrite(transaction, session.workspaceId, actorUserId)
       }
       const [file] = await transaction<{ uploadedBy: string; removedAt: Date | null }[]>`
         select uploaded_by as "uploadedBy", removed_at as "removedAt"
@@ -1442,7 +1454,6 @@ export class PostgresContentService {
     transaction: DatabaseTransaction,
     workspaceId: string,
     actorUserId: string,
-    options: { denyViewer: boolean; viewerAction: string },
   ) {
     const [workspace] = await transaction<{ status: string }[]>`
       select status from workspaces
@@ -1458,23 +1469,12 @@ export class PostgresContentService {
        where tenant_id = ${tenantId} and workspace_id = ${workspaceId}
          and user_id = ${actorUserId}
     `
-    if (!member) throw workspaceAccessDenied()
-    // 注意：**只有上传**对只读成员一律拒绝；移除的规则是「负责人/管理员/上传人本人」，
-    // 被降级为只读的历史上传人仍可移除自己上传的文件，因此移除路径不在这里拦 viewer。
-    if (options.denyViewer && member.role === 'viewer') {
-      throw authorizationDenied(`只读成员没有权限${options.viewerAction}`)
-    }
+    if (!member) throw authorizationDenied('当前用户不是该空间的成员')
   }
 
-  /**
-   * 团队空间文件上传的角色闸门（方案 §5 / AC-08）：只读成员没有上传权限。
-   * 管理动作（移除）另有规则，因此这里只表达「能否上传」。
-   */
-  private async assertCanWriteWorkspaceFiles(workspaceId: string, actorUserId: string, action: string) {
-    const role = await this.workspaceMemberRole(workspaceId, actorUserId)
-    if (role === 'viewer') {
-      throw authorizationDenied(`只读成员没有权限${action}`)
-    }
+  /** 团队空间文件上传的成员闸门：空间成员（设计方案 14.6 起没有只读身份）才能上传。 */
+  private async assertCanWriteWorkspaceFiles(workspaceId: string, actorUserId: string) {
+    await this.workspaceMemberRole(workspaceId, actorUserId)
   }
 
   /**
@@ -1624,8 +1624,7 @@ export class PostgresContentService {
          where tenant_id = ${tenantId} and workspace_id = ${manifest.workspace_id}
            and user_id = ${manifest.user_context.user_id}
       `
-      // 成员存在不等于可写：被降级为 viewer 的发起人同样不得追加成果。
-      if (!membership || membership.role === 'viewer') {
+      if (!membership) {
         throw authorizationDenied('Run 发起人当前没有该空间的写权限，不能发布成果文件')
       }
       const [run] = await transaction<{ id: string; status: string }[]>`
@@ -2137,7 +2136,7 @@ export class PostgresContentService {
 
   /**
    * 团队空间设置写入：先取空间行锁（与归档/成员变更同一把锁、同一锁序），
-   * 再在锁内复核「空间活跃」与「调用者是负责人」。归档在等待锁期间提交时，
+   * 再在锁内复核「空间活跃」与「调用者仍是成员」（设计方案 14.6 起成员都可改设置）。归档在等待锁期间提交时，
    * 这里必须拒绝，避免设置改写穿透只读态。
    */
   private async runWorkspaceWriteMutation(
@@ -2155,12 +2154,12 @@ export class PostgresContentService {
       if (workspace.status !== 'active') {
         throw authorizationDenied('工作空间已归档，仅支持有权限的只读查看与下载')
       }
-      const [owner] = await transaction<{ role: string }[]>`
+      const [member] = await transaction<{ role: string }[]>`
         select member_role as role from workspace_members
          where tenant_id = ${tenantId} and workspace_id = ${workspaceId}
-           and user_id = ${actorUserId} and member_role = 'owner'
+           and user_id = ${actorUserId}
       `
-      if (!owner) throw authorizationDenied('仅空间负责人可以修改空间设置')
+      if (!member) throw authorizationDenied('当前用户不是该空间的成员')
       await action(transaction)
     })
   }
@@ -2231,9 +2230,7 @@ function binaryArtifactText(fileId: string, extraction: Extract<ArtifactTextExtr
 
 
 function formatDateTime(value: Date) {
-  return new Intl.DateTimeFormat('zh-CN', {
-    month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
-  }).format(value)
+  return formatMonthDayTimeZh(value)
 }
 
 /** Cursor for the (created_at, id) keyset of shared workspace files. */

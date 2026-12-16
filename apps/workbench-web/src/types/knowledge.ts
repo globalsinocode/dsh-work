@@ -1,5 +1,5 @@
 /** 员工端“知识库”（功能规则第 11 节，WK-S2），与工作台 OpenAPI 的 Knowledge* 结构一致。 */
-export type KnowledgeLevel = 'none' | 'view' | 'docs' | 'bases'
+export type KnowledgeLevel = 'none' | 'view' | 'bases'
 
 export interface KnowledgeStatus {
   enabled: boolean

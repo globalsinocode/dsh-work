@@ -1,6 +1,6 @@
 import { request } from 'node:http'
 import { createHash } from 'node:crypto'
-import { appendFileSync, readFileSync } from 'node:fs'
+import { appendFileSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { parse as parseYaml } from 'yaml'
 import { appendFile, mkdir, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -32,6 +32,20 @@ const initDelayMs = initDelayArg ? Number(initDelayArg.slice('--delay-init='.len
 if (process.env.MOCK_SYSTEM_PROMPT_LOG) appendFileSync(process.env.MOCK_SYSTEM_PROMPT_LOG, `${process.env.DSH_AGENT_SYSTEM_PROMPT ?? ''}\n`)
 // Lets tests capture the authorization probe budget actually delivered to the Worker env.
 if (process.env.MOCK_AUTHORIZATION_PROBE_LOG) appendFileSync(process.env.MOCK_AUTHORIZATION_PROBE_LOG, `${process.env.DSH_AUTHORIZATION_PROBE_TIMEOUT_MS ?? ''}\n`)
+// The platform policy plugin reports how each MCP server started; the mock reports after an optional delay.
+// MOCK_MCP_STARTUP_RESULTS_JSON: server -> 'ready' | 'failed' | 'timeout'; `exit` then ends the process; `silent` reports nothing.
+if (process.env.DSH_WORK_MCP_STARTUP_PATH) {
+  const startupPath = process.env.DSH_WORK_MCP_STARTUP_PATH
+  const servers = JSON.parse(process.env.DSH_ALLOWED_MCP_SERVERS_JSON ?? '[]') as string[]
+  const { exit, silent, ...results } = JSON.parse(process.env.MOCK_MCP_STARTUP_RESULTS_JSON ?? '{}') as Record<string, string | boolean>
+  setTimeout(() => {
+    if (!silent) {
+      writeFileSync(`${startupPath}.tmp`, JSON.stringify({ servers: { ...Object.fromEntries(servers.map(server => [server, 'ready'])), ...results } }))
+      renameSync(`${startupPath}.tmp`, startupPath)
+    }
+    if (exit) process.exit(1)
+  }, Number(process.env.MOCK_MCP_STARTUP_DELAY_MS ?? 0))
+}
 const lines = createInterface({ input: process.stdin, crlfDelay: Infinity })
 
 lines.on('line', (line) => {
@@ -102,6 +116,16 @@ lines.on('line', (line) => {
     pendingPrompts.set(sessionId, pending)
 
     if (text.includes('[crash]')) process.exit(17)
+    // 错误记录定位优化 EL8：诊断输出一行命中规则、一行自由文本，然后像 DSH 一样以 “Internal error” 失败；
+    // `[internal-error-crash]` 在写出诊断后直接退出（诊断可能晚于退出事件到达）。
+    if (text.includes('[internal-error')) {
+      process.stderr.write("Error: EACCES: permission denied, open '/srv/dsh/attempts/U00001/报价单.xlsx'\n")
+      process.stderr.write('员工 林岚 的合同在 10.0.0.8 上处理到一半\n')
+      if (text.includes('[internal-error-crash]')) process.exit(3)
+      send({ jsonrpc: '2.0', id: pending.id, error: { code: -32603, message: 'Internal error', data: { category: 'internal' } } })
+      pendingPrompts.delete(sessionId)
+      return
+    }
     // 模型路由方案 4.4：像 DSH 一样按 Attempt patch 中的 pi-ai 路由，以令牌变量向网关发出一次模型请求。
     if (text.includes('[gateway-call]')) {
       void callGatewayFromPatch(text.includes('[gateway-wrong-model]')).then(result => {
@@ -261,6 +285,30 @@ lines.on('line', (line) => {
       })()
       return
     }
+    // 先出计划：只在消息含 `[mock:plan]` 时提出两步计划，然后结束本轮。
+    if (process.env.DSH_PLATFORM_TOOL_SOCKET && currentText.includes('[mock:plan]')
+      && (JSON.parse(process.env.DSH_ALLOWED_TOOLS_JSON ?? '[]') as string[]).includes('propose_plan')) {
+      void (async () => {
+        try {
+          await callPlatformTool('propose_plan', { summary: '汇总本月销售数据并生成报表。', steps: [{ title: '读取销售明细' }, { title: '生成汇总表', detail: '按区域和产品' }] })
+          pending.answer = '请先确认执行计划。'
+          finishPrompt(pending, 'end_turn')
+        } catch { failPrompt(pending, 'Platform tool unavailable', 'tool') }
+      })()
+      return
+    }
+    // 向员工提问：只在消息含 `[mock:ask-user]` 时提一个带两个选项的问题，然后结束本轮。
+    if (process.env.DSH_PLATFORM_TOOL_SOCKET && currentText.includes('[mock:ask-user]')
+      && (JSON.parse(process.env.DSH_ALLOWED_TOOLS_JSON ?? '[]') as string[]).includes('ask_user')) {
+      void (async () => {
+        try {
+          await callPlatformTool('ask_user', { questions: [{ id: 'period', question: '要统计哪个时间范围？', options: [{ label: '本月（推荐）' }, { label: '本季度' }] }] })
+          pending.answer = '开始之前需要确认统计的时间范围。'
+          finishPrompt(pending, 'end_turn')
+        } catch { failPrompt(pending, 'Platform tool unavailable', 'tool') }
+      })()
+      return
+    }
     // Skill 创建专家：只在消息含 `[mock:skill-draft]` 时在工作区写一个 Skill 目录并保存草稿；
     // 含 `[mock:skill-draft-invalid]` 时写一个缺少 description 的目录，用来观察工具报错。
     if (process.env.DSH_PLATFORM_TOOL_SOCKET && currentText.includes('[mock:skill-draft')
@@ -279,6 +327,26 @@ lines.on('line', (line) => {
           finishPrompt(pending, 'end_turn')
         } catch (error) {
           pending.answer = `草稿未保存：${error instanceof Error ? error.message : String(error)}`
+          finishPrompt(pending, 'end_turn')
+        }
+      })()
+      return
+    }
+    // 个人应用目录：只在消息含 `[mock:app-shortcut]` 时依次调用收录与移除工具。
+    if (process.env.DSH_PLATFORM_TOOL_SOCKET && currentText.includes('[mock:app-shortcut]')
+      && (JSON.parse(process.env.DSH_ALLOWED_TOOLS_JSON ?? '[]') as string[]).includes('app_shortcut_save')) {
+      void (async () => {
+        try {
+          await callPlatformTool('app_shortcut_save', {
+            appKey: 'team-signup',
+            name: '部门团建报名表',
+            url: 'https://team-signup.ferry.example.com/',
+            description: '收集部门团建报名与忌口信息',
+          })
+          pending.answer = await callPlatformTool('app_shortcut_remove', { appKey: 'team-signup' })
+          finishPrompt(pending, 'end_turn')
+        } catch (error) {
+          pending.answer = `应用目录操作失败：${error instanceof Error ? error.message : String(error)}`
           finishPrompt(pending, 'end_turn')
         }
       })()

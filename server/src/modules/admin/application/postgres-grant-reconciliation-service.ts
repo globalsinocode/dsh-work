@@ -1,9 +1,9 @@
+import { tenantId } from '../../../domain/tenant.ts'
 import type { DatabaseClient, DatabaseTransaction } from '../../../infrastructure/postgres/database.ts'
 import { requireAdminModuleActor } from '../../authorization/admin-actor.ts'
 import type { PostgresOperationsService } from './postgres-operations-service.ts'
 import { invalidRequest, notFound, stateConflict } from '../../../domain/request-errors.ts'
 
-const tenantId = 'tenant-dsh-work'
 const maxReconcileBatch = 200
 
 export type ReconciledCapabilityType = 'agent' | 'skill'

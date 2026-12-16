@@ -15,7 +15,7 @@ const runStatusLabels: Record<string, string> = {
   failed: '执行失败',
   cancelled: '已停止',
 }
-const taskStatusLabels: Record<string, string> = { todo: '待办', in_progress: '进行中', done: '已完成' }
+const taskStatusLabels: Record<string, string> = { todo: '未开始', in_progress: '进行中', done: '已完成' }
 
 export type SessionRunRecord = SessionThread['runs'][number]
 export type TimelineItem =
@@ -86,6 +86,9 @@ function viaSuffix(event: ProjectTaskEvent) {
 }
 
 export function describeTaskEvent(event: ProjectTaskEvent) {
+  if (event.kind === 'completed' && event.metadata.agentJudged && event.metadata.via?.agentName) {
+    return `${event.metadata.via.agentName} 判断任务已完成`
+  }
   if (event.kind === 'completed') return `${event.actor.displayName} 标记完成${viaSuffix(event)}`
   // S4：执行规则与定时执行的系统记录；定时类记录的 actor 只是归因人，不展示。
   if (event.kind === 'schedule_changed') return `${event.actor.displayName} 将执行规则改为${scheduleLabel(event.metadata.schedule ?? null)}`
@@ -93,9 +96,15 @@ export function describeTaskEvent(event: ProjectTaskEvent) {
   if (event.kind === 'schedule_paused') return `定时执行已暂停：${scheduleReasonLabel(event.metadata.reason ?? null)}`
   if (event.kind === 'schedule_stopped') return `定时执行已停止：${scheduleReasonLabel(event.metadata.reason ?? null)}`
   if (event.kind === 'execution_skipped') {
-    return event.metadata.reason === 'busy' ? '定时执行跳过：上一次执行尚未结束' : '定时执行跳过：未能受理，下次到点再试'
+    const prefix = event.metadata.retryOf ? '服务重启中断的定时执行未能重试' : '定时执行跳过'
+    return event.metadata.reason === 'busy' ? `${prefix}：上一次执行尚未结束` : `${prefix}：未能受理，下次到点再试`
   }
   if (event.kind === 'execution_missed') return `错过 ${event.metadata.count ?? 1} 次定时执行（服务未运行），不补跑`
+  if (event.kind === 'progress_updated') {
+    const progress = `“${event.metadata.progress ?? ''}”`
+    return event.metadata.auto ? `当前进展更新为${progress}` : `${event.actor.displayName} 将当前进展更新为${progress}`
+  }
+  if (event.kind === 'follower_changed') return `${event.actor.displayName} 将跟进人改为${event.metadata.followerName ?? ''}`
   if (event.kind === 'edited') return `${event.actor.displayName} 修改了任务${viaSuffix(event)}`
   if (event.kind === 'reassigned') {
     return `${event.actor.displayName} 将负责人从 ${event.metadata.from || '—'} 改为 ${event.metadata.to || '—'}${viaSuffix(event)}`

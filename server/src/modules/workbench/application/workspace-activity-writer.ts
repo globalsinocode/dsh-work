@@ -1,8 +1,8 @@
+import { tenantId } from '../../../domain/tenant.ts'
 import { randomUUID } from 'node:crypto'
 
 import type { DatabaseTransaction } from '../../../infrastructure/postgres/database.ts'
 
-const tenantId = 'tenant-dsh-work'
 
 /**
  * Team workspace activity kinds (batch 3 / 3-T7 / TW-08). The list is closed on
@@ -25,6 +25,10 @@ export type WorkspaceActivityKind =
   | 'brief_updated'
   | 'project_task_created'
   | 'project_task_completed'
+  | 'project_task_reassigned'
+  | 'project_task_run_succeeded'
+  | 'project_task_run_failed'
+  | 'project_task_progress_updated'
 
 export type WorkspaceActivityObjectType = 'member' | 'agent_member' | 'file' | 'workspace' | 'brief' | 'project_task'
 

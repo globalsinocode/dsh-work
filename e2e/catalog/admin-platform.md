@@ -133,18 +133,6 @@
 
 **验收：** 旧计划不覆盖新状态；执行前状态收敛为 `failed` 且不自动重试；目标已达到计划后状态时收敛为 `executed`；两种结果都形成持久化对话消息和审计事件。
 
-### VOICE-ADM-P0 管理员查看语音转写配置
-
-**优先级：** P0 · **角色：** 平台管理员（冒烟测试身份） · **运行层级：** P0 浏览器冒烟，确定性管理端路由替身<br>
-**前置数据：** 尚未配置语音转写；管理端 Prototype 会话<br>
-**spec：** `e2e/mvp-smoke.spec.ts`
-
-1. 进入“模型治理”，打开“语音转写”页签；页面说明录音只上传到所配置的 OpenAI 兼容 ASR、音频不落库且文字由员工确认发送。
-2. 未配置时显示警告，以及服务地址、模型、API Key、供应商策略与启用字段；API Key 使用密码输入，页面不回显明文。
-3. 页面提供“检查配置”和“保存配置”，但 P0 路由替身只证明入口、字段和可访问名称，不证明保存、加密、真实连通或员工端启用。
-
-**验收：** 本层不能称为真实 ASR 验收；配置加密、策略门禁与真实受限连通检查由 `server/src/infrastructure/postgres/speech-transcription.integration.test.ts` 和 `server/src/modules/speech/openai-speech-transcription.test.ts` 覆盖。真实厂商的识别质量、账号权限与目标网络仍需受控 P2 验收。
-
 ## 模型用量
 
 ### ADMIN-E2E-06 模型用量按时间范围、维度与下钻查看
@@ -196,9 +184,9 @@
 7. 从列表删除 Connector 并二次确认；列表立即移除该项，选定该连接器的 Agent 后续运行被拒绝，独占 Bearer 凭据销毁；Connector 行、能力快照、健康检查和调用审计继续保留用于追溯。
 8. 从旧版“等待审核/需要重新审核”状态升级时，分别构造“当前 Bearer 凭据晚于最近检查”和“当前凭据已有后续检查”两种记录；前者保持 `degraded`，后者才允许恢复。对已经被旧迁移错误恢复的记录，纠正迁移应重新要求检查且不得伪造健康检查证据。
 9. 租户登记超过 20 个健康 MCP Connector 不受限制；单个 Agent Version 选择超过 20 个时拒绝。
-10. 对已停用的 Connector 执行“启用”：平台先探测连接器。只有探测通过，且探测期间配置、凭据、审批状态与能力清单都没有变化时，才恢复“已生效”并写入健康记录；探测失败时保持“已停用”，留下离线健康检查与失败审计，失败提示包含连接器名和固定的失败类别，不包含远端原始响应、地址查询参数或凭据。探测期间发生停用、删除、端点或认证方式变更、凭据轮换、重新检查或批准清单变化时返回冲突并要求先重新检查，迟到的启用不能覆盖已提交的停用。历史不受支持的认证方式（如 `user_oauth`）不能启用，提示需删除或改为 Bearer Token 后重新登记；启用接口只接受“启用/停用”，其他状态值被拒绝。
+10. 对已停用的 Connector 执行“启用”：平台先探测连接器。只有探测通过，且探测期间配置、凭据、审批状态与能力清单都没有变化时，才恢复“已生效”并写入健康记录；探测失败时保持“已停用”，留下离线健康检查与失败审计，失败提示包含连接器名和固定的失败类别，不包含远端原始响应、地址查询参数或凭据。探测期间发生停用、删除、端点或认证方式变更、凭据轮换、重新检查或批准清单变化时返回冲突并要求先重新检查，迟到的启用不能覆盖已提交的停用。员工个人授权的连接器（个人 Token、员工 OAuth）没有能力清单，启用时不探测；启用接口只接受“启用/停用”，其他状态值被拒绝。
 
-**验收：** MCP 复用现有 Connector 管理。管理员无需填写内部标识、命名空间或所属系统；Bearer Token 只在新增或轮换时输入，查询与详情不回显。连通测试不持久化 Connector 或 Token，测试成功后才能添加，添加时仍由服务端重新测试，不能只依赖页面状态。登记时的清单即生效；之后新增或输入 Schema 变化的 Tool 须管理员确认，远端删除的 Tool 立即下线；运行时策略逐 Tool 核对生效清单与当前加载的输入 Schema。Agent Version 按整个 Connector 选择，不提供逐 Tool 权限管理。健康检查和凭据轮换不能覆盖人工停用；只有被选定、健康且生效清单非空的 Connector 才会进入 Agent Attempt。启用必须先探测，探测失败或探测期间配置/审批变化时保持停用且不产生“已生效”健康状态；不受支持的认证方式不能启用。停用和删除会移除运行可用性，删除同时销毁独占密钥但保留治理证据。P1 浏览器证明真实 PostgreSQL 管理状态和页面边界；加密密文、运行时解密、DSH 调用与逐调用审计由 Runtime/服务集成测试覆盖，真实外部服务证据留 PF-MCP-P2。
+**验收：** MCP 复用现有 Connector 管理。管理员无需填写内部标识、命名空间或所属系统；Bearer Token 只在新增或轮换时输入，查询与详情不回显。连通测试不持久化 Connector 或 Token，测试成功后才能添加，添加时仍由服务端重新测试，不能只依赖页面状态。登记时的清单即生效；之后新增或输入 Schema 变化的 Tool 须管理员确认，远端删除的 Tool 立即下线；运行时策略逐 Tool 核对生效清单与当前加载的输入 Schema。Agent Version 按整个 Connector 选择，不提供逐 Tool 权限管理。健康检查和凭据轮换不能覆盖人工停用；只有被选定、健康且生效清单非空的 Connector 才会进入 Agent Attempt。启用必须先探测，探测失败或探测期间配置/审批变化时保持停用且不产生“已生效”健康状态；员工个人授权的连接器启用不探测。停用和删除会移除运行可用性，删除同时销毁独占密钥但保留治理证据。P1 浏览器证明真实 PostgreSQL 管理状态和页面边界；加密密文、运行时解密、DSH 调用与逐调用审计由 Runtime/服务集成测试覆盖，真实外部服务证据留 PF-MCP-P2。
 
 ### PF-MCP-02 MCP 调用结果未知时的显示与对账
 
@@ -216,20 +204,69 @@
 
 **验收：** 结果未知不会显示成确定失败，也不能被直接重试；对账留下操作人、时间和依据。真实 DSH 行为按 PF-MCP-P2 留证。
 
-### PF-MCP-03 MCP 连接器“发送员工身份”（外部应用调用上下文，EA-S1）
+### PF-MCP-03 （已移除）MCP 连接器“发送员工身份”（EA-S1）
 
-**优先级：** P0（个人信息与按人授权） · **角色：** 连接器管理员、只读管理员、员工 · **运行层级：** 单元、隔离 PostgreSQL 集成（服务层，合成 Runtime）、P1 受控真实 DSH（一次性 PostgreSQL、平台真实入口、模型网关假上游与假外部应用，opt-in）与 P0 浏览器冒烟（管理端开关）；真实外部应用按 PF-MCP-P2 另留证<br>
-**前置数据：** 一个 Bearer 认证、凭据独占的 MCP Connector；一个无认证的 MCP Connector；一个历史 `user_oauth` 认证的已登记 Connector；个人空间、项目空间各一个，登录账号分别为手机号与邮箱、其中一人已绑定钉钉的员工<br>
-**spec：** `server/src/domain/mcp-call-context.test.ts`、`server/src/infrastructure/postgres/mcp-connector-governance.integration.test.ts`、`server/src/modules/tool/mcp-employee-identity-dsh.e2e.integration.test.ts`（P1）、`apps/admin-web/src/views/CapabilityManagementView.test.ts`、`e2e/mvp-smoke.spec.ts`
+2026-12-10 由 MCP 员工个人授权方案 UA9 取消，开关、调用上下文请求头与 `mcp_attempt_call_contexts` 已删除（UA-S0，迁移 0176）；调用审计中的 `call_context` 只保留历史记录。
 
-1. 管理员在“MCP 连接器”打开 Bearer 认证 Connector 的详情，看到“发送员工身份”开关（默认关闭）及说明：开启后，结果只给一个人看的调用（员工本人的对话和个人定时任务，以及 Agent 主动任务）附带该员工的平台用户 ID、手机号、邮箱和钉钉账号；项目空间中结果多人可见的调用只告知“结果多人可见”。开启后列表中该 Connector 标出“发送员工身份”。
-2. 无认证的 Connector 不能开启，说明原因；凭据与其他 Connector 共用时不能开启，提示先在“更多”中“轮换 Token”。只读管理员只能查看开关状态。开关变化写入审计。
-3. 开启后，员工本人在个人空间的对话与定时任务运行时，该 Connector 的 MCP 请求带 `X-DSH-Work-Visibility: personal` 与该员工的 `X-DSH-Work-Viewer-*`（手机号去掉 `+86`；登录账号为邮箱时带邮箱；已绑定钉钉时带钉钉 userid）；项目空间中的运行（含结果归属空间为项目空间的定时任务）带 `shared`、不带员工标识；Agent 主动任务（含放在项目空间的）带 `personal`，员工标识为接收人。请求头都带 Run、Attempt 与 Agent 标识。
-4. 未开启的 Connector、发布验证与管理端运行不带调用上下文；开启后凭据被发现与其他 Connector 共用时，本次运行不发送员工身份。
-5. 调用审计记录每次调用是否带调用上下文及 `personal`/`shared`，管理端“最近调用”与对账可见。
-6. 历史 `user_oauth` 等不受支持的认证方式既不能启用，也不能进入 Agent 运行：管理端启用返回 422 并指出连接器名与认证方式；运行期在解析连接器时以同一口径拒绝，不落入通用不可用，也不误报员工凭据无效。操作人员按提示删除或改为 Bearer Token 后重新登记。
+### UA-ADMIN-OAUTH-P0 管理员登记员工 OAuth 的连接器
 
-**验收：** 员工身份只发给管理员明确开启、Bearer 认证且凭据独占的 Connector；`personal`/`shared` 按结果实际给谁看判定；员工标识只出现在 `personal` 调用中；请求头只经环境变量注入、不写入 DSH patch 正文。不受支持的认证方式（如 `user_oauth`）不能启用或执行，错误指出连接器名与认证方式。服务层集成与冒烟不能证明真实外部应用的识别与过滤，按 PF-MCP-P2 留证。
+**优先级：** P0 · **角色：** 连接器管理员 · **运行层级：** P0 浏览器冒烟（内存数据）；隔离 PostgreSQL 集成（假授权服务器）<br>
+**前置数据：** 一个回调地址已过时的员工 OAuth 连接器<br>
+**spec：** `e2e/mvp-smoke.spec.ts`、`server/src/infrastructure/postgres/mcp-oauth.integration.test.ts`、`apps/admin-web/src/views/CapabilityManagementView.test.ts`
+
+1. 认证方式选“员工 OAuth”后先“检查授权方式”；没有授权信息时说明原因、不能登记，改了地址须重新检查。
+2. 支持自动注册的不填客户端；不支持的，以及登记时拒绝自动注册的，给出回调地址并要求填写 Client ID 与 Client Secret。请求的权限默认全选，至少保留一项。
+3. 列表显示“员工 OAuth”，没有“检查”；详情显示客户端、请求的权限、回调地址与已授权人数，没有获取 Token 的方法。
+4. 手工填写的可更换 Client Secret；自动注册的可重新注册，确认时说明已有授权全部作废；平台地址改变后提示并更新回调地址。
+
+**验收：** 检查时不注册客户端；登记被拒不留下连接器；重新注册成功后才作废原授权；更换密钥与手工更新回调地址不影响已有授权；接口不返回密钥。P0 通过不代表真实提供方通过。
+
+### UA-ADMIN-EDIT-P0 管理员编辑连接器的名称与说明
+
+**优先级：** P0 · **角色：** 连接器管理员 · **运行层级：** P0 浏览器冒烟（内存数据）；隔离 PostgreSQL 集成<br>
+**前置数据：** 一个 Bearer Token 的 MCP Connector<br>
+**spec：** `e2e/mvp-smoke.spec.ts`、`server/src/infrastructure/postgres/mcp-connector-governance.integration.test.ts`、`server/src/infrastructure/postgres/mcp-oauth.integration.test.ts`、`apps/admin-web/src/views/CapabilityManagementView.test.ts`
+
+1. 连接器列表“更多”首项为“编辑”，编辑框可改名称与上游权限说明，服务地址与认证方式只读。
+2. 名称或说明为空时“保存”不可用；保存后列表与详情显示新内容。
+
+**验收：** 四种认证方式改名称与说明后，服务名、凭据、员工授权、能力清单、健康与启停状态都不变，已固定的运行不受影响；接口不接受地址与认证方式；没有连接器修改权限被拒；有改动才写审计 `connector.mcp.update`。
+
+### UA-OAUTH-HTTP-P1 内网 OAuth 允许 HTTP 的部署开关
+
+**优先级：** P1 · **角色：** 连接器管理员、普通员工 · **运行层级：** 隔离 PostgreSQL 集成（假授权服务器，主机名注入为内网）；单元<br>
+**前置数据：** 只提供 HTTP、位于内网的员工 OAuth 服务<br>
+**spec：** `server/src/infrastructure/postgres/mcp-oauth.integration.test.ts`、`server/src/modules/tool/mcp-oauth-protocol.test.ts`、`apps/admin-web/src/views/CapabilityManagementView.test.ts`
+
+1. 开关开启：检查授权方式、登记、员工授权、换取与断开撤销都走通；列表认证方式旁标注“HTTP 授权”。
+2. 开关关闭：检查与登记返回 `MCP_OAUTH_HTTP_BLOCKED` 并说明开关，不留下连接器；已登记的重新注册同样报错且不向提供方注册；员工发起授权不跳转、结果为连不上；刷新按连不上跳过、不标需要重新授权；列表标注变为红色，详情说明原因。
+
+**验收：** 解析到公网或保留地址的 HTTP 请求在开关开启时仍被拒绝；授权页只接受内网 IP 或与登记地址同主机的 HTTP；被开关拦下的可选撤销地址报错而不是当作没有。本机 Ferry 实测见方案第 8 节。
+
+### UA-EMP-P0 员工授权自己的个人 Token 与回答下方入口
+
+**优先级：** P0 · **角色：** 普通员工 · **运行层级：** P0 浏览器冒烟（内存授权、会话详情用接口替身）；隔离 PostgreSQL 集成<br>
+**前置数据：** 一个员工个人 Token 的 Connector，有员工能用的 Agent 选用它<br>
+**spec：** `e2e/personal-workbench.spec.ts`、`server/src/infrastructure/postgres/mcp-user-authorization.integration.test.ts`、`apps/workbench-web/src/components/McpConnectionsSection.test.ts`、`apps/workbench-web/src/components/conversation/conversation-components.test.ts`
+
+1. “用户中心 › 已连接的应用”列出应用、哪些 AI 同事使用与授权状态；授权窗口显示管理员填写的获取方法与授权后哪些 AI 同事能以本人身份操作。
+2. 被服务拒绝的 Token 不保存，窗口内说明原因；通过后状态变为“已授权”，可更换 Token 或断开，断开前确认。
+3. 回答下方逐个列出本次没有使用的应用：未授权或需要重新授权的就地弹出授权窗口，授权后改为“下次提问时使用”（定时任务为“下次执行时使用”）；连不上的只说明、不给入口。
+
+**验收：** Token 不回显、不进审计；无效与连不上都不保存，更换失败时原 Token 保留；其他员工看不到本人的跳过与授权。P0 通过不代表真实服务与 DSH 通过。
+
+### UA-EMP-OAUTH-P0 员工 OAuth 在新标签页授权
+
+**优先级：** P0 · **角色：** 普通员工 · **运行层级：** P0 浏览器冒烟（内存授权、假的提供方授权页）；隔离 PostgreSQL 集成（假授权服务器）<br>
+**前置数据：** 一个员工 OAuth 的 Connector，有员工能用的 Agent 选用它<br>
+**spec：** `e2e/personal-workbench.spec.ts`、`server/src/infrastructure/postgres/mcp-oauth.integration.test.ts`、`apps/workbench-web/src/components/McpConnectionsSection.test.ts`、`apps/workbench-web/src/views/McpAuthorizationView.test.ts`
+
+1. 授权窗口点“前往 X 授权”在新标签页打开提供方的授权页，原页面停在原处。
+2. 拒绝后原页面说明原因并可重试，不保存；同意后原页面自动变为“已授权”，只给“断开”。
+3. 新标签页只显示结果，地址栏不留授权码；登录的是另一个账号时不保存并说明。
+4. 钉钉与 Android App 内只显示状态与“请在电脑上授权”，仍可断开。
+
+**验收：** `state` 只能用一次、10 分钟内有效、只接受发起的员工；没有保存的令牌在提供方撤销；接口与页面都不返回令牌。P0 通过不代表真实提供方与登录通过。
 
 ### PF-MCP-P2 真实 MCP 与 DSH 发布前验收
 
@@ -246,7 +283,6 @@
 1. 留存服务身份和发现清单摘要，使用至少两个不同 Agent 的真实员工任务分别触发一次成功 MCP Tool 调用，并核对业务只读结果和审计。
 2. 分别演练错误凭据、MCP 超时/取消、服务新增 Tool、Connector 停用和删除。创建 Run 前被拒绝时（如错误凭据），核对没有新建 Run 与工具调用，并留存 traceId；已经开始的运行核对 Run/Attempt 终态及后续调用是否停止。
 3. 检查 DSH Worker Patch 和环境边界，确认密钥正文未进入 PostgreSQL、Manifest、前端响应、Patch 文件或普通日志。
-4. 仅当该环境有开启“发送员工身份”的连接器时执行（EA-S1，PF-MCP-03；未使用的环境跳过并在留证中注明）。首个开启的真实外部应用：外部应用校验 Bearer 凭据并按 `X-DSH-Work-Viewer-Mobile` 识别员工；员工本人对话只拿到本人有权的数据，项目空间中的运行只拿到所有员工可见的数据且写入被拒绝；写入回执记录该员工为操作人；个人定时任务按本人查询消息。留存外部应用侧日志摘要（不含手机号原文）与调用审计中的 `call_context`。
 
 **验收：** 真实 DSH 为所有 Agent 只加载健康且能力快照已同步的 Connector；调用、失败、停用和删除均可追溯。P1 合成 Runtime、一次性 PostgreSQL和管理页面绿灯不能替代本层证据。
 
@@ -306,14 +342,14 @@
 **优先级：** P0
 **角色：** 平台管理员
 **运行层级：** P0 冒烟服务与管理端组件测试；接口契约测试补充边界
-**前置数据：** 代码中的三个内置 Skill；一个已发布的已安装 Skill；默认 Runtime
+**前置数据：** 代码中的内置 Skill；一个已发布的已安装 Skill；默认 Runtime
 **spec：** `e2e/mvp-smoke.spec.ts`、`apps/admin-web/src/views/CapabilityManagementView.test.ts`、`apps/admin-web/src/views/RuntimeManagementView.test.ts`、`server/src/http/api-contract.test.ts`
 
-1. 进入“Skill 管理”，看到“平台内置”区域列出文件分析、HTML 页面、Office 文档三个内置 Skill，各自显示版本与场景；打开详情只能查看说明与正文，没有编辑、发布、回滚、停用或删除入口。
+1. 进入“Skill 管理”，看到“平台内置”区域列出文件分析、HTML 页面、Office 文档、应用开发四个内置 Skill，各自显示版本与场景；打开详情只能查看说明与正文，没有编辑、发布、回滚、停用或删除入口。
 2. 打开一个已安装 Skill 的详情，在“覆盖内置场景”中勾选“HTML 页面”并保存；再次打开时准确回显，审计日志出现对应记录。
 3. 进入“安全与运维 → Runtimes”，Runtime 详情列出内置 Skill 及版本；在“配置 Runtime”中选择紧急停用“HTML 页面”内置 Skill，保存后详情显示已停用；清空后恢复。
 
-**验收：** 内置 Skill 只读展示；唯一可改的是已安装 Skill 的覆盖场景与 Runtime 级紧急停用；覆盖场景只接受三个固定场景，内置 Skill 不能设置覆盖。
+**验收：** 内置 Skill 只读展示；唯一可改的是已安装 Skill 的覆盖场景与 Runtime 级紧急停用；覆盖场景只接受固定场景，内置 Skill 不能设置覆盖。
 
 ### BSK-02 员工侧运行装配内置 Skill，按覆盖与停用让位
 
@@ -323,7 +359,7 @@
 **前置数据：** 未固定任何 Skill 的已发布 Agent；一个已发布并标记覆盖 `html-page` 的 Skill；一个团队空间（只授权该 Agent，不授权额外 Skill）
 **spec：** `server/src/infrastructure/postgres/builtin-skills.integration.test.ts`、`server/src/infrastructure/postgres/admin-skill-installation.integration.test.ts`、`server/src/modules/skill/builtin-skills.test.ts`、`server/src/modules/run/current-execution-authorization.test.ts`、`server/src/modules/runtime/runtime-adapter.test.ts`
 
-1. 员工在个人空间与该 Agent 对话：Manifest 含三个内置 Skill（内联正文、`id@version`），装配 `activate_skill`；目录中内置 Skill 排在最后。
+1. 员工在个人空间与该 Agent 对话：Manifest 含三个共用的内置 Skill（内联正文、`id@version`），装配 `activate_skill`；目录中内置 Skill 排在最后。
 2. 在团队空间与该 Agent 对话并让运行排队后再执行：派发授权与执行前复核都不因内置 Skill 报“工作空间未授权 Skill”。
 3. 为 Agent 固定标记覆盖 `html-page` 的 Skill 并发布，再对话：Manifest 中没有 HTML 页面内置 Skill，并记录被覆盖的内置 Skill 与覆盖者；另两个内置 Skill 仍在。员工从 Skill 广场选择该 Skill 时同样生效。
 4. 管理员在 Runtime 中紧急停用“文件分析”内置 Skill：新运行不再装配，Manifest 记录停用；执行中的运行再激活它时只拒绝这一次并告知模型，运行继续。
@@ -436,9 +472,10 @@
 
 ## 错误记录（OBS-S1）
 
-方案：[错误记录与使用情况方案](../../docs/design/error-tracking-usage-plan.md)。
 
 ### OBS-E2E-01 管理员在“错误记录”查看归并后的问题与详情
+
+> EL-S1 起第 1～3 步由 [EL-E2E-01](#el-e2e-01-管理员逐条查看错误同一次失败只出现一次) 取代；EL-S2 起第 4 步（运行问题）由 [EL-E2E-04](#el-e2e-04-管理员逐条查看运行问题与可能原因) 取代。
 
 **优先级：** P0 · **角色：** 有“运营”查看权限的管理员 · **运行层级：** P0 冒烟（确定性内存数据）<br>
 **前置数据：** 员工端渲染错误、服务端 5xx（带运行编号）、白屏加载失败、未登录的钉钉免登失败、管理端接口失败各一组，另有一组“提示”类（员工看到的失败提示）<br>
@@ -452,6 +489,8 @@
 **验收：** 页面任何位置不出现请求体、对话正文或查询参数；没有“运营”查看权限的管理员导航中看不到该入口，接口返回 403。
 
 ### OBS-E2E-02 按员工报来的链路编号查到前后端记录与关联运行
+
+> EL-S1 起由 [EL-E2E-02](#el-e2e-02-按链路编号或运行编号搜索并在-session-列表定位运行) 取代（编号查询区块并入搜索框，查询接口保留）。
 
 **优先级：** P0 · **角色：** 有“运营”查看权限的管理员 · **运行层级：** P0 冒烟；关联口径由 PostgreSQL 集成测试补充（`error-records.integration.test.ts`）<br>
 **前置数据：** 同一链路编号下一条服务端失败与一条浏览器上报，服务端样本带运行编号<br>
@@ -475,9 +514,70 @@
 4. 来自其他网站、内容类型不符或字段多余的上报被拒绝；超过限额的上报被丢弃且不影响页面。
 5. 服务端 5xx 与浏览器上报以相同链路编号出现在同一次查询中。
 
+## 错误记录定位优化（EL-S1）
+
+EL-S1 起，“错误”标签改为逐条展示：OBS-E2E-01 的第 1～3 步由 EL-E2E-01 取代，OBS-E2E-02 由 EL-E2E-02 取代；EL-S2 起“运行问题”标签也逐条展示，OBS-E2E-01 第 4 步由 EL-E2E-04 取代。
+
+### EL-E2E-01 管理员逐条查看错误，同一次失败只出现一次
+
+**优先级：** P0 · **角色：** 有“运营”查看权限的管理员 · **运行层级：** P0 冒烟（确定性内存数据）；合并、分页与筛选口径由 PostgreSQL 集成测试补充（`error-records.integration.test.ts`）<br>
+**前置数据：** 员工端接口网络失败（页面在后台）、员工端与服务端链路编号相同的一次 503（带运行编号）、服务端未预期异常（带堆栈）、管理端接口失败、设备离线一条、只有失败提示的一条<br>
+**spec：** `e2e/error-records.spec.ts`
+
+1. 进入“错误记录”：“错误”标签按时间倒序逐条列出失败，每条显示时间、员工与终端、发生了什么（接口名与结果、接口模板、页面与版本）、来源；不显示次数、影响人数等汇总列。
+2. 员工端与服务端链路编号相同的那次失败只出现一条，同时标“员工端”“服务端”；页面在后台时标“页面在后台”。
+3. 默认不显示“设备离线”与只有失败提示的记录，筛选区说明各隐藏了几条；打开对应开关后出现。按来源筛选“服务端”时，合并的那条仍在。
+4. 点一条，右侧打开详情：时间、员工与终端、接口、结果与耗时、页面、版本、链路编号、运行编号；合并的那条列出“同一次失败的两端”；服务端未预期异常显示堆栈（相对路径）。
+5. 详情底部显示“同类记录 N 条”，点“在列表中只看同类”后列表只剩同类，可清除。
+6. 有运行编号的记录可“打开运行”，进入 Session 列表并定位到该运行。
+
+**验收：** 页面任何位置不出现请求体、对话正文、查询参数或接口原始路径中的编号；没有“运营”查看权限的管理员看不到入口，接口返回 403。
+
+### EL-E2E-02 按链路编号或运行编号搜索，并在 Session 列表定位运行
+
+**优先级：** P0 · **角色：** 有“运营”查看权限的管理员 · **运行层级：** P0 冒烟；Session 定位口径由 PostgreSQL 集成测试补充<br>
+**前置数据：** 同 EL-E2E-01；一个带会话的运行<br>
+**spec：** `e2e/error-records.spec.ts`
+
+1. 在搜索框输入员工报来的链路编号：列表只剩这次失败。
+2. 输入运行编号：列表只剩带此运行编号的记录，并给出“在 Session 列表中打开该运行”。
+3. 打开 Session 列表的定位地址：提示“已按运行编号定位”，只列出该运行所在的会话并打开详情；定位时忽略列表原有的员工、状态与搜索筛选；可清除定位或返回错误记录。不存在的运行编号提示“未找到该运行”。
+4. 在 Session 详情点“查看该运行的错误记录（N 条）”：错误记录按近 90 天、含设备离线与只有失败提示的记录列出，条数与按钮一致。
+5. 在“运行问题”标签搜索链路编号或运行编号：留在“运行问题”，只列出该运行；员工姓名与接口开头只在“错误”标签生效，“运行问题”中输入其他内容时提示只能按编号查找。
+
+### EL-E2E-03 浏览器上报带接口模板与失败类型
+
+**优先级：** P1 · **角色：** 员工 · **运行层级：** 前端单元测试（上报器）+ 服务端单元与 PostgreSQL 集成测试；浏览器发出上报由 `e2e/error-records.spec.ts` 冒烟<br>
+**前置数据：** 测试员工身份<br>
+**spec：** `apps/workbench-web/src/utils/error-reporting.test.ts`、`server/src/modules/observability/error-records.test.ts`、`server/src/http/client-error-routes.test.ts`、`server/src/infrastructure/postgres/error-records.integration.test.ts`
+
+1. 接口网络失败、超时、设备离线与 5xx 的上报带请求方法与路径、失败类型、耗时、是否在后台与发生时间；页面关闭之后的中断不上报，主动取消不上报。实时进度流放弃重连的上报同样带接口。
+2. 服务端把路径换成已登记的接口模板保存，原始路径不入库；匹配不到时记为“未登记接口”。
+3. 浏览器记录的发生时间被裁剪到收到前 10 分钟以内。
+4. 服务端未预期异常保存相对路径的堆栈，同类判断不含行列号。
+5. 员工看到的失败提示带引发它的原错误：接口业务失败带错误码、接口模板与链路编号；网络失败带失败类型与接口模板；脚本异常只带错误类型名（如 `TypeError`）。同类按“页面 + 动作 + 错误码或原因类型”判断。
+
+### EL-E2E-04 管理员逐条查看运行问题与可能原因
+
+**优先级：** P0 · **角色：** 有“运营”查看权限的管理员 · **运行层级：** P0 冒烟（确定性内存数据）；四类互斥、入口、卡在哪里、分页与同类口径由 PostgreSQL 集成测试补充（`error-records.integration.test.ts`）；DSH 失败信息的写入由受控 DSH（`runtime-adapter.test.ts` 的模拟 Worker）与 PostgreSQL 集成测试补充<br>
+**前置数据：** 员工运行若干：超时（执行阶段，最后工具进行中）、运行时执行失败（DSH 诊断命中“文件无权限”规则）、员工取消、成功但没有回答（最后工具被拒绝）、模型调用失败，入口覆盖个人对话、项目空间与定时任务<br>
+**spec：** `e2e/error-records.spec.ts`
+
+1. 切到“运行问题”：页头说明所选时间范围内共多少次员工运行，其中失败、超时、取消、没有回答各几次；四类互斥。
+2. 有问题的运行逐条列出，按时间倒序：时间；员工 · AI 同事 · 入口；结果与原因（中文说明与错误码）；耗时 · 卡在哪里（超时阶段、取消方、最后一次工具调用及其结果）；“打开运行”进入 Session 列表并定位。不再显示汇总卡片、原因表与工具表。
+3. 按原因筛选（失败 / 超时 / 取消 / 没有回答），只剩该类。
+4. 点一条，右侧打开运行详情：时间、员工、AI 同事、入口、耗时、卡在哪里、运行编号；“可能原因与处理”给出原因与建议；执行与运行时类错误另显示当前系统健康摘要（DSH、执行镜像、磁盘余量），注明“当前状态，不代表发生时”，并可打开“系统健康”。
+5. 详情底部显示“同类记录 N 条”（同一错误码，跟随时间范围），点“在列表中只看同类”后列表只剩该错误码，可清除。
+6. “错误”标签的详情同样给出“可能原因与处理”；未登记的错误码显示原码与“暂无说明”。
+7. 先在“错误”标签对另一条记录“只看同类”、在“运行问题”按“超时”筛选，再从超时运行的详情点“查看该运行的错误记录（N 条）”：切到“错误”标签，列出的条数与 N 一致，之前的“只看同类”与原因筛选都不再生效。
+8. （EL-S3）运行时执行失败且 DSH 诊断输出命中规则的运行：列表“结果与原因”附规则说明（如“文件无权限”）；详情的“DSH 失败信息”列出 JSON-RPC 错误码、DSH 错误分类、退出码与信号、命中的规则及其说明与提取值（只有文件名或端口，没有路径、主机名与诊断原文）；“同类记录”按同一规则计数，“只看同类”后只剩命中该规则的运行。没有 DSH 失败信息的运行（如服务重启）不显示这一区块。
+9. （2026-12-04 失败分层）“可能原因与处理”标出分类（平台原因、模型或工具原因、权限审批或人为操作）；只有平台会自动重试的错误码（服务重启中断）显示“自动重试”说明。
+10. （2026-12-04 上下文回执）已有 Attempt 的运行在详情中显示“上下文回执”：系统提示、本次消息、对话历史、附件、企业知识、记忆与经验、Skill 等来源逐行列出类型、名称、大小、短摘要与投递方式；按需激活的 Skill 标出本次是否激活；员工消息、附件与私人记忆不显示名称，回执中没有任何正文。
+
+**验收：** 只列员工运行（个人对话、项目空间、定时任务、主动任务），不含发布试运行与管理端助手；已停用员工的运行仍列出（运营概览只统计在职员工，两边总数可能不同）；页面不出现对话正文、工具参数或诊断原文；没有“运营”查看权限的管理员接口返回 403。
+
 ## 使用情况（OBS-S2）
 
-方案：[错误记录与使用情况方案](../../docs/design/error-tracking-usage-plan.md) 6.5“运营概览（使用情况）”。
 
 ### OBS-E2E-04 管理员在“运营概览”查看一段时间的使用情况
 
@@ -507,7 +607,7 @@
 
 ## 运营概览改版与终端统计（UO-S1、UO-S2）
 
-方案：[运营概览改版与终端统计方案](../../docs/design/usage-overview-revamp-plan.md)。UO-S2 起，OBS-E2E-04 中的按人明细与员工详情由 UO-E2E-03 取代，运营概览的指标与卡片以 UO-E2E-02 为准。
+UO-S2 起，OBS-E2E-04 中的按人明细与员工详情由 UO-E2E-03 取代，运营概览的指标与卡片以 UO-E2E-02 为准。
 
 ### UO-E2E-01 员工使用的终端随页面访问与运行被记录并统计
 
@@ -559,7 +659,7 @@
 
 ## 平台配置（RP-S1～RP-S3）
 
-方案：[运行参数配置方案](../../docs/design/runtime-parameters-plan.md) 6.6“集中到平台配置”、RP12（平台配置模块权限）、RP14、RP16、RP17。RP-S1 时页面名为“运行参数”。
+RP-S1 时页面名为“运行参数”。
 
 ### RP-E2E-01 平台管理员在“平台配置”修改参数并在总览中看到新值
 
@@ -614,9 +714,9 @@
 
 **优先级：** P1 · **角色：** 有 Agent 修改权限的管理员 · **运行层级：** 前端组件测试 + 路由单元测试<br>
 **前置数据：** 一个 Runtime 的单次执行超时短于 Agent 的运行超时<br>
-**spec：** `apps/admin-web/src/components/agent-detail/AgentCapabilitySection.test.ts`、`server/src/domain/admin-permissions.test.ts`
+**spec：** `apps/admin-web/src/components/agent-editor/AgentCapabilityStep.test.ts`、`server/src/domain/admin-permissions.test.ts`
 
-1. Agent 详情 › 能力中运行超时大于接受调度的 Runtime 中最短的单次执行超时时，旁边提示“实际生效 N 秒”与原因；不大于时不提示。
+1. Agent 配置页 › 能力 › 高级配置中运行超时大于接受调度的 Runtime 中最短的单次执行超时时，旁边提示“实际 N 秒（Runtime“X”上限）”；不大于时不提示。
 2. 只有 Agent 权限的管理员也能读到 Runtime 的单次执行超时（只读选择器，不含其他平台配置）。
 
 ### RP-E2E-03 修改后的参数在运行中生效

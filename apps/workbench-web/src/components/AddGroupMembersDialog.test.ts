@@ -22,9 +22,9 @@ vi.mock('element-plus', async importOriginal => {
 const notifyActionFailure = vi.hoisted(() => vi.fn())
 vi.mock('@/utils/feedback', () => ({ notifyActionFailure }))
 
-function mountDialog(canAddAgents = true) {
+function mountDialog() {
   return mount(AddGroupMembersDialog, {
-    props: { open: true, workspaceId: 'ws-1', workspaceName: '采购协同', canAddAgents },
+    props: { open: true, workspaceId: 'ws-1', workspaceName: '采购协同' },
     global: {
       plugins: [ElementPlus],
       stubs: { ElDialog: { props: ['modelValue', 'title'], template: '<div v-if="modelValue"><h2>{{ title }}</h2><slot /><slot name="footer" /></div>' } },
@@ -74,30 +74,16 @@ describe('AddGroupMembersDialog', () => {
     expect(wrapper.emitted('update:open')?.[0]).toEqual([false])
   })
 
-  it('非负责人只显示同事一栏，不读取 AI 同事候选', async () => {
-    const wrapper = mountDialog(false)
-    await flushPromises()
-    expect(workbenchApi.listWorkspaceAgentCandidates).not.toHaveBeenCalled()
-    expect(wrapper.find('section[aria-label="AI 同事"]').exists()).toBe(false)
-    expect(wrapper.find('section[aria-label="同事"]').exists()).toBe(true)
-  })
-
-  it('多位同事的数据范围影响合并后确认，取消则不添加', async () => {
-    vi.mocked(workbenchApi.previewMemberDisclosureImpact).mockImplementation(async (_workspaceId, userId) => (
-      userId === 'u2'
-        ? [{ agentMemberId: 'wam-1', name: '库存助手', lostDataScopes: ['华东库存'] }]
-        : [{ agentMemberId: 'wam-1', name: '库存助手', lostDataScopes: ['华南库存'] }]
-    ))
-    confirm.mockRejectedValue('cancel')
+  it('数据范围已停用（RO-S1）：添加同事不再预览收紧影响，也不弹确认', async () => {
     const wrapper = mountDialog()
     await flushPromises()
     await checkbox(wrapper, '全选同事').setValue(true)
     await addButton(wrapper).trigger('click')
     await flushPromises()
 
-    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('“库存助手”将不能再使用：华东库存、华南库存'), expect.any(String), expect.any(Object))
-    expect(workbenchApi.addWorkspaceMember).not.toHaveBeenCalled()
-    expect(wrapper.emitted('added')).toBeUndefined()
+    expect(workbenchApi.previewMemberDisclosureImpact).not.toHaveBeenCalled()
+    expect(confirm).not.toHaveBeenCalled()
+    expect(workbenchApi.addWorkspaceMember).toHaveBeenCalled()
   })
 
   it('部分失败时列出未加入的成员并保留其选择', async () => {

@@ -43,21 +43,23 @@ test('SKC-02: 管理员查看提交与试运行证据，选择可见范围通过
   await expect(drawer.getByText('已通过')).toBeVisible()
   await expect(drawer.getByRole('button', { name: '通过并发布' })).toBeEnabled()
 
-  // 3. 通过：指定角色但未勾选时不能确认；勾选后发布，进入 Skill 列表且可见范围生效。
+  // 3. 通过：指定部门和人员但一个都没选时不能确认；选人后发布，进入 Skill 列表且可见范围生效（VIS-02）。
   await drawer.getByRole('button', { name: '通过并发布' }).click()
   const approve = page.getByRole('dialog', { name: '通过并发布' })
-  await approve.locator('.el-radio').filter({ hasText: '指定角色' }).click()
+  await approve.getByTestId('visibility-some').click()
   await expect(approve.getByRole('button', { name: '确认发布' })).toBeDisabled()
-  await approve.locator('.el-checkbox').first().click()
+  await approve.getByLabel('添加人员').click()
+  await page.getByRole('option').first().click()
   await approve.getByRole('button', { name: '确认发布' }).click()
   await expect(page.getByText(`“${weeklyName}”已发布`)).toBeVisible()
   await expect(page.getByRole('row', { name: new RegExp(weeklyName) })).toHaveCount(0)
   await expect.poll(async () => (await data<{ status: string }>(await page.request.get(
     `/api/admin/v1/test/skill-submissions/${fixture.weekly.submissionId}/outcome`))).status).toBe('approved')
-  const published = (await data<Array<{ name: string; status: string; visibleRoleIds: string[] | null }>>(
+  const published = (await data<Array<{ name: string; status: string; visibility: { all: boolean; users: unknown[] } }>>(
     await page.request.get('/api/admin/v1/skills'))).find(skill => skill.name === weeklyName)
   expect(published?.status).toBe('published')
-  expect(published?.visibleRoleIds?.length).toBe(1)
+  expect(published?.visibility.all).toBe(false)
+  expect(published?.visibility.users.length).toBe(1)
 
   // 4. 试运行未完成的提交不能发布；拒绝必须填写原因。
   await page.getByRole('button', { name: `审核 ${minutesName}` }).click()

@@ -216,6 +216,7 @@ export class PostgresKnowledgeRetrievalMonitor implements KnowledgeRetrievalObse
       fingerprint: fingerprintOf(['knowledge-retrieval', rule, active ? 'opened' : 'resolved', baseId]),
       count: 1, release: this.releaseVersion, route: null,
       client: null, traceId: null, runId: null, userId: null, stack: null,
+      endpoint: null, failure: null, background: false, elapsedMs: null, occurredAt: null,
     }, sql)
   }
 }

@@ -63,7 +63,7 @@ test('DSH glob/grep/bash run inside the Attempt execution container and stay con
   })
   // The same startup check main.ts runs: the image must provide the Office toolchain (2b-1).
   const toolchain = await backend.inspectExecutionImage(containers.image, containers.user)
-  for (const id of ['bash', 'rg', 'soffice', 'pdftoppm']) assert.ok(toolchain.some(tool => tool.id === id), id)
+  for (const id of ['bash', 'rg', 'soffice', 'curl', 'pdftoppm']) assert.ok(toolchain.some(tool => tool.id === id), id)
   await backend.detectFeatures()
 
   const dshHome = join(root, 'dsh-home')

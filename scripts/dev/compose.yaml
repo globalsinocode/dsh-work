@@ -1,0 +1,24 @@
+# 本地开发 PostgreSQL，由 pnpm dev:setup 按 .env 的 DSH_WORK_DATABASE_URL 启动。
+# 只用于开发与可丢弃的集成测试库；生产使用 deploy/compose.yaml。
+# 项目名由脚本按代码目录生成（docker compose -p dsh-work-dev-<目录摘要>），多个 checkout 互不影响。
+
+services:
+  postgres:
+    image: ${DSH_WORK_DEV_POSTGRES_IMAGE:-postgres:17.11-alpine@sha256:18cfe3ef5e6815560c98237d6216d1e5119702fb0f3894c8785dd58b8bbe5d73}
+    environment:
+      POSTGRES_DB: ${DSH_WORK_DEV_POSTGRES_DB:-dsh_work}
+      POSTGRES_USER: ${DSH_WORK_DEV_POSTGRES_USER:-dsh_work}
+      POSTGRES_PASSWORD: ${DSH_WORK_DEV_POSTGRES_PASSWORD:-}
+    ports:
+      - "127.0.0.1:${DSH_WORK_DEV_POSTGRES_PORT:-15439}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    restart: unless-stopped
+
+volumes:
+  postgres-data:

@@ -26,6 +26,8 @@ export function registerOperationsRoutes(
     status: context.url.searchParams.get('status') ?? undefined,
     workspace: context.url.searchParams.get('workspace') ?? undefined,
     user: context.url.searchParams.get('user') ?? undefined,
+    runId: context.url.searchParams.get('run_id') ?? undefined,
+    sessionId: context.url.searchParams.get('session_id') ?? undefined,
     page: Number(context.url.searchParams.get('page') ?? undefined),
     pageSize: Number(context.url.searchParams.get('page_size') ?? undefined),
   }), 'postgres'))

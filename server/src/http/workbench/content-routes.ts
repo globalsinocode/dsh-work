@@ -115,7 +115,7 @@ export function registerContentRoutes(
       agentIds, memberUserIds, userId, access?.roleIds ?? identity.roleIds), 'postgres')
   })
 
-  // 3-T3 依赖：团队空间名称/说明保存（1A 遗留的 PATCH）。仅负责人；清空说明显式传 null。
+  // 3-T3 依赖：团队空间名称/说明保存（1A 遗留的 PATCH）。空间成员均可；清空说明显式传 null。
   router.patch(`${basePath}/workspaces/:workspaceId`, async (request, context) => {
     const identity = requireRequestIdentity(context, 'workbench')
     const body = await readJsonBody<{ name?: unknown; description?: unknown } | null>(request)
@@ -196,7 +196,7 @@ export function registerContentRoutes(
     )
   })
 
-  // 逻辑移除（1B-T3）：负责人/管理员可移除任何文件，成员仅可移除自己上传的；
+  // 逻辑移除（1B-T3）：空间成员可移除任何共享文件（设计方案 14.6）；
   // 文件对象、解析结果与历史 Run 引用保留（AC-13）。
   router.delete(`${basePath}/workspaces/:workspaceId/files/:fileId`, async (_request, context) => {
     const identity = requireRequestIdentity(context, 'workbench')

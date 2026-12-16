@@ -18,12 +18,8 @@ export interface ProjectTaskDetailBridge {
   can: (action: ProjectTaskAction) => boolean
   /** 启动尚未执行的 Agent 任务，可附补充要求；成功返回 true。 */
   start: (prompt?: string) => Promise<boolean>
-  /** 打开员工任务的“标记完成”弹窗。 */
-  openComplete: () => void
   /** 对话中发生了可能改变任务状态的动作（发言、执行）后刷新任务与事件。 */
   refresh: () => Promise<void>
-  /** “标记完成”已在任务详情的操作菜单中（协作模式，D37）：任务对话不再重复提供。 */
-  completeInMenu?: boolean
 }
 
 export const projectTaskDetailKey: InjectionKey<ProjectTaskDetailBridge> = Symbol('projectTaskDetail')

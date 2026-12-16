@@ -1,5 +1,5 @@
 /** Admin API DTOs. They are intentionally owned by the management application. */
-export type AdminRole = 'business_admin' | 'platform_admin' | 'auditor'
+export type AdminRole = 'business_admin' | 'platform_admin'
 
 export interface PersistentApproval {
   id: string
@@ -83,7 +83,6 @@ export interface AdminUserProfile {
   department: string
   avatarText: string
   role: AdminRole
-  dataScopes: string[]
 }
 
 export interface AdminSession {
@@ -103,18 +102,15 @@ export interface IdentityRoleSummary {
   description: string
   status: 'active' | 'disabled'
   permissions: string[]
-  dataScopes: string[]
   userCount: number
   system: boolean
   updatedAt: string
 }
 
-export interface AgentAccessRoleOption {
-  id: string
-  name: string
-  status: 'active' | 'disabled'
-  /** 角色带有管理端或审计权限；授予 Agent 时提示风险。旧服务端未返回时视为 false。 */
-  privileged?: boolean
+/** 一个可见范围覆盖的在职员工人数，以及操作人本人是否在内。 */
+export interface VisibilityAudiencePreview {
+  userCount: number
+  includesActor: boolean
 }
 
 /** 组织架构 ORG-S1：部门树、成员与员工清单；写操作返回同一结构。 */
@@ -139,36 +135,30 @@ export interface OrganizationEmployee {
   status: 'active' | 'disabled'
 }
 
-export interface OrganizationGrant {
-  id: string
+/** 部门负责人（RO-S4）：部门树上的属性，不是角色。 */
+export interface OrganizationManager {
   departmentId: string
-  departmentName: string
-  roleId: string
-  includeDescendants: boolean
-  status: 'active' | 'invalid'
-}
-
-export interface OrganizationRole {
-  id: string
-  code: string
-  name: string
-  status: 'active' | 'disabled'
-  assignable: boolean
-}
-
-export interface OrganizationRoleAssignment {
   userId: string
-  roleId: string
-  source: 'direct' | { grantId: string }
+}
+
+/** 可见资源 / 可以使用（RO-S4b）：从部门或员工反查可见的 Agent、Skill、知识库及经由哪条可见范围。 */
+export type VisibleResourceReason =
+  | { kind: 'all' }
+  | { kind: 'department'; departmentId: string; departmentName: string; includeDescendants: boolean }
+  | { kind: 'user' }
+
+export interface VisibleResource {
+  type: 'agent' | 'skill' | 'knowledge_base'
+  id: string
+  name: string
+  reasons: VisibleResourceReason[]
 }
 
 export interface OrganizationSnapshot {
   departments: OrganizationDepartment[]
   members: OrganizationMember[]
   employees: OrganizationEmployee[]
-  grants: OrganizationGrant[]
-  roles: OrganizationRole[]
-  roleAssignments: OrganizationRoleAssignment[]
+  managers: OrganizationManager[]
 }
 
 export interface IdentityUserSummary {
@@ -181,9 +171,6 @@ export interface IdentityUserSummary {
   status: 'active' | 'disabled'
   authorizationVersion: number
   roles: Array<Pick<IdentityRoleSummary, 'id' | 'code' | 'name' | 'status'>>
-  /** 来自部门授权的角色，只能在“组织架构”中修改。 */
-  departmentRoles?: Array<Pick<IdentityRoleSummary, 'id' | 'code' | 'name' | 'status'> & { departmentName: string; grantId: string }>
-  dataScopes: string[]
   activeSessionCount: number
   lastSeenAt: string | null
   /** 钉钉绑定（钉钉接入 DT-S1）。 */
@@ -365,7 +352,7 @@ export interface UpdateRuntimeConfigurationInput {
   disabledBuiltinSkills?: string[]
 }
 
-export type BuiltinSkillScenario = 'file-analysis' | 'html-page' | 'office-document'
+export type BuiltinSkillScenario = 'file-analysis' | 'html-page' | 'office-document' | 'app-development'
 
 /** 平台内置 Skill：随代码发布，只读展示。 */
 export interface BuiltinSkill {
@@ -433,15 +420,15 @@ export interface AgentDefinition {
   description: string
   owner: string
   department: string
-  /** 员工可见范围的摘要文字，由 roleIds 派生。 */
+  /** Agent 可见范围的一句话描述（如“全体员工”“销售部（含下级）”），立即生效。 */
   visibility: string
-  /** Agent 级可见角色：哪些角色可以向它请求工作；在岗位权限中修改，立即生效。 */
-  roleIds: string[]
   allowWorkspaceJoin: boolean
   status: PublishStatus
   version: string
   /** 当前版本指针指向的已发布版本；从未发布时为 null。`version` 是工作版本（有草稿时为草稿）。 */
   activeVersion?: string | null
+  /** 工作版本指针上尚未发布的版本状态：草稿 draft，验证时冻结为 candidate；没有待发布版本时为 null。 */
+  pendingVersionStatus?: 'draft' | 'candidate' | null
   welcomeMessage: string
   examplePrompts: string[]
   systemPrompt: string
@@ -450,20 +437,34 @@ export interface AgentDefinition {
   maxToolCalls: number
   timeoutSeconds: number
   skills: string[]
-  /** 是否允许联网搜索（web_search）；其他内置工具由平台统一装配。 */
-  webSearchEnabled: boolean
-  /** 是否允许项目任务管理（project_task_*）。 */
-  projectTasksEnabled: boolean
-  /** 是否可推荐其他 AI 同事（只在员工个人对话中生效）。 */
-  agentRecommendationEnabled?: boolean
-  /** 是否可创建 Skill（只在员工个人对话中生效，草稿由员工提交审核）。 */
-  skillCreationEnabled?: boolean
-  /** 是否可读取网页（只能打开员工消息或联网搜索结果中的公网网址）。 */
-  webFetchEnabled?: boolean
+  /** 能力开关（API 字段名 → 是否开启），字段见 GET /agent-capabilities 返回的注册表。 */
+  capabilities: AgentCapabilityFlags
   mcpScope?: AgentMcpScope
+  /** ISO 8601（UTC）。 */
   updatedAt: string
-  /** 草稿编辑的乐观并发修订，保存时回传为 expectedRevision；原型模式不提供。 */
+  /** Agent 的乐观并发修订：编辑草稿、启停、回退时回传为 expectedRevision；原型模式不提供。 */
   revision?: string
+}
+
+/** Agent 列表（GET /agents）只返回列表需要的字段；详情与编辑页按 id 读取完整定义。 */
+export type AgentSummary = Pick<AgentDefinition,
+  | 'id' | 'name' | 'description' | 'owner' | 'department' | 'visibility' | 'allowWorkspaceJoin'
+  | 'status' | 'version' | 'activeVersion' | 'pendingVersionStatus' | 'updatedAt' | 'revision'>
+
+/** GET /agent-limits：Agent Spec 字段边界与验证限额，前端表单校验与服务端共用。 */
+export interface AgentLimits {
+  spec: {
+    name: { min: number; max: number }
+    description: { min: number; max: number }
+    instructions: { min: number; max: number }
+    welcomeMessage: { max: number }
+    examplePrompts: { max: number; itemMax: number }
+    capabilities: { max: number }
+    timeoutSeconds: { min: number; max: number }
+    maxToolCalls: { min: number; max: number }
+    maxOutputBytes: { min: number; max: number }
+  }
+  release: { maxTestCases: number; maxTestCaseChars: number; maxNoteChars: number }
 }
 
 export interface AgentJoinedWorkspaceRecord {
@@ -477,18 +478,45 @@ export interface AgentJoinedWorkspaceRecord {
   createdAt: string
 }
 
-/** S2 岗位权限：谁可以向 Agent 请求工作、它持有哪些岗位角色、能接触哪些数据。属于 Agent，修改立即生效。 */
+/** 可见范围（RO-S2）：全体员工，或部门（可含下级）与人员。Agent、Skill、知识库共用。 */
+export interface ResourceVisibility {
+  all: boolean
+  departments: Array<{ id: string; name: string; includeDescendants: boolean; active: boolean }>
+  users: Array<{ id: string; name: string; active: boolean }>
+}
+
+/** 保存可见范围时提交的形状。 */
+export interface VisibilityInput {
+  all: boolean
+  departments: Array<{ id: string; includeDescendants: boolean }>
+  userIds: string[]
+}
+
+/** 可见范围选择器的候选部门与在职员工。 */
+export interface VisibilityOptions {
+  departments: Array<{ id: string; parentId: string | null; name: string }>
+  employees: Array<{ id: string; name: string; departmentId?: string | null; departmentName: string | null }>
+}
+
+/** 权限分区中的一项能力（RO-S3）：版本声明的 Skill、MCP、开关，或平台默认的知识库检索。 */
+export interface AgentCapabilityItem {
+  key: string
+  kind: 'skill' | 'mcp' | 'switch' | 'knowledge'
+  label: string
+  approved: boolean
+  /** 平台默认能力：未批准只是不装配，不阻断验证与执行。 */
+  platformDefault: boolean
+}
+
+/** Agent 的权限：谁能用它（可见范围）、它能用哪些能力（逐项批准）。属于 Agent，修改立即生效。 */
 export interface AgentAccess {
   agentId: string
   /** 乐观并发修订号，保存时回传为 expectedRevision。 */
   revision: number
   principalId: string
   principalStatus: 'active' | 'disabled'
-  visibleRoleIds: string[]
-  roleIds: string[]
-  dataScopes: string[]
-  roleOptions: AgentAccessRoleOption[]
-  scopeOptions: string[]
+  visibility: ResourceVisibility
+  capabilities: AgentCapabilityItem[]
   routines: Array<{
     id: string; name: string; status: string; schedule: Partial<AgentRoutineSchedule>
     recipientUserId: string; recipientName: string
@@ -497,9 +525,9 @@ export interface AgentAccess {
 
 export interface UpdateAgentAccessInput {
   expectedRevision: number
-  visibleRoleIds: string[]
-  roleIds: string[]
-  dataScopes: string[]
+  visibility: VisibilityInput
+  /** 批准的能力键；只覆盖清单中列出的能力。 */
+  approvedCapabilities?: string[]
   principalStatus?: 'active' | 'disabled'
 }
 
@@ -519,8 +547,6 @@ export interface AgentRoutine {
   scheduleRevision: number
   nextSlotUtc: string | null
   inputTemplate: { prompt: string; budget: { timeoutSeconds?: number; maxToolCalls?: number; maxOutputBytes?: number } }
-  approvedRoleIds: string[]
-  approvedDataScopes: string[]
   revision: number
   status: 'draft' | 'enabled' | 'paused' | 'disabled'
   lastAdmissionStatus?: 'accepted' | 'skipped' | 'interrupted' | null
@@ -536,7 +562,7 @@ export interface AgentRoutineExecution {
   id: string
   routineId: string
   triggerId: string
-  kind: 'scheduled' | 'manual' | 'event' | 'missed'
+  kind: 'scheduled' | 'manual' | 'event' | 'missed' | 'retry'
   plannedSlotUtc: string | null
   missedFromUtc: string | null
   missedToUtc: string | null
@@ -587,15 +613,8 @@ export interface AgentDraftConfiguration {
   maxToolCalls: number
   timeoutSeconds: number
   skills: string[]
-  /** 编辑时省略则保留当前设置，新建时默认关闭。 */
-  webSearchEnabled?: boolean
-  /** 编辑时省略则保留当前设置，新建时默认关闭。 */
-  projectTasksEnabled?: boolean
-  /** 编辑时省略则保留当前设置，新建时默认关闭。 */
-  agentRecommendationEnabled?: boolean
-  skillCreationEnabled?: boolean
-  /** 是否可读取网页（只能打开员工消息或联网搜索结果中的公网网址）。 */
-  webFetchEnabled?: boolean
+  /** 能力开关按注册表字段平铺（如 webSearchEnabled）；编辑时省略则保留当前设置，新建时默认关闭。 */
+  [capabilityField: `${string}Enabled`]: boolean | undefined
   mcpScope?: AgentMcpScope
   changeSummary: string
 }
@@ -622,6 +641,8 @@ export interface AgentVersionRecord {
   publishedBy?: string
   sourceVersion?: string
   summary: string
+  name: string
+  description: string
   welcomeMessage: string
   examplePrompts: string[]
   systemPrompt: string
@@ -630,12 +651,7 @@ export interface AgentVersionRecord {
   maxToolCalls: number
   timeoutSeconds: number
   skills: string[]
-  webSearchEnabled: boolean
-  projectTasksEnabled: boolean
-  agentRecommendationEnabled?: boolean
-  skillCreationEnabled?: boolean
-  /** 是否可读取网页（只能打开员工消息或联网搜索结果中的公网网址）。 */
-  webFetchEnabled?: boolean
+  capabilities: AgentCapabilityFlags
   mcpScope?: AgentMcpScope
 }
 
@@ -656,8 +672,8 @@ export interface SkillDefinition {
   testPrompt: string
   /** 管理员设置的“覆盖内置场景”：运行中有该 Skill 时去掉对应场景的平台内置 Skill。 */
   coveredBuiltinScenarios?: BuiltinSkillScenario[]
-  /** Skill 可见范围：null 为全员；否则只有这些角色的员工能在 Skill 广场选用（Agent 固定引用不受限）。 */
-  visibleRoleIds?: string[] | null
+  /** Skill 可见范围：谁能在 Skill 广场选用（Agent 固定引用不受限）。 */
+  visibility?: ResourceVisibility
   /** 待发布版本来自员工提交：只能在“待审核”中审核发布。 */
   submissionDraft?: boolean
   /** 当前执行镜像缺少的、活动版本需要的 Python 依赖；为空时不返回。 */
@@ -680,8 +696,8 @@ export interface SkillSubmissionReviewItem {
   versionNumber: number
   scriptCount: number
   publishedSkillId?: string
-  /** 修订的已发布 Skill 当前可见范围（null 为全员），通过时默认沿用。 */
-  publishedVisibleRoleIds?: string[] | null
+  /** 修订的已发布 Skill 当前可见范围，通过时默认沿用。 */
+  publishedVisibility?: ResourceVisibility
   trial: { status: SkillSubmissionTrialStatus; runId?: string; testedAt?: string }
   submittedAt: string
 }
@@ -693,26 +709,6 @@ export interface SkillSubmissionReviewDetail extends SkillSubmissionReviewItem {
   trial: SkillSubmissionReviewItem['trial'] & { skillId?: string; resultSummary?: string }
 }
 
-/** 语音转写管理配置（功能规则第 2.5 节）。 */
-export interface SpeechTranscriptionAdmin {
-  configured: boolean
-  displayName: string
-  baseUrl: string | null
-  model: string | null
-  enabled: boolean
-  credentialHint: string | null
-  credentialReadable: boolean
-  approvedHost: string | null
-  dataRegion: string | null
-  retentionPolicy: string | null
-  trainingUse: string | null
-  subprocessors: string | null
-  zeroRetentionVerified: boolean
-  approvalRef: string | null
-  lastCheckAt: string | null
-  lastCheckOk: boolean | null
-  lastCheckReason: string | null
-}
 
 export interface SkillDependencySummary {
   id: string
@@ -798,14 +794,38 @@ export interface ConnectorDefinition {
     discoveredAt: string | null
     reviewedAt: string | null
     reviewedBy: string | null
-    /** 外部业务应用接入 EA-S1：“发送员工身份”开关；旧服务端缺省。 */
-    employeeIdentity?: {
-      enabled: boolean
-      /** false 时不能开启（无认证或凭据与其他连接器共用），原因见 unavailableReason。 */
-      available: boolean
-      unavailableReason?: string
+    /** 员工个人授权的 Connector：已授权的员工人数。 */
+    authorizedUserCount?: number
+    /** 员工个人 Token 的 Connector：员工获取 Token 的方法。 */
+    tokenInstructions?: string
+    /** 员工 OAuth 的 Connector：登记的客户端。 */
+    oauth?: {
+      registration: 'dynamic' | 'manual'
+      clientId: string
+      scopes: string[]
+      redirectUri: string
+      /** 平台的回调地址已改变：更新之前员工不能授权。 */
+      nextRedirectUri?: string
+      /** OAuth 地址含 HTTP（UA22）：`blocked` 表示内网 HTTP 开关未开启。 */
+      httpAuthorization?: 'allowed' | 'blocked'
     }
   }
+}
+
+export interface McpOAuthInspection {
+  registration: 'dynamic' | 'manual'
+  scopes: string[]
+  callbackUrl: string
+}
+
+export interface McpOAuthRegistrationInput {
+  name: string
+  endpoint: string
+  scopeDescription: string
+  registration: 'dynamic' | 'manual'
+  scopes: string[]
+  clientId?: string
+  clientSecret?: string
 }
 
 export interface McpConnectionTestResult {
@@ -831,7 +851,7 @@ export interface McpInvocationAudit {
   capabilityName: string
   parameterDigest: string
   result: 'success' | 'failed' | 'unknown'
-  /** EA-S1：该次调用携带的调用上下文；null 或缺省表示没有发送。 */
+  /** 已取消的“发送员工身份”（UA-S0）留下的历史记录；此后的调用都为 null。 */
   callContext?: 'personal' | 'shared' | null
   occurredAt: string
   resolvedResult?: 'success' | 'failed' | null
@@ -911,6 +931,8 @@ export interface SessionListPage extends ListPage<SessionDefinition> {
   }
   /** 按员工筛选时的员工；员工不存在时为 null。 */
   filterUser?: { id: string; name: string } | null
+  /** 按运行编号或会话编号定位（错误记录定位优化 EL3）；找不到时为 null。 */
+  located?: { runId: string | null; sessionId: string } | null
 }
 
 /** 数据防护页（管理端）：与服务端 domain/data-protection.ts 同构。 */
@@ -1148,6 +1170,8 @@ export interface ValidationCase {
   verdictAt: string | null
   startedAt: string | null
   finishedAt: string | null
+  /** 没有加载的员工个人授权 MCP：验证按操作人自己的授权加载（UA7）。 */
+  mcpSkips: Array<{ connectorId: string; name: string; reason: 'not_authorized' | 'needs_reauth' | 'unavailable'; authorizable: boolean }>
 }
 
 export interface AgentValidation {
@@ -1164,7 +1188,7 @@ export interface AgentValidation {
 }
 
 export interface AgentReleaseCheck {
-  id: 'audience' | 'roles' | 'principal' | 'dependencies' | 'authorization' | 'mcp' | 'cases' | 'bindings'
+  id: 'audience' | 'capabilities' | 'principal' | 'dependencies' | 'authorization' | 'mcp' | 'cases'
   label: string
   passed: boolean
   detail: string
@@ -1174,6 +1198,10 @@ export interface AgentReleaseCheck {
 
 export interface AgentReleaseOverview {
   agentId: string
+  /** Agent 的乐观并发修订：放弃草稿时回传。 */
+  revision: string
+  /** 草稿与当前版本只有欢迎语、示例问题不同时为当前版本号，可沿用其验证结果直接发布；否则为 null。 */
+  catalogOnlyChangeOf: string | null
   activeVersion: { id: string; version: string } | null
   draft: { id: string; version: string; status: 'draft' | 'candidate' } | null
   candidate: { id: string; version: string } | null
@@ -1245,26 +1273,94 @@ export type ErrorSource = 'workbench' | 'admin' | 'server' | 'process'
 export type ErrorKind = 'render' | 'script' | 'promise' | 'api' | 'notice' | 'load' | 'stream' | 'http' | 'uncaught' | 'overflow'
 export type ErrorRange = '7d' | '30d' | '90d'
 
-export interface ErrorGroupFilter {
+export type OccurrenceSource = 'workbench' | 'admin' | 'server'
+export type ApiFailureType = 'http' | 'network' | 'timeout' | 'offline'
+
+/** 错误记录逐条列表（错误记录定位优化方案 6.4，EL-S1），与服务端 domain/error-records.ts 同构。 */
+export interface ErrorOccurrenceFilter {
   range: ErrorRange
-  source?: ErrorSource
+  source?: OccurrenceSource
+  includeOffline: boolean
   includeNotice: boolean
-  release?: string
-  sort: 'recent' | 'count'
+  q?: string
+  groupId?: string
+  cursor?: string
 }
 
-export interface ErrorGroupSummary {
+export interface ErrorOccurrence {
   id: string
-  source: ErrorSource
+  occurredAt: string
+  sources: OccurrenceSource[]
+  notice: boolean
+  noticeOnly: boolean
   kind: ErrorKind
   message: string
+  endpoint: string | null
+  endpointName: string | null
+  failure: ApiFailureType | null
+  background: boolean
+  elapsedMs: number | null
+  userId: string | null
+  userName: string | null
+  client: string | null
   route: string | null
-  count: number
-  people: number
-  anonymous: boolean
-  firstSeenAt: string
-  lastSeenAt: string
-  lastRelease: string | null
+  release: string | null
+  traceId: string | null
+  runId: string | null
+  repeatCount: number
+  groupId: string
+  cursor: string
+}
+
+export interface ErrorOccurrencePage {
+  items: ErrorOccurrence[]
+  nextCursor: string | null
+  hidden: { offline: number; notice: number }
+}
+
+export interface ErrorOccurrencePart {
+  id: string
+  side: 'browser' | 'server'
+  source: ErrorSource
+  kind: ErrorKind
+  occurredAt: string
+  message: string
+  endpoint: string | null
+  failure: ApiFailureType | null
+  elapsedMs: number | null
+  background: boolean
+  route: string | null
+}
+
+/** 错误码说明（错误记录定位优化 EL7，由服务端给出）。 */
+export interface ErrorExplanation {
+  key: string
+  name: string
+  cause: string
+  advice: string
+  links: Array<{ label: string; path: string }>
+  health: boolean
+  /** 失败分层：平台原因、模型或工具原因、权限审批或人为操作；不分层的为 null。 */
+  layer: 'platform' | 'model_tool' | 'policy' | null
+  /** 平台会自动重试时的说明；不会自动重试的为 null。 */
+  autoRetry: string | null
+}
+
+/** 当前系统健康摘要（执行与运行时类错误的详情中附上；当前状态，不代表发生时）。 */
+export interface RuntimeHealthSummary {
+  dsh: 'available' | 'unavailable'
+  executionContainer: 'available' | 'unavailable'
+  diskLow: boolean
+}
+
+export interface ErrorOccurrenceDetail extends ErrorOccurrence {
+  parts: ErrorOccurrencePart[]
+  stack: string | null
+  stackResolved: boolean
+  sameGroupCount: number
+  code: string | null
+  explanation: ErrorExplanation | null
+  health?: RuntimeHealthSummary
 }
 
 export interface ErrorSample {
@@ -1279,21 +1375,73 @@ export interface ErrorSample {
   repeatCount: number
 }
 
-export interface ErrorGroupDetail extends ErrorGroupSummary {
-  totalCount: number
-  stack: string | null
-  stackResolved: boolean
-  samples: ErrorSample[]
+export type RunProblemReason = 'failed' | 'timeout' | 'cancelled' | 'empty'
+export type RunEntry = 'personal' | 'project' | 'automation' | 'routine'
+
+/** 运行问题中的一条（EL5）。 */
+export interface RunProblem {
+  runId: string
+  sessionId: string
+  occurredAt: string
+  userId: string
+  userName: string | null
+  agentName: string | null
+  entry: RunEntry
+  reason: RunProblemReason
+  code: string
+  label: string
+  elapsedMs: number | null
+  timeoutPhase: 'setup' | 'execution' | null
+  cancelCause: 'user' | 'system_revoke' | null
+  lastTool: { name: string; status: 'running' | 'succeeded' | 'failed' | 'denied' } | null
+  /** DSH 诊断输出命中的第一条规则（EL8）。 */
+  rule: { name: string; label: string } | null
+  cursor: string
 }
 
-export interface RunProblemSummary {
-  failed: number
-  timedOut: number
-  cancelled: number
-  emptyAnswer: number
-  totalRuns: number
-  reasons: Array<{ code: string; label: string; runs: number; people: number; lastAt: string }>
-  tools: Array<{ tool: string; failed: number; denied: number; topReason: string }>
+/** DSH 失败信息（EL8）：只有结构化字段与白名单规则命中。 */
+export interface RunDiagnostic {
+  rpcCode: number | null
+  category: string | null
+  exitCode: number | null
+  exitSignal: string | null
+  rules: Array<{ rule: string; label: string; value: string | null }>
+}
+
+export interface RunProblemPage {
+  summary: { totalRuns: number; failed: number; timedOut: number; cancelled: number; emptyAnswer: number }
+  items: RunProblem[]
+  nextCursor: string | null
+}
+
+export interface RunProblemDetail extends RunProblem {
+  explanation: ErrorExplanation | null
+  /** 同类（命中诊断规则时为同一规则，否则为同一错误码）条数。 */
+  sameCodeCount: number
+  errorCount: number
+  diagnostic: RunDiagnostic | null
+  ruleExplanation: ErrorExplanation | null
+  health?: RuntimeHealthSummary
+  /** 上下文回执；还没有 Attempt 时为 null。 */
+  contextReceipt: ContextReceipt | null
+}
+
+/** 上下文回执（与服务端 domain/context-receipt.ts 同构）：只有元数据，不含正文。 */
+export interface ContextReceiptItem {
+  kind: 'system_prompt' | 'message' | 'history' | 'summary' | 'file' | 'knowledge' | 'memory'
+    | 'project_brief' | 'project_archive' | 'skill' | 'mcp' | 'egress' | 'resume'
+  label: string | null
+  detail: string | null
+  size: number | null
+  hash: string | null
+  delivery: 'prompt' | 'file' | 'on_demand' | 'tool'
+  loaded: boolean | null
+}
+
+export interface ContextReceipt {
+  attemptId: string
+  manifestHash: string | null
+  items: ContextReceiptItem[]
 }
 
 export interface ErrorLookupResult {
@@ -1411,7 +1559,7 @@ export interface RuntimeParameterEntry {
   timing: string
   where: string
   link?: string
-  owner: { kind: 'platform-admin' } | { kind: 'module'; module: 'agent' | 'config' | 'dingtalk' | 'knowledge' } | null
+  owner: { kind: 'platform-admin' } | { kind: 'module'; module: 'agent' | 'config' | 'dingtalk' | 'knowledge' | 'model' } | null
   canEdit: boolean
 }
 
@@ -1422,6 +1570,18 @@ export interface TimeoutChain {
   limiter: string
   layers: string[]
   warning?: string
+}
+
+/** 能力开关（API 字段名 → 是否开启）。 */
+export type AgentCapabilityFlags = Record<string, boolean>
+
+/** 能力开关注册表的一项（GET /agent-capabilities），管理端能力页按顺序渲染开关。 */
+export interface AgentCapabilityDescriptor {
+  key: string
+  apiField: string
+  label: string
+  switchLabel: string
+  description: string
 }
 
 /** Runtime 的单次执行超时（Agent 能力页提示实际生效超时，RP-S3）。 */
@@ -1438,4 +1598,75 @@ export interface PlatformConfig {
   /** 数据卷当前剩余空间；读取失败时为 null。 */
   disk: { freeBytes: number; totalBytes: number } | null
   overview: { entries: RuntimeParameterEntry[]; timeoutChains: TimeoutChain[] }
+}
+
+/** 出站白名单条目（执行容器出站白名单方案 5.4）。 */
+export interface EgressAllowlistEntry {
+  id: string
+  host: string
+  ports: number[]
+  note: string
+  updatedBy: string
+  updatedByName: string
+  updatedAt: string
+}
+
+export interface EgressAllowlistPage {
+  entries: EgressAllowlistEntry[]
+  /** 只有平台管理员能修改（EG1）。 */
+  canEdit: boolean
+  /** 执行容器当前能否出站（启动时的隔离检查与代理容器）。 */
+  availability: { available: boolean; reason: string | null }
+}
+
+export interface EgressConnection {
+  host: string | null
+  port: number | null
+  ip: string | null
+  bytesUp: number
+  bytesDown: number
+  result: 'allowed' | 'denied' | 'closed'
+  reason: string | null
+  startedAt: string
+  endedAt: string
+}
+
+export interface RunEgressAttempt {
+  attemptId: string
+  attemptNo: number
+  egress: {
+    allowlist: Array<{ host: string; ports: number[] }>
+    uploadLimitBytes: number
+    uploadedBytes: number
+    connections: EgressConnection[]
+  } | null
+}
+
+/** 模型治理 → 语音识别（语音输入方案 4.2）。API Key 只写不读，只返回末四位。 */
+export interface SpeechAdminSettings {
+  enabled: boolean
+  provider: 'dashscope'
+  model: string
+  models: string[]
+  wsUrl: string
+  credentialHint: string | null
+  credentialSource: 'admin' | 'deployment' | null
+  available: boolean
+  maxDuration: { value: number; revision: number; min: number; max: number }
+}
+
+export interface SpeechAdminUpdate {
+  enabled?: boolean
+  provider?: string
+  model?: string
+  wsUrl?: string
+  apiKey?: string
+  maxDuration?: { value: number; revision: number }
+}
+
+export interface SpeechUsageSummary {
+  calls: number
+  audioSeconds: number
+  failures: number
+  failureRate: number
 }

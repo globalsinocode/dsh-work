@@ -15,7 +15,7 @@ import { ARTIFACT_LIMITS } from '../workbench/application/artifact-file-policy.t
 export type RuntimeParameterSource = 'page' | 'default' | 'env' | 'builtin' | 'deploy'
 
 /** 谁能修改：平台管理员，或某个模块的修改权限；`null` 为不可修改。 */
-export type RuntimeParameterOwner = { kind: 'platform-admin' } | { kind: 'module'; module: 'agent' | 'config' | 'dingtalk' | 'knowledge' } | null
+export type RuntimeParameterOwner = { kind: 'platform-admin' } | { kind: 'module'; module: 'agent' | 'config' | 'dingtalk' | 'knowledge' | 'model' } | null
 
 export interface RuntimeParameterEntry {
   id: string
@@ -130,6 +130,10 @@ export function buildRuntimeParametersOverview(input: RuntimeParametersOverviewI
     id: 'knowledge.connection', group: 'other', name: '知识库连接地址 / 密钥 / 嵌入模型', value: '在企业知识库页查看',
     source: 'page', timing: '立即', where: '企业知识库 · 连接配置', link: '/knowledge', owner: { kind: 'module', module: 'knowledge' },
   })
+  add({
+    id: 'speech.connection', group: 'other', name: '语音识别开关 / 模型 / 上游地址 / 密钥', value: '在模型治理页查看',
+    source: 'page', timing: '下一次语音输入', where: '模型治理 · 语音识别', link: '/model-governance', owner: { kind: 'module', module: 'model' },
+  })
 
   const toolTimeouts = Object.values(platformToolContracts).map(contract => contract.timeoutMs / 1000)
   const fixed: Array<[string, string, string, RuntimeParameterSource, string, string]> = [
@@ -141,7 +145,7 @@ export function buildRuntimeParametersOverview(input: RuntimeParametersOverviewI
     ['fixed.sizes', '大小上限', `产物 ${formatMegabytes(ARTIFACT_LIMITS.maxFileBytes)} / 合计 ${formatMegabytes(ARTIFACT_LIMITS.maxTotalBytes)} / ${ARTIFACT_LIMITS.maxFiles} 个 · 知识库文档 ${formatMegabytes(maxKnowledgeUploadBytes)} · Skill 包 ${formatMegabytes(MAX_SKILL_UPLOAD_BYTES)}`, 'builtin', '—', '不可修改（前后端共用）'],
     ['fixed.model_retry', '模型请求重试', `最多 ${MODEL_ROUTE_RETRY_POLICY.maxRetries} 次`, 'builtin', '—', '不可修改（与 DSH 耦合）'],
     ['fixed.tool_timeouts', '平台工具超时', `${Math.min(...toolTimeouts)}～${Math.max(...toolTimeouts)} 秒`, 'builtin', '—', '不可修改（工具契约）'],
-    ['fixed.background_lanes', '后台车道并发', `发布试运行 ${backgroundLaneMaxConcurrent['agent-release-trial']} · 项目档案员 ${backgroundLaneMaxConcurrent['project-archive']} · 会话摘要 ${backgroundLaneMaxConcurrent['session-summary']}`, 'builtin', '—', '不可修改'],
+    ['fixed.background_lanes', '后台车道并发', `发布试运行 ${backgroundLaneMaxConcurrent['agent-release-trial']} · 会话摘要 ${backgroundLaneMaxConcurrent['session-summary']}`, 'builtin', '—', '不可修改'],
     ['fixed.automation_pending', '自动任务待执行上限', `每人 ${defaultAutomationConfig.userPendingLimit} · 全局 ${defaultAutomationConfig.globalPendingLimit}`, 'builtin', '—', '不可修改'],
     ['fixed.database_pool', '数据库连接池', String(DATABASE_POOL_SIZE), 'builtin', '—', '不可修改'],
     ['fixed.password_hash', '密码计算并发', '默认 min(4, CPU 核数)，至少 2', 'env', '重启后', '改环境变量后重启'],

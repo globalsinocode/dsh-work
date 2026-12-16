@@ -1,6 +1,7 @@
+import { tenantId } from '../../../domain/tenant.ts'
 import { randomUUID } from 'node:crypto'
 
-import type { AgentRecommendationView, ChatMessage, RunStep, SkillDraftView, TaskRun, TaskRunError } from '../../../domain/types.ts'
+import type { AgentPlanView, AgentRecommendationView, AgentUserQuestionView, ChatMessage, McpSkipView, RunStep, SkillDraftView, TaskRun, TaskRunError } from '../../../domain/types.ts'
 import { deriveTaskResult, type TaskResult, type TaskResultEvidence, type TaskResultOutcome } from '../../../domain/task-result.ts'
 import type { DatabaseClient, DatabaseTransaction } from '../../../infrastructure/postgres/database.ts'
 import type postgres from 'postgres'
@@ -8,13 +9,20 @@ import type { JsonObject, RunState } from '../../../domain/run-state.ts'
 import { PostgresWorkspaceService, readableWorkspacePredicate } from './postgres-workspace-service.ts'
 import { authorizationDenied, requestInvalid, workspaceAccessDenied } from '../../../domain/authorization-errors.ts'
 import { workspaceStateConflict } from './workspace-state-conflict-error.ts'
-import { artifactTextPreviewColumns, withTextPreview, type ArtifactTextPreviewState } from './artifact-text-preview.ts'
+import {
+  artifactTextPreviewColumns,
+  artifactTextPreviewJoinSql,
+  artifactTextPreviewSelectSql,
+  withTextPreview,
+  type ArtifactTextPreviewState,
+} from './artifact-text-preview.ts'
 import { stateConflict } from '../../../domain/request-errors.ts'
 import type { ContextMessage, MessagePosition, StoredConversationSummary } from '../../../domain/conversation-context.ts'
 import { recordMentionNotifications } from '../../notification/user-notification-writer.ts'
 import { stripCitationFooters } from '../../../domain/citation-footer.ts'
+import { formatHourMinuteZh, formatMonthDayTimeZh } from '../../../domain/date-format.ts'
+import { notifyWorkspaceActivity } from '../../../infrastructure/events/workspace-activity-notifier.ts'
 
-const tenantId = 'tenant-dsh-work'
 const conversationHistoryMessageLimit = 12
 const conversationHistoryCharacterLimit = 24_000
 /** SSE 活动轮询跟踪的最近活跃会话数上限（评审 M8 查询边界）。 */
@@ -195,11 +203,26 @@ export interface AgentRecommendationReader {
   loadForRuns(runIds: string[], viewerUserId: string): Promise<AgentRecommendationView[]>
 }
 
+export interface AgentUserQuestionReader {
+  loadForRuns(runIds: string[], viewerUserId: string): Promise<AgentUserQuestionView[]>
+}
+
+export interface AgentPlanReader {
+  loadForRuns(runIds: string[], viewerUserId: string): Promise<AgentPlanView[]>
+}
+
+export interface McpSkipReader {
+  loadForRuns(runIds: string[], viewerUserId: string): Promise<McpSkipView[]>
+}
+
 export class PostgresConversationRepository {
   private readonly database: DatabaseClient
   private readonly workspaces: PostgresWorkspaceService
   private recommendations?: AgentRecommendationReader
   private skillDrafts?: SkillDraftReader
+  private userQuestions?: AgentUserQuestionReader
+  private plans?: AgentPlanReader
+  private mcpSkips?: McpSkipReader
 
   constructor(database: DatabaseClient, workspaces = new PostgresWorkspaceService(database)) {
     this.database = database
@@ -213,6 +236,21 @@ export class PostgresConversationRepository {
 
   setRecommendationReader(reader: AgentRecommendationReader) {
     this.recommendations = reader
+  }
+
+  /** 功能规则 2.5：会话详情装载提问卡片。生产组装时接入；测试替身未接时详情不含提问。 */
+  setUserQuestionReader(reader: AgentUserQuestionReader) {
+    this.userQuestions = reader
+  }
+
+  /** 功能规则 2.6：会话详情装载计划卡片。生产组装时接入；测试替身未接时详情不含计划。 */
+  setPlanReader(reader: AgentPlanReader) {
+    this.plans = reader
+  }
+
+  /** MCP 员工个人授权方案 5.2：会话详情装载没有加载的个人授权 Connector。测试替身未接时详情不含。 */
+  setMcpSkipReader(reader: McpSkipReader) {
+    this.mcpSkips = reader
   }
 
   /**
@@ -270,7 +308,7 @@ export class PostgresConversationRepository {
         createdAt: row.createdAt.toISOString(),
       }
     }
-    // 评审高2：团队会话的 INSERT 必须与「空间活跃 + 当前成员非 viewer」的复核
+    // 评审高2：团队会话的 INSERT 必须与「空间活跃 + 仍是成员」的复核
     // 在同一个空间锁事务里完成，否则预检到插入之间归档/撤权仍能穿透。
     // 个人空间保持本人规则不变；调用方已持有事务时（自动化受理）由其自治。
     if (!tx) {
@@ -279,7 +317,7 @@ export class PostgresConversationRepository {
          where tenant_id = ${tenantId} and id = ${workspaceId}
       `
       if (workspace?.type === 'team') {
-        return this.database.begin(async transaction => {
+        const created = await this.database.begin(async transaction => {
           const [locked] = await transaction<{ id: string; status: string }[]>`
             select id, status from workspaces
              where tenant_id = ${tenantId} and id = ${workspaceId}
@@ -293,15 +331,18 @@ export class PostgresConversationRepository {
              where tenant_id = ${tenantId} and workspace_id = ${workspaceId}
                and user_id = ${input.userId}
           `
-          if (!member) throw workspaceAccessDenied()
-          if (member.role === 'viewer') {
-            throw authorizationDenied('当前用户角色没有权限创建共享会话')
+          if (!member) {
+            throw authorizationDenied('当前空间身份没有权限创建共享会话')
           }
           return insertSession(transaction)
         })
+        notifyWorkspaceActivity(workspaceId)
+        return created
       }
     }
-    return insertSession(tx ?? this.database)
+    const created = await insertSession(tx ?? this.database)
+    if (!tx) notifyWorkspaceActivity(workspaceId)
+    return created
   }
 
   /**
@@ -384,8 +425,7 @@ export class PostgresConversationRepository {
       if (!workspace) throw authorizationDenied('Session 不存在或不可访问')
       await this.requireWritableWorkspace(workspace.id, userId, transaction)
       // 移除共享会话改变全队入口，属团队写入而非个人隐藏：团队会话的创建者
-      // 还必须持有非 viewer 角色。readableWorkspacePredicate 放行 viewer，
-      // 因此必须在空间锁内单独复核——成员降级与归档都在锁序内串行化。
+      // 还必须仍是成员，在空间锁内单独复核——成员移出与归档都在锁序内串行化。
       if (workspace.type === 'team') {
         const [membership] = await transaction<{ role: string }[]>`
           select member_role as role
@@ -394,8 +434,8 @@ export class PostgresConversationRepository {
              and workspace_id = ${workspace.id}
              and user_id = ${userId}
         `
-        if (!membership || membership.role === 'viewer') {
-          throw authorizationDenied('当前用户角色没有权限移除该共享会话')
+        if (!membership) {
+          throw authorizationDenied('当前空间身份没有权限移除该共享会话')
         }
       }
       const [session] = await transaction<{ id: string; title: string; workspaceId: string; status: string }[]>`
@@ -430,7 +470,11 @@ export class PostgresConversationRepository {
         update workspaces set team_auth_revision = team_auth_revision + 1
          where tenant_id = ${tenantId} and id = ${session.workspaceId}
       `
-      return { sessionId: session.id, title: session.title, archived: true as const, removedFromHistory: true as const, physicalDeletion: false as const }
+      return { sessionId: session.id, title: session.title, workspaceId: session.workspaceId,
+        archived: true as const, removedFromHistory: true as const, physicalDeletion: false as const }
+    }).then(({ workspaceId, ...rest }) => {
+      notifyWorkspaceActivity(workspaceId)
+      return rest
     })
   }
 
@@ -449,21 +493,24 @@ export class PostgresConversationRepository {
     notSentToModel?: boolean
   }) {
     const id = input.messageId ?? `message-${randomUUID()}`
-    await this.database.begin(async (transaction) => {
+    const workspaceId = await this.database.begin(async (transaction) => {
       await transaction`
         insert into messages (id, tenant_id, session_id, run_id, role, content, sender_user_id, not_sent_to_model)
         values (${id}, ${tenantId}, ${input.sessionId}, ${input.runId ?? null}, ${input.role}, ${input.content},
                 ${input.senderUserId ?? null}, ${input.notSentToModel ?? false})
         on conflict (id) do nothing
       `
-      await transaction`
+      const [sessionRow] = await transaction<{ workspaceId: string | null }[]>`
         update sessions set last_active_at = now()
          where tenant_id = ${tenantId} and id = ${input.sessionId}
+         returning workspace_id as "workspaceId"
       `
       if (input.senderUserId && input.mentionedUserIds?.length) {
         await recordMentions(transaction, id, input.sessionId, input.senderUserId, input.mentionedUserIds)
       }
+      return sessionRow?.workspaceId ?? null
     })
+    notifyWorkspaceActivity(workspaceId)
     return id
   }
 
@@ -471,7 +518,7 @@ export class PostgresConversationRepository {
    * TW-10 shared-discussion commit. The orchestration-layer write check is only
    * a fast fail — this transaction takes the same workspaces → sessions lock
    * order as `archiveSession`/`createRun` and re-asserts 「空间活跃 + 会话活跃 +
-   * 调用者仍是非只读成员」inside the lock, so a demotion, removal or archive
+   * 调用者仍是空间成员」inside the lock, so a demotion, removal or archive
    * landing between the pre-check and the commit cannot slip a message in.
    * Message insert and the activity bump commit together; a client-supplied
    * deterministic message id makes retries idempotent.
@@ -483,6 +530,8 @@ export class PostgresConversationRepository {
     messageId: string
     /** D38：@ 的同事；只为现任成员登记提醒。 */
     mentionedUserIds?: string[]
+    /** 新消息写入后、同一事务内执行（如项目任务的自动推进与当前进展）；抛错时消息一并回滚。重放不执行。 */
+    afterInsert?: (transaction: DatabaseTransaction) => Promise<void>
   }): Promise<{ messageId: string; created: boolean }> {
     return this.database.begin(async (transaction) => {
       const [locked] = await transaction<{
@@ -508,8 +557,8 @@ export class PostgresConversationRepository {
            and wm.workspace_id = ${locked.workspaceId}
            and wm.user_id = ${input.userId}
       `
-      if (!membership || membership.role === 'viewer') {
-        throw authorizationDenied('当前用户角色没有权限在该会话中发言')
+      if (!membership) {
+        throw authorizationDenied('当前空间身份没有权限在该会话中发言')
       }
       const [inserted] = await transaction<{ id: string }[]>`
         insert into messages (id, tenant_id, session_id, run_id, role, content, sender_user_id)
@@ -525,7 +574,8 @@ export class PostgresConversationRepository {
         if (input.mentionedUserIds?.length) {
           await recordMentions(transaction, input.messageId, input.sessionId, input.userId, input.mentionedUserIds)
         }
-        return { messageId: input.messageId, created: true }
+        await input.afterInsert?.(transaction)
+        return { messageId: input.messageId, created: true, workspaceId: locked.workspaceId }
       }
       // 键冲突即同一次逻辑请求的重放：必须核对确实是「同会话、同发送者、
       // 同消息类型、同正文」的同一条消息（M-R2）——不能仅凭相同内容认定
@@ -547,7 +597,10 @@ export class PostgresConversationRepository {
         || existing.content !== input.content) {
         throw workspaceStateConflict('幂等键已被其他消息占用，请更换 idempotencyKey 后重试')
       }
-      return { messageId: input.messageId, created: false }
+      return { messageId: input.messageId, created: false, workspaceId: null as string | null }
+    }).then(({ workspaceId, ...rest }) => {
+      if (rest.created) notifyWorkspaceActivity(workspaceId)
+      return rest
     })
   }
 
@@ -902,10 +955,10 @@ export class PostgresConversationRepository {
              latest.id as "latestRunId", latest.status as "latestRunStatus",
              (w.status = 'active' and (w.workspace_type = 'personal' or exists (
                 select 1 from workspace_members m where m.tenant_id = w.tenant_id and m.workspace_id = w.id
-                  and m.user_id = ${input.actorUserId} and m.member_role <> 'viewer'))) as "canContinue",
+                  and m.user_id = ${input.actorUserId}))) as "canContinue",
              (w.status = 'active' and (w.workspace_type = 'personal' or exists (
                 select 1 from workspace_members rm where rm.tenant_id = w.tenant_id and rm.workspace_id = w.id
-                  and rm.user_id = ${input.actorUserId} and rm.member_role <> 'viewer'))
+                  and rm.user_id = ${input.actorUserId}))
               and not exists (select 1 from runs live where live.tenant_id = s.tenant_id
                and live.session_id = s.id and live.status in ('queued', 'running', 'waiting', 'cancel_requested'))) as "canRemove"
         from sessions s
@@ -1070,11 +1123,22 @@ export class PostgresConversationRepository {
   async getTaskResult(runId: string, userId: string): Promise<{ result: TaskResult; workspaceId: string } | null> {
     const row = await this.findTaskRow(runId, userId)
     if (!row) return null
-    const messageIds = await this.database<{ id: string }[]>`
-      select id from messages
-       where tenant_id = ${tenantId} and run_id = ${row.id} and role = 'assistant'
-    `
-    const evidence = await this.loadTaskResultEvidence(row, new Set(messageIds.map(message => message.id)))
+    const [messageIds, evidenceByRun] = await Promise.all([
+      this.database<{ id: string }[]>`
+        select id from messages
+         where tenant_id = ${tenantId} and run_id = ${row.id} and role = 'assistant'
+      `,
+      this.loadTaskBundlesBatch({
+        rows: [row],
+        evidenceRunIds: row.currentAttemptId ? [row.id] : [],
+        evidenceAttemptIds: row.currentAttemptId ? [row.currentAttemptId] : [],
+        threadArtifactRunIds: [],
+        attachmentRunIds: [],
+        multiTurnSessionIds: [],
+      }),
+    ])
+    const committed = new Set(messageIds.map(message => message.id))
+    const evidence = buildTaskResultEvidence(row, committed, evidenceByRun)
     return { result: deriveTaskResult(evidence), workspaceId: row.workspaceId }
   }
 
@@ -1095,70 +1159,113 @@ export class PostgresConversationRepository {
     `
     if (!rows.length) return outcomes
     const attemptIds = rows.map(row => row.currentAttemptId).filter((id): id is string => id !== null)
-    const events = attemptIds.length
-      ? await this.database<Array<EventRow & { attemptId: string }>>`
-          select e.id, e.event_type as "eventType", e.display_message as "displayMessage",
-                 e.safe_metadata as "safeMetadata", e.occurred_at as "occurredAt",
-                 e.attempt_id as "attemptId"
-            from run_events e
-           where e.tenant_id = ${tenantId} and e.attempt_id = any(${attemptIds})
-             and e.safe_metadata->>'late' is distinct from 'true'
-           order by e.attempt_id asc, e.sequence asc
-        `
-      : []
-    const messageIds = await this.database<{ id: string; runId: string }[]>`
-      select id, run_id as "runId" from messages
-       where tenant_id = ${tenantId} and run_id = any(${runIds}) and role = 'assistant'
+    type RawOutcomeBundle = {
+      events: Array<Omit<EventRow, 'occurredAt'> & { occurredAt: string; attemptId: string }>
+      messageIds: Array<{ id: string; runId: string }>
+      artifacts: Array<Omit<ArtifactRow, 'createdAt'> & { createdAt: string; sourceRunId: string; sourceAttemptId: string | null }>
+      toolAudits: Array<Omit<ToolAuditRow, 'occurredAt'> & { occurredAt: string; attemptId: string }>
+      unknownOperations: Array<{ id: string; attemptId: string; runId: string; actionRef: string }>
+    }
+    const [bundle] = await this.database<RawOutcomeBundle[]>`
+      select
+        coalesce((
+          select jsonb_agg(to_jsonb(ev)) from (
+            select e.id, e.event_type as "eventType", e.display_message as "displayMessage",
+                   e.safe_metadata as "safeMetadata", e.occurred_at as "occurredAt",
+                   e.attempt_id as "attemptId"
+              from run_events e
+             where ${attemptIds.length > 0}
+               and e.tenant_id = ${tenantId} and e.attempt_id = any(${attemptIds}::text[])
+               and e.safe_metadata->>'late' is distinct from 'true'
+             order by e.attempt_id asc, e.sequence asc
+          ) ev
+        ), '[]'::jsonb) as events,
+        coalesce((
+          select jsonb_agg(to_jsonb(msg)) from (
+            select id, run_id as "runId" from messages
+             where tenant_id = ${tenantId} and run_id = any(${runIds}::text[]) and role = 'assistant'
+          ) msg
+        ), '[]'::jsonb) as "messageIds",
+        coalesce((
+          select jsonb_agg(to_jsonb(art)) from (
+            select a.id, av.id as "artifactVersionId", a.name, a.artifact_type as "artifactType", av.version_no as version,
+                   f.size_bytes as "sizeBytes", av.created_at as "createdAt", a.workspace_id as "workspaceId",
+                   f.id as "fileId",
+                   ${this.canReferenceSql()} as "canReference", ${artifactTextPreviewSelectSql(this.database)},
+                   av.source_run_id as "sourceRunId", av.source_attempt_id as "sourceAttemptId"
+              from artifact_versions av
+              join artifacts a on a.tenant_id = av.tenant_id and a.id = av.artifact_id
+              join file_objects f on f.tenant_id = av.tenant_id and f.id = av.file_object_id
+              ${artifactTextPreviewJoinSql(this.database)}
+             where av.tenant_id = ${tenantId} and av.source_run_id = any(${runIds}::text[])
+             order by av.version_no desc
+          ) art
+        ), '[]'::jsonb) as artifacts,
+        coalesce((
+          select jsonb_agg(to_jsonb(tal)) from (
+            select tal.id, tal.parameter_summary as "parameterSummary", tal.result,
+                   tal.occurred_at as "occurredAt", tal.attempt_id as "attemptId"
+              from tool_audit_logs tal
+             where ${attemptIds.length > 0}
+               and tal.tenant_id = ${tenantId} and tal.attempt_id = any(${attemptIds}::text[])
+             order by tal.occurred_at asc
+          ) tal
+        ), '[]'::jsonb) as "toolAudits",
+        coalesce((
+          select jsonb_agg(to_jsonb(op)) from (
+            select id, attempt_id as "attemptId", run_id as "runId", action_ref as "actionRef"
+              from task_operations
+             where ${attemptIds.length > 0}
+               and tenant_id = ${tenantId} and attempt_id = any(${attemptIds}::text[]) and status = 'unknown'
+            union all
+            select id, attempt_id as "attemptId", run_id as "runId",
+                   concat('MCP ', capability_name, ' (', connector_id, ')') as "actionRef"
+              from mcp_invocation_audits
+             where ${attemptIds.length > 0}
+               and tenant_id = ${tenantId} and attempt_id = any(${attemptIds}::text[])
+               and result = 'unknown' and resolved_result is null
+          ) op
+        ), '[]'::jsonb) as "unknownOperations"
     `
-    const artifacts = await this.database<Array<ArtifactRow & { sourceRunId: string; sourceAttemptId: string | null }>>`
-      select a.id, av.id as "artifactVersionId", a.name, a.artifact_type as "artifactType", av.version_no as version,
-             f.size_bytes as "sizeBytes", av.created_at as "createdAt", a.workspace_id as "workspaceId",
-             f.id as "fileId",
-             ${this.canReferenceSql()} as "canReference", ${artifactTextPreviewColumns(this.database)},
-             av.source_run_id as "sourceRunId", av.source_attempt_id as "sourceAttemptId"
-        from artifact_versions av
-        join artifacts a on a.tenant_id = av.tenant_id and a.id = av.artifact_id
-        join file_objects f on f.tenant_id = av.tenant_id and f.id = av.file_object_id
-       where av.tenant_id = ${tenantId} and av.source_run_id = any(${runIds})
-       order by av.version_no desc
-    `
-    const toolAudits = attemptIds.length
-      ? await this.database<Array<ToolAuditRow & { attemptId: string }>>`
-          select tal.id, tal.parameter_summary as "parameterSummary", tal.result,
-                 tal.occurred_at as "occurredAt", tal.attempt_id as "attemptId"
-            from tool_audit_logs tal
-           where tal.tenant_id = ${tenantId} and tal.attempt_id = any(${attemptIds})
-           order by tal.occurred_at asc
-        `
-      : []
-    const unknownOperations = attemptIds.length
-      ? await this.database<Array<{ id: string; attemptId: string; runId: string; actionRef: string }>>`
-          select id, attempt_id as "attemptId", run_id as "runId", action_ref as "actionRef"
-            from task_operations where tenant_id = ${tenantId} and attempt_id = any(${attemptIds}) and status = 'unknown'
-          union all
-          select id, attempt_id as "attemptId", run_id as "runId",
-                 concat('MCP ', capability_name, ' (', connector_id, ')') as "actionRef"
-            from mcp_invocation_audits
-           where tenant_id = ${tenantId} and attempt_id = any(${attemptIds}) and result = 'unknown' and resolved_result is null
-        `
-      : []
+    const eventsByAttempt = groupByKey(
+      (bundle?.events ?? []).map(event => ({ ...event, occurredAt: new Date(event.occurredAt) })),
+      event => event.attemptId,
+    )
+    const committedByRun = new Map<string, Set<string>>()
+    for (const message of bundle?.messageIds ?? []) {
+      let set = committedByRun.get(message.runId)
+      if (!set) {
+        set = new Set()
+        committedByRun.set(message.runId, set)
+      }
+      set.add(message.id)
+    }
+    const artifactsByRunAttempt = groupByKey(
+      (bundle?.artifacts ?? []).map(artifact => ({ ...artifact, createdAt: new Date(artifact.createdAt) })),
+      artifact => `${artifact.sourceRunId}\u0000${artifact.sourceAttemptId ?? ''}`,
+    )
+    const toolAuditsByAttempt = groupByKey(
+      (bundle?.toolAudits ?? []).map(audit => ({ ...audit, occurredAt: new Date(audit.occurredAt) })),
+      audit => audit.attemptId,
+    )
+    const unknownOpsByRunAttempt = groupByKey(
+      bundle?.unknownOperations ?? [],
+      op => `${op.runId}\u0000${op.attemptId}`,
+    )
     for (const row of rows) {
-      const committed = new Set(messageIds.filter(message => message.runId === row.id).map(message => message.id))
+      const attemptId = row.currentAttemptId
+      const runAttemptKey = attemptId ? `${row.id}\u0000${attemptId}` : ''
       const evidence: TaskResultEvidence = {
         run: { id: row.id, status: row.status, updatedAt: row.updatedAt },
-        attemptId: row.currentAttemptId,
-        events: events.filter(event => event.attemptId === row.currentAttemptId),
-        committedMessageIds: committed,
-        artifacts: artifacts
-          // 与 loadTaskResultEvidence 同口径：只认当前 Attempt 登记的成果，
-          // 历史 Attempt 的交付不并入本次核验（I-06 评审）。
-          .filter(artifact => artifact.sourceRunId === row.id && artifact.sourceAttemptId === row.currentAttemptId)
-          .map(artifact => mapArtifactEvidenceRow(artifact, row.id)),
-        unknownOperations: unknownOperations.filter(operation => operation.runId === row.id && operation.attemptId === row.currentAttemptId),
+        attemptId,
+        events: attemptId ? (eventsByAttempt.get(attemptId) ?? []) : [],
+        committedMessageIds: committedByRun.get(row.id) ?? new Set(),
+        artifacts: attemptId
+          ? (artifactsByRunAttempt.get(runAttemptKey) ?? []).map(artifact => mapArtifactEvidenceRow(artifact, row.id))
+          : [],
+        unknownOperations: attemptId ? (unknownOpsByRunAttempt.get(runAttemptKey) ?? []) : [],
         sources: [],
-        toolAudits: toolAudits
-          .filter(audit => audit.attemptId === row.currentAttemptId)
-          .map(mapToolAuditRow),
+        toolAudits: attemptId ? (toolAuditsByAttempt.get(attemptId) ?? []).map(mapToolAuditRow) : [],
         runError: row.status === 'failed' ? toRunError(row.id, row.errorCode) : null,
       }
       outcomes.set(row.id, deriveTaskResult(evidence).outcome)
@@ -1255,10 +1362,29 @@ export class PostgresConversationRepository {
          or ${teamRunIds.length ? this.database`m.run_id = any(${teamRunIds})` : this.database`false`})`,
       this.database`order by m.created_at asc, m.id asc`,
     )
+    const bySession = new Map<string, MessageRow[]>()
+    const byTeamRun = new Map<string, MessageRow[]>()
+    for (const message of messages) {
+      let sessionList = bySession.get(message.sessionId)
+      if (!sessionList) {
+        sessionList = []
+        bySession.set(message.sessionId, sessionList)
+      }
+      sessionList.push(message)
+      if (message.runId) {
+        const key = `${message.sessionId}\u0000${message.runId}`
+        let runList = byTeamRun.get(key)
+        if (!runList) {
+          runList = []
+          byTeamRun.set(key, runList)
+        }
+        runList.push(message)
+      }
+    }
     for (const row of rows) {
       byRun.set(row.id, row.workspaceType === 'team'
-        ? messages.filter(message => message.sessionId === row.sessionId && message.runId === row.id)
-        : messages.filter(message => message.sessionId === row.sessionId))
+        ? (byTeamRun.get(`${row.sessionId}\u0000${row.id}`) ?? [])
+        : (bySession.get(row.sessionId) ?? []))
     }
     return byRun
   }
@@ -1272,37 +1398,48 @@ export class PostgresConversationRepository {
    * push events without an extra event table. Callers authorize separately.
    */
   async listWorkspaceSessionActivity(workspaceId: string) {
-    // 有界活跃集（评审 M8）：先按 last_active_at 走索引取最近 500 个会话，
-    // 昂贵的 max(runs.updated_at) 只对这些会话计算。被挤出窗口的旧会话一旦
-    // 有写入会推高 last_active_at 重新进入窗口，下一拍即被检测到。
-    const sessions = await this.database<{ sessionId: string; activityAt: Date; activityEpoch: number }[]>`
-      select s.id as "sessionId",
-             activity.activity_at as "activityAt",
-             extract(epoch from activity.activity_at)::float8 as "activityEpoch"
-        from sessions s
-        cross join lateral (
-          select greatest(
-                   s.last_active_at,
-                   coalesce(
-                     (select max(r.updated_at) from runs r
-                       where r.tenant_id = s.tenant_id and r.session_id = s.id),
-                     s.last_active_at
-                   )
-                 ) as activity_at
-        ) activity
-       where s.tenant_id = ${tenantId} and s.workspace_id = ${workspaceId}
-         and s.status = 'active' and s.audience = 'workbench'
-       order by s.last_active_at desc, s.id desc
-       limit ${workspaceSessionActivitySessionLimit}
+    // 有界活跃集（评审 M8）+ 单 SQL 同时带回 workspaces.team_auth_revision（M-R4），
+    // 消除原先额外查一次 workspaces 表的往返。
+    const [row] = await this.database<{
+      revision: number
+      sessions: Array<{ sessionId: string; activityAt: string; activityEpoch: number }>
+    }[]>`
+      select
+        coalesce((
+          select team_auth_revision from workspaces
+           where tenant_id = ${tenantId} and id = ${workspaceId}
+        ), 0)::integer as revision,
+        coalesce((
+          select jsonb_agg(to_jsonb(sa)) from (
+            select s.id as "sessionId",
+                   activity.activity_at as "activityAt",
+                   extract(epoch from activity.activity_at)::float8 as "activityEpoch"
+              from sessions s
+              cross join lateral (
+                select greatest(
+                         s.last_active_at,
+                         coalesce(
+                           (select max(r.updated_at) from runs r
+                             where r.tenant_id = s.tenant_id and r.session_id = s.id),
+                           s.last_active_at
+                         )
+                       ) as activity_at
+              ) activity
+             where s.tenant_id = ${tenantId} and s.workspace_id = ${workspaceId}
+               and s.status = 'active' and s.audience = 'workbench'
+             order by s.last_active_at desc, s.id desc
+             limit ${workspaceSessionActivitySessionLimit}
+          ) sa
+        ), '[]'::jsonb) as sessions
     `
-    // team_auth_revision 随页返回（M-R4）：归档在同一事务里 bump 修订号，
-    // 订阅方以「修订号变化」作为提交后一致的归档变更信号，做无时间过滤的
-    // 补扫——不再只靠 last_active_at 与某个时间水位线比较。
-    const [workspace] = await this.database<{ revision: number }[]>`
-      select team_auth_revision as revision from workspaces
-       where tenant_id = ${tenantId} and id = ${workspaceId}
-    `
-    return { sessions, revision: workspace?.revision ?? 0 }
+    return {
+      sessions: (row?.sessions ?? []).map(item => ({
+        sessionId: item.sessionId,
+        activityAt: new Date(item.activityAt),
+        activityEpoch: item.activityEpoch,
+      })),
+      revision: row?.revision ?? 0,
+    }
   }
 
   /**
@@ -1458,136 +1595,243 @@ export class PostgresConversationRepository {
   }
 
   /**
-   * I-06：装配版本化任务结果的核验证据。全部来自持久化记录——当前
-   * Attempt 的 run_events（含 safe_metadata 遥测）、Run 已提交的
-   * assistant 消息 id、当前 Attempt 登记的 artifact_versions 与
-   * tool_audit_logs 记录；成果按 source_attempt_id 关联到当前 Attempt，
-   * 前一次 Attempt 登记的成果不得计入本次交付核验。
-   * 不从回答正文或运行时内存猜测。
+   * 将原先 9 条串行查询（run_events、artifact_versions、run_knowledge_citations、tool_audit_logs、
+   * unknownOperations、appliedOperations、threadArtifacts、runAttachments、sessionRuns）合并为
+   * 单条 PostgreSQL CTE 批量聚合查询，并在内存中按 Map 预分组（O(N + M)）。
    */
-  private async loadTaskResultEvidence(
-    row: TaskRow,
-    committedMessageIds: ReadonlySet<string>,
-  ): Promise<TaskResultEvidence> {
-    const evidence = await this.loadTaskResultEvidenceBatch([row], new Map([[row.id, committedMessageIds]]))
-    return evidence.get(row.id)!
-  }
-
-  /**
-   * loadTaskResultEvidence 的批量形态（任务列表 N+1 治理）：各类证据按
-   * run_id / attempt_id = any(...) 一次取回，再按 Run 与其当前 Attempt 分组，
-   * 口径与单条完全一致——只认当前 Attempt 的事件、成果、引用与操作。
-   */
-  private async loadTaskResultEvidenceBatch(
-    rows: TaskRow[],
-    committedByRun: ReadonlyMap<string, ReadonlySet<string>>,
-    options: { skipResultEvidence?: boolean } = {},
-  ): Promise<Map<string, TaskResultEvidence>> {
-    const withAttempt = options.skipResultEvidence ? [] : rows.filter((row): row is TaskRow & { currentAttemptId: string } => row.currentAttemptId !== null)
-    const runIds = withAttempt.map(row => row.id)
-    const attemptIds = withAttempt.map(row => row.currentAttemptId)
-    const events = attemptIds.length
-      ? await this.database<Array<EventRow & { attemptId: string }>>`
-          select id, event_type as "eventType", display_message as "displayMessage",
-                 safe_metadata as "safeMetadata", occurred_at as "occurredAt", attempt_id as "attemptId"
-            from run_events
-           where tenant_id = ${tenantId} and attempt_id = any(${attemptIds})
-             and safe_metadata->>'late' is distinct from 'true'
-           order by attempt_id asc, sequence asc
-        `
-      : []
-    const artifacts = runIds.length
-      ? await this.database<Array<ArtifactRow & { sourceRunId: string; sourceAttemptId: string }>>`
-          select a.id, av.id as "artifactVersionId", a.name, a.artifact_type as "artifactType", av.version_no as version,
-                 f.size_bytes as "sizeBytes", av.created_at as "createdAt", a.workspace_id as "workspaceId",
-                 f.id as "fileId",
-                 ${this.canReferenceSql()} as "canReference", ${artifactTextPreviewColumns(this.database)},
-                 av.source_run_id as "sourceRunId", av.source_attempt_id as "sourceAttemptId"
-            from artifact_versions av
-            join artifacts a on a.tenant_id = av.tenant_id and a.id = av.artifact_id
-            join file_objects f on f.tenant_id = av.tenant_id and f.id = av.file_object_id
-           where av.tenant_id = ${tenantId} and av.source_run_id = any(${runIds})
-             and av.source_attempt_id = any(${attemptIds})
-           order by av.version_no desc
-        `
-      : []
-    const sources = runIds.length
-      ? await this.database<Array<SourceRow & { runId: string; attemptId: string }>>`
-          select id, title, file_name as "fileName", knowledge_base_name as "knowledgeBaseName",
-                 document_updated_at as "updatedAt", excerpt, run_id as "runId", attempt_id as "attemptId"
-            from run_knowledge_citations
-           where tenant_id = ${tenantId} and run_id = any(${runIds})
-             and attempt_id = any(${attemptIds})
-           order by ordinal
-        `
-      : []
-    const toolAudits = attemptIds.length
-      ? await this.database<Array<ToolAuditRow & { attemptId: string }>>`
-          select id, parameter_summary as "parameterSummary", result, occurred_at as "occurredAt",
-                 attempt_id as "attemptId"
-            from tool_audit_logs
-           where tenant_id = ${tenantId} and attempt_id = any(${attemptIds})
-           order by occurred_at asc
-        `
-      : []
-    const unknownOperations = runIds.length
-      ? await this.database<Array<{ id: string; actionRef: string; runId: string; attemptId: string }>>`
-          select id, action_ref as "actionRef", run_id as "runId", attempt_id as "attemptId" from task_operations
-           where tenant_id = ${tenantId} and run_id = any(${runIds})
-             and attempt_id = any(${attemptIds}) and status = 'unknown'
-          union all
-          select id, concat('MCP ', capability_name, ' (', connector_id, ')') as "actionRef",
-                 run_id as "runId", attempt_id as "attemptId"
-            from mcp_invocation_audits
-           where tenant_id = ${tenantId} and run_id = any(${runIds})
-             and attempt_id = any(${attemptIds}) and result = 'unknown' and resolved_result is null
-        `
-      : []
-    const appliedOperations = runIds.length
-      ? await this.database<Array<{ id: string; actionRef: string; runId: string; attemptId: string }>>`
-          select id, concat('MCP ', capability_name, ' (', connector_id, ')') as "actionRef",
-                 run_id as "runId", attempt_id as "attemptId"
-            from mcp_invocation_audits
-           where tenant_id = ${tenantId} and run_id = any(${runIds})
-             and attempt_id = any(${attemptIds}) and result = 'unknown' and resolved_result = 'success'
-        `
-      : []
-    const result = new Map<string, TaskResultEvidence>()
-    for (const row of rows) {
-      const attemptId = row.currentAttemptId
-      const ofRun = <T extends { runId: string; attemptId: string }>(items: T[]) =>
-        attemptId ? items.filter(item => item.runId === row.id && item.attemptId === attemptId) : []
-      result.set(row.id, {
-        run: { id: row.id, status: row.status, updatedAt: row.updatedAt },
-        attemptId,
-        events: attemptId
-          ? events.filter(event => event.attemptId === attemptId).map(({ attemptId: _attemptId, ...event }) => event)
-          : [],
-        committedMessageIds: committedByRun.get(row.id) ?? new Set(),
-        artifacts: attemptId
-          ? artifacts
-              .filter(artifact => artifact.sourceRunId === row.id && artifact.sourceAttemptId === attemptId)
-              .map(artifact => mapArtifactEvidenceRow(artifact, row.id))
-          : [],
-        unknownOperations: ofRun(unknownOperations).map(({ id, actionRef }) => ({ id, actionRef })),
-        appliedOperations: ofRun(appliedOperations).map(({ id, actionRef }) => ({ id, actionRef })),
-        sources: ofRun(sources).map(source => ({
-          id: source.id,
-          type: 'knowledge' as const,
-          title: source.title,
-          description: source.excerpt,
-          // 引用快照（功能规则第 11 节）：WeKnora 文档没有版本号与数据范围。
-          fileName: source.fileName || undefined,
-          knowledgeBaseName: source.knowledgeBaseName,
-          updatedAt: formatDate(source.updatedAt),
-        })),
-        toolAudits: attemptId
-          ? toolAudits.filter(audit => audit.attemptId === attemptId).map(mapToolAuditRow)
-          : [],
-        runError: row.status === 'failed' ? toRunError(row.id, row.errorCode) : null,
-      })
+  private async loadTaskBundlesBatch(input: {
+    rows: TaskRow[]
+    evidenceRunIds: string[]
+    evidenceAttemptIds: string[]
+    threadArtifactRunIds: string[]
+    attachmentRunIds: string[]
+    multiTurnSessionIds: string[]
+  }): Promise<LoadedTaskBundles> {
+    const {
+      evidenceRunIds,
+      evidenceAttemptIds,
+      threadArtifactRunIds,
+      attachmentRunIds,
+      multiTurnSessionIds,
+    } = input
+    const allArtifactRunIds = [...new Set([...evidenceRunIds, ...threadArtifactRunIds])]
+    if (
+      evidenceAttemptIds.length === 0
+      && allArtifactRunIds.length === 0
+      && attachmentRunIds.length === 0
+      && multiTurnSessionIds.length === 0
+    ) {
+      return emptyTaskBundles()
     }
-    return result
+    type RawBundleRow = {
+      events: Array<Omit<EventRow, 'occurredAt'> & { occurredAt: string; attemptId: string }>
+      artifacts: Array<Omit<ArtifactRow, 'createdAt'> & {
+        createdAt: string
+        sourceRunId: string
+        sourceAttemptId: string | null
+        isCurrentAttempt: boolean
+      }>
+      sources: Array<Omit<SourceRow, 'updatedAt'> & { updatedAt: string; runId: string; attemptId: string }>
+      toolAudits: Array<Omit<ToolAuditRow, 'occurredAt'> & { occurredAt: string; attemptId: string }>
+      operations: Array<{ kind: 'unknown' | 'applied'; id: string; actionRef: string; runId: string; attemptId: string }>
+      attachments: AttachmentRow[]
+      sessionRuns: Array<{
+        id: string
+        status: RunState
+        requestedBy: string
+        requesterName: string
+        stoppedByName: string | null
+        createdAt: string
+        sessionId: string
+      }>
+    }
+    const [raw] = await this.database<RawBundleRow[]>`
+      select
+        coalesce((
+          select jsonb_agg(to_jsonb(ev)) from (
+            select id, event_type as "eventType", display_message as "displayMessage",
+                   safe_metadata as "safeMetadata", occurred_at as "occurredAt", attempt_id as "attemptId"
+              from run_events
+             where ${evidenceAttemptIds.length > 0}
+               and tenant_id = ${tenantId} and attempt_id = any(${evidenceAttemptIds}::text[])
+               and safe_metadata->>'late' is distinct from 'true'
+             order by attempt_id asc, sequence asc
+          ) ev
+        ), '[]'::jsonb) as events,
+        coalesce((
+          select jsonb_agg(to_jsonb(art)) from (
+            select a.id, av.id as "artifactVersionId", a.name, a.artifact_type as "artifactType", av.version_no as version,
+                   f.size_bytes as "sizeBytes", av.created_at as "createdAt", a.workspace_id as "workspaceId",
+                   f.id as "fileId",
+                   ${this.canReferenceSql()} as "canReference", ${artifactTextPreviewSelectSql(this.database)},
+                   av.source_run_id as "sourceRunId", av.source_attempt_id as "sourceAttemptId",
+                   (av.source_attempt_id is not null and av.source_attempt_id = r.current_attempt_id) as "isCurrentAttempt"
+              from artifact_versions av
+              join artifacts a on a.tenant_id = av.tenant_id and a.id = av.artifact_id
+              join file_objects f on f.tenant_id = av.tenant_id and f.id = av.file_object_id
+              join runs r on r.tenant_id = av.tenant_id and r.id = av.source_run_id
+              ${artifactTextPreviewJoinSql(this.database)}
+             where ${allArtifactRunIds.length > 0}
+               and av.tenant_id = ${tenantId}
+               and av.source_run_id = any(${allArtifactRunIds}::text[])
+               and av.source_attempt_id is not null
+               and (
+                 av.source_attempt_id = r.current_attempt_id
+                 or av.source_attempt_id = any(${evidenceAttemptIds}::text[])
+               )
+             order by av.created_at asc, av.version_no asc
+          ) art
+        ), '[]'::jsonb) as artifacts,
+        coalesce((
+          select jsonb_agg(to_jsonb(src)) from (
+            select id, title, file_name as "fileName", knowledge_base_name as "knowledgeBaseName",
+                   document_updated_at as "updatedAt", excerpt, run_id as "runId", attempt_id as "attemptId"
+              from run_knowledge_citations
+             where ${evidenceRunIds.length > 0 && evidenceAttemptIds.length > 0}
+               and tenant_id = ${tenantId} and run_id = any(${evidenceRunIds}::text[])
+               and attempt_id = any(${evidenceAttemptIds}::text[])
+             order by ordinal
+          ) src
+        ), '[]'::jsonb) as sources,
+        coalesce((
+          select jsonb_agg(to_jsonb(tal)) from (
+            select id, parameter_summary as "parameterSummary", result, occurred_at as "occurredAt",
+                   attempt_id as "attemptId"
+              from tool_audit_logs
+             where ${evidenceAttemptIds.length > 0}
+               and tenant_id = ${tenantId} and attempt_id = any(${evidenceAttemptIds}::text[])
+             order by occurred_at asc
+          ) tal
+        ), '[]'::jsonb) as "toolAudits",
+        coalesce((
+          select jsonb_agg(to_jsonb(op)) from (
+            select 'unknown'::text as kind, id, action_ref as "actionRef",
+                   run_id as "runId", attempt_id as "attemptId"
+              from task_operations
+             where ${evidenceRunIds.length > 0 && evidenceAttemptIds.length > 0}
+               and tenant_id = ${tenantId} and run_id = any(${evidenceRunIds}::text[])
+               and attempt_id = any(${evidenceAttemptIds}::text[]) and status = 'unknown'
+            union all
+            select case when resolved_result is null then 'unknown'::text else 'applied'::text end as kind,
+                   id, concat('MCP ', capability_name, ' (', connector_id, ')') as "actionRef",
+                   run_id as "runId", attempt_id as "attemptId"
+              from mcp_invocation_audits
+             where ${evidenceRunIds.length > 0 && evidenceAttemptIds.length > 0}
+               and tenant_id = ${tenantId} and run_id = any(${evidenceRunIds}::text[])
+               and attempt_id = any(${evidenceAttemptIds}::text[])
+               and result = 'unknown' and (resolved_result is null or resolved_result = 'success')
+          ) op
+        ), '[]'::jsonb) as operations,
+        coalesce((
+          select jsonb_agg(to_jsonb(att)) from (
+            select rif.run_id as "runId", f.original_name as name
+              from run_input_files rif
+              join runs r on r.tenant_id = rif.tenant_id and r.id = rif.run_id
+              join file_objects f on f.tenant_id = rif.tenant_id and f.id = rif.file_id
+             where ${attachmentRunIds.length > 0}
+               and rif.tenant_id = ${tenantId} and rif.run_id = any(${attachmentRunIds}::text[])
+               and not exists (
+                 select 1 from run_input_files earlier
+                   join runs er on er.tenant_id = earlier.tenant_id and er.id = earlier.run_id
+                  where earlier.tenant_id = rif.tenant_id and earlier.file_id = rif.file_id
+                    and er.session_id = r.session_id and er.created_at < r.created_at
+               )
+             group by rif.run_id, rif.file_id, f.original_name
+             order by min(rif.created_at), f.original_name
+          ) att
+        ), '[]'::jsonb) as attachments,
+        coalesce((
+          select jsonb_agg(to_jsonb(sr)) from (
+            select r.id, r.status, r.requested_by as "requestedBy", r.session_id as "sessionId",
+                   ru.display_name as "requesterName", r.created_at as "createdAt",
+                   case when r.status = 'cancelled' then stopper.display_name end as "stoppedByName"
+              from runs r
+              join users ru on ru.tenant_id = r.tenant_id and ru.id = r.requested_by
+              left join users stopper on stopper.tenant_id = r.tenant_id and stopper.id = r.cancel_requested_by
+             where ${multiTurnSessionIds.length > 0}
+               and r.tenant_id = ${tenantId} and r.session_id = any(${multiTurnSessionIds}::text[])
+             order by r.created_at asc
+          ) sr
+        ), '[]'::jsonb) as "sessionRuns"
+    `
+    if (!raw) return emptyTaskBundles()
+    const eventsByAttempt = groupByKey(
+      raw.events.map(({ attemptId, occurredAt, ...rest }) => ({ ...rest, attemptId, occurredAt: new Date(occurredAt) })),
+      event => event.attemptId,
+    )
+    const parsedArtifacts = raw.artifacts.map(artifact => ({
+      ...artifact,
+      createdAt: new Date(artifact.createdAt),
+    }))
+    const evidenceArtifactsByRunAttempt = new Map<string, Array<ArtifactRow & { sourceRunId: string; sourceAttemptId: string }>>()
+    const threadArtifactsByRun = new Map<string, Array<ArtifactRow & { sourceRunId: string }>>()
+    for (const artifact of parsedArtifacts) {
+      if (artifact.sourceAttemptId) {
+        const key = `${artifact.sourceRunId}\u0000${artifact.sourceAttemptId}`
+        let list = evidenceArtifactsByRunAttempt.get(key)
+        if (!list) {
+          list = []
+          evidenceArtifactsByRunAttempt.set(key, list)
+        }
+        list.push({ ...artifact, sourceAttemptId: artifact.sourceAttemptId })
+      }
+      if (artifact.isCurrentAttempt) {
+        let list = threadArtifactsByRun.get(artifact.sourceRunId)
+        if (!list) {
+          list = []
+          threadArtifactsByRun.set(artifact.sourceRunId, list)
+        }
+        list.push(artifact)
+      }
+    }
+    // evidence.artifacts 原 SQL 按 av.version_no desc 排序；threadArtifacts 按 created_at asc, version_no asc（已由 SQL 保证）。
+    for (const list of evidenceArtifactsByRunAttempt.values()) {
+      list.sort((left, right) => right.version - left.version)
+    }
+    const sourcesByRunAttempt = groupByKey(
+      raw.sources.map(source => ({ ...source, updatedAt: new Date(source.updatedAt) })),
+      source => `${source.runId}\u0000${source.attemptId}`,
+    )
+    const toolAuditsByAttempt = groupByKey(
+      raw.toolAudits.map(audit => ({ ...audit, occurredAt: new Date(audit.occurredAt) })),
+      audit => audit.attemptId,
+    )
+    const unknownOpsByRunAttempt = new Map<string, Array<{ id: string; actionRef: string }>>()
+    const appliedOpsByRunAttempt = new Map<string, Array<{ id: string; actionRef: string }>>()
+    for (const op of raw.operations) {
+      const key = `${op.runId}\u0000${op.attemptId}`
+      const target = op.kind === 'applied' ? appliedOpsByRunAttempt : unknownOpsByRunAttempt
+      let list = target.get(key)
+      if (!list) {
+        list = []
+        target.set(key, list)
+      }
+      list.push({ id: op.id, actionRef: op.actionRef })
+    }
+    const attachmentsByRun = new Map<string, string[]>()
+    for (const row of raw.attachments) {
+      let list = attachmentsByRun.get(row.runId)
+      if (!list) {
+        list = []
+        attachmentsByRun.set(row.runId, list)
+      }
+      list.push(row.name)
+    }
+    const sessionRunsBySession = groupByKey(
+      raw.sessionRuns.map(run => ({ ...run, createdAt: new Date(run.createdAt) })),
+      run => run.sessionId,
+    )
+    return {
+      eventsByAttempt,
+      evidenceArtifactsByRunAttempt,
+      threadArtifactsByRun,
+      sourcesByRunAttempt,
+      toolAuditsByAttempt,
+      unknownOpsByRunAttempt,
+      appliedOpsByRunAttempt,
+      attachmentsByRun,
+      sessionRunsBySession,
+    }
   }
 
 
@@ -1688,28 +1932,30 @@ export class PostgresConversationRepository {
       const multiTurnPersonal = row.workspaceType === 'personal' && threadRunIds.length > 1
       return { row, messages, runMessages, threadRunIds, multiTurnPersonal }
     })
-    const evidenceByRun = await this.loadTaskResultEvidenceBatch(rows, new Map(contexts.map(context => [
-      context.row.id,
-      new Set(context.runMessages.filter(message => message.role === 'assistant').map(message => message.id)),
-    ])), options)
-    // 个人会话详情含整段多轮消息：装载各 Run 当前 Attempt 的成果，供前端按 runId 挂卡。
-    // 本轮核验仍只用 evidence → result.artifacts。团队详情消息已按 Run 收窄，与本轮一致。
-    const threadArtifactRows = await this.loadThreadArtifactsForRuns([...new Set(
-      contexts.filter(context => context.multiTurnPersonal).flatMap(context => context.threadRunIds),
-    )])
-    const attachmentsByRun = await this.loadRunAttachments([...new Set(
-      contexts.flatMap(context => [context.row.id, ...context.threadRunIds]),
-    )])
-    // 个人多轮详情：各轮的执行状态，停止或失败且没有回复的历史轮次在其问题下标出，不随新一轮消失。
-    const sessionRuns = await this.loadRunsForSessions([...new Set(
-      contexts.filter(context => context.multiTurnPersonal).map(context => context.row.sessionId),
-    )])
-    return Promise.all(contexts.map(context => this.assembleTask(context, {
-      evidence: evidenceByRun.get(context.row.id)!,
-      threadArtifactRows,
-      attachmentsByRun,
-      sessionRuns,
-    }, viewerUserId)))
+    const withAttempt = options.skipResultEvidence
+      ? []
+      : rows.filter((row): row is TaskRow & { currentAttemptId: string } => row.currentAttemptId !== null)
+    const bundles = await this.loadTaskBundlesBatch({
+      rows,
+      evidenceRunIds: withAttempt.map(row => row.id),
+      evidenceAttemptIds: withAttempt.map(row => row.currentAttemptId),
+      threadArtifactRunIds: [...new Set(
+        contexts.filter(context => context.multiTurnPersonal).flatMap(context => context.threadRunIds),
+      )],
+      attachmentRunIds: [...new Set(
+        contexts.flatMap(context => [context.row.id, ...context.threadRunIds]),
+      )],
+      multiTurnSessionIds: [...new Set(
+        contexts.filter(context => context.multiTurnPersonal).map(context => context.row.sessionId),
+      )],
+    })
+    return Promise.all(contexts.map((context) => {
+      const committed = new Set(
+        context.runMessages.filter(message => message.role === 'assistant').map(message => message.id),
+      )
+      const evidence = buildTaskResultEvidence(context.row, committed, bundles)
+      return this.assembleTask(context, { evidence, bundles }, viewerUserId)
+    }))
   }
 
   private async assembleTask(
@@ -1722,31 +1968,32 @@ export class PostgresConversationRepository {
     },
     loaded: {
       evidence: TaskResultEvidence
-      threadArtifactRows: Array<ArtifactRow & { sourceRunId: string }>
-      attachmentsByRun: Map<string, string[]>
-      sessionRuns: Awaited<ReturnType<PostgresConversationRepository['loadRunsForSessions']>>
+      bundles: LoadedTaskBundles
     },
     viewerUserId?: string,
   ): Promise<TaskRun> {
-    const { evidence, attachmentsByRun } = loaded
-    const threadRunIdSet = new Set(threadRunIds)
+    const { evidence, bundles } = loaded
+    const { attachmentsByRun } = bundles
     const threadArtifacts = multiTurnPersonal
-      ? loaded.threadArtifactRows
-          .filter(artifact => threadRunIdSet.has(artifact.sourceRunId))
-          .map(artifact => mapArtifactRow(artifact, artifact.sourceRunId))
+      ? threadRunIds.flatMap(runId =>
+          (bundles.threadArtifactsByRun.get(runId) ?? []).map(artifact => mapArtifactRow(artifact, artifact.sourceRunId)),
+        )
       : evidence.artifacts.map(item => item.artifact)
     const threadRuns = multiTurnPersonal
-      ? loaded.sessionRuns
-          .filter(run => run.sessionId === row.sessionId)
+      ? (bundles.sessionRunsBySession.get(row.sessionId) ?? [])
           .map(run => ({ runId: run.id, status: mapStatus(run.status), stoppedBy: run.stoppedByName }))
       : undefined
     // 推荐只在个人对话中装配；列表不装载，只有查看单个会话详情时按查看者当前可用同事计算。
-    const recommendations = viewerUserId && this.recommendations && row.workspaceType === 'personal'
-      ? await this.recommendations.loadForRuns([...new Set([row.id, ...threadRunIds])], viewerUserId)
-      : []
-    const skillDrafts = viewerUserId && this.skillDrafts && row.workspaceType === 'personal'
-      ? await this.skillDrafts.loadForRuns([...new Set([row.id, ...threadRunIds])], viewerUserId)
-      : []
+    const runIds = [...new Set([row.id, ...threadRunIds])]
+    const [recommendations, skillDrafts, userQuestions, plans, mcpSkips] = viewerUserId && row.workspaceType === 'personal'
+      ? await Promise.all([
+          this.recommendations ? this.recommendations.loadForRuns(runIds, viewerUserId) : Promise.resolve([]),
+          this.skillDrafts ? this.skillDrafts.loadForRuns(runIds, viewerUserId) : Promise.resolve([]),
+          this.userQuestions ? this.userQuestions.loadForRuns(runIds, viewerUserId) : Promise.resolve([]),
+          this.plans ? this.plans.loadForRuns(runIds, viewerUserId) : Promise.resolve([]),
+          this.mcpSkips ? this.mcpSkips.loadForRuns(runIds, viewerUserId) : Promise.resolve([]),
+        ])
+      : [[], [], [], [], []]
     const prompt = runMessages.find((message) => message.role === 'user')?.content ?? row.title
     return {
       id: row.id,
@@ -1772,12 +2019,101 @@ export class PostgresConversationRepository {
       ...(threadRuns ? { threadRuns } : {}),
       ...(recommendations.length ? { recommendations } : {}),
       ...(skillDrafts.length ? { skillDrafts } : {}),
+      ...(userQuestions.length ? { userQuestions } : {}),
+      ...(plans.length ? { plans } : {}),
+      ...(mcpSkips.length ? { mcpSkips } : {}),
       result: deriveTaskResult(evidence),
       attachments: attachmentsByRun.get(row.id) ?? [],
       skill: row.selectedSkillId && row.selectedSkillName && row.selectedSkillVersion
         ? { id: row.selectedSkillId, name: row.selectedSkillName, version: row.selectedSkillVersion }
         : undefined,
     }
+  }
+}
+
+interface LoadedTaskBundles {
+  eventsByAttempt: Map<string, Array<EventRow & { attemptId: string }>>
+  evidenceArtifactsByRunAttempt: Map<string, Array<ArtifactRow & { sourceRunId: string; sourceAttemptId: string }>>
+  threadArtifactsByRun: Map<string, Array<ArtifactRow & { sourceRunId: string }>>
+  sourcesByRunAttempt: Map<string, Array<SourceRow & { runId: string; attemptId: string }>>
+  toolAuditsByAttempt: Map<string, Array<ToolAuditRow & { attemptId: string }>>
+  unknownOpsByRunAttempt: Map<string, Array<{ id: string; actionRef: string }>>
+  appliedOpsByRunAttempt: Map<string, Array<{ id: string; actionRef: string }>>
+  attachmentsByRun: Map<string, string[]>
+  sessionRunsBySession: Map<string, Array<{
+    id: string
+    status: RunState
+    requestedBy: string
+    requesterName: string
+    stoppedByName: string | null
+    createdAt: Date
+    sessionId: string
+  }>>
+}
+
+function emptyTaskBundles(): LoadedTaskBundles {
+  return {
+    eventsByAttempt: new Map(),
+    evidenceArtifactsByRunAttempt: new Map(),
+    threadArtifactsByRun: new Map(),
+    sourcesByRunAttempt: new Map(),
+    toolAuditsByAttempt: new Map(),
+    unknownOpsByRunAttempt: new Map(),
+    appliedOpsByRunAttempt: new Map(),
+    attachmentsByRun: new Map(),
+    sessionRunsBySession: new Map(),
+  }
+}
+
+function groupByKey<T>(items: readonly T[], keyOf: (item: T) => string): Map<string, T[]> {
+  const map = new Map<string, T[]>()
+  for (const item of items) {
+    const key = keyOf(item)
+    let list = map.get(key)
+    if (!list) {
+      list = []
+      map.set(key, list)
+    }
+    list.push(item)
+  }
+  return map
+}
+
+function buildTaskResultEvidence(
+  row: TaskRow,
+  committedMessageIds: ReadonlySet<string>,
+  bundles: LoadedTaskBundles,
+): TaskResultEvidence {
+  const attemptId = row.currentAttemptId
+  const runAttemptKey = attemptId ? `${row.id}\u0000${attemptId}` : ''
+  return {
+    run: { id: row.id, status: row.status, updatedAt: row.updatedAt },
+    attemptId,
+    events: attemptId
+      ? (bundles.eventsByAttempt.get(attemptId) ?? []).map(({ attemptId: _attemptId, ...event }) => event)
+      : [],
+    committedMessageIds,
+    artifacts: attemptId
+      ? (bundles.evidenceArtifactsByRunAttempt.get(runAttemptKey) ?? []).map(artifact => mapArtifactEvidenceRow(artifact, row.id))
+      : [],
+    unknownOperations: attemptId ? (bundles.unknownOpsByRunAttempt.get(runAttemptKey) ?? []) : [],
+    appliedOperations: attemptId ? (bundles.appliedOpsByRunAttempt.get(runAttemptKey) ?? []) : [],
+    sources: attemptId
+      ? (bundles.sourcesByRunAttempt.get(runAttemptKey) ?? []).map(source => ({
+          id: source.id,
+          type: 'knowledge' as const,
+          title: source.title,
+          description: source.excerpt,
+          // 引用快照（功能规则第 11 节）：WeKnora 文档没有版本号与数据范围。
+          fileName: source.fileName || undefined,
+          knowledgeBaseName: source.knowledgeBaseName,
+          updatedAt: formatDate(source.updatedAt),
+        }))
+      : [],
+    toolAudits: attemptId
+      ? (bundles.toolAuditsByAttempt.get(attemptId) ?? []).map(mapToolAuditRow)
+      : [],
+    runError: row.status === 'failed' ? toRunError(row.id, row.errorCode) : null,
   }
 }
 
@@ -1814,114 +2150,116 @@ function mapToolAuditRow(audit: ToolAuditRow) {
   }
 }
 
+/** 员工端看到的运行失败说明（错误码 → 提示、原因与建议）；管理端说明见 domain/error-explanations.ts。 */
+export const EMPLOYEE_RUN_ERRORS: Record<string, Omit<TaskRunError, 'code' | 'object'>> = {
+  RUN_TIMEOUT: {
+    message: '本轮执行超时',
+    reason: '执行时间超过当前 Agent 与运行时配置中的较短时限。',
+    suggestion: '已生成的部分内容会保留并带入重新执行；可减少问题范围或文件数量后重试，若持续超时请联系管理员检查运行时容量。',
+    retryable: true,
+  },
+  CONNECTOR_TIMEOUT: {
+    message: '企业系统连接超时',
+    reason: '连接器在规定时间内没有返回结果，本轮已安全停止。',
+    suggestion: '稍后重新执行；若持续失败，请管理员在连接器页面执行健康检查。',
+    retryable: true,
+  },
+  CONNECTOR_UNAVAILABLE: {
+    message: '企业系统连接器不可用',
+    reason: '本轮所需连接器离线、已停用或未通过健康检查。',
+    suggestion: '请管理员恢复连接器后再重新执行，本轮不会绕过连接器直接访问企业系统。',
+    retryable: true,
+  },
+  TOOL_PERMISSION_DENIED: {
+    message: '工具权限请求被拒绝',
+    reason: '当前角色、数据范围或审批策略不允许执行所请求的工具操作。',
+    suggestion: '调整问题范围，或联系管理员核对 Agent、工具和工作空间授权。',
+    retryable: false,
+  },
+  MODEL_INVOCATION_FAILED: {
+    message: '模型调用失败',
+    reason: '当前批准模型没有正常完成本轮生成。',
+    suggestion: '稍后重新执行；若持续失败，请管理员检查模型服务商和密钥引用状态。',
+    retryable: true,
+  },
+  // 模型路由方案 4.7：四类模型错误分开提示——限流与上游故障可稍后重试，凭据与额度需要管理员处理。
+  MODEL_ROUTE_UNAVAILABLE: {
+    message: '模型路由不可用',
+    reason: '本轮请求的模型与平台为本次运行固定的模型路由不符，或本次运行创建于模型路由生效之前。',
+    suggestion: '重新执行即可按当前默认模型路由运行；若持续失败，请管理员检查模型管理中的默认路由。',
+    retryable: true,
+  },
+  MODEL_CREDENTIAL_INVALID: {
+    message: '模型厂商密钥不可用',
+    reason: '平台保存的模型厂商密钥缺失、无效或已被吊销。',
+    suggestion: '请管理员在模型管理中重新录入该厂商的 API Key，修复后重新执行。',
+    retryable: true,
+  },
+  MODEL_QUOTA_EXHAUSTED: {
+    message: '模型厂商额度已用尽',
+    reason: '模型厂商返回额度或余额不足。',
+    suggestion: '请管理员充值或更换默认模型路由，处理后重新执行。',
+    retryable: true,
+  },
+  MODEL_RATE_LIMITED: {
+    message: '模型厂商限流',
+    reason: '模型厂商限制了请求频率，自动重试后仍未成功。',
+    suggestion: '稍后重新执行；若频繁出现，请管理员检查厂商配额。',
+    retryable: true,
+  },
+  MODEL_UPSTREAM_UNAVAILABLE: {
+    message: '模型服务暂时不可用',
+    reason: '连接模型厂商失败、超时或厂商服务端出错。',
+    suggestion: '稍后重新执行；若持续失败，请管理员检查模型厂商状态或更换默认模型路由。',
+    retryable: true,
+  },
+  RUNTIME_UNAVAILABLE: {
+    message: '执行服务暂时不可用',
+    reason: '执行服务（DSH 或平台模型网关）暂时不可用，本轮没有完成。',
+    suggestion: '稍后重新执行；若持续失败，请把运行编号交给管理员检查执行服务。',
+    retryable: true,
+  },
+  TOOL_TIMEOUT: {
+    message: '工具调用超时',
+    reason: '调用工具时超过了允许时限，本轮已安全停止。',
+    suggestion: '稍后重新执行；若持续失败，请管理员检查工具健康状态和超时配置。',
+    retryable: true,
+  },
+  NETWORK_UNAVAILABLE: {
+    message: '运行网络暂时不可用',
+    reason: '执行过程中与模型或企业服务的连接中断。',
+    suggestion: '网络恢复后重新执行；若持续失败，请管理员检查模型出口和代理配置。',
+    retryable: true,
+  },
+  RUNTIME_WORKER_CRASH: {
+    message: '执行进程异常退出',
+    reason: '负责本轮的执行进程在完成前意外退出。',
+    suggestion: '可以重新执行；若再次发生，请把运行编号交给管理员检查执行日志。',
+    retryable: true,
+  },
+  SERVICE_SHUTDOWN: {
+    message: '服务停止导致执行中断',
+    reason: '平台服务在本轮执行期间停止。',
+    suggestion: '服务恢复后重新执行，本轮不会被误标为员工主动取消。',
+    retryable: true,
+  },
+  SERVICE_RESTARTED: {
+    message: '服务重启后执行已安全终止',
+    reason: '平台服务重启，本轮无法从中断处继续。',
+    suggestion: '可以重新执行；原有对话和审计记录会保留。',
+    retryable: true,
+  },
+  RUNTIME_EXECUTION_FAILED: {
+    message: '本轮执行失败',
+    reason: '执行服务没有正常完成本轮。',
+    suggestion: '可以重新执行；若再次失败，请展开“技术详情”复制运行编号交给管理员排查。',
+    retryable: true,
+  },
+}
+
 export function toRunError(runId: string, errorCode: string | null | undefined): TaskRunError {
   const code = errorCode ?? 'RUNTIME_EXECUTION_FAILED'
-  const catalog: Record<string, Omit<TaskRunError, 'code' | 'object'>> = {
-    RUN_TIMEOUT: {
-      message: '本轮执行超时',
-      reason: '执行时间超过当前 Agent 与运行时配置中的较短时限。',
-      suggestion: '已生成的部分内容会保留并带入重新执行；可减少问题范围或文件数量后重试，若持续超时请联系管理员检查运行时容量。',
-      retryable: true,
-    },
-    CONNECTOR_TIMEOUT: {
-      message: '企业系统连接超时',
-      reason: '连接器在规定时间内没有返回结果，本轮已安全停止。',
-      suggestion: '稍后重新执行；若持续失败，请管理员在连接器页面执行健康检查。',
-      retryable: true,
-    },
-    CONNECTOR_UNAVAILABLE: {
-      message: '企业系统连接器不可用',
-      reason: '本轮所需连接器离线、已停用或未通过健康检查。',
-      suggestion: '请管理员恢复连接器后再重新执行，本轮不会绕过连接器直接访问企业系统。',
-      retryable: true,
-    },
-    TOOL_PERMISSION_DENIED: {
-      message: '工具权限请求被拒绝',
-      reason: '当前角色、数据范围或审批策略不允许执行所请求的工具操作。',
-      suggestion: '调整问题范围，或联系管理员核对 Agent、工具和工作空间授权。',
-      retryable: false,
-    },
-    MODEL_INVOCATION_FAILED: {
-      message: '模型调用失败',
-      reason: '当前批准模型没有正常完成本轮生成。',
-      suggestion: '稍后重新执行；若持续失败，请管理员检查模型服务商和密钥引用状态。',
-      retryable: true,
-    },
-    // 模型路由方案 4.7：四类模型错误分开提示——限流与上游故障可稍后重试，凭据与额度需要管理员处理。
-    MODEL_ROUTE_UNAVAILABLE: {
-      message: '模型路由不可用',
-      reason: '本轮请求的模型与平台为本次运行固定的模型路由不符，或本次运行创建于模型路由生效之前。',
-      suggestion: '重新执行即可按当前默认模型路由运行；若持续失败，请管理员检查模型管理中的默认路由。',
-      retryable: true,
-    },
-    MODEL_CREDENTIAL_INVALID: {
-      message: '模型厂商密钥不可用',
-      reason: '平台保存的模型厂商密钥缺失、无效或已被吊销。',
-      suggestion: '请管理员在模型管理中重新录入该厂商的 API Key，修复后重新执行。',
-      retryable: true,
-    },
-    MODEL_QUOTA_EXHAUSTED: {
-      message: '模型厂商额度已用尽',
-      reason: '模型厂商返回额度或余额不足。',
-      suggestion: '请管理员充值或更换默认模型路由，处理后重新执行。',
-      retryable: true,
-    },
-    MODEL_RATE_LIMITED: {
-      message: '模型厂商限流',
-      reason: '模型厂商限制了请求频率，自动重试后仍未成功。',
-      suggestion: '稍后重新执行；若频繁出现，请管理员检查厂商配额。',
-      retryable: true,
-    },
-    MODEL_UPSTREAM_UNAVAILABLE: {
-      message: '模型服务暂时不可用',
-      reason: '连接模型厂商失败、超时或厂商服务端出错。',
-      suggestion: '稍后重新执行；若持续失败，请管理员检查模型厂商状态或更换默认模型路由。',
-      retryable: true,
-    },
-    RUNTIME_UNAVAILABLE: {
-      message: '执行服务暂时不可用',
-      reason: '执行服务（DSH 或平台模型网关）暂时不可用，本轮没有完成。',
-      suggestion: '稍后重新执行；若持续失败，请把运行编号交给管理员检查执行服务。',
-      retryable: true,
-    },
-    TOOL_TIMEOUT: {
-      message: '工具调用超时',
-      reason: '调用工具时超过了允许时限，本轮已安全停止。',
-      suggestion: '稍后重新执行；若持续失败，请管理员检查工具健康状态和超时配置。',
-      retryable: true,
-    },
-    NETWORK_UNAVAILABLE: {
-      message: '运行网络暂时不可用',
-      reason: '执行过程中与模型或企业服务的连接中断。',
-      suggestion: '网络恢复后重新执行；若持续失败，请管理员检查模型出口和代理配置。',
-      retryable: true,
-    },
-    RUNTIME_WORKER_CRASH: {
-      message: '执行进程异常退出',
-      reason: '负责本轮的执行进程在完成前意外退出。',
-      suggestion: '可以重新执行；若再次发生，请把运行编号交给管理员检查执行日志。',
-      retryable: true,
-    },
-    SERVICE_SHUTDOWN: {
-      message: '服务停止导致执行中断',
-      reason: '平台服务在本轮执行期间停止。',
-      suggestion: '服务恢复后重新执行，本轮不会被误标为员工主动取消。',
-      retryable: true,
-    },
-    SERVICE_RESTARTED: {
-      message: '服务重启后执行已安全终止',
-      reason: '平台服务重启，本轮无法从中断处继续。',
-      suggestion: '可以重新执行；原有对话和审计记录会保留。',
-      retryable: true,
-    },
-    RUNTIME_EXECUTION_FAILED: {
-      message: '本轮执行失败',
-      reason: '执行服务没有正常完成本轮。',
-      suggestion: '可以重新执行；若再次失败，请展开“技术详情”复制运行编号交给管理员排查。',
-      retryable: true,
-    },
-  }
-  const detail = catalog[code] ?? {
+  const detail = (Object.hasOwn(EMPLOYEE_RUN_ERRORS, code) ? EMPLOYEE_RUN_ERRORS[code] : undefined) ?? {
     message: '本轮执行失败',
     reason: `执行服务返回了未识别的错误（错误码 ${code}）。`,
     suggestion: '可重新执行；若再次失败，请将运行编号和错误码交给管理员排查。',
@@ -1949,7 +2287,7 @@ function mapMessage(row: MessageRow): ChatMessage {
     id: row.id,
     role: row.role,
     content: row.content,
-    createdAt: row.createdAt.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false }),
+    createdAt: formatHourMinuteZh(row.createdAt),
     runId: row.runId,
     senderId: row.senderId ?? undefined,
     senderName: row.senderName ?? undefined,
@@ -2061,9 +2399,7 @@ function truncateTitle(value: string) {
 }
 
 function formatDateTime(value: Date) {
-  return new Intl.DateTimeFormat('zh-CN', {
-    month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
-  }).format(value)
+  return formatMonthDayTimeZh(value)
 }
 
 function formatDate(value: Date) {

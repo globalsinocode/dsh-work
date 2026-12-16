@@ -10,6 +10,7 @@ import { PostgresWorkspaceService } from '../modules/workbench/application/postg
 import { PostgresWorkspaceTimelineService } from '../modules/workbench/application/postgres-workspace-timeline-service.ts'
 import { Router } from './router.ts'
 import { registerWorkspaceTimelineRoutes } from './workbench/workspace-timeline-routes.ts'
+import { fixtureAgentSpec } from '../testing/agent-spec-fixture.ts'
 
 // MODE-E2E-09（服务端）：群聊时间线合并讨论消息、执行记录、任务卡片与系统记录；
 // 任务对话不进群聊，读取轨（归档可读），被移出的成员不可读。
@@ -108,6 +109,56 @@ test('时间线按时间倒序合并讨论、执行记录、任务卡片与系�
   assert.equal(items.at(-1)!.activityKind, 'workspace_created')
 })
 
+test('SM2、SM3：系统记录带操作人 id 与对象名称；同一时间“创建了群组”排在其他系统记录之前', async () => {
+  const team = 'sm-team'
+  const at = '2026-11-01T00:00:00Z'
+  await database`
+    insert into workspaces (id, tenant_id, name, description, workspace_type, created_by, status, created_at)
+    values (${team}, ${tenantId}, '新群组', '', 'team', ${owner}, 'active', ${at})
+  `
+  await database`insert into workspace_members (tenant_id, workspace_id, user_id, member_role, added_by, joined_at)
+    values (${tenantId}, ${team}, ${owner}, 'owner', ${owner}, ${at}), (${tenantId}, ${team}, ${member}, 'member', ${owner}, ${at})`
+  await database`
+    insert into workspace_agent_members (id, tenant_id, workspace_id, agent_id, agent_version_id, status, added_by)
+    values ('sm-wam', ${tenantId}, ${team}, 's5d-agent', 's5d-agent-v1', 'available', ${owner})
+  `
+  const events: Array<[string, string, string, string, Record<string, string>]> = [
+    ['sm-a-member', 'member_added', 'member', member, { userId: member, role: 'member' }],
+    ['sm-a-agent', 'agent_member_added', 'agent_member', 'sm-wam', { agentMemberId: 'sm-wam', agentId: 's5d-agent' }],
+    ['sm-a-owner', 'owner_transferred', 'member', member, { fromUserId: owner, toUserId: member }],
+    ['sm-a-legacy', 'member_added', 'member', member, {}],
+  ]
+  for (const [id, kind, objectType, objectId, metadata] of events) {
+    await database`
+      insert into workspace_activity_events (id, tenant_id, workspace_id, kind, actor_user_id, object_type, object_id, safe_metadata, dedupe_key, occurred_at)
+      values (${id}, ${tenantId}, ${team}, ${kind}, ${owner}, ${objectType}, ${objectId}, ${database.json(metadata)}, ${id}, ${at})
+    `
+  }
+
+  const result = await get(member, `/workspaces/${team}/timeline`)
+  assert.equal(result.status, 200)
+  const items = result.body.data.items as Array<Record<string, any>>
+  assert.equal(items.length, 5)
+  assert.equal(items.at(-1)!.id, `w:${team}`, '倒序中“创建了群组”最旧，即显示在最前')
+  const byId = new Map(items.map(item => [item.id, item]))
+  assert.equal(byId.get('a:sm-a-member')!.subjectName, '周航')
+  assert.equal(byId.get('a:sm-a-agent')!.subjectName, '库存助手')
+  assert.equal(byId.get('a:sm-a-owner')!.subjectName, '周航')
+  assert.equal(byId.get('a:sm-a-legacy')!.subjectName, null, '旧记录缺对象 id 时为 null')
+  for (const item of items) assert.equal(item.actorId, owner)
+  assert.equal(byId.get(`w:${team}`)!.subjectName, null)
+
+  // 游标翻页不受 1 微秒提前影响：逐条翻页拿到同样 5 条、不重复。
+  const seen: string[] = []
+  let before: string | null = null
+  do {
+    const page = await get(member, `/workspaces/${team}/timeline?limit=1${before ? `&before=${encodeURIComponent(before)}` : ''}`)
+    seen.push(...(page.body.data.items as Array<{ id: string }>).map(item => item.id))
+    before = page.body.data.nextCursor
+  } while (before)
+  assert.deepEqual(seen, items.map(item => item.id))
+})
+
 test('S6：群聊只显示经 Agent 的编辑、改派与状态推进；人直接修改与执行自动推进不进入群聊', async () => {
   const via = { agentMemberId: 'wam-s6-timeline', agentName: '库存助手', runId: 's5d-run-d1' }
   await database`
@@ -125,8 +176,16 @@ test('S6：群聊只显示经 Agent 的编辑、改派与状态推进；人直�
     const card = (result.body.data.items as Array<Record<string, any>>).find(item => item.id === 'td:s6-event-agent-edit')!
     assert.equal(card.event, 'edited')
     assert.equal(card.viaAgentName, '库存助手')
+
+    // 方案 14.4：经 Agent 新建的任务卡片带上那次执行，群聊据此把同一执行新建的任务合为一张汇总卡片。
+    await database`update project_tasks set created_via = ${database.json(via)} where tenant_id = ${tenantId} and id = 's5d-task-agent'`
+    const withVia = await get(member, `/workspaces/${workspaceId}/timeline`)
+    const created = (withVia.body.data.items as Array<Record<string, any>>).find(item => item.id === 'tc:s5d-task-agent')!
+    assert.equal(created.viaAgentName, '库存助手')
+    assert.equal(created.viaRunId, 's5d-run-d1')
   } finally {
     await database`delete from project_task_events where tenant_id = ${tenantId} and id like 's6-event-%'`
+    await database`update project_tasks set created_via = null where tenant_id = ${tenantId} and id = 's5d-task-agent'`
   }
 })
 
@@ -172,7 +231,7 @@ async function seed() {
       insert into users (id, tenant_id, external_subject, display_name, status, identity_provider, business_user)
       values (${id}, ${tenantId}, ${`local:${id}`}, ${name}, 'active', 'local', true)
     `
-    await database`insert into user_roles (tenant_id, user_id, role_id, source_key) values (${tenantId}, ${id}, 'role-employee', 'local')`
+    await database`insert into user_roles (tenant_id, user_id, role_id) values (${tenantId}, ${id}, 'role-employee') on conflict do nothing`
   }
   await database`
     insert into workspaces (id, tenant_id, name, description, workspace_type, created_by, status, created_at)
@@ -190,8 +249,8 @@ async function seed() {
     values ('s5d-agent', ${tenantId}, '库存助手', '', '', ${owner}, ${owner}, 'published', null)
   `
   await database`
-    insert into agent_versions (id, tenant_id, agent_id, version, name, description, system_prompt, skill_refs, status, created_by)
-    values ('s5d-agent-v1', ${tenantId}, 's5d-agent', '1.0.0', '库存助手', '', '测试', '[]', 'published', ${owner})
+    insert into agent_versions (id, tenant_id, agent_id, version, status, created_by, agent_spec)
+    values ('s5d-agent-v1', ${tenantId}, 's5d-agent', '1.0.0', 'published', ${owner}, ${database.json(fixtureAgentSpec({ agentId: 's5d-agent', version: '1.0.0', name: '库存助手', description: '', systemPrompt: '测试', skills: [] }))})
   `
   await database`update agents set active_version_id = 's5d-agent-v1' where tenant_id = ${tenantId} and id = 's5d-agent'`
   await database`

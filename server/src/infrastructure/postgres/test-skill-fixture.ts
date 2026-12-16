@@ -1,3 +1,4 @@
+import { tenantId } from '../../domain/tenant.ts'
 import { randomUUID } from 'node:crypto'
 
 import { PostgresAuthorizationService } from '../../modules/authorization/postgres-authorization-service.ts'
@@ -8,8 +9,8 @@ import type { SkillArtifactStore } from '../../modules/skill/skill-artifact-stor
 import { installationKey } from '../../modules/skill/skill-identity.ts'
 import { createSkillPackage } from '../../modules/skill/skill-package.ts'
 import type { DatabaseClient } from './database.ts'
+import { grantAllVisibility } from '../../testing/visibility-fixture.ts'
 
-const tenantId = 'tenant-dsh-work'
 
 export interface SkillDraftFixtureInput {
   name: string
@@ -73,6 +74,8 @@ export async function insertSkillDraft(
         values (${skillId}, ${tenantId}, ${skillId}, ${installationKey(input.name)}, ${input.name}, ${category}, ${input.description},
                 ${input.actor}, ${input.actor}, 'draft', null)
       `
+      // 与管理端安装一致：新 Skill 默认全体员工可见（RO-S2）。
+      await grantAllVisibility(transaction, 'skill', skillId)
     }
     const manifest = installationId ? { artifact, installationId } : { artifact }
     await transaction`

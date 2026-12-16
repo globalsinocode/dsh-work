@@ -24,7 +24,7 @@ let members: PostgresWorkspaceMemberService
 
 interface MemberRow {
   userId: string
-  role: 'owner' | 'admin' | 'member' | 'viewer'
+  role: 'owner' | 'member'
 }
 
 interface RevocationEventRow {
@@ -136,26 +136,24 @@ test('候选人搜索支持按姓名过滤，离职/停用/非业务/无应用�
   assert.ok(!ids.includes('user-1a-filter-other'))
 })
 
-test('候选人搜索仅负责人与管理员可用，成员与只读成员被拒绝', async () => {
+test('候选人搜索对全体成员开放，非成员被拒绝（设计方案 14.6）', async () => {
   const workspaceId = 'ws-1a-cand-roles'
   const ownerId = 'user-1a-cand-roles-owner'
   const memberId = 'user-1a-cand-roles-member'
-  const viewerId = 'user-1a-cand-roles-viewer'
-  await createDirectoryUser(ownerId, '候选人角色负责人')
+  const outsiderId = 'user-1a-cand-roles-outsider'
+  await createDirectoryUser(ownerId, '候选人角色创建人')
   await createDirectoryUser(memberId, '候选人角色成员')
-  await createDirectoryUser(viewerId, '候选人角色只读')
+  await createDirectoryUser(outsiderId, '候选人角色外部人')
   await createTeamWorkspace(workspaceId, [
     { userId: ownerId, role: 'owner' },
     { userId: memberId, role: 'member' },
-    { userId: viewerId, role: 'viewer' },
   ])
 
   const asMember = await api('GET', `/api/workbench/v1/workspaces/${workspaceId}/member-candidates`, { as: memberId })
-  assert.equal(asMember.status, 403)
-  assert.match(errorMessage(asMember), /无权执行/)
+  assert.equal(asMember.status, 200)
 
-  const asViewer = await api('GET', `/api/workbench/v1/workspaces/${workspaceId}/member-candidates`, { as: viewerId })
-  assert.equal(asViewer.status, 403)
+  const asOutsider = await api('GET', `/api/workbench/v1/workspaces/${workspaceId}/member-candidates`, { as: outsiderId })
+  assert.equal(asOutsider.status, 403)
 })
 
 test('候选人搜索拒绝无效分页游标与越界 limit', async () => {
@@ -181,42 +179,28 @@ test('候选人搜索拒绝无效分页游标与越界 limit', async () => {
 // 成员名册读取
 // ---------------------------------------------------------------------------
 
-test('任何成员可读取员工名册并拿到自己的角色，非成员被拒绝', async () => {
+test('任何成员可读取员工名册并拿到自己的空间身份，非成员被拒绝', async () => {
   const workspaceId = 'ws-1a-roster'
   const ownerId = 'user-1a-roster-owner'
-  const adminId = 'user-1a-roster-admin'
   const memberId = 'user-1a-roster-member'
-  const viewerId = 'user-1a-roster-viewer'
   const outsiderId = 'user-1a-roster-outsider'
-  await createDirectoryUser(ownerId, '名册负责人')
-  await createDirectoryUser(adminId, '名册管理员')
+  await createDirectoryUser(ownerId, '名册创建人')
   await createDirectoryUser(memberId, '名册成员')
-  await createDirectoryUser(viewerId, '名册只读')
   await createDirectoryUser(outsiderId, '名册外部人')
   await createTeamWorkspace(workspaceId, [
     { userId: ownerId, role: 'owner' },
-    { userId: adminId, role: 'admin' },
     { userId: memberId, role: 'member' },
-    { userId: viewerId, role: 'viewer' },
   ])
 
-  // 每个成员看到同一份名册，但 currentUserRole 是自己的角色。
+  // 每个成员看到同一份名册，但 currentUserRole 是自己的空间身份。
   const asOwner = await api('GET', `/api/workbench/v1/workspaces/${workspaceId}/members`, { as: ownerId })
   assert.equal(asOwner.status, 200)
   const directory = asOwner.body.data as { items: Array<{ userId: string; role: string }>; currentUserRole: string }
   assert.equal(directory.currentUserRole, 'owner')
-  assert.deepEqual(
-    directory.items.map(item => item.userId),
-    [ownerId, adminId, memberId, viewerId],
-    '按负责人→管理员→成员→只读排序',
-  )
-  assert.equal(directory.items.length, 4)
+  assert.deepEqual(directory.items.map(item => item.userId), [ownerId, memberId], '创建人在前')
 
-  for (const [userId, role] of [[adminId, 'admin'], [memberId, 'member'], [viewerId, 'viewer']] as const) {
-    const result = await api('GET', `/api/workbench/v1/workspaces/${workspaceId}/members`, { as: userId })
-    assert.equal(result.status, 200)
-    assert.equal((result.body.data as { currentUserRole: string }).currentUserRole, role)
-  }
+  const asMember = await api('GET', `/api/workbench/v1/workspaces/${workspaceId}/members`, { as: memberId })
+  assert.equal((asMember.body.data as { currentUserRole: string }).currentUserRole, 'member')
 
   const outsider = await api('GET', `/api/workbench/v1/workspaces/${workspaceId}/members`, { as: outsiderId })
   assert.equal(outsider.status, 403, '非成员不得读取名册')
@@ -235,7 +219,7 @@ test('员工名册按候选同一口径返回部门，缺省为「未分配部�
   await createTeamWorkspace(workspaceId, [
     { userId: ownerId, role: 'owner' },
     { userId: memberId, role: 'member' },
-    { userId: noDeptId, role: 'viewer' },
+    { userId: noDeptId, role: 'member' },
   ])
 
   const result = await api('GET', `/api/workbench/v1/workspaces/${workspaceId}/members`, { as: ownerId })
@@ -292,7 +276,7 @@ test('负责人添加成员成功后写入成员关系、提升团队授权修�
   assert.equal(await revision(workspaceId), 1)
 })
 
-test('重复添加同一成员同一角色保持幂等，不重复写入也不提升修订号', async () => {
+test('重复添加同一成员保持幂等，不重复写入也不提升修订号', async () => {
   const workspaceId = 'ws-1a-add-idempotent'
   const ownerId = 'user-1a-add-idem-owner'
   const targetId = 'user-1a-add-idem-target'
@@ -302,41 +286,22 @@ test('重复添加同一成员同一角色保持幂等，不重复写入也不�
 
   const first = await api('POST', `/api/workbench/v1/workspaces/${workspaceId}/members`, {
     as: ownerId,
-    body: { userId: targetId, role: 'viewer' },
+    body: { userId: targetId, role: 'member' },
   })
   assert.equal(first.status, 201)
   assert.equal(await revision(workspaceId), 1)
 
   const replay = await api('POST', `/api/workbench/v1/workspaces/${workspaceId}/members`, {
     as: ownerId,
-    body: { userId: targetId, role: 'viewer' },
-  })
-  assert.equal(replay.status, 200)
-  assert.equal((replay.body.data as { role: string }).role, 'viewer')
-  assert.deepEqual(await memberRoles(workspaceId), [
-    { userId: ownerId, role: 'owner' },
-    { userId: targetId, role: 'viewer' },
-  ])
-  assert.equal(await revision(workspaceId), 1)
-})
-
-test('已有成员以不同角色重复添加被明确拒绝（角色变更走 PATCH）', async () => {
-  const workspaceId = 'ws-1a-add-mismatch'
-  const ownerId = 'user-1a-add-mm-owner'
-  const targetId = 'user-1a-add-mm-target'
-  await createDirectoryUser(ownerId, '角色冲突负责人')
-  await createDirectoryUser(targetId, '角色冲突目标')
-  await createTeamWorkspace(workspaceId, [
-    { userId: ownerId, role: 'owner' },
-    { userId: targetId, role: 'viewer' },
-  ])
-
-  const result = await api('POST', `/api/workbench/v1/workspaces/${workspaceId}/members`, {
-    as: ownerId,
     body: { userId: targetId, role: 'member' },
   })
-  assert.equal(result.status, 409)
-  assert.match(errorMessage(result), /已是空间成员/)
+  assert.equal(replay.status, 200)
+  assert.equal((replay.body.data as { role: string }).role, 'member')
+  assert.deepEqual(await memberRoles(workspaceId), [
+    { userId: ownerId, role: 'owner' },
+    { userId: targetId, role: 'member' },
+  ])
+  assert.equal(await revision(workspaceId), 1)
 })
 
 test('停用、非业务员工、无应用访问资格与未知员工均不能添加；独立账号员工可以添加', async () => {
@@ -384,305 +349,57 @@ test('停用、非业务员工、无应用访问资格与未知员工均不能�
   assert.match(errorMessage(missing), /目标员工不存在/)
 })
 
-test('无效角色被拒绝；负责人不能直接添加负责人', async () => {
+test('添加成员只能是成员身份：省略身份可以，其他身份（含创建人、协管人、只读成员）被拒绝', async () => {
   const workspaceId = 'ws-1a-add-roles'
   const ownerId = 'user-1a-add-roles-owner'
   const targetId = 'user-1a-add-roles-target'
-  await createDirectoryUser(ownerId, '角色范围负责人')
+  await createDirectoryUser(ownerId, '角色范围创建人')
   await createDirectoryUser(targetId, '角色范围目标')
   await createTeamWorkspace(workspaceId, [{ userId: ownerId, role: 'owner' }])
 
-  const bogus = await api('POST', `/api/workbench/v1/workspaces/${workspaceId}/members`, {
-    as: ownerId,
-    body: { userId: targetId, role: 'boss' },
-  })
-  assert.equal(bogus.status, 422)
-  assert.match(errorMessage(bogus), /无效的角色/)
+  for (const role of ['boss', 'owner', 'admin', 'viewer']) {
+    const result = await api('POST', `/api/workbench/v1/workspaces/${workspaceId}/members`, {
+      as: ownerId,
+      body: { userId: targetId, role },
+    })
+    assert.equal(result.status, 422, role)
+    assert.match(errorMessage(result), /无效的空间身份/)
+  }
 
-  const secondOwner = await api('POST', `/api/workbench/v1/workspaces/${workspaceId}/members`, {
+  const omitted = await api('POST', `/api/workbench/v1/workspaces/${workspaceId}/members`, {
     as: ownerId,
-    body: { userId: targetId, role: 'owner' },
+    body: { userId: targetId },
   })
-  assert.equal(secondOwner.status, 409)
-  assert.match(errorMessage(secondOwner), /负责人不能直接设置/)
+  assert.equal(omitted.status, 201)
+  assert.equal((omitted.body.data as { role: string }).role, 'member')
 })
 
-test('管理员只能添加成员与只读成员，不能任命管理员', async () => {
-  const workspaceId = 'ws-1a-add-admin'
-  const ownerId = 'user-1a-add-admin-owner'
-  const adminId = 'user-1a-add-admin-admin'
-  const memberTargetId = 'user-1a-add-admin-member'
-  const adminTargetId = 'user-1a-add-admin-target'
-  await createDirectoryUser(ownerId, '管理员添加负责人')
-  await createDirectoryUser(adminId, '管理员添加管理员')
-  await createDirectoryUser(memberTargetId, '管理员添加成员目标')
-  await createDirectoryUser(adminTargetId, '管理员添加管理员目标')
-  await createTeamWorkspace(workspaceId, [
-    { userId: ownerId, role: 'owner' },
-    { userId: adminId, role: 'admin' },
-  ])
-
-  const addMember = await api('POST', `/api/workbench/v1/workspaces/${workspaceId}/members`, {
-    as: adminId,
-    body: { userId: memberTargetId, role: 'member' },
-  })
-  assert.equal(addMember.status, 201)
-
-  const addViewer = await api('POST', `/api/workbench/v1/workspaces/${workspaceId}/members`, {
-    as: adminId,
-    body: { userId: adminTargetId, role: 'viewer' },
-  })
-  assert.equal(addViewer.status, 201)
-
-  const appointAdmin = await api('POST', `/api/workbench/v1/workspaces/${workspaceId}/members`, {
-    as: adminId,
-    body: { userId: adminTargetId, role: 'admin' },
-  })
-  assert.equal(appointAdmin.status, 403)
-  assert.match(errorMessage(appointAdmin), /没有权限任命管理员/)
-})
-
-test('负责人可以任命管理员', async () => {
-  const workspaceId = 'ws-1a-add-appoint'
-  const ownerId = 'user-1a-add-appoint-owner'
-  const targetId = 'user-1a-add-appoint-target'
-  await createDirectoryUser(ownerId, '任命管理员负责人')
-  await createDirectoryUser(targetId, '任命管理员目标')
-  await createTeamWorkspace(workspaceId, [{ userId: ownerId, role: 'owner' }])
-
-  const result = await api('POST', `/api/workbench/v1/workspaces/${workspaceId}/members`, {
-    as: ownerId,
-    body: { userId: targetId, role: 'admin' },
-  })
-  assert.equal(result.status, 201)
-  assert.equal((result.body.data as { role: string }).role, 'admin')
-  assert.deepEqual(await memberRoles(workspaceId), [
-    { userId: ownerId, role: 'owner' },
-    { userId: targetId, role: 'admin' },
-  ])
-})
-
-test('成员与只读成员不能添加成员', async () => {
+test('成员可以添加成员，非成员不能（设计方案 14.6）', async () => {
   const workspaceId = 'ws-1a-add-denied'
   const ownerId = 'user-1a-add-denied-owner'
   const memberId = 'user-1a-add-denied-member'
-  const viewerId = 'user-1a-add-denied-viewer'
+  const outsiderId = 'user-1a-add-denied-outsider'
   const targetId = 'user-1a-add-denied-target'
-  await createDirectoryUser(ownerId, '添加拒绝负责人')
-  await createDirectoryUser(memberId, '添加拒绝成员')
-  await createDirectoryUser(viewerId, '添加拒绝只读')
-  await createDirectoryUser(targetId, '添加拒绝目标')
+  await createDirectoryUser(ownerId, '添加成员创建人')
+  await createDirectoryUser(memberId, '添加成员成员')
+  await createDirectoryUser(outsiderId, '添加成员外部人')
+  await createDirectoryUser(targetId, '添加成员目标')
   await createTeamWorkspace(workspaceId, [
     { userId: ownerId, role: 'owner' },
     { userId: memberId, role: 'member' },
-    { userId: viewerId, role: 'viewer' },
   ])
+
+  const asOutsider = await api('POST', `/api/workbench/v1/workspaces/${workspaceId}/members`, {
+    as: outsiderId,
+    body: { userId: targetId, role: 'member' },
+  })
+  assert.equal(asOutsider.status, 403)
 
   const asMember = await api('POST', `/api/workbench/v1/workspaces/${workspaceId}/members`, {
     as: memberId,
     body: { userId: targetId, role: 'member' },
   })
-  assert.equal(asMember.status, 403)
-  assert.match(errorMessage(asMember), /无权执行/)
-
-  const asViewer = await api('POST', `/api/workbench/v1/workspaces/${workspaceId}/members`, {
-    as: viewerId,
-    body: { userId: targetId, role: 'viewer' },
-  })
-  assert.equal(asViewer.status, 403)
-})
-
-// ---------------------------------------------------------------------------
-// 角色变更
-// ---------------------------------------------------------------------------
-
-test('负责人可以把成员提升为管理员，写入 role_changed 事件并提升修订号', async () => {
-  const workspaceId = 'ws-1a-patch-promote'
-  const ownerId = 'user-1a-patch-prom-owner'
-  const targetId = 'user-1a-patch-prom-target'
-  await createDirectoryUser(ownerId, '提升管理员负责人')
-  await createDirectoryUser(targetId, '提升管理员目标')
-  await createTeamWorkspace(workspaceId, [
-    { userId: ownerId, role: 'owner' },
-    { userId: targetId, role: 'member' },
-  ])
-
-  const result = await api('PATCH', `/api/workbench/v1/workspaces/${workspaceId}/members/${targetId}`, {
-    as: ownerId,
-    body: { role: 'admin' },
-  })
-  assert.equal(result.status, 200)
-  assert.equal((result.body.data as { role: string }).role, 'admin')
-  assert.equal(await revision(workspaceId), 1)
-
-  const events = await revocationEvents(workspaceId)
-  assert.equal(events.length, 1)
-  const [event] = events
-  assert.equal(event?.userId, targetId)
-  assert.equal(event?.kind, 'role_changed')
-  assert.equal(event?.status, 'pending')
-  assert.deepEqual(event?.payload, { from: 'member', to: 'admin', by: ownerId })
-  assert.ok(event?.payloadHash && /^[0-9a-f]{32}$/.test(event?.payloadHash ?? ''))
-})
-
-test('负责人可以把管理员降级为成员', async () => {
-  const workspaceId = 'ws-1a-patch-demote'
-  const ownerId = 'user-1a-patch-dem-owner'
-  const adminId = 'user-1a-patch-dem-admin'
-  await createDirectoryUser(ownerId, '降级管理员负责人')
-  await createDirectoryUser(adminId, '降级管理员目标')
-  await createTeamWorkspace(workspaceId, [
-    { userId: ownerId, role: 'owner' },
-    { userId: adminId, role: 'admin' },
-  ])
-
-  const result = await api('PATCH', `/api/workbench/v1/workspaces/${workspaceId}/members/${adminId}`, {
-    as: ownerId,
-    body: { role: 'member' },
-  })
-  assert.equal(result.status, 200)
-  assert.deepEqual(await memberRoles(workspaceId), [
-    { userId: ownerId, role: 'owner' },
-    { userId: adminId, role: 'member' },
-  ])
-})
-
-test('管理员只能调整成员与只读成员的角色，不能碰管理员与负责人', async () => {
-  const workspaceId = 'ws-1a-patch-admin'
-  const ownerId = 'user-1a-patch-adm-owner'
-  const adminId = 'user-1a-patch-adm-admin'
-  const memberId = 'user-1a-patch-adm-member'
-  const otherAdminId = 'user-1a-patch-adm-other'
-  await createDirectoryUser(ownerId, '管理员改角色负责人')
-  await createDirectoryUser(adminId, '管理员改角色管理员')
-  await createDirectoryUser(memberId, '管理员改角色成员')
-  await createDirectoryUser(otherAdminId, '管理员改角色另一位管理员')
-  await createTeamWorkspace(workspaceId, [
-    { userId: ownerId, role: 'owner' },
-    { userId: adminId, role: 'admin' },
-    { userId: memberId, role: 'member' },
-    { userId: otherAdminId, role: 'admin' },
-  ])
-
-  const toViewer = await api('PATCH', `/api/workbench/v1/workspaces/${workspaceId}/members/${memberId}`, {
-    as: adminId,
-    body: { role: 'viewer' },
-  })
-  assert.equal(toViewer.status, 200)
-
-  const toAdmin = await api('PATCH', `/api/workbench/v1/workspaces/${workspaceId}/members/${memberId}`, {
-    as: adminId,
-    body: { role: 'admin' },
-  })
-  assert.equal(toAdmin.status, 403)
-  assert.match(errorMessage(toAdmin), /没有权限任命管理员/)
-
-  const touchAdmin = await api('PATCH', `/api/workbench/v1/workspaces/${workspaceId}/members/${otherAdminId}`, {
-    as: adminId,
-    body: { role: 'member' },
-  })
-  assert.equal(touchAdmin.status, 403)
-  assert.match(errorMessage(touchAdmin), /没有权限调整管理员的角色/)
-
-  const touchOwner = await api('PATCH', `/api/workbench/v1/workspaces/${workspaceId}/members/${ownerId}`, {
-    as: adminId,
-    body: { role: 'member' },
-  })
-  assert.equal(touchOwner.status, 403)
-  assert.match(errorMessage(touchOwner), /负责人的角色/)
-})
-
-test('任何人都不能通过 PATCH 调整负责人角色；负责人转交是唯一途径', async () => {
-  const workspaceId = 'ws-1a-patch-owner'
-  const ownerId = 'user-1a-patch-own-owner'
-  const memberId = 'user-1a-patch-own-member'
-  await createDirectoryUser(ownerId, '负责人角色保护负责人')
-  await createDirectoryUser(memberId, '负责人角色保护成员')
-  await createTeamWorkspace(workspaceId, [
-    { userId: ownerId, role: 'owner' },
-    { userId: memberId, role: 'member' },
-  ])
-
-  const ownerSelf = await api('PATCH', `/api/workbench/v1/workspaces/${workspaceId}/members/${ownerId}`, {
-    as: ownerId,
-    body: { role: 'member' },
-  })
-  assert.equal(ownerSelf.status, 403)
-  assert.match(errorMessage(ownerSelf), /负责人的角色/)
-
-  const promoteToOwner = await api('PATCH', `/api/workbench/v1/workspaces/${workspaceId}/members/${memberId}`, {
-    as: ownerId,
-    body: { role: 'owner' },
-  })
-  assert.equal(promoteToOwner.status, 409)
-  assert.match(errorMessage(promoteToOwner), /负责人不能直接设置/)
-})
-
-test('角色变更对非成员目标返回明确错误', async () => {
-  const workspaceId = 'ws-1a-patch-missing'
-  const ownerId = 'user-1a-patch-mis-owner'
-  const outsiderId = 'user-1a-patch-mis-outsider'
-  await createDirectoryUser(ownerId, '非成员改角色负责人')
-  await createDirectoryUser(outsiderId, '非成员改角色目标')
-  await createTeamWorkspace(workspaceId, [{ userId: ownerId, role: 'owner' }])
-
-  const result = await api('PATCH', `/api/workbench/v1/workspaces/${workspaceId}/members/${outsiderId}`, {
-    as: ownerId,
-    body: { role: 'member' },
-  })
-  assert.equal(result.status, 404)
-  assert.match(errorMessage(result), /目标成员不存在于该空间/)
-})
-
-test('相同角色的重复变更保持幂等，不重复写入事件', async () => {
-  const workspaceId = 'ws-1a-patch-idempotent'
-  const ownerId = 'user-1a-patch-idem-owner'
-  const targetId = 'user-1a-patch-idem-target'
-  await createDirectoryUser(ownerId, '幂等改角色负责人')
-  await createDirectoryUser(targetId, '幂等改角色目标')
-  await createTeamWorkspace(workspaceId, [
-    { userId: ownerId, role: 'owner' },
-    { userId: targetId, role: 'member' },
-  ])
-
-  const first = await api('PATCH', `/api/workbench/v1/workspaces/${workspaceId}/members/${targetId}`, {
-    as: ownerId,
-    body: { role: 'viewer' },
-  })
-  assert.equal(first.status, 200)
-  assert.equal(await revision(workspaceId), 1)
-  assert.equal((await revocationEvents(workspaceId)).length, 1)
-
-  const replay = await api('PATCH', `/api/workbench/v1/workspaces/${workspaceId}/members/${targetId}`, {
-    as: ownerId,
-    body: { role: 'viewer' },
-  })
-  assert.equal(replay.status, 200)
-  assert.equal((replay.body.data as { role: string }).role, 'viewer')
-  assert.equal(await revision(workspaceId), 1)
-  assert.equal((await revocationEvents(workspaceId)).length, 1)
-})
-
-test('角色变更事件按去重键幂等：相同 payload 只保留一条', async () => {
-  const workspaceId = 'ws-1a-patch-dedupe'
-  const ownerId = 'user-1a-patch-ded-owner'
-  const targetId = 'user-1a-patch-ded-target'
-  await createDirectoryUser(ownerId, '事件去重负责人')
-  await createDirectoryUser(targetId, '事件去重目标')
-  await createTeamWorkspace(workspaceId, [
-    { userId: ownerId, role: 'owner' },
-    { userId: targetId, role: 'member' },
-  ])
-
-  // member -> viewer（写入事件） -> member -> viewer（payload 相同，去重）
-  await api('PATCH', `/api/workbench/v1/workspaces/${workspaceId}/members/${targetId}`, { as: ownerId, body: { role: 'viewer' } })
-  await api('PATCH', `/api/workbench/v1/workspaces/${workspaceId}/members/${targetId}`, { as: ownerId, body: { role: 'member' } })
-  await api('PATCH', `/api/workbench/v1/workspaces/${workspaceId}/members/${targetId}`, { as: ownerId, body: { role: 'viewer' } })
-
-  const events = await revocationEvents(workspaceId)
-  const samePayload = events.filter(event => event.kind === 'role_changed' && event.payload.from === 'member' && event.payload.to === 'viewer')
-  assert.equal(samePayload.length, 1)
-  assert.equal(events.length, 2)
+  assert.equal(asMember.status, 201)
 })
 
 // ---------------------------------------------------------------------------
@@ -715,33 +432,26 @@ test('负责人移除成员后写入 member_removed 事件并提升修订号，�
   assert.deepEqual(event?.payload, { by: ownerId })
 })
 
-test('管理员可以移除成员与只读成员，不能移除管理员或负责人', async () => {
+test('成员可以移除其他成员，不能移除创建人（设计方案 14.6）', async () => {
   const workspaceId = 'ws-1a-remove-admin'
   const ownerId = 'user-1a-rem-adm-owner'
-  const adminId = 'user-1a-rem-adm-admin'
+  const actorId = 'user-1a-rem-adm-actor'
   const memberId = 'user-1a-rem-adm-member'
-  const otherAdminId = 'user-1a-rem-adm-other'
-  await createDirectoryUser(ownerId, '管理员移除负责人')
-  await createDirectoryUser(adminId, '管理员移除管理员')
-  await createDirectoryUser(memberId, '管理员移除成员')
-  await createDirectoryUser(otherAdminId, '管理员移除另一位管理员')
+  await createDirectoryUser(ownerId, '成员移除创建人')
+  await createDirectoryUser(actorId, '成员移除操作人')
+  await createDirectoryUser(memberId, '成员移除目标')
   await createTeamWorkspace(workspaceId, [
     { userId: ownerId, role: 'owner' },
-    { userId: adminId, role: 'admin' },
+    { userId: actorId, role: 'member' },
     { userId: memberId, role: 'member' },
-    { userId: otherAdminId, role: 'admin' },
   ])
 
-  const removeMember = await api('DELETE', `/api/workbench/v1/workspaces/${workspaceId}/members/${memberId}`, { as: adminId })
+  const removeMember = await api('DELETE', `/api/workbench/v1/workspaces/${workspaceId}/members/${memberId}`, { as: actorId })
   assert.equal(removeMember.status, 200)
 
-  const removeAdmin = await api('DELETE', `/api/workbench/v1/workspaces/${workspaceId}/members/${otherAdminId}`, { as: adminId })
-  assert.equal(removeAdmin.status, 403)
-  assert.match(errorMessage(removeAdmin), /没有权限移除管理员或负责人/)
-
-  const removeOwner = await api('DELETE', `/api/workbench/v1/workspaces/${workspaceId}/members/${ownerId}`, { as: adminId })
-  assert.equal(removeOwner.status, 403)
-  assert.match(errorMessage(removeOwner), /没有权限移除管理员或负责人/)
+  const removeOwner = await api('DELETE', `/api/workbench/v1/workspaces/${workspaceId}/members/${ownerId}`, { as: actorId })
+  assert.equal(removeOwner.status, 409)
+  assert.match(errorMessage(removeOwner), /创建人不能直接移除/)
 })
 
 test('负责人不能直接移除自己，必须先转交', async () => {
@@ -752,7 +462,7 @@ test('负责人不能直接移除自己，必须先转交', async () => {
 
   const result = await api('DELETE', `/api/workbench/v1/workspaces/${workspaceId}/members/${ownerId}`, { as: ownerId })
   assert.equal(result.status, 409)
-  assert.match(errorMessage(result), /负责人不能直接移除，请先转交负责人/)
+  assert.match(errorMessage(result), /创建人不能直接移除，请先转交创建人/)
   assert.deepEqual(await memberRoles(workspaceId), [{ userId: ownerId, role: 'owner' }])
 })
 
@@ -773,7 +483,7 @@ test('移除非成员目标返回明确错误', async () => {
 // 主动退出
 // ---------------------------------------------------------------------------
 
-test('普通成员与管理员可以主动退出，写入 member_exit 事件并提升修订号', async () => {
+test('成员可以主动退出，写入 member_exit 事件并提升修订号', async () => {
   const workspaceId = 'ws-1a-exit'
   const ownerId = 'user-1a-exit-owner'
   const memberId = 'user-1a-exit-member'
@@ -784,7 +494,7 @@ test('普通成员与管理员可以主动退出，写入 member_exit 事件并�
   await createTeamWorkspace(workspaceId, [
     { userId: ownerId, role: 'owner' },
     { userId: memberId, role: 'member' },
-    { userId: adminId, role: 'admin' },
+    { userId: adminId, role: 'member' },
   ])
 
   const exitMember = await api('POST', `/api/workbench/v1/workspaces/${workspaceId}/exit`, { as: memberId })
@@ -811,7 +521,7 @@ test('负责人必须先转交才能退出空间', async () => {
 
   const result = await api('POST', `/api/workbench/v1/workspaces/${workspaceId}/exit`, { as: ownerId })
   assert.equal(result.status, 409)
-  assert.match(errorMessage(result), /负责人不能直接退出空间，请先转交负责人/)
+  assert.match(errorMessage(result), /创建人不能直接退出空间，请先转交创建人/)
   assert.deepEqual(await memberRoles(workspaceId), [{ userId: ownerId, role: 'owner' }])
 })
 
@@ -874,10 +584,10 @@ test('转交目标必须是现有成员，且不能是当前负责人', async ()
     body: { toUserId: ownerId },
   })
   assert.equal(toSelf.status, 409)
-  assert.match(errorMessage(toSelf), /转交目标不能是当前负责人/)
+  assert.match(errorMessage(toSelf), /转交目标不能是当前创建人/)
 })
 
-test('只有负责人可以发起转交', async () => {
+test('只有创建人可以发起转交', async () => {
   const workspaceId = 'ws-1a-transfer-denied'
   const ownerId = 'user-1a-transfer-den-owner'
   const adminId = 'user-1a-transfer-den-admin'
@@ -887,7 +597,7 @@ test('只有负责人可以发起转交', async () => {
   await createDirectoryUser(memberId, '转交权限成员')
   await createTeamWorkspace(workspaceId, [
     { userId: ownerId, role: 'owner' },
-    { userId: adminId, role: 'admin' },
+    { userId: adminId, role: 'member' },
     { userId: memberId, role: 'member' },
   ])
 
@@ -989,7 +699,7 @@ test('退出与并发负责人转交竞争：失败方得到友好 409，而不�
       as: targetId,
     })
     assert.equal(result.status, 409)
-    assert.match(errorMessage(result), /负责人/)
+    assert.match(errorMessage(result), /创建人/)
     assert.match(errorMessage(result), /刷新后重试/)
     assert.doesNotMatch(errorMessage(result), /exactly one owner/)
 
@@ -1003,55 +713,40 @@ test('退出与并发负责人转交竞争：失败方得到友好 409，而不�
   }
 })
 
-test('操作人在请求处理中被降级后，服务层重新校验并拒绝成员增删改（TOCTOU）', async () => {
+test('操作人在请求处理中被移出后，服务层重新校验并拒绝成员增删（TOCTOU）', async () => {
   const workspaceId = 'ws-1a-toctou'
   const ownerId = 'user-1a-toctou-owner'
-  const demotedAdminId = 'user-1a-toctou-admin'
+  const removedActorId = 'user-1a-toctou-admin'
   const memberId = 'user-1a-toctou-member'
   const candidateId = 'user-1a-toctou-candidate'
-  await createDirectoryUser(ownerId, 'TOCTOU 负责人')
-  await createDirectoryUser(demotedAdminId, 'TOCTOU 管理员')
+  await createDirectoryUser(ownerId, 'TOCTOU 创建人')
+  await createDirectoryUser(removedActorId, 'TOCTOU 被移出成员')
   await createDirectoryUser(memberId, 'TOCTOU 成员')
   await createDirectoryUser(candidateId, 'TOCTOU 候选员工')
   await createTeamWorkspace(workspaceId, [
     { userId: ownerId, role: 'owner' },
-    { userId: demotedAdminId, role: 'admin' },
+    { userId: removedActorId, role: 'member' },
     { userId: memberId, role: 'member' },
   ])
 
-  // 模拟路由守卫通过后被降级：守卫读到的还是 admin，服务层读到时已是 member。
+  // 模拟路由守卫通过后被移出：守卫读到的还是成员，服务层读到时已不在空间。
   await database`
-    update workspace_members
-       set member_role = 'member'
-     where tenant_id = ${tenantId}
-       and workspace_id = ${workspaceId}
-       and user_id = ${demotedAdminId}
+    delete from workspace_members
+     where tenant_id = ${tenantId} and workspace_id = ${workspaceId} and user_id = ${removedActorId}
   `
 
   await assert.rejects(
-    () => members.addMember(workspaceId, candidateId, 'member', demotedAdminId),
-    /当前用户角色没有权限执行此操作/,
+    () => members.addMember(workspaceId, candidateId, removedActorId),
+    /当前用户不是该空间的成员/,
   )
   await assert.rejects(
-    () => members.changeMemberRole(workspaceId, memberId, 'viewer', demotedAdminId),
-    /当前用户角色没有权限执行此操作/,
-  )
-  await assert.rejects(
-    () => members.removeMember(workspaceId, memberId, demotedAdminId),
-    /当前用户角色没有权限执行此操作/,
+    () => members.removeMember(workspaceId, memberId, removedActorId),
+    /当前用户不是该空间的成员/,
   )
 
-  // 降级后的操作人走 HTTP 也被路由守卫拒绝（403）。
-  const viaHttp = await api('PATCH', `/api/workbench/v1/workspaces/${workspaceId}/members/${memberId}`, {
-    as: demotedAdminId,
-    body: { role: 'viewer' },
-  })
-  assert.equal(viaHttp.status, 403)
-
-  // 三次拒绝都没有留下任何变更：候选人未加入，原有角色不变。
+  // 两次拒绝都没有留下任何变更：候选人未加入，原有成员不变。
   assert.deepEqual(await memberRoles(workspaceId), [
     { userId: ownerId, role: 'owner' },
-    { userId: demotedAdminId, role: 'member' },
     { userId: memberId, role: 'member' },
   ])
 })
@@ -1065,7 +760,6 @@ test('所有成员管理端点都拒绝个人工作空间', async () => {
   const requests = [
     () => api('GET', `/api/workbench/v1/workspaces/${personalWorkspaceId}/member-candidates`, { as: 'U00001' }),
     () => api('POST', `/api/workbench/v1/workspaces/${personalWorkspaceId}/members`, { as: 'U00001', body: { userId: 'U00008', role: 'member' } }),
-    () => api('PATCH', `/api/workbench/v1/workspaces/${personalWorkspaceId}/members/U00008`, { as: 'U00001', body: { role: 'member' } }),
     () => api('DELETE', `/api/workbench/v1/workspaces/${personalWorkspaceId}/members/U00008`, { as: 'U00001' }),
     () => api('POST', `/api/workbench/v1/workspaces/${personalWorkspaceId}/exit`, { as: 'U00001' }),
     () => api('POST', `/api/workbench/v1/workspaces/${personalWorkspaceId}/owner-transfer`, { as: 'U00001', body: { toUserId: 'U00008' } }),
@@ -1078,7 +772,7 @@ test('所有成员管理端点都拒绝个人工作空间', async () => {
   }
 })
 
-test('归档空间：访问撤销与负责人转交仍可执行，成员新增/角色调整/退出仍拒绝（3-T1 治理例外）', async () => {
+test('归档空间：访问撤销与创建人转交仍可执行，成员新增/退出仍拒绝（3-T1 治理例外）', async () => {
   const workspaceId = 'ws-3t1-governance'
   const ownerId = 'user-3t1-gov-owner'
   const adminId = 'user-3t1-gov-admin'
@@ -1092,7 +786,7 @@ test('归档空间：访问撤销与负责人转交仍可执行，成员新增/�
   await createDirectoryUser(removedId, '归档治理被移除者')
   await createTeamWorkspace(workspaceId, [
     { userId: ownerId, role: 'owner' },
-    { userId: adminId, role: 'admin' },
+    { userId: adminId, role: 'member' },
     { userId: memberId, role: 'member' },
     { userId: removedId, role: 'member' },
     { userId: successorId, role: 'member' },
@@ -1116,15 +810,9 @@ test('归档空间：访问撤销与负责人转交仍可执行，成员新增/�
   // 不进入服务层的「仅支持团队空间」校验（422）。
   const addAttempt = await api('POST', `/api/workbench/v1/workspaces/${workspaceId}/members`, {
     as: ownerId,
-    body: { userId: memberId, role: 'viewer' },
+    body: { userId: memberId, role: 'member' },
   })
   assert.equal(addAttempt.status, 403, '归档空间不得新增成员')
-
-  const roleAttempt = await api('PATCH', `/api/workbench/v1/workspaces/${workspaceId}/members/${memberId}`, {
-    as: ownerId,
-    body: { role: 'admin' },
-  })
-  assert.equal(roleAttempt.status, 403, '归档空间不得调整成员角色')
 
   const exitAttempt = await api('POST', `/api/workbench/v1/workspaces/${workspaceId}/exit`, { as: memberId })
   assert.equal(exitAttempt.status, 403, '归档空间不得主动退出')
@@ -1270,10 +958,13 @@ async function createDirectoryUser(
   `
   if (options.grantWorkbench ?? true) {
     await database`
-      insert into user_roles (tenant_id, user_id, role_id, source_key)
-      values (${tenantId}, ${id}, 'role-employee', 'local')
+      insert into user_roles (tenant_id, user_id, role_id)
+      values (${tenantId}, ${id}, 'role-employee')
       on conflict do nothing
     `
+  } else {
+    // 业务员工由触发器自动持有“员工”；删掉它模拟没有工作台使用权限的存量账号。
+    await database`delete from user_roles where tenant_id = ${tenantId} and user_id = ${id} and role_id = 'role-employee'`
   }
 }
 

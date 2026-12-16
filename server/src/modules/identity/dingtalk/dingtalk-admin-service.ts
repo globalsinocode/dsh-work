@@ -1,3 +1,4 @@
+import { tenantId } from '../../../domain/tenant.ts'
 import { createHmac, randomUUID } from 'node:crypto'
 
 import type { DatabaseClient, DatabaseTransaction } from '../../../infrastructure/postgres/database.ts'
@@ -13,7 +14,6 @@ import type { DingTalkConfiguration } from './dingtalk-config.ts'
 import { DingTalkDirectoryError } from './dingtalk-directory.ts'
 import type { DingTalkSettingsInput, DingTalkSettingsManager, DingTalkSettingsProvider, DingTalkSettingsView } from './dingtalk-settings.ts'
 
-const tenantId = 'tenant-dsh-work'
 /** 代绑确认凭证有效期（4.2 方式二：单次有效、短时过期）。 */
 const confirmationTtlSeconds = 5 * 60
 /** 离职检查：判为离职的比例超过该值时整批暂停。 */

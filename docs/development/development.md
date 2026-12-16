@@ -22,6 +22,21 @@ pnpm test:e2e
 
 服务端没有免数据库的内存模式：启动时必须配置 `DSH_WORK_DATABASE_URL`，所有请求都需要登录。旧的 `DSH_WORK_AUTH_MODE=prototype` 已移除，设置后服务会拒绝启动并提示删除。
 
+根目录的 `./install.sh` 检查 Node、Docker、git，启用指定版本的 pnpm，安装依赖后运行 `pnpm dev:setup`，再在后台运行 `pnpm dev:all`，就绪后运行 `auth:setup-code` 打印浏览器初始化链接（平台已初始化时只打印地址）（后端端口按 Shell、`.env` 的 `DSH_WORK_SERVER_PORT` 取值，端口上已有别的服务时不再启动；日志与进程号在 `logs/dev/`，停止用 `kill -- -$(cat logs/dev/dev-all.pid)`）。
+
+`pnpm dev:setup` 自动完成下面的第 1～4 步；`pnpm dev:doctor` 只检查不修改，可在服务异常时先跑一遍。脚本行为：
+
+- 检查 Node、pnpm、Docker 版本与磁盘余量（低于 max(10 GiB, 10%) 时 Agent 的命令会被拒绝）。
+- 没有 `.env` 时从模板生成：随机的 `DSH_WORK_SESSION_SECRET`、`DSH_CREDENTIAL_MASTER_KEY`，数据库指向 `scripts/dev/compose.yaml` 管理的本机 PostgreSQL（默认 `127.0.0.1:15439`，标记为 `DSH_WORK_DEV_POSTGRES=compose`），`DSH_WORK_TEST_DATABASE_URL` 指向同一实例的 `postgres` 维护库；DSH 目标取 Runtime Lock 的正式版本（不启用开发兼容模式），与 [Runtime 指南](../release/dsh-runtime-delivery.md) 安装的版本一致。已有 `.env` 只补缺失的 Session Secret 与凭据主密钥。
+- 只为空数据库执行迁移；已有数据的库只报告待执行的迁移数，由服务启动时执行，执行前自行备份。
+- 还没有管理员时，在交互终端里调用 `auth:bootstrap`；非交互环境只提示命令；`--no-admin` 时只提示。`--no-next` 成功时不打印启动命令与访问地址（`install.sh` 以 `--no-admin --no-next` 调用，自己启动服务并打印）。
+- 按服务端的规则找 DSH（`DSH_RUNTIME_COMMAND`，否则 `DSH_RUNTIME_HOME` / `DSH_REPOSITORY`，否则 `../deepseek-harness`），核对版本与提交是否符合 Runtime Lock。没找到、未显式配置，或配置指向 `.dsh/` 下的旧版本时，下载锁定提交到 `.dsh/<version>/`，`pnpm install --frozen-lockfile`、`pnpm run build`、核验后把绝对路径写入 `.env` 的 `DSH_RUNTIME_HOME`；显式配置的其他 checkout 版本不符时只报错，不覆盖。GitHub 不通时在 `.env` 设置 `DSH_GIT_URL` 改用镜像。`.dsh/` 不在平台数据根 `.runtime/` 下，不随业务数据备份。升级后旧版本保留在 `.dsh/` 下以便回退，脚本会列出，确认不再回退后手动删除。
+- 执行镜像不在本机时按摘要拉取。
+
+开发库的 compose 项目名按代码目录生成（`dsh-work-dev-<目录摘要>`），同一台电脑上的多个 checkout 各有自己的容器和数据卷，但默认端口相同：第二个 checkout 运行时会提示端口被占用，在它的 `.env` 中给 `DSH_WORK_DATABASE_URL` 换一个端口即可。改用自己的数据库时删除 `DSH_WORK_DEV_POSTGRES`。拉取固定摘要的 PostgreSQL 镜像太慢时，可在 `.env` 设置 `DSH_WORK_DEV_POSTGRES_IMAGE` 改用本机已有的 PostgreSQL 17 镜像。开发数据卷只在首次创建时设置密码，删除 `.env` 重新生成后会认证失败，脚本会提示恢复原地址或删除本目录的数据卷。`DSH_RUNTIME_HOME` 写相对路径时与服务端一样相对 `server/` 目录解析，建议写绝对路径。
+
+手动配置步骤：
+
 1. 准备独立的开发 PostgreSQL 数据库。
 2. 若没有 `.env`，从 [配置模板](../../.env.example) 创建；已有配置只修改所需字段。设置实际 `DSH_WORK_DATABASE_URL`。
 3. 按 [Runtime 指南](../release/dsh-runtime-delivery.md) 配置独立 DSH checkout、精确版本与模型凭据；模板里的开发电脑路径需替换。
@@ -29,6 +44,8 @@ pnpm test:e2e
 5. 执行 `pnpm dev:all`，默认入口为员工端 `http://localhost:4174/workbench`、管理端 `http://localhost:4180/overview`、后端 `http://localhost:4190/health`。服务启动会自动运行 SQL 迁移并预检 DSH/Python；执行能力故障隔离见 [内部契约](internal-ports.md#执行能力故障隔离c9)；也可单独执行 `pnpm --filter @dsh-work/server db:migrate`。
 
 使用 Bearer 认证的 MCP Connector 前，开发和生产都必须配置 `DSH_CREDENTIAL_MASTER_KEY`。执行 `openssl rand -base64 32` 生成 32 字节 Base64 密钥，并设置 `DSH_CREDENTIAL_MASTER_KEY_ID`（默认 `v1`）。密钥不进入 PostgreSQL 或 Git；数据库只保存 AES-256-GCM 密文、随机 nonce、认证标签和密钥版本。备份或恢复数据库时必须同时通过独立安全渠道备份或恢复对应主密钥，否则已有 Token 无法解密。
+
+个人应用目录默认接受所有合法 `http:` / `https:` 地址（含本地 `.localhost` 与企业内网 HTTP 地址），无需额外环境开关；仅严格拒绝危险协议（如 `javascript:`、`data:`、`file:`、`ftp:`）、带账号密码（含空 `@`）、空主机名、空白/控制字符与超长地址或片段，服务端永不向应用地址发起网络请求（零 SSRF）。
 
 本地完整模式与生产部署使用两套环境文件，且允许 DSH Runtime 目标不同：
 
@@ -67,8 +84,8 @@ pnpm test:e2e
 | 模型网关与路由生效（P1，受控 DSH） | opt-in，不进 CI：`pnpm --filter @dsh-work/server test:model-gateway:e2e`。需要 `.env` 的 `DSH_RUNTIME_HOME` 指向锁定版本的 DSH；真实 DSH 经平台模型网关调用本地记录请求的假上游（不连接真实厂商），覆盖路由生效、共享 settings.yaml 隔离、401/400/402 不重试、429 与 5xx 重试后分类、联网搜索经网关，以及工具目录探测与 MCP 连接检查不发出模型请求（探测用的默认 Provider 指向假上游，并以不经网关的正式执行作对照；只拦这一个 Provider）。升级 DSH 或修改每 Attempt patch、网关转发时必须跑 |
 | 模型用量计量（MR-S3，P1，受控 DSH） | opt-in，不进 CI：`pnpm --filter @dsh-work/server test:model-usage:e2e`。需要 `.env` 的 `DSH_RUNTIME_HOME`、`DSH_WORK_EXECUTION_IMAGE`（已按摘要拉取）与回环地址的 `DSH_WORK_TEST_DATABASE_URL`；一次性库中经员工对话启动 Run，真实 DSH 经模型网关调用返回缓存用量的假上游，一次 503 重试加联网搜索时核对用量记录、“模型用量”执行明细与预算结算都等于网关记录之和，实际模型取厂商成功返回的请求；厂商 401 失败时核对一次失败请求、零 token 与预算结算；另核对 DeepSeek 官方路由的对话请求开启思考、`reasoning_effort` 为 `high`、输出上限以 `max_tokens` 发送 256,000（与 DSH 自带 DeepSeek 适配器一致）；另覆盖 MR-S2 的路由时机：停用默认路由后进行中 Attempt 的联网搜索与下一轮对话仍按固定路由放行并完成（之后新建的运行被拒绝），更换默认路由后重试的新 Attempt 使用新路由。执行容器启动检查会清扫遗留的 `dsh-exec-*` 容器，不要在本机服务有运行中的任务时执行。修改网关计量、用量写入、预算结算、路由解析时机或升级 DSH 时必须跑 |
 | 读取网页（P1，受控 DSH） | opt-in，不进 CI：`pnpm --filter @dsh-work/server test:web-fetch:e2e`。需要 `.env` 的 `DSH_RUNTIME_HOME`、`DSH_WORK_EXECUTION_IMAGE`（已按摘要拉取）与回环地址的 `DSH_WORK_TEST_DATABASE_URL`；一次性库中开启联网搜索与读取网页的 AI 同事经员工对话运行，真实 DSH 经模型网关调用按脚本先搜索、再读取网址的假上游，核对搜索结果条目与员工消息中的网址交给 DSH 取页、只在搜索文字中的网址与含个人信息的网址被平台拒绝（原因不回显网址）。DSH 拒绝非公网地址，放行后的真实取页不在本层验证（读取网页方案第 7 节第 5 项）。执行容器启动检查会清扫遗留的 `dsh-exec-*` 容器，不要在本机服务有运行中的任务时执行。修改读取网页复核、搜索结果网址收集、工具策略或升级 DSH 时必须跑 |
-| 外部应用调用上下文（EA-S1，P1，受控 DSH） | opt-in，不进 CI：`pnpm --filter @dsh-work/server test:ea:e2e`。需要 `.env` 的 `DSH_RUNTIME_HOME`、`DSH_WORK_EXECUTION_IMAGE`（已按摘要拉取）与回环地址的 `DSH_WORK_TEST_DATABASE_URL`；一次性库中经平台真实入口（个人/项目空间对话、定时任务、主动任务、发布验证）启动 Run，真实 DSH 经模型网关调用按脚本发起 MCP 调用的假上游，假外部应用记录线路上实际收到的 `X-DSH-Work-*` 请求头。执行容器启动检查会清扫遗留的 `dsh-exec-*` 容器，不要在本机服务有运行中的任务时执行。修改调用上下文计算、MCP 请求头注入或升级 DSH 时必须跑 |
 | 企业知识库（WeKnora） | 测试替身覆盖的单元与集成测试随 `pnpm test:unit`、`pnpm test:integration` 运行。真实 WeKnora 契约测试（opt-in，不进 CI，升级 WeKnora、更换嵌入模型或启用重排序前必须跑）：在 `.env` 配置 `WEKNORA_CONTRACT_URL`、`WEKNORA_CONTRACT_API_KEY`（能力 `retrieve`、`ingest`、`manage_kbs`）、`WEKNORA_CONTRACT_EMBEDDING_MODEL_ID` 后执行 `cd server && node --env-file-if-exists=../.env --experimental-strip-types --test src/modules/knowledge/weknora-contract.test.ts`，含最低相关度校准用例，并断言平台新建的知识库没有摘要模型、检索响应带重排序结果。Key 须按上述三项能力单独创建，不要用全权限或带 `manage_models` 等多余能力的 Key，否则测不出能力不足。启用重排序后复核最低相关度前，先确认管理端健康状态的“最近重排序”不是降级。本机代理若把外部域名解析到 198.18.0.0/15 等虚拟 IP，WeKnora 的 SSRF 检查会拦截在线嵌入模型、文档解析失败，须把模型主机加入 WeKnora 的 `SSRF_WHITELIST` |
+| MCP 员工个人授权（UA-S1，P1，受控 DSH） | opt-in，不进 CI：`pnpm --filter @dsh-work/server test:ua:e2e`。需要 `.env` 的 `DSH_RUNTIME_HOME`、`DSH_WORK_EXECUTION_IMAGE`（已按摘要拉取）与回环地址的 `DSH_WORK_TEST_DATABASE_URL`；一次性库中经员工对话、定时任务、主动任务与发布验证启动运行，真实 DSH 连接按员工 Token 返回各自数据的假 MCP 服务，核对两名员工各用自己的 Token、个人授权的服务全部工具可见而共享凭据的服务未确认的工具不可见、未授权与对方撤销时跳过并记录、检查通过后启动时被拒不让 Attempt 失败、响应较慢的服务在首个模型请求中就有工具、一直连不上时个人授权的跳过而共享凭据的使运行失败、项目空间与主动任务不加载、发布验证返回 `trial_only`。执行容器启动检查会清扫遗留的 `dsh-exec-*` 容器，不要在本机服务有运行中的任务时执行。修改个人授权解析、认证探测、工具策略、MCP 启动等待、每 Attempt patch 或升级 DSH 时必须跑 |
 | 浏览器冒烟 | `pnpm exec playwright install chromium`、`pnpm test:e2e` |
 | Agent 验证与发布（冻结、后台并行验证、判定、发布、回滚、重启收敛与车道容量；隔离 PostgreSQL） | `pnpm test:integration src/infrastructure/postgres/agent-release-governance.integration.test.ts` |
 | Agent 独立执行身份 P1 浏览器集成 | `pnpm exec playwright test --project=agent-principal`（专用可丢弃 PostgreSQL 与受控服务，不并入 P0 冒烟） |
@@ -77,12 +94,7 @@ pnpm test:e2e
 | 提示词增强真实 DSH P2 | **人工、发布前、仅受控验收环境 opt-in；当前没有自动故障注入命令。** 启动真实应用（隔离验收 PostgreSQL、真实 DSH Lock/Adapter 与模型），从个人对话执行一次增强并记录 Enhancement/Run/Attempt/DSH 版本；再分别在 `pending` 排队期停止服务超过 90 秒，以及在 `running` 时终止 Worker 或重启服务。恢复后等待启动/30 秒周期收敛，核对业务记录为稳定 `failed`（队列超时、Attempt 已失败或 Run 已终止）、槽位已释放且迟到事件不能改写终态，再执行一个新增强确认只产生一个逻辑在途。该人工演练会中断真实进程，只能在无其他任务的隔离环境执行；P1 合成 Runtime、服务集成测试和正常真实 DSH 成功用例均不能替代本故障验收。证据入口见验收目录 `EX-ENHANCE-P2`。 |
 | Agent 定义与默认工具、MCP 范围 | `pnpm test:unit src/modules/agent src/modules/tool`、`pnpm test:integration src/infrastructure/postgres/agent-release-governance.integration.test.ts`、`pnpm test:mcp:integration`、`pnpm exec playwright test --project=agent-capabilities`（后者使用专用可丢弃 PostgreSQL 与合成 MCP） |
 
-`pnpm verify` 统一运行四组静态检查，也可用 `pnpm verify contracts runtime` 选择范围：
-
-- `project`：必要文件、文档链接、测试命令及 CI 接线。
-- `contracts`：API 路径、错误字段、Runtime Schema 和合成测试数据结构。
-- `runtime`：版本锁、环境模板、生产兼容限制与探针入口。
-- `security`：身份与授权边界、子进程凭据隔离及安全迁移约束。
+`pnpm verify` 运行全部静态检查，`pnpm verify --help` 列出分组，也可用 `pnpm verify contracts runtime` 选择范围。
 
 历史 `verify:m*` 命令已替换为这个入口；函数名、页面文案等重复字符串校验由对应行为测试覆盖。里程碑与评审批次的具名测试命令（`test:m4:*`、`test:m5:*`、`test:review:*` 等）已于 2026-11-29 删除，针对性运行改用 `pnpm test:unit <目录或文件>`、`pnpm test:integration <目录或文件>`；只保留 PF-07 能力矩阵引用的 `test:m1`、`test:m2:integration`、`test:m3:integration`、`test:mcp:integration`、`test:pf05:integration`、`test:e2e:mcp-admin`。CI 统一使用按文件名归类的 `test:unit` 与 `test:integration`，不再逐个登记。静态检查不代表行为测试成功；`pnpm test:scripts` 验证检查器的拒绝场景和探针流程，不连接数据库或真实模型。
 
@@ -107,7 +119,7 @@ DSH_WORK_TEST_DATABASE_URL='postgres://<test-user>:<test-password>@127.0.0.1:543
 
 `pnpm test:integration [目录...]` 与其他 `test:*:integration` 使用同一测试变量，按修改模块选择；集成测试逐个文件串行执行。CI 用 `pnpm test:integration --shard=<序号>/<总数>` 把文件分到多台机器：按各文件的用例数（加 1 计建库开销）贪心分配，每个文件只在一个分片运行。`pnpm ci:check` 不包含 PostgreSQL 集成测试和浏览器 E2E；GitHub Actions 在 `integration` 与 `browser` 两个 Job 中各自启动 PostgreSQL Service 运行它们。全部浏览器套件写在一份 [playwright.config.ts](../../playwright.config.ts) 里，每个套件是一个 Playwright project（`p0` 与各 P1 套件），各有自己的后端、Vite 与可丢弃数据库、端口互不重叠；`browser` Job 分四台机器：`p0` 用 Playwright 分片在两台机器上运行 `pnpm test:e2e --shard=1/2` 与 `--shard=2/2`（按测试文件切分，每台各起一份冒烟服务与 Vite，套件内仍串行）；`p1` 按耗时分两组，`pnpm test:e2e:p1:workbench`（个人工作台、团队空间、自动化）与 `pnpm test:e2e:p1:admin`（本地账号、登录选项、钉钉、MCP 与 Agent 管理、Skill 审核）各一台，两组合起来等于本地的 `pnpm test:e2e:p1`；组内套件之间在不同 worker 上并行（CI 最多 3 个），套件内部仍串行；本地一次跑完全部套件用 `pnpm test:e2e:all`。本地单跑一个套件用 `pnpm exec playwright test --project=<套件> [spec]`；配置只启动 `--project` 选中套件的服务，不带 `--project` 时启动全部（P1 套件需要 `DSH_WORK_TEST_DATABASE_URL`）。新增套件时在 `suites` 中加一项并选未占用的端口，`scripts/testing/playwright-p0-config.test.mjs` 会检查端口不重叠。`browser` Job 中任一套件失败时，上传制品 `browser-test-results-<p0-<矩阵序号>|p1-<workbench|admin>>-<重跑序号>`（取 `github.run_attempt`，首次运行为 1），保留 14 天。失败用例的 trace 与截图在 `test-results/` 下，目录名带套件名后缀；`playwright-report/` 是该机器上全部套件的 HTML 报告，可按 project 筛选。失败摘要看 Job 日志。下载后先解压，再用 `pnpm exec playwright show-trace <trace.zip>` 查看点击前后的页面、网络请求与控制台。偶发失败先看 trace，再决定修复还是重跑。仓库是公开的，制品在保留期内任何登录 GitHub 的用户都能下载，trace 含完整的请求与响应；因此 `browser` Job 只能使用测试夹具数据，不得引入真实密钥。
 
-PF-03 MCP Connector 治理使用 `pnpm test:mcp:integration`，在一次性数据库中验证平台生成标识、Bearer Token 加密存储/运行时解析/轮换、整体发现、按 Agent 选定解析、能力变更待确认与确认后摘要变化、取消租户容量上限、逐调用审计以及停用和删除门禁；该命令使用合成 Runtime，不替代真实 Streamable HTTP MCP 与目标 DSH 的 P2 验收。
+PF-03 MCP Connector 治理使用 `pnpm test:mcp:integration`，在一次性数据库中验证平台生成标识、Bearer Token 加密存储/运行时解析/轮换、整体发现、按 Agent 选定解析、能力变更待确认与确认后摘要变化、取消租户容量上限、逐调用审计以及停用和删除门禁，以及员工个人 Token 的 Connector 按运行场景固定、Worker 启动时按员工解析与认证探测（本地假 MCP 服务）、跳过记录、删除 Connector 与停用员工时作废授权；该命令使用合成 Runtime，不替代真实 Streamable HTTP MCP 与目标 DSH 的 P2 验收。
 
 
 PF-07 使用 `pnpm test:pf07:matrix` 校验版本化能力矩阵，`pnpm test:pf07:p1` 执行门禁内能力（PF-01、PF-02、PF-03、PF-05）的隔离 PostgreSQL 服务回归；真实环境证据与门禁按 [PF-07 验收手册](pf07-platform-acceptance.md) 单独记录。矩阵静态检查或 P1 绿灯不表示 P2 通过，PF-07 通过也不代表任何目标环境已验收。PF-04 持久化等待不属于 PF-07，它的集成套件（`pnpm test:integration src/infrastructure/postgres/pf04-persistent-wait.integration.test.ts`，CI 经 `pnpm test:integration` 运行）只作代码回归。

@@ -13,13 +13,14 @@ import { builtinToolReference } from '../runtime/builtin-tools.ts'
 import { assertPackagePath, hash, parseSkillMarkdown, skillPackageContentHash } from './skill-package.ts'
 import type { RuntimeSkillConfiguration } from './postgres-skill-service.ts'
 
-export const BUILTIN_SKILL_SCENARIOS = ['file-analysis', 'html-page', 'office-document'] as const
+export const BUILTIN_SKILL_SCENARIOS = ['file-analysis', 'html-page', 'office-document', 'app-development'] as const
 export type BuiltinSkillScenario = typeof BUILTIN_SKILL_SCENARIOS[number]
 
 export const BUILTIN_SKILL_SCENARIO_LABELS: Record<BuiltinSkillScenario, string> = {
   'file-analysis': '文件分析',
   'html-page': 'HTML 页面',
   'office-document': 'Office 文档',
+  'app-development': '应用开发',
 }
 
 export { BUILTIN_SKILL_ID_PREFIX, isBuiltinSkillReference }
@@ -27,10 +28,18 @@ export { BUILTIN_SKILL_ID_PREFIX, isBuiltinSkillReference }
 /** 内置 Skill 的名称后缀为保留值：安装入口拒绝，避免 Manifest 目录重名。 */
 export const BUILTIN_SKILL_NAME_SUFFIX = '（平台内置）'
 
-const definitions: ReadonlyArray<{ id: string; scenario: BuiltinSkillScenario }> = [
+interface BuiltinSkillDefinition {
+  id: string
+  scenario: BuiltinSkillScenario
+  /** 只为这个 Agent 装配；缺省为全部员工侧 Agent。 */
+  agentId?: string
+}
+
+const definitions: readonly BuiltinSkillDefinition[] = [
   { id: 'dsh-work-file-analysis', scenario: 'file-analysis' },
   { id: 'dsh-work-html-page', scenario: 'html-page' },
   { id: 'dsh-work-office-document', scenario: 'office-document' },
+  { id: 'dsh-work-ferry-app', scenario: 'app-development', agentId: 'agent-app-developer' },
 ]
 
 /** 内置 Skill 只提供方法：只能声明读工具，生成文件依赖平台另行装配的 bash。 */
@@ -40,6 +49,7 @@ const allowedExtensions = /\.(md|txt|json|ya?ml|csv|toml)$/i
 export interface BuiltinSkill {
   id: string
   scenario: BuiltinSkillScenario
+  agentId?: string
   name: string
   description: string
   version: string
@@ -141,10 +151,10 @@ export class BuiltinSkillCatalog {
   }
 
   /**
-   * 本次运行装配的内置 Skill：去掉紧急停用的，以及被本次 Skill 覆盖的。
+   * 本次运行装配的内置 Skill：去掉其他 Agent 专用的、紧急停用的，以及被本次 Skill 覆盖的。
    * 已安装 Skill 与内置 Skill 同名时（历史数据）视为覆盖，避免 Manifest 目录重名。
    */
-  resolve(input: { disabled: readonly string[]; covering: readonly CoveringSkill[] }): {
+  resolve(input: { agentId?: string; disabled: readonly string[]; covering: readonly CoveringSkill[] }): {
     skills: RuntimeSkillConfiguration[]
     exclusions: BuiltinSkillExclusion[]
   } {
@@ -152,6 +162,7 @@ export class BuiltinSkillCatalog {
     const skills: RuntimeSkillConfiguration[] = []
     const exclusions: BuiltinSkillExclusion[] = []
     for (const skill of this.skills) {
+      if (skill.agentId && skill.agentId !== input.agentId) continue
       const reference = `${skill.id}@${skill.version}`
       if (disabled.has(skill.id)) {
         exclusions.push({ skill: reference, reason: 'disabled' })
@@ -184,7 +195,7 @@ export function loadBuiltinSkillCatalog(root: string): BuiltinSkillCatalog {
   return new BuiltinSkillCatalog(definitions.map(definition => loadBuiltinSkill(root, definition, lock)), lockedVersions)
 }
 
-function loadBuiltinSkill(root: string, definition: { id: string; scenario: BuiltinSkillScenario }, lock: Record<string, Record<string, string>>): BuiltinSkill {
+function loadBuiltinSkill(root: string, definition: BuiltinSkillDefinition, lock: Record<string, Record<string, string>>): BuiltinSkill {
   const directory = join(root, definition.id)
   const fail = (message: string): never => { throw new Error(`内置 Skill ${definition.id} 无效：${message}`) }
   const files = listFiles(directory).map(path => {
@@ -212,6 +223,7 @@ function loadBuiltinSkill(root: string, definition: { id: string; scenario: Buil
   return {
     id: definition.id,
     scenario: definition.scenario,
+    ...(definition.agentId ? { agentId: definition.agentId } : {}),
     name: parsed.name,
     description: parsed.description,
     version: parsed.version!,

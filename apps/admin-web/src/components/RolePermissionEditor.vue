@@ -29,7 +29,6 @@ const props = defineProps<{
 const emit = defineEmits<{ 'update:modelValue': [permissions: string[]] }>()
 
 const LEGACY_ALL = new Set(['admin:read', 'admin:write'])
-const KNOWLEDGE_LEVELS = [['', '无'], ['knowledge:view', '查看'], ['knowledge:docs', '管理文档'], ['knowledge:bases', '管理知识库']] as const
 
 const levels = computed(() => moduleLevelsOf(props.modelValue))
 const granted = computed(() => new Set(props.modelValue))
@@ -69,13 +68,6 @@ function toggleCode(code: string) {
   emit('update:modelValue', next)
 }
 
-function setKnowledgeLevel(code: string) {
-  const next = props.modelValue.filter(item => !item.startsWith('knowledge:'))
-  emit('update:modelValue', code ? [...next, code] : next)
-}
-
-const knowledgeLevel = computed(() => KNOWLEDGE_LEVELS.slice(1).reverse().find(([code]) => granted.value.has(code))?.[0] ?? '')
-
 /** 快捷操作只勾选操作人自己有的模块与级别。 */
 function setAll(level: 'read' | 'write' | 'none') {
   const next = Object.fromEntries(ADMIN_MODULES.map((module) => {
@@ -91,10 +83,10 @@ function setAll(level: 'read' | 'write' | 'none') {
 }
 
 const TEMPLATES: Array<{ label: string; permissions: string[] }> = [
-  { label: '知识库管理员', permissions: ['admin:knowledge:write', 'workbench:use', 'knowledge:bases'] },
-  { label: 'Agent 管理员', permissions: ['admin:agent:write', 'admin:skill:write', 'admin:connector:read', 'workbench:use'] },
-  { label: '模型与数据防护管理员', permissions: ['admin:model:write', 'admin:dlp:write', 'workbench:use'] },
-  { label: '人事管理员', permissions: ['admin:identity:write', 'admin:dingtalk:write', 'admin:org:write', 'workbench:use', 'knowledge:view'] },
+  { label: '知识库管理员', permissions: ['admin:knowledge:write'] },
+  { label: 'Agent 管理员', permissions: ['admin:agent:write', 'admin:skill:write', 'admin:connector:read'] },
+  { label: '模型与数据防护管理员', permissions: ['admin:model:write', 'admin:dlp:write'] },
+  { label: '人事管理员', permissions: ['admin:identity:write', 'admin:dingtalk:write', 'admin:org:write'] },
 ]
 const templates = computed(() => TEMPLATES.filter(template => permissionsBeyond(template.permissions, props.actorPermissions).length === 0))
 function applyTemplate(permissions: string[]) {
@@ -102,8 +94,8 @@ function applyTemplate(permissions: string[]) {
 }
 
 const legacyAll = computed(() => props.modelValue.some(code => LEGACY_ALL.has(code)))
-/** 平台级权限 `admin:*`（功能规则第 13 节）：只有平台管理员能授出，因此只对平台管理员显示；已含该权限的角色也显示。 */
-const showPlatformOption = computed(() => !props.platformRole && (props.actorPermissions.includes('admin:*') || granted.value.has('admin:*')))
+/** 平台管理员是内置角色（RO-S4），新建的角色只含模块权限；历史上含 `admin:*` 的角色仍显示该项以便收回。 */
+const showPlatformOption = computed(() => !props.platformRole && granted.value.has('admin:*'))
 
 const sections = computed(() => ADMIN_MODULES.map((module) => {
   const level = levels.value[module]
@@ -112,7 +104,7 @@ const sections = computed(() => ADMIN_MODULES.map((module) => {
   return {
     module,
     label: ADMIN_MODULE_LABELS[module],
-    description: module === 'knowledge' ? '管理端：连接与全部知识库；员工端：部门知识库与文档' : ADMIN_MODULE_DESCRIPTIONS[module],
+    description: ADMIN_MODULE_DESCRIPTIONS[module],
     view: level !== 'none',
     write: level === 'write',
     hasWrite: !READ_ONLY_MODULES.has(module),
@@ -120,7 +112,6 @@ const sections = computed(() => ADMIN_MODULES.map((module) => {
     writeDisabled: !editable.value || (level !== 'write' && beyond(writeCode)),
     viewBeyond: level === 'none' && beyond(readCode),
     writeBeyond: level !== 'write' && beyond(writeCode),
-    prefix: module === 'knowledge' ? '管理端' : '',
   }
 }))
 </script>
@@ -150,10 +141,10 @@ const sections = computed(() => ADMIN_MODULES.map((module) => {
         <p>{{ section.description }}</p>
         <div class="role-permissions__options">
           <el-checkbox :model-value="section.view" :disabled="section.viewDisabled" @change="toggleView(section.module)">
-            {{ section.prefix }}查看<small v-if="section.viewBeyond && editable">（超出你的权限）</small>
+            查看<small v-if="section.viewBeyond && editable">（超出你的权限）</small>
           </el-checkbox>
           <el-checkbox v-if="section.hasWrite" :model-value="section.write" :disabled="section.writeDisabled" @change="toggleWrite(section.module)">
-            {{ section.prefix }}修改<small v-if="editable">（{{ section.writeBeyond ? '超出你的权限' : '含查看' }}）</small>
+            修改<small v-if="editable">（{{ section.writeBeyond ? '超出你的权限' : '含查看' }}）</small>
           </el-checkbox>
           <el-checkbox
             v-if="section.module === 'dlp'"
@@ -164,17 +155,6 @@ const sections = computed(() => ADMIN_MODULES.map((module) => {
             保密词表与白名单<small v-if="editable">（{{ beyond('data-protection:terms') ? '超出你的权限' : section.view ? '机密内容，单独授权' : '需先有数据防护查看' }}）</small>
           </el-checkbox>
         </div>
-        <el-radio-group
-          v-if="section.module === 'knowledge'"
-          class="role-permissions__radios"
-          aria-label="员工端企业知识库级别"
-          :model-value="knowledgeLevel"
-          :disabled="!editable"
-          @change="setKnowledgeLevel(String($event))"
-        >
-          <span class="role-permissions__muted">员工端：</span>
-          <el-radio v-for="[code, label] in KNOWLEDGE_LEVELS" :key="code" :value="code" :disabled="!editable || (Boolean(code) && beyond(code) && knowledgeLevel !== code)">{{ label }}</el-radio>
-        </el-radio-group>
       </section>
       <section class="role-permissions__section" aria-label="审计">
         <strong>审计</strong>
@@ -182,16 +162,6 @@ const sections = computed(() => ADMIN_MODULES.map((module) => {
         <div class="role-permissions__options">
           <el-checkbox :model-value="granted.has('audit:read')" :disabled="!editable || beyond('audit:read')" @change="toggleCode('audit:read')">
             查看<small v-if="editable && beyond('audit:read')">（超出你的权限）</small>
-          </el-checkbox>
-        </div>
-      </section>
-      <section class="role-permissions__section" aria-label="员工工作台">
-        <strong>员工工作台</strong>
-        <p>员工端登录与部门管理</p>
-        <div class="role-permissions__options">
-          <el-checkbox :model-value="granted.has('workbench:use')" :disabled="!editable || beyond('workbench:use')" @change="toggleCode('workbench:use')">使用</el-checkbox>
-          <el-checkbox :model-value="granted.has('workbench:manage')" :disabled="!editable || beyond('workbench:manage')" @change="toggleCode('workbench:manage')">
-            管理部门工作内容<small v-if="editable && beyond('workbench:manage')">（超出你的权限）</small>
           </el-checkbox>
         </div>
       </section>

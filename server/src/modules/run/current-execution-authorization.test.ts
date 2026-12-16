@@ -64,11 +64,11 @@ test('team-specific membership gate is preserved', async () => {
     async authorizeTeamRunExecution() { throw authorizationDenied('removed') },
   }), undefined, manifest), { code: 'permission_denied' })
 })
-test('pinned scopes cannot survive revoked grants', async () => {
+test('数据范围已停用（RO-S1）：旧快照里的数据范围不再阻止复核', async () => {
   const auth = ports()
-  await assert.rejects(assertCurrentExecutionAuthorization(ports({ async authorizeRuntime(input) {
+  await assertCurrentExecutionAuthorization(ports({ async authorizeRuntime(input) {
     return { ...await auth.authorizeRuntime(input), dataScopes: [] }
-  } }), undefined, manifest), { code: 'permission_denied' })
+  } }), undefined, manifest)
 })
 test('pinned Agent Principal cannot be replaced by a different live executor', async () => {
   const pinned = { ...manifest, principal_context: {

@@ -1,9 +1,11 @@
+import { tenantId } from '../../domain/tenant.ts'
 import type { PendingQuery, Row } from 'postgres'
 
 import type { DatabaseClient } from '../../infrastructure/postgres/database.ts'
 import { defaultPlatformSettings, type PlatformSettingsReader } from '../../domain/platform-settings.ts'
 import { RELEASE_TRIAL_PURPOSE, UNASSIGNED_DEPARTMENT } from '../../domain/model-usage.ts'
 import { invalidRequest } from '../../domain/request-errors.ts'
+import { employeeRunCondition, employeeRunEntry, employeeRunJoins } from './employee-run-scope.ts'
 import {
   PAGE_VIEW_DEDUPE_MINUTES,
   USAGE_PEOPLE_LIMIT,
@@ -20,7 +22,6 @@ import {
   type UsageRange,
 } from '../../domain/usage-analytics.ts'
 
-const tenantId = 'tenant-dsh-work'
 const PURGE_BATCH = 5_000
 const UNKNOWN_AGENT = '未知 AI 同事'
 
@@ -359,26 +360,16 @@ export class PostgresUsageAnalyticsService implements UsageAnalyticsQueryPort {
       ),
       employee_runs as (
         select r.id, r.requested_by as user_id, r.status, r.created_at, ra.error_code,
-               case when t.source_type = 'automation' then 'automation'
-                    when t.source_type = 'agent_routine' then 'routine'
-                    when w.workspace_type = 'team' then 'project'
-                    else 'personal' end as entry,
+               ${employeeRunEntry(sql)} as entry,
                -- 终端（UO4、UO5）：定时与主动任务不来自终端；上线前没有终端的员工运行计为电脑浏览器。
                case when t.source_type in ('automation', 'agent_routine') then 'none'
                     else coalesce(r.client_terminal, 'desktop-browser') end as terminal,
                coalesce(ag.name, ${UNKNOWN_AGENT}) as agent_name
           from runs r
           join people p on p.user_id = r.requested_by
-          left join tasks t on t.tenant_id = r.tenant_id and t.id = r.task_id
-          left join run_attempts ra on ra.tenant_id = r.tenant_id and ra.id = r.current_attempt_id
-          left join sessions s on s.tenant_id = r.tenant_id and s.id = r.session_id
-          left join workspaces w on w.tenant_id = s.tenant_id and w.id = s.workspace_id
-          left join agent_versions av on av.tenant_id = r.tenant_id
-                 and av.id = coalesce(ra.manifest_agent_version_id, s.agent_version_id)
-          left join agents ag on ag.tenant_id = av.tenant_id and ag.id = av.agent_id
+          ${employeeRunJoins(sql)}
          where r.tenant_id = ${tenantId} and r.created_at  ${inWindow}
-           and coalesce(ra.manifest_purpose, '') <> ${RELEASE_TRIAL_PURPOSE}
-           and (s.audience = 'workbench' or t.source_type in ('automation', 'agent_routine'))
+           ${employeeRunCondition(sql)}
       ),
       employee_sessions as (
         select s.id, s.created_by as user_id, s.created_at

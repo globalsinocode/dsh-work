@@ -52,10 +52,10 @@ try {
   })
   if (accountFixture) {
     const administration = new IdentityAdministrationService(database.client)
-    const staff = await authentication.createAccount({ username: 'staff.employee@example.invalid', name: '配置验收员工', email: 'profile.employee@example.invalid', password: 'Staff123456' }, admin.userId)
-    await administration.grantRole({ userId: staff.userId, roleId: 'role-employee', actorId: admin.userId })
+    await authentication.createAccount({ username: 'staff.employee@example.invalid', name: '配置验收员工', email: 'profile.employee@example.invalid', password: 'Staff123456' }, admin.userId)
     const reader = await authentication.createAccount({ username: 'browser.reader@example.invalid', name: '配置验收只读管理员', password: 'Reader123456' }, admin.userId)
-    await administration.grantRole({ userId: reader.userId, roleId: 'role-auditor', actorId: admin.userId })
+    const readOnly = await administration.createRole({ name: '只读管理员', permissions: ['admin:read', 'audit:read'], actorId: admin.userId })
+    await administration.grantRole({ userId: reader.userId, roleId: readOnly.id, actorId: admin.userId })
     await database.client`update local_user_credentials set must_change_password = false where user_id = ${reader.userId}`
   }
   if (!closing) {

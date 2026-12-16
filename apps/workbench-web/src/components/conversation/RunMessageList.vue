@@ -8,6 +8,9 @@ import RunApprovalNotice from './RunApprovalNotice.vue'
 import RunArtifactCards from './RunArtifactCards.vue'
 import AgentRecommendationCards from './AgentRecommendationCards.vue'
 import SkillDraftCards from './SkillDraftCards.vue'
+import UserQuestionCards from './UserQuestionCards.vue'
+import PlanCards from './PlanCards.vue'
+import McpSkipNotes from './McpSkipNotes.vue'
 import RunProgressCard from './RunProgressCard.vue'
 import RunProgressSummary from './RunProgressSummary.vue'
 import { resultOutcomeLabels, useRunProgress } from '@/composables/useRunProgress'
@@ -29,6 +32,8 @@ const props = withDefaults(defineProps<{
   /** 本人发送的消息（右侧）；由调用方按发送者与会话类型判定。 */
   isOwn: (message: ChatMessage) => boolean
   canFollowUp?: boolean
+  /** 是否为对话中最新的一段；单聊里较早的会话传 false，没有使用的应用只保留当时的事实。 */
+  latest?: boolean
   canRetry?: boolean
   canRetryKnowledge?: boolean
   retryingKnowledge?: boolean
@@ -36,7 +41,9 @@ const props = withDefaults(defineProps<{
   referencedFileIds?: string[]
   /** 右栏正在预览的成果版本（`id@version`），对应卡片标为选中。 */
   previewKey?: string | null
-}>(), { canFollowUp: false, canRetry: false, referencedFileIds: () => [], previewKey: null })
+  /** 提问卡片的回答正在发送：按钮显示加载中，避免重复发送。 */
+  answeringQuestions?: boolean
+}>(), { canFollowUp: false, latest: true, canRetry: false, referencedFileIds: () => [], previewKey: null, answeringQuestions: false })
 
 const authStore = useAuthStore()
 
@@ -47,10 +54,11 @@ const emit = defineEmits<{
   'retry-knowledge': []
   'copy-answer': [content: string]
   'copy-link': []
-  'open-details': []
   retry: []
   /** 推荐卡片“去聊天”：带上推荐所在那一轮员工的问题，供目标对话预填。 */
   'open-recommended-agent': [recommendation: AgentRecommendation, prompt: string]
+  /** 提问卡片“发送回答”与计划卡片的确认或修改意见：整理成的消息，由调用方作为本对话的下一条消息发送（功能规则 2.5、2.6）。 */
+  'answer-questions': [prompt: string]
 }>()
 
 const task = toRef(props, 'task')
@@ -126,6 +134,25 @@ function skillDraftsForMessage(message: ChatMessage) {
   return (task.value.skillDrafts ?? []).filter(item => item.runId === message.runId)
 }
 
+/** 提问卡片同样挂在该 Run 最后一条助手回复下（功能规则 2.5）。 */
+function userQuestionsForMessage(message: ChatMessage) {
+  if (message.role !== 'assistant' || !message.runId) return NONE
+  if (lastAssistantIdByRun.value.get(message.runId) !== message.id) return NONE
+  return (task.value.userQuestions ?? []).filter(item => item.runId === message.runId)
+}
+
+/** 计划卡片同样挂在该 Run 最后一条助手回复下（功能规则 2.6）。 */
+function plansForMessage(message: ChatMessage) {
+  if (message.role !== 'assistant' || !message.runId) return NONE
+  if (lastAssistantIdByRun.value.get(message.runId) !== message.id) return NONE
+  return (task.value.plans ?? []).filter(item => item.runId === message.runId)
+}
+
+/** 只有最新一轮结束后、本人可以继续对话时作答；员工已发出下一条消息后，旧轮次的卡片只读。 */
+function canAnswerQuestions(message: ChatMessage) {
+  return props.canFollowUp && belongsToCurrentRun(message) && isTerminalRun.value
+}
+
 function openRecommendedAgent(recommendation: AgentRecommendation) {
   if (recommendation.suggestedPrompt) {
     emit('open-recommended-agent', recommendation, recommendation.suggestedPrompt)
@@ -140,6 +167,14 @@ function openRecommendedAgent(recommendation: AgentRecommendation) {
 function skippedArtifactsForMessage(message: ChatMessage) {
   if (message.id !== lastAssistantMessageId.value || !belongsToCurrentRun(message) || !isTerminalRun.value) return NONE
   return task.value.result.pendingItems.filter(item => item.kind === 'artifact_skipped').map(item => item.message)
+}
+
+/** 该 Run 没有加载的个人授权应用，列在最后一条助手回复下（MCP 员工个人授权方案 5.2）；本轮结束后才显示。 */
+function mcpSkipsForMessage(message: ChatMessage) {
+  if (message.role !== 'assistant' || !message.runId) return NONE
+  if (lastAssistantIdByRun.value.get(message.runId) !== message.id) return NONE
+  if (belongsToCurrentRun(message) && !isTerminalRun.value) return NONE
+  return (task.value.mcpSkips ?? []).filter(item => item.runId === message.runId)
 }
 
 /**
@@ -215,6 +250,18 @@ function messageBadge(message: ChatMessage) {
         @open="openRecommendedAgent"
       />
       <SkillDraftCards :drafts="skillDraftsForMessage(message)" />
+      <PlanCards
+        :plans="plansForMessage(message)"
+        :answerable="canAnswerQuestions(message)"
+        :sending="answeringQuestions"
+        @answer="emit('answer-questions', $event)"
+      />
+      <UserQuestionCards
+        :questions="userQuestionsForMessage(message)"
+        :answerable="canAnswerQuestions(message)"
+        :sending="answeringQuestions"
+        @answer="emit('answer-questions', $event)"
+      />
 
       <div
         v-if="skippedArtifactsForMessage(message).length"
@@ -233,6 +280,8 @@ function messageBadge(message: ChatMessage) {
         <p>可重新检索知识库并生成一轮新回答。</p>
         <el-button :loading="retryingKnowledge" :disabled="retryingKnowledge" @click="emit('retry-knowledge')">重试知识库</el-button>
       </div>
+      <McpSkipNotes :skips="mcpSkipsForMessage(message)" :latest="latest && belongsToCurrentRun(message)" />
+
       <div class="assistant-actions">
         <button type="button" aria-label="复制回答" @click="emit('copy-answer', message.content)">
           <el-icon><CopyDocument /></el-icon>
@@ -257,7 +306,6 @@ function messageBadge(message: ChatMessage) {
     v-if="isWorking"
     :task="task"
     :live-text="liveText"
-    @open-details="emit('open-details')"
   />
 
   <div

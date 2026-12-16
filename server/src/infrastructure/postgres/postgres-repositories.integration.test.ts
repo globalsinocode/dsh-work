@@ -15,6 +15,7 @@ import {
   taskOperationParameterDigest,
 } from '../../modules/task/postgres-task-repository.ts'
 import { TaskBudgetExceededError, TaskBudgetUnsupportedError } from '../../modules/task/task-budget-types.ts'
+import { fixtureAgentSpec } from '../../testing/agent-spec-fixture.ts'
 
 let database: DatabaseClient
 let throwaway: ThrowawayDatabase
@@ -369,7 +370,7 @@ test('published governance versions reject in-place mutation', async () => {
   `
   await assert.rejects(
     database`
-      update agent_versions set system_prompt = '不允许覆盖已发布版本'
+      update agent_versions set agent_spec = jsonb_set(agent_spec, '{instructions,body}', '"不允许覆盖已发布版本"')
        where tenant_id = 'tenant-dsh-work' and id = ${agentVersionId}
     `,
     /published versions are immutable/i,
@@ -593,10 +594,9 @@ async function seedRunDependencies(sql: DatabaseClient) {
   `
   await sql`
     insert into agent_versions (
-      id, tenant_id, agent_id, version, system_prompt, status
+      id, tenant_id, agent_id, version, status, agent_spec
     ) values (
-      ${agentVersionId}, 'tenant-dsh-work', ${agentId}, '0.1.0',
-      '仅用于 M2 PostgreSQL 集成测试的 System Prompt。', 'draft'
+      ${agentVersionId}, 'tenant-dsh-work', ${agentId}, '0.1.0', 'draft', ${sql.json(fixtureAgentSpec({ agentId: agentId, version: '0.1.0', systemPrompt: '仅用于 M2 PostgreSQL 集成测试的 System Prompt。' }))}
     ) on conflict (id) do nothing
   `
   await sql`

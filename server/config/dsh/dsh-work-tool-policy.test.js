@@ -1,14 +1,17 @@
 import { createPlatformToolBridge } from '../../src/modules/runtime/platform-tool-bridge.ts'
-import { platformToolContracts } from '../../src/modules/runtime/platform-tool-contracts.ts'
+import { platformToolContracts, platformToolDefinitions } from '../../src/modules/runtime/platform-tool-contracts.ts'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdtemp, mkdir, readFile, symlink, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import process from 'node:process'
 import { afterEach, test } from 'node:test'
 
-import { apply, disabledToolReason, TRIAL_ONLY_MCP_REASON } from './dsh-work-tool-policy.js'
+import { apply, DELEGATE_TASK_TOOL, disabledToolReason, parsePlatformToolDefinitions, runDelegatedTask, TRIAL_ONLY_MCP_REASON, watchMcpStartup } from './dsh-work-tool-policy.js'
+
+// Runtime Adapter 在有平台桥时总是一并下发契约生成的工具定义（见 dsh-acp-runtime-adapter.ts）。
+process.env.DSH_PLATFORM_TOOLS_JSON = JSON.stringify(platformToolDefinitions())
 
 const originalEnvironment = {
   currentAuthorization: process.env.DSH_REQUIRE_CURRENT_AUTHORIZATION,
@@ -19,6 +22,7 @@ const originalEnvironment = {
   maximumCalls: process.env.DSH_MAX_TOOL_CALLS,
   allowedMcpServers: process.env.DSH_ALLOWED_MCP_SERVERS_JSON,
   approvedMcpCapabilities: process.env.DSH_APPROVED_MCP_CAPABILITIES_JSON,
+  unrestrictedMcpServers: process.env.DSH_UNRESTRICTED_MCP_SERVERS_JSON,
   platformSocket: process.env.DSH_PLATFORM_TOOL_SOCKET,
   toolCatalogPath: process.env.DSH_TOOL_CATALOG_PATH,
   toolCatalogMode: process.env.DSH_WORK_TOOL_CATALOG_MODE,
@@ -35,6 +39,7 @@ afterEach(() => {
   restoreEnvironment('DSH_MAX_TOOL_CALLS', originalEnvironment.maximumCalls)
   restoreEnvironment('DSH_ALLOWED_MCP_SERVERS_JSON', originalEnvironment.allowedMcpServers)
   restoreEnvironment('DSH_APPROVED_MCP_CAPABILITIES_JSON', originalEnvironment.approvedMcpCapabilities)
+  restoreEnvironment('DSH_UNRESTRICTED_MCP_SERVERS_JSON', originalEnvironment.unrestrictedMcpServers)
   restoreEnvironment('DSH_PLATFORM_TOOL_SOCKET', originalEnvironment.platformSocket)
   restoreEnvironment('DSH_TOOL_CATALOG_PATH', originalEnvironment.toolCatalogPath)
   restoreEnvironment('DSH_WORK_TOOL_CATALOG_MODE', originalEnvironment.toolCatalogMode)
@@ -253,16 +258,101 @@ test('DSH tool policy enforces the immutable Attempt tool-call budget', async ()
   assert.equal((await capturePolicy().preExecute(execution, next)).kind, 'deny')
 })
 
-test('DSH registers only the fixed governed platform tool contracts when an Attempt bridge exists', () => {
+test('DSH registers exactly the platform tool contracts, with their descriptions, when an Attempt bridge exists', () => {
   process.env.DSH_PLATFORM_TOOL_SOCKET = '/tmp/attempt-only.sock'
-  const { registered } = capturePolicy()
-  assert.deepEqual(registered.map(tool => tool.name), ['prepare_skill_installation', 'inspect_admin_state', 'propose_admin_task', 'prepare_admin_action', 'propose_memory', 'project_tasks_list', 'project_task_get', 'project_task_create', 'project_task_update', 'list_colleague_agents', 'recommend_agents', 'list_available_skills', 'skill_draft_save', 'knowledge_search', 'activate_skill', 'python_execute'])
+  const { registered: all } = capturePolicy()
+  const registered = all.filter(tool => tool.name !== DELEGATE_TASK_TOOL)
+  // 注册清单由契约生成：每个契约都在 DSH 侧注册，名称、说明与输入 Schema 与契约一致。
+  assert.deepEqual(registered.map(tool => tool.name), Object.keys(platformToolContracts))
+  for (const tool of registered) {
+    const contract = platformToolContracts[tool.name]
+    assert.equal(tool.description, contract.description)
+    assert.deepEqual(tool.parameters, contract.inputSchema)
+    assert.equal(typeof tool.execute, 'function')
+  }
   assert.match(registered.find(tool => tool.name === 'inspect_admin_state').parameters.properties.query.description, /literal object name or ID/)
-  assert.deepEqual(registered.find(tool => tool.name === 'propose_admin_task').parameters.required, ['kind', 'summary', 'impact'])
-  assert.deepEqual(registered.find(tool => tool.name === 'prepare_admin_action').parameters.properties.actionType.enum, ['agent-update-draft', 'agent-set-status', 'runtime-update-configuration'])
-  assert.deepEqual(registered.find(tool => tool.name === 'activate_skill').parameters.required, ['name'])
-  assert.equal(registered.find(tool => tool.name === 'python_execute').parameters.additionalProperties, false)
-  for (const tool of registered) assert.deepEqual(stripDescriptions(tool.parameters), stripDescriptions(platformToolContracts[tool.name].inputSchema))
+  assert.match(registered.find(tool => tool.name === 'ask_user').description, /end this turn without calling other tools/)
+})
+
+test('delegate_task is registered even without a platform bridge and is always scheduled exclusively', () => {
+  delete process.env.DSH_PLATFORM_TOOL_SOCKET
+  const { registered } = capturePolicy()
+  const tool = registered.find(item => item.name === DELEGATE_TASK_TOOL)
+  assert.ok(tool, '目录探测与正式 Attempt 都能看到 delegate_task')
+  // 执行容器静止保证（执行隔离 3.7）：委派工具不能与其他工具同时运行。
+  assert.equal(tool.isConcurrencySafe({ description: 'x', prompt: 'y' }), false)
+  assert.deepEqual(tool.parameters.required, ['description', 'prompt'])
+})
+
+test('delegate_task starts one foreground spawn child limited to one level and hides interactive tools', async () => {
+  const previousPrompt = process.env.DSH_AGENT_SYSTEM_PROMPT
+  process.env.DSH_AGENT_SYSTEM_PROMPT = '你是销售助手。'
+  try {
+    const starts = []
+    let disposed = 0
+    const registeredNames = new Set(['delegate_task', 'ask_user', 'propose_plan', 'app_shortcut_save', 'app_shortcut_remove', 'read'])
+    const ctx = {
+      tools: { get: name => registeredNames.has(name) ? {} : undefined },
+      get: name => name === 'subagents' ? {
+        start: async (provider, request) => {
+          starts.push({ provider, request })
+          return { result: Promise.resolve({ stopReason: 'completed', output: [{ type: 'text', text: '华东区 120 万。' }, { type: 'image' }] }), dispose: async () => { disposed += 1 } }
+        },
+      } : undefined,
+    }
+    const signal = new globalThis.AbortController().signal
+    const parent = { id: 'parent' }
+    const text = await runDelegatedTask(ctx, { description: ' 统计华东 ', prompt: ' 读取 input/sales.csv 统计华东区销售额 ' }, { agent: parent, signal })
+    assert.equal(text, '华东区 120 万。')
+    assert.equal(disposed, 1)
+    assert.equal(starts.length, 1)
+    const { provider, request } = starts[0]
+    assert.equal(provider, 'spawn')
+    assert.equal(request.parent, parent)
+    assert.equal(request.signal, signal)
+    assert.equal(request.label, '统计华东')
+    assert.deepEqual(request.prompt, [{ type: 'text', text: '读取 input/sales.csv 统计华东区销售额' }])
+    assert.equal(request.maxDepth, 1)
+    // 只隐藏当前确实注册了的工具（DSH 对未知名称报错）。
+    assert.deepEqual(request.toolFilter, { deny: ['delegate_task', 'ask_user', 'propose_plan', 'app_shortcut_save', 'app_shortcut_remove'] })
+    assert.match(request.persona, /^你是销售助手。/)
+    assert.match(request.persona, /被委派的子任务/)
+  } finally {
+    restoreEnvironment('DSH_AGENT_SYSTEM_PROMPT', previousPrompt)
+  }
+})
+
+test('delegate_task reports an unfinished child as an error with its partial output, still disposing it', async () => {
+  let disposed = 0
+  const ctx = {
+    tools: { get: () => undefined },
+    get: () => ({ start: async () => ({ result: Promise.resolve({ stopReason: 'max-tokens', output: [{ type: 'text', text: '已读完前两份' }] }), dispose: async () => { disposed += 1 } }) }),
+  }
+  await assert.rejects(
+    runDelegatedTask(ctx, { description: 'a', prompt: 'b' }, { agent: {}, signal: new globalThis.AbortController().signal }),
+    /未正常完成（max-tokens）。中断前的部分结果：\n已读完前两份/,
+  )
+  assert.equal(disposed, 1)
+  await assert.rejects(runDelegatedTask({ tools: { get: () => undefined } }, { description: 'a', prompt: 'b' }, { agent: {}, signal: new globalThis.AbortController().signal }), /子 Agent 当前不可用/)
+  await assert.rejects(runDelegatedTask(ctx, { description: ' ', prompt: 'b' }, { agent: {}, signal: new globalThis.AbortController().signal }), /不能为空/)
+})
+
+test('platform tool definitions fail closed: malformed input registers no tool', () => {
+  const valid = { name: 'ask_user', description: 'Ask.', parameters: { type: 'object', properties: {} } }
+  assert.deepEqual(parsePlatformToolDefinitions(JSON.stringify([valid])), [valid])
+  for (const value of [undefined, '', 'not json', '{}', JSON.stringify([valid, valid]),
+    JSON.stringify([{ ...valid, name: 'Bad-Name' }]), JSON.stringify([{ ...valid, description: ' ' }]),
+    JSON.stringify([{ ...valid, parameters: { type: 'string' } }]), JSON.stringify([valid, null])]) {
+    assert.deepEqual(parsePlatformToolDefinitions(value), [], String(value))
+  }
+  process.env.DSH_PLATFORM_TOOL_SOCKET = '/tmp/attempt-only.sock'
+  const saved = process.env.DSH_PLATFORM_TOOLS_JSON
+  try {
+    delete process.env.DSH_PLATFORM_TOOLS_JSON
+    assert.deepEqual(capturePolicy().registered.map(tool => tool.name), [DELEGATE_TASK_TOOL], '只剩 dsh-work 自己的委派工具')
+  } finally {
+    process.env.DSH_PLATFORM_TOOLS_JSON = saved
+  }
 })
 
 test('DSH platform tools reject non-success responses with the stable bridge error', async () => {
@@ -439,18 +529,59 @@ test('MCP permission resolves tool names from configured server namespaces', () 
   assert.equal(guard({ name: 'mcp__crm__customer__get', arguments: {} }), undefined)
 })
 
+test('personal-authorization MCP servers allow every tool while shared ones stay per-tool (UA5)', async () => {
+  const capability = { name: 'query', description: 'Query.', inputSchema: { type: 'object' } }
+  process.env.DSH_ALLOWED_TOOLS_JSON = '[]'
+  process.env.DSH_ALLOWED_MCP_SERVERS_JSON = '["crm","github"]'
+  process.env.DSH_APPROVED_MCP_CAPABILITIES_JSON = approvedTools('crm', [capability])
+  process.env.DSH_UNRESTRICTED_MCP_SERVERS_JSON = '["github","not_loaded"]'
+  process.env.DSH_WORKSPACE_ROOT = process.cwd()
+  process.env.DSH_TOOL_APPROVAL_MODE = 'never'
+  delete process.env.DSH_WORK_TOOL_CATALOG_MODE
+  const schemas = ['mcp__crm__query', 'mcp__crm__export', 'mcp__github__list_pulls', 'mcp__github__create_issue', 'mcp__not_loaded__read']
+    .map(name => ({ name, description: name, parameters: { type: 'object' } }))
+  const policy = capturePolicy(schemas)
+  // 个人授权的服务：远端列出的全部工具都放行，不比对清单与 Schema。
+  assert.equal(policy.guard({ name: 'mcp__github__list_pulls', arguments: {} }), undefined)
+  assert.equal(policy.guard({ name: 'mcp__github__create_issue', arguments: {} }), undefined)
+  // 共享凭据的服务照旧逐工具校验。
+  assert.equal(policy.guard({ name: 'mcp__crm__query', arguments: {} }), undefined)
+  assert.match(policy.guard({ name: 'mcp__crm__export', arguments: {} }), /尚未确认生效/)
+  // 名单只认本次加载的服务。
+  assert.match(policy.guard({ name: 'mcp__not_loaded__read', arguments: {} }), /未授权工具/)
+  const restrictions = []
+  policy.sessionStarted({ agent: { id: 'session-1', ctx: { tools: { restrict: filter => { restrictions.push(filter.deny); return () => undefined } } } } })
+  assert.deepEqual(restrictions, [['mcp__crm__export', 'mcp__not_loaded__read']])
+
+  // 发布验证照旧返回 trial_only，不到达服务。
+  process.env.DSH_WORK_TRIAL_EXTERNAL_EFFECTS = 'trial_only'
+  let reached = 0
+  const trial = capturePolicy(schemas)
+  assert.deepEqual(await trial.preExecute({ callId: 'call-trial', name: 'mcp__github__create_issue', arguments: {} }, async () => { reached += 1; return { kind: 'allow' } }),
+    { kind: 'deny', reason: TRIAL_ONLY_MCP_REASON })
+  assert.equal(reached, 0)
+})
+
+test('a malformed unrestricted-server list rejects only the personal-authorization servers', () => {
+  const capability = { name: 'query', description: 'Query.', inputSchema: { type: 'object' } }
+  process.env.DSH_ALLOWED_TOOLS_JSON = '[]'
+  process.env.DSH_ALLOWED_MCP_SERVERS_JSON = '["crm","github"]'
+  process.env.DSH_APPROVED_MCP_CAPABILITIES_JSON = approvedTools('crm', [capability])
+  process.env.DSH_UNRESTRICTED_MCP_SERVERS_JSON = '["github"'
+  process.env.DSH_WORKSPACE_ROOT = process.cwd()
+  const { guard } = capturePolicy([
+    { name: 'mcp__crm__query', description: 'Query.', parameters: { type: 'object' } },
+    { name: 'mcp__github__list_pulls', description: 'List.', parameters: { type: 'object' } },
+  ])
+  assert.equal(guard({ name: 'mcp__crm__query', arguments: {} }), undefined)
+  assert.match(guard({ name: 'mcp__github__list_pulls', arguments: {} }), /尚未确认生效/)
+})
+
 function restoreEnvironment(key, value) {
   if (value === undefined) delete process.env[key]
   else process.env[key] = value
 }
 
-function stripDescriptions(value) {
-  if (Array.isArray(value)) return value.map(stripDescriptions)
-  if (value && typeof value === 'object') return Object.fromEntries(
-    Object.entries(value).filter(([key]) => key !== 'description').map(([key, item]) => [key, stripDescriptions(item)]),
-  )
-  return value
-}
 
 function stableJson(value) {
   if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`
@@ -626,4 +757,66 @@ test('invalid authorization probe budgets fail closed at plugin load', () => {
   }
   process.env.DSH_AUTHORIZATION_PROBE_TIMEOUT_MS = '6001'
   assert.ok(capturePolicy().preExecute, 'budgets strictly above 6000 are accepted')
+})
+
+/** 假的 Cordis 上下文：每个服务一个 MCP 客户端条目，`settle` 改变状态并触发状态事件。 */
+async function mcpStartup({ servers, unrestricted = [], timeoutMs = 60_000 }) {
+  const directory = join(await mkdtemp(join(tmpdir(), 'dsh-work-mcp-startup-')), 'attempt')
+  await mkdir(directory)
+  const path = join(directory, 'mcp-startup.json')
+  const tools = []
+  const entries = servers.map(serverName => ({
+    options: { name: '@deepseek-ai/dsh-mcp-client', config: { serverName } }, fiber: { state: 1 },
+  }))
+  let changed
+  const unrestrictedServers = new Set(unrestricted)
+  watchMcpStartup({
+    get: () => ({ entries: () => entries }),
+    on: (event, listener) => { if (event === 'internal/status') changed = listener },
+    tools: { schemas: () => tools },
+  }, { path, timeoutMs, servers: new Set(servers), unrestricted: unrestrictedServers })
+  return {
+    directory,
+    unrestricted: unrestrictedServers,
+    results: () => readFile(path, 'utf8').then(content => JSON.parse(content).servers, () => undefined),
+    settle: (serverName, state, toolNames = []) => {
+      tools.push(...toolNames.map(name => ({ name: `mcp__${serverName}__${name}` })))
+      entries.find(entry => entry.options.config.serverName === serverName).fiber.state = state
+      changed()
+    },
+  }
+}
+
+test('MCP startup is reported per server as soon as DSH settles it', async () => {
+  const startup = await mcpStartup({ servers: ['shared', 'mine', 'mine_down'], unrestricted: ['mine', 'mine_down'] })
+  assert.equal(await startup.results(), undefined, 'nothing is reported while servers are still loading')
+  startup.settle('mine', 2, ['list'])
+  assert.deepEqual(await startup.results(), { mine: 'ready' })
+  // 个人授权的服务连接失败时插件同样 ACTIVE，但没有工具；不能被名字相近的服务误认。
+  startup.settle('mine_down', 2)
+  startup.settle('shared', 3)
+  assert.deepEqual(await startup.results(), { mine: 'ready', mine_down: 'failed', shared: 'failed' })
+  // 之后拆除插件不改变已有结果。
+  startup.settle('mine', 4)
+  assert.deepEqual(await startup.results(), { mine: 'ready', mine_down: 'failed', shared: 'failed' })
+})
+
+test('a failed write neither disturbs DSH nor loses the result', async () => {
+  const startup = await mcpStartup({ servers: ['shared'] })
+  await rm(startup.directory, { recursive: true })
+  startup.settle('shared', 2, ['list'])
+  assert.equal(await startup.results(), undefined)
+  await mkdir(startup.directory)
+  await new Promise(resolve => { globalThis.setTimeout(resolve, 700) })
+  assert.deepEqual(await startup.results(), { shared: 'ready' })
+})
+
+test('MCP startup times out per server and a late personal server stays closed for this Attempt', async () => {
+  const startup = await mcpStartup({ servers: ['shared', 'mine'], unrestricted: ['mine'], timeoutMs: 20 })
+  startup.settle('shared', 2, ['list'])
+  await new Promise(resolve => { globalThis.setTimeout(resolve, 60) })
+  assert.deepEqual(await startup.results(), { shared: 'ready', mine: 'timeout' })
+  assert.equal(startup.unrestricted.has('mine'), false)
+  startup.settle('mine', 2, ['list'])
+  assert.deepEqual(await startup.results(), { shared: 'ready', mine: 'timeout' })
 })

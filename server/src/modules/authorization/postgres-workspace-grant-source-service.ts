@@ -1,9 +1,9 @@
+import { tenantId } from '../../domain/tenant.ts'
 import { randomUUID } from 'node:crypto'
 
 import type { DatabaseClient, DatabaseTransaction } from '../../infrastructure/postgres/database.ts'
 import { invalidRequest, stateConflict } from '../../domain/request-errors.ts'
 
-const tenantId = 'tenant-dsh-work'
 
 export type WorkspaceCapabilityType = 'agent' | 'skill'
 export type GrantSourceType = 'agent_member' | 'manual' | 'legacy_unresolved'

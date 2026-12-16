@@ -88,7 +88,7 @@ before(async () => {
   const auth = new PostgresAuthorizationService(database.client)
   operations = new PostgresOperationsService(database.client, runtime, auth)
   const skills = new PostgresSkillService(database.client, operations, artifactStore)
-  agents = new PostgresAgentService(database.client, operations, skills)
+  agents = new PostgresAgentService(database.client, skills)
   conversations = new PostgresConversationRepository(database.client)
   runs = new PostgresRunRepository(database.client)
   // B-03/I-04：Attempt 固定的绑定修订在执行前复核真实绑定服务。
@@ -180,7 +180,7 @@ test('general admin chat proposes delegation and executes a specialist plan only
   const agentId = String(agentAction.after.agentId)
   const desiredDescription = String(agentAction.after.description)
   const [beforeAgent] = await database.client<{ description: string }[]>`
-    select av.description from agents a
+    select av.agent_spec #>> '{metadata,description}' as description from agents a
     join agent_versions av on av.tenant_id = a.tenant_id and av.id = coalesce(a.draft_version_id, a.active_version_id)
     where a.tenant_id = ${tenant} and a.id = ${agentId}
   `
@@ -188,7 +188,7 @@ test('general admin chat proposes delegation and executes a specialist plan only
   const agentExecuted = await assistant.confirmAction(actor, agentAction.id, agentAction.planSha256)
   assert.equal(agentExecuted.actions.at(-1)?.status, 'executed')
   const [afterAgent] = await database.client<{ description: string }[]>`
-    select av.description from agents a join agent_versions av on av.tenant_id = a.tenant_id and av.id = a.draft_version_id
+    select av.agent_spec #>> '{metadata,description}' as description from agents a join agent_versions av on av.tenant_id = a.tenant_id and av.id = a.draft_version_id
     where a.tenant_id = ${tenant} and a.id = ${agentId}
   `
   assert.equal(afterAgent?.description, desiredDescription)
@@ -278,8 +278,8 @@ test('guarded Runtime and Agent mutations reject a stale plan revision inside th
     maxToolCalls: agentBefore.agent.maxToolCalls,
     timeoutSeconds: agentBefore.agent.timeoutSeconds,
     skills: agentBefore.agent.skills,
-    webSearchEnabled: agentBefore.agent.webSearchEnabled,
-    projectTasksEnabled: agentBefore.agent.projectTasksEnabled,
+    webSearchEnabled: agentBefore.agent.capabilities.webSearchEnabled,
+    projectTasksEnabled: agentBefore.agent.capabilities.projectTasksEnabled,
     changeSummary: '并发更新测试',
     actor,
   }
@@ -650,14 +650,14 @@ test('one confirmed plan atomically installs, tests and publishes same-source Sk
   assert.equal(rootDefinition?.installationRole, 'root')
   assert.deepEqual(rootDefinition?.dependencies?.map(item => item.name), ['grilling'])
   assert.equal(dependencyDefinition?.installationRole, 'dependency')
-  assert.deepEqual((await skills.listWorkbenchSkills([])).filter(item => ['grill-me', 'grilling'].includes(item.name)).map(item => item.name), ['grill-me'])
-  await assert.rejects(skills.resolveWorkbenchSkillVersion(`${dependencyDefinition!.id}@${dependencyDefinition!.version}`, []), /不存在、未发布或已停用/)
+  assert.deepEqual((await skills.listWorkbenchSkills(actor)).filter(item => ['grill-me', 'grilling'].includes(item.name)).map(item => item.name), ['grill-me'])
+  await assert.rejects(skills.resolveWorkbenchSkillVersion(dependencyDefinition!.id, actor), /不存在、未发布或已停用/)
 
   const directDependencyRequest = await send('npx skills@latest add fixture/delegated --skill=grilling')
   const directDependencyDetail = await wait(directDependencyRequest.sessionId)
   await service.confirm(actor, directDependencyRequest.runId, directDependencyDetail.installations[0]!.planSha256!)
   assert.equal((await skills.getSkills()).find(item => item.id === dependencyDefinition!.id)?.installationRole, 'root')
-  assert.deepEqual((await skills.listWorkbenchSkills([])).filter(item => ['grill-me', 'grilling'].includes(item.name)).map(item => item.name).sort(), ['grill-me', 'grilling'])
+  assert.deepEqual((await skills.listWorkbenchSkills(actor)).filter(item => ['grill-me', 'grilling'].includes(item.name)).map(item => item.name).sort(), ['grill-me', 'grilling'])
 
   const updatedRequest = await send('npx skills@latest add fixture/delegated-updated --skill=grill-me')
   const updatedDetail = await wait(updatedRequest.sessionId)

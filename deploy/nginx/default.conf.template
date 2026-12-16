@@ -16,6 +16,18 @@ map $uri $dsh_work_static_cache_control {
   ~^/assets/ "public, max-age=31536000, immutable";
 }
 
+# The OAuth callback page receives a one-time authorization code in its address, and removes it once
+# loaded. Keep it out of the access log: skip the page itself, and have the files it loads send only
+# the origin as Referer. Keyed on the request address, not on Referer, so clients cannot hide requests.
+map $request_uri $dsh_work_access_log {
+  default 1;
+  ~^/oauth/mcp/callback\? 0;
+}
+map $request_uri $dsh_work_referrer_policy {
+  default "same-origin";
+  ~^/oauth/mcp/callback\? "strict-origin";
+}
+
 upstream dsh_work_server {
   # Point the host backend at one IPv4 address (production). On Docker Desktop the default name
   # also resolves to an unreachable ULA IPv6 gateway; a connect failure marks the only upstream
@@ -56,11 +68,12 @@ server {
   add_header X-Frame-Options "DENY" always;
   add_header Content-Security-Policy "frame-ancestors 'none'" always;
   add_header X-Content-Type-Options "nosniff" always;
-  add_header Referrer-Policy "same-origin" always;
+  add_header Referrer-Policy $dsh_work_referrer_policy always;
   # Declared at server level (not inside a location) so the security headers above stay inherited.
   add_header Cache-Control $dsh_work_static_cache_control;
 
   root /srv/workbench;
+  access_log /var/log/nginx/access.log main if=$dsh_work_access_log;
   index index.html;
   client_max_body_size 50m;
 

@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
+import { loadAppDeveloperPreset } from './app-developer-preset.ts'
 import { loadSkillCreatorPreset } from './skill-creator-preset.ts'
 
 const repositoryPresets = fileURLToPath(new URL('../../../config/agent-presets', import.meta.url))
@@ -25,6 +26,21 @@ test('the repository preset loads', () => {
   const preset = loadSkillCreatorPreset(repositoryPresets)
   assert.equal(preset.id, 'agent-skill-creator')
   assert.ok(preset.systemPrompt.includes('Skill 创建专家'))
+})
+
+test('the app developer preset loads with its work procedures, and a missing AGENTS.md is rejected', () => {
+  const preset = loadAppDeveloperPreset(repositoryPresets)
+  assert.equal(preset.id, 'agent-app-developer')
+  assert.ok(preset.workInstructions?.includes('publish_app'))
+  const root = presetRoot({})
+  try {
+    mkdirSync(join(root, 'app-developer'))
+    writeFileSync(join(root, 'app-developer', 'preset.json'), validJson)
+    writeFileSync(join(root, 'app-developer', 'SOUL.md'), '# 职责')
+    assert.throws(() => loadAppDeveloperPreset(root), /^Error: 应用开发专家预置定义无效（[^）]+）：无法读取 AGENTS\.md/)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
 })
 
 test('a release bundle without the preset directory fails startup with a clear error', () => {

@@ -1,8 +1,8 @@
+import { tenantId } from '../../domain/tenant.ts'
 import type { DatabaseClient } from '../../infrastructure/postgres/database.ts'
 import { notFound } from '../../domain/request-errors.ts'
 import { runSourceOf } from '../../domain/model-usage.ts'
 
-const tenantId = 'tenant-dsh-work'
 const MAX_LIMIT = 50
 
 export type AgentRunSource = 'conversation' | 'validation' | 'routine' | 'automation' | 'api' | 'event' | 'system'

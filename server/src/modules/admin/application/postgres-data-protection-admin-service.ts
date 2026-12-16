@@ -1,3 +1,4 @@
+import { tenantId } from '../../../domain/tenant.ts'
 import { randomBytes, randomUUID } from 'node:crypto'
 
 import type { DatabaseClient, DatabaseTransaction as TransactionSql } from '../../../infrastructure/postgres/database.ts'
@@ -18,7 +19,6 @@ import { MODEL_USAGE_RANGE_DAYS, RELEASE_TRIAL_PURPOSE, RUN_SOURCE_BY_TASK_TYPE,
 import { inspectMessageForSecrets, maskTexts } from '../../data-protection/data-protection-masking.ts'
 import { PostgresDataProtectionStore } from '../../data-protection/data-protection-service.ts'
 
-const tenantId = 'tenant-dsh-work'
 
 export class PostgresDataProtectionAdminService implements DataProtectionAdminPort {
   private readonly database: DatabaseClient

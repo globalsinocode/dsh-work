@@ -106,7 +106,7 @@ export interface PythonSandboxArgumentOptions {
   apparmor: boolean
 }
 
-interface CommandResult {
+export interface CommandResult {
   exitCode: number
   stdout: string
   stderr: string
@@ -363,16 +363,30 @@ export function buildToolchainProbeArguments(image: string, user: string, script
   ]
 }
 
+const EGRESS_NETWORK_PATTERN = /^dsh-egress-[0-9a-f]{16}$/
+const EGRESS_PROXY_URL_PATTERN = /^http:\/\/egress:[0-9a-f]{64}@\d{1,3}(?:\.\d{1,3}){3}:\d{1,5}$/
+
+/** 代理环境变量（方案 5.1）：大小写两种，`NO_PROXY` 为空；curl、pip 与 Python urllib 自动走代理。 */
+export function egressEnvironment(proxyUrl: string): string[] {
+  if (!EGRESS_PROXY_URL_PATTERN.test(proxyUrl)) throw invalidRequest('出站代理地址无效')
+  return ['HTTPS_PROXY', 'HTTP_PROXY', 'https_proxy', 'http_proxy'].map(name => `${name}=${proxyUrl}`)
+    .concat(['NO_PROXY=', 'no_proxy='])
+}
+
 export function buildExecutionContainerArguments(spec: ExecutionContainerSpec, features: { memorySwap: boolean; apparmor: boolean }) {
   if (!EXECUTION_CONTAINER_NAME_PATTERN.test(spec.name)) throw invalidRequest('执行容器名称无效')
   if (!SANDBOX_USER_PATTERN.test(spec.user)) throw invalidRequest('执行容器用户必须是非 root 的 uid:gid')
+  if (spec.egress && !EGRESS_NETWORK_PATTERN.test(spec.egress.network)) throw invalidRequest('出站网络名称无效')
   const mounts = [spec.workspace, ...(spec.workspaceAliases ?? []).filter(alias => alias !== spec.workspace)]
   if (mounts.some(path => !isAbsolute(path) || path.includes(',') || path.includes('\0'))) throw invalidRequest('执行容器工作区路径无效')
   const [uid, gid] = spec.user.split(':')
   const limits = EXECUTION_CONTAINER_LIMITS
   return [
     'run', '-d', '--name', spec.name, '--label', EXECUTION_LABEL, '--init', '--pull', 'never',
-    '--network', 'none', '--read-only', '--cap-drop', 'ALL',
+    // 出站白名单（执行容器出站白名单方案 5.1）：有出站授权的 Attempt 接入自己的内部网络，只能到达出站代理；
+    // 上游 DNS 指向容器内无人监听的回环地址，内部网络的内置 DNS 无处转发。
+    ...(spec.egress ? ['--network', spec.egress.network, '--dns', '127.0.0.1'] : ['--network', 'none']),
+    '--read-only', '--cap-drop', 'ALL',
     '--security-opt', 'no-new-privileges', '--security-opt', 'seccomp=builtin',
     ...(features.apparmor ? ['--security-opt', 'apparmor=docker-default'] : []),
     '--pids-limit', limits.pidsLimit,
@@ -381,6 +395,7 @@ export function buildExecutionContainerArguments(spec: ExecutionContainerSpec, f
     '--cpus', limits.cpus,
     '--ulimit', `fsize=${limits.maxFileBytes}:${limits.maxFileBytes}`,
     '--user', spec.user,
+    ...(spec.egress ? egressEnvironment(spec.egress.proxyUrl).flatMap(value => ['-e', value]) : []),
     '--tmpfs', `/tmp:rw,nosuid,nodev,size=${limits.tmpfsSize},mode=1777`,
     '--tmpfs', `${EXECUTION_CONTAINER_HOME}:rw,nosuid,nodev,size=${limits.homeSize},uid=${uid},gid=${gid},mode=0700`,
     // Same absolute path inside and outside, so paths in tool output work in both worlds.
@@ -436,7 +451,7 @@ function parseDockerInfo(stdout: string): { swapLimit: boolean; apparmor: boolea
   return { swapLimit: swapLine.trim() === 'true', apparmor }
 }
 
-function dockerCommandEnv(): NodeJS.ProcessEnv {
+export function dockerCommandEnv(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {}
   for (const key of DOCKER_ENV_KEYS) {
     const value = process.env[key]
@@ -446,7 +461,7 @@ function dockerCommandEnv(): NodeJS.ProcessEnv {
   return env
 }
 
-async function runCommand(command: string, args: string[], timeoutMs: number): Promise<CommandResult> {
+export async function runCommand(command: string, args: string[], timeoutMs: number): Promise<CommandResult> {
   const child = spawn(command, args, { env: dockerCommandEnv(), stdio: ['ignore', 'pipe', 'pipe'] })
   const stdout = boundedUtf8Collector()
   const stderr = boundedUtf8Collector()
@@ -487,12 +502,12 @@ function waitForExit(child: ChildProcess): Promise<number> {
   })
 }
 
-function removalSucceeded(result: CommandResult): boolean {
+export function removalSucceeded(result: CommandResult): boolean {
   if (result.exitCode === 0) return true
   return /no such container|already in progress/i.test(`${result.stderr}\n${result.stdout}`)
 }
 
-function brief(text: string): string {
+export function brief(text: string): string {
   const oneLine = text.replaceAll(/\s+/g, ' ').trim()
   if (!oneLine) return ''
   return oneLine.length > 240 ? `${oneLine.slice(0, 240)}…` : oneLine

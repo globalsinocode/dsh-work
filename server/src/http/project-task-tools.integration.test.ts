@@ -20,12 +20,15 @@ import type {
   AgentRuntimePort, RuntimeExecutionHandle, RuntimeExecutionSnapshot, RuntimeHealth, RuntimeManifest,
 } from '../modules/runtime/runtime-types.ts'
 import { PostgresConversationRepository } from '../modules/workbench/application/postgres-conversation-repository.ts'
-import { PostgresProjectArchiveService } from '../modules/workbench/application/postgres-project-archive-service.ts'
 import { PostgresProjectService } from '../modules/workbench/application/postgres-project-service.ts'
 import { ProjectTaskTools } from '../modules/workbench/application/project-task-tools.ts'
 import { PostgresWorkspaceAgentMemberService } from '../modules/workbench/application/postgres-workspace-agent-member-service.ts'
+import { listWorkbenchAgentEntries, PROJECT_PLANNER_AGENT_ID } from '../modules/agent/agent-workbench-directory.ts'
 import { RequestError } from '../domain/request-errors.ts'
 import { PlatformToolError } from '../modules/runtime/platform-tool-contract.ts'
+import { fixtureAgentSpec } from '../testing/agent-spec-fixture.ts'
+import { approveAgentCapabilities } from '../testing/capability-fixture.ts'
+import { grantRoleVisibility } from '../testing/visibility-fixture.ts'
 
 const tenantId = 'tenant-dsh-work'
 const signal = new AbortController().signal
@@ -41,7 +44,7 @@ let space: {
   id: string
   owner: string
   member: string
-  viewer: string
+  outsider: string
   agentMemberId: string
   agentId: string
   agentVersionId: string
@@ -54,8 +57,7 @@ before(async () => {
   const authorization = new PostgresAuthorizationService(database)
   const agents = new PostgresAgentService(database)
   agentMembers = new PostgresWorkspaceAgentMemberService(database, authorization, agents)
-  const projectArchive = new PostgresProjectArchiveService(database)
-  projects = new PostgresProjectService(database, agentMembers, projectArchive)
+  projects = new PostgresProjectService(database, agentMembers)
   const conversations = new PostgresConversationRepository(database)
   const runs = new PostgresRunRepository(database)
   const orchestration = new RunOrchestrationService(
@@ -68,7 +70,7 @@ before(async () => {
     agents,
     undefined,
     authorization,
-    { agentMembers, projectTasks: projects, projectArchive, tasks: new PostgresTaskRepository(database) },
+    { agentMembers, projectTasks: projects, tasks: new PostgresTaskRepository(database) },
   )
   projects.attachRunStarter(orchestration)
   tools = new ProjectTaskTools(projects, database)
@@ -83,7 +85,7 @@ before(async () => {
     agents,
     undefined,
     authorization,
-    { agentMembers, projectTasks: projects, projectArchive, tasks: new PostgresTaskRepository(database) },
+    { agentMembers, projectTasks: projects, tasks: new PostgresTaskRepository(database) },
   )
   space = await seed()
 })
@@ -101,6 +103,15 @@ test('list / get 返回本空间任务与可指派成员，不含任务对话内
   assert.ok(listed.members.some(item => item.type === 'employee' && item.id === space.member))
   assert.ok(listed.members.some(item => item.type === 'agent' && item.id === space.agentMemberId))
   assert.ok(!JSON.stringify(listed).includes('任务对话'))
+  // 方案 14.4：拆解项目需要项目目标——列表带当前项目简报；Agent 成员带简介，便于按职责分配。
+  assert.equal((listed as unknown as { brief: unknown }).brief, null)
+  assert.equal(
+    (listed.members.find(item => item.id === space.agentMemberId) as { description?: string } | undefined)?.description,
+    'S6 集成测试助手。',
+  )
+  await projects.saveBrief(space.id, space.owner, { content: '本季度把渠道退货率降到 3% 以下', dueDate: '2099-03-31' })
+  const withBrief = await tools.list({}, manifest(space.member), signal) as { brief: { content: string; dueDate: string | null } | null }
+  assert.deepEqual(withBrief.brief, { content: '本季度把渠道退货率降到 3% 以下', dueDate: '2099-03-31' })
 
   const existing = listed.tasks.find(task => task.title === '已有员工任务')!
   const detail = await tools.get({ taskId: existing.id }, manifest(space.member), signal) as {
@@ -108,6 +119,25 @@ test('list / get 返回本空间任务与可指派成员，不含任务对话内
   }
   assert.equal(detail.task.id, existing.id)
   assert.equal(detail.task.description, '说明')
+})
+
+test('迁移 0172：内置规划助手已发布、开启项目任务管理，补加到现有项目空间，不进入员工的 AI 同事目录', async () => {
+  const [planner] = await database<{ status: string; spec: { capabilities: { projectTasks: boolean } }; approved: boolean }[]>`
+    select a.status, av.agent_spec as spec,
+           exists (select 1 from agent_capability_approvals c
+                    where c.tenant_id = a.tenant_id and c.agent_id = a.id and c.capability_key = 'switch:projectTasks') as approved
+      from agents a join agent_versions av on av.tenant_id = a.tenant_id and av.id = a.active_version_id
+     where a.tenant_id = ${tenantId} and a.id = ${PROJECT_PLANNER_AGENT_ID}`
+  assert.equal(planner?.status, 'published')
+  assert.equal(planner?.spec.capabilities.projectTasks, true)
+  assert.equal(planner?.approved, true)
+  const [member] = await database<{ status: string }[]>`
+    select status from workspace_agent_members
+     where tenant_id = ${tenantId} and workspace_id = 'ws-supply' and agent_id = ${PROJECT_PLANNER_AGENT_ID}`
+  assert.equal(member?.status, 'available')
+  const directory = await listWorkbenchAgentEntries(database, space.member)
+  assert.ok(directory.length > 0)
+  assert.ok(!directory.some(entry => entry.id === PROJECT_PLANNER_AGENT_ID))
 })
 
 test('create：发起人归因 + via；Agent 任务固定手动且不立即执行', async () => {
@@ -140,7 +170,7 @@ test('create：发起人归因 + via；Agent 任务固定手动且不立即执�
   assert.equal(task.status, 'todo')
 })
 
-test('update：编辑写入 edited 事件并带 via；只读成员写入被拒', async () => {
+test('update：编辑写入 edited 事件并带 via；非成员写入被拒', async () => {
   const created = await tools.create({
     title: '待改标题',
     assignee: { type: 'employee', id: space.member },
@@ -163,9 +193,9 @@ test('update：编辑写入 edited 事件并带 via；只读成员写入被拒',
 
   await assert.rejects(
     () => tools.create({
-      title: '只读不能建',
+      title: '非成员不能建',
       assignee: { type: 'employee', id: space.member },
-    }, manifest(space.viewer), signal),
+    }, manifest(space.outsider), signal),
     (error: unknown) =>
       error instanceof PlatformToolError
       || (error instanceof RequestError && error.status === 403)
@@ -174,10 +204,11 @@ test('update：编辑写入 edited 事件并带 via；只读成员写入被拒',
 })
 
 test('update：负责人未变时保留原执行规则；经 Agent 改派给 Agent 记改派事件并改为手动', async () => {
-  // 人建的 Agent 任务：默认每天执行。
+  // 人建的 Agent 任务：设为每天执行（未指定时默认手动）。
   const daily = await projects.createTask(space.id, space.owner, {
     title: '每日库存检查',
     assignee: { type: 'agent', id: space.agentMemberId },
+    schedule: { kind: 'daily', timeOfDay: '09:00' },
   })
   assert.equal(daily.schedule?.kind, 'daily')
   await tools.update({
@@ -243,8 +274,9 @@ test('运行中 Agent 成员升级版本后仍可写入；成员停用后拒绝�
   await database`
     insert into agent_versions
     select * from jsonb_populate_record(null::agent_versions,
-      (select to_jsonb(av) from agent_versions av where av.tenant_id = ${tenantId} and av.id = ${space.agentVersionId})
-        || jsonb_build_object('id', ${upgradedVersionId}::text, 'version', '1.0.1'))
+      (select to_jsonb(av) || jsonb_build_object('id', ${upgradedVersionId}::text, 'version', '1.0.1',
+         'agent_spec', jsonb_set(av.agent_spec, '{metadata,version}', '"1.0.1"'))
+         from agent_versions av where av.tenant_id = ${tenantId} and av.id = ${space.agentVersionId}))
   `
   await database`update workspace_agent_members set agent_version_id = ${upgradedVersionId} where tenant_id = ${tenantId} and id = ${space.agentMemberId}`
   try {
@@ -336,7 +368,7 @@ test('截止日期早于今天（按运行时区）时拒绝写入并报告未�
 
 test('系统运行 purpose 拒绝装配路径上的调用', async () => {
   await assert.rejects(
-    () => tools.list({}, { ...manifest(space.member), purpose: 'project-archive' }, signal),
+    () => tools.list({}, { ...manifest(space.member), purpose: 'session-summary' }, signal),
     /系统或管理运行/,
   )
 })
@@ -346,21 +378,21 @@ async function seed() {
   const owner = `${id}-owner`
   const member = `${id}-member`
   const viewer = `${id}-viewer`
-  for (const [userId, name] of [[owner, '负责人'], [member, '成员'], [viewer, '只读']] as const) {
+  for (const [userId, name] of [[owner, '负责人'], [member, '成员'], [viewer, '非成员']] as const) {
     await database`
       insert into users (id, tenant_id, external_subject, display_name, status, identity_provider, business_user)
       values (${userId}, ${tenantId}, ${`local:${userId}`}, ${name}, 'active', 'local', true)
     `
     await database`
-      insert into user_roles (tenant_id, user_id, role_id, source_key)
-      values (${tenantId}, ${userId}, 'role-employee', 'local')
+      insert into user_roles (tenant_id, user_id, role_id)
+      values (${tenantId}, ${userId}, 'role-employee') on conflict do nothing
     `
   }
   await database`
     insert into workspaces (id, tenant_id, name, description, workspace_type, created_by, status)
     values (${id}, ${tenantId}, 'S6 任务工具', '', 'team', ${owner}, 'active')
   `
-  for (const [userId, role] of [[owner, 'owner'], [member, 'member'], [viewer, 'viewer']] as const) {
+  for (const [userId, role] of [[owner, 'owner'], [member, 'member']] as const) {
     await database`
       insert into workspace_members (tenant_id, workspace_id, user_id, member_role, added_by)
       values (${tenantId}, ${id}, ${userId}, ${role}, ${owner})
@@ -371,26 +403,20 @@ async function seed() {
   const agentVersionId = `${agentId}-v1`
   const agentName = 'S6 助手'
   await database`
-    insert into agents (id, tenant_id, name, description, welcome_message, owner_user_id, created_by, status, active_version_id, allow_workspace_join, visible_role_ids)
-    values (${agentId}, ${tenantId}, ${agentName}, 'S6 集成测试助手。', '', ${owner}, ${owner}, 'published', null, true, ${database.json(['role-employee'])})
+    insert into agents (id, tenant_id, name, description, welcome_message, owner_user_id, created_by, status, active_version_id, allow_workspace_join)
+    values (${agentId}, ${tenantId}, ${agentName}, 'S6 集成测试助手。', '', ${owner}, ${owner}, 'published', null, true)
   `
+  await grantRoleVisibility(database, 'agent', agentId, ['role-employee'])
   await database`
     insert into agent_versions (
-      id, tenant_id, agent_id, version, name, description, welcome_message, example_prompts, system_prompt,
-      max_output_bytes, max_tool_calls, timeout_seconds, skill_refs, web_search_enabled, project_tasks_enabled,
-      status, created_by, change_summary
+      id, tenant_id, agent_id, version, status, created_by, change_summary, agent_spec
     ) values (
-      ${agentVersionId}, ${tenantId}, ${agentId}, '1.0.0', ${agentName}, 'S6 集成测试助手。', '',
-      ${database.json(['测试'] as string[])}, '你是项目任务测试助手，按发起成员的要求查看与维护本项目空间的任务。', 65536, 20, 300,
-      ${database.json([] as string[])}, false, true, 'published', ${owner}, 'S6'
+      ${agentVersionId}, ${tenantId}, ${agentId}, '1.0.0', 'published', ${owner}, 'S6', ${database.json(fixtureAgentSpec({ agentId: agentId, version: '1.0.0', name: agentName, description: 'S6 集成测试助手。', welcomeMessage: '', examplePrompts: ['测试'] as string[], systemPrompt: '你是项目任务测试助手，按发起成员的要求查看与维护本项目空间的任务。', maxOutputBytes: 65536, maxToolCalls: 20, timeoutSeconds: 300, skills: [] as string[], webSearchEnabled: false, projectTasksEnabled: true }))}
     )
   `
   await database`update agents set active_version_id = ${agentVersionId} where tenant_id = ${tenantId} and id = ${agentId}`
-  await database`
-    insert into agent_principal_role_grants (tenant_id, principal_id, role_id)
-    values (${tenantId}, ${`principal-agent-${agentId}`}, 'role-employee')
-    on conflict do nothing
-  `
+  // 能力授权（RO-S3）：相当于管理员「全部批准」。
+  await approveAgentCapabilities(database, agentId)
   const agentMemberId = `wam-s6-${randomUUID().slice(0, 8)}`
   await database`
     insert into workspace_agent_members (id, tenant_id, workspace_id, agent_id, agent_version_id, status, added_by)
@@ -403,7 +429,7 @@ async function seed() {
     assignee: { type: 'employee', id: member },
   })
 
-  return { id, owner, member, viewer, agentMemberId, agentId, agentVersionId, agentName }
+  return { id, owner, member, outsider: viewer, agentMemberId, agentId, agentVersionId, agentName }
 }
 
 function manifest(userId: string): RuntimeManifest {

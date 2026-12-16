@@ -1,51 +1,9 @@
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test } from '@playwright/test'
+import { mockTasks } from '../server/src/testing/p0-smoke/data.ts'
 
 // P2-28：每个 P0 用例从同一份内存夹具开始，避免可变状态跨用例泄漏。
 test.beforeEach(async ({ page }) => {
   await page.request.post('/api/testing/p0/reset')
-})
-
-/** SKC-04：冒烟数据中的 Skill 创建专家默认停用，经管理端接口启用（冒烟服务只有一个测试身份）。 */
-async function enableSkillCreator(page: Page) {
-  const enabled = await page.request.patch('/api/admin/v1/agents/skill-creator/status', { data: { status: 'published' } })
-  expect(enabled.ok()).toBeTruthy()
-}
-
-test('P0: personal Workspace is implicit, navigation exposes work entries', async ({ page }) => {
-  await page.goto('/workbench')
-  const navigation = page.getByRole('navigation', { name: '员工工作台主导航' })
-  // 历史对话与我的文件保留上下文入口和直达路由，不进入员工主导航。
-  await expect(navigation.getByRole('button')).toHaveText(['新对话', 'Skill 广场', 'AI 同事', '项目空间', '知识库', '定时任务'])
-  await expect(page.getByLabel('选择工作空间')).toHaveCount(0)
-  await expect(page.getByLabel('当前工作空间')).toHaveCount(0)
-  await page.getByRole('button', { name: '添加内容' }).click()
-  await expect(page.getByRole('menuitem', { name: '我的文件' })).toBeVisible()
-  await navigation.getByRole('button', { name: 'Skill 广场', exact: true }).click()
-  await expect(page.getByRole('navigation', { name: 'Skill 分类筛选' })).toBeVisible()
-  const categoryTabs = page.getByRole('navigation', { name: 'Skill 分类筛选' })
-  await expect(categoryTabs.getByRole('button')).toHaveCount(8)
-  await expect(categoryTabs.getByRole('button', { name: /^全部/ })).toContainText('3')
-  await expect(categoryTabs.getByRole('button', { name: /^MES 生产/ })).toContainText('2')
-  await page.getByLabel('搜索 Skill 名称、说明或分类').fill('不存在的 Skill')
-  await expect(page.getByText('该分类暂无 Skill，试试其他分类或清空搜索')).toBeVisible()
-  await page.getByLabel('搜索 Skill 名称、说明或分类').fill('')
-  const useSkill = page.getByRole('button', { name: /^使用 Skill：/ }).first()
-  await expect(useSkill).toBeVisible()
-  await useSkill.click()
-  await expect(page).toHaveURL(/\/workbench\?skill=/)
-  await expect(page.getByText('本次对话使用 Skill').or(page.getByText(/^@/))).toBeVisible()
-  await navigation.getByRole('button', { name: 'AI 同事', exact: true }).click()
-  await expect(page.getByLabel('AI 同事列表')).toBeVisible()
-  const useAgent = page.getByRole('button', { name: /^与 AI 同事开始对话：/ }).first()
-  await expect(useAgent).toBeVisible()
-  await useAgent.click()
-  await expect(page).toHaveURL(/\/workbench\?agent=/)
-  await expect(page.getByLabel('已选择 AI 同事', { exact: true })).toBeVisible()
-  await navigation.getByRole('button', { name: '项目空间', exact: true }).click()
-  await expect(page.getByRole('heading', { name: '项目空间', exact: true })).toBeVisible()
-  await expect(page.getByRole('button').filter({ hasText: '我的空间' })).toHaveCount(0)
-  await navigation.getByRole('button', { name: '新对话', exact: true }).click()
-  await expect(page.getByLabel('选择工作空间')).toHaveCount(0)
 })
 
 test('DT-EMP-P0: 用户中心有“钉钉”分区，未绑定时说明如何绑定', async ({ page }) => {
@@ -58,15 +16,113 @@ test('DT-EMP-P0: 用户中心有“钉钉”分区，未绑定时说明如何绑
   await expect(section.getByRole('button', { name: '解除绑定' })).toHaveCount(0)
 })
 
-test('NC-03: the sidebar bell above the avatar opens notifications and jumps to the project', async ({ page }) => {
-  await page.goto('/workbench')
-  // 通知入口不进入主导航（仍是五个入口），位于侧栏底部头像上方。
-  await expect(page.getByRole('navigation', { name: '员工工作台主导航' }).getByRole('button')).toHaveCount(6)
+test('UA-EMP-P0: 在“已连接的应用”授权、更换与断开个人 Token，回答下方就地授权', async ({ page }) => {
+  // 冒烟授权状态保存在服务进程内，先恢复为未授权。
+  await page.request.delete('/api/workbench/v1/me/mcp-connections/connector-mcp-jira')
+  await page.goto('/settings?section=connections')
+  const row = page.getByRole('region', { name: '已连接的应用' }).getByRole('listitem', { name: 'Jira' })
+  await expect(row).toContainText('未授权')
+  await row.getByRole('button', { name: '授权' }).click()
+  const dialog = page.getByRole('dialog', { name: '授权 Jira' })
+  await expect(dialog).toContainText('个人访问令牌')
+  await expect(dialog).toContainText('能以你的身份做你在 Jira 中能做的事')
+  await dialog.getByLabel('Token').fill('rejected-token')
+  await dialog.getByRole('button', { name: '授权' }).click()
+  await expect(dialog.getByRole('alert')).toHaveText('Jira 拒绝了这个 Token，请确认后重新粘贴。')
+  await dialog.getByLabel('Token').fill('smoke-token')
+  await dialog.getByRole('button', { name: '授权' }).click()
+  await expect(dialog).toBeHidden()
+  await expect(row).toContainText('已授权')
+  await expect(row.getByRole('button', { name: '更换 Token' })).toBeVisible()
+  await row.getByRole('button', { name: '断开' }).click()
+  const confirm = page.getByRole('dialog', { name: '断开 Jira？' })
+  await confirm.getByRole('button', { name: '断开' }).click()
+  await expect(row).toContainText('未授权')
+
+  // 回答下方：未授权的给入口并就地授权，连不上的只说明。
+  const run = mockTasks.find(item => item.id === 'run-260827-002')!
+  const skip = { runId: run.id, authType: 'user_token', skippedAt: new Date().toISOString(), authorized: false, authorizable: true, scheduled: false }
+  await page.route(`**/api/workbench/v1/runs/${run.id}`, route => route.fulfill({ contentType: 'application/json', body: JSON.stringify({
+    data: {
+      ...run, workspaceType: 'personal', requestedBy: 'U00001',
+      messages: run.messages.map(message => ({ ...message, runId: run.id })),
+      mcpSkips: [
+        { ...skip, connectorId: 'connector-mcp-jira', name: 'Jira', reason: 'not_authorized' },
+        { ...skip, connectorId: 'connector-mcp-wiki', name: '内部 Wiki', reason: 'unavailable' },
+      ],
+    },
+    meta: { api: 'workbench', adapter: 'prototype', timestamp: new Date().toISOString() },
+  }) }))
+  await page.goto(`/conversations/${run.id}`)
+  const skips = page.getByRole('list', { name: '本次没有使用的应用' })
+  await expect(skips).toContainText('Jira 未授权，本次没有使用')
+  await expect(skips).toContainText('内部 Wiki 暂时连不上，本次没有使用')
+  await expect(skips.getByRole('button')).toHaveCount(1)
+  await skips.getByRole('button', { name: '去授权' }).click()
+  await dialog.getByLabel('Token').fill('smoke-token')
+  await dialog.getByRole('button', { name: '授权' }).click()
+  await expect(skips).toContainText('Jira 已授权，下次提问时使用')
+  await expect(skips.getByRole('button')).toHaveCount(0)
+  await page.request.delete('/api/workbench/v1/me/mcp-connections/connector-mcp-jira')
+})
+
+test('UA-EMP-OAUTH-P0: 员工 OAuth 在新标签页授权，原页面自动更新；拒绝时说明并可重试，断开后恢复', async ({ page, context }) => {
+  await page.request.delete('/api/workbench/v1/me/mcp-connections/connector-mcp-github')
+  const origin = new URL((await page.request.get('/api/workbench/v1/me/mcp-connections')).url()).origin
+  // 假的提供方授权页：同意与拒绝分别带回授权码与错误。
+  await context.route('https://github.example.invalid/**', route => {
+    const callback = `${origin}/oauth/mcp/callback?state=${new URL(route.request().url()).searchParams.get('state')}`
+    return route.fulfill({ contentType: 'text/html; charset=utf-8', body: `<a href="${callback}&code=smoke-code">同意</a> <a href="${callback}&error=access_denied">拒绝</a>` })
+  })
+  await page.goto('/settings?section=connections')
+  const row = page.getByRole('region', { name: '已连接的应用' }).getByRole('listitem', { name: 'GitHub' })
+  await expect(row).toContainText('未授权')
+  await row.getByRole('button', { name: '授权' }).click()
+  const dialog = page.getByRole('dialog', { name: '授权 GitHub' })
+  await expect(dialog).toContainText('能以你的身份做你在 GitHub 中能做的事')
+
+  const openProvider = async () => {
+    const [tab] = await Promise.all([context.waitForEvent('page'), dialog.getByRole('button', { name: '前往 GitHub 授权' }).click()])
+    await expect(dialog.getByRole('status')).toHaveText('请在新标签页中完成授权。')
+    return tab
+  }
+  const denied = await openProvider()
+  await denied.getByRole('link', { name: '拒绝' }).click()
+  await expect(denied.getByRole('heading')).toHaveText('没有授权 GitHub')
+  await expect(dialog.getByRole('alert')).toHaveText('你在 GitHub 拒绝了授权。')
+  await expect(row).toContainText('未授权')
+
+  // 停在提供方页面时登录过期：先登录，回来后接着完成；授权码不随登录地址传递。
+  let loginUrl = ''
+  await context.route('**/me/mcp-authorizations/callback', route => route.fulfill({ status: 401, json: { error: { code: 'authentication_required', message: '请先登录' } } }), { times: 1 })
+  await context.route('**/auth/workbench/login?*', route => {
+    loginUrl = route.request().url()
+    return route.fulfill({ contentType: 'text/html; charset=utf-8', body: `<a href="${new URL(loginUrl).searchParams.get('return_to')}">登录</a>` })
+  })
+  const tab = await openProvider()
+  await tab.getByRole('link', { name: '同意' }).click()
+  await tab.getByRole('link', { name: '登录' }).click()
+  expect(loginUrl).not.toContain('smoke-code')
+  await expect(tab.getByRole('heading')).toHaveText('已授权 GitHub')
+  // 授权码不留在地址栏。
+  expect(new URL(tab.url()).search).toBe('')
+  await expect(dialog).toBeHidden()
+  await expect(row).toContainText('已授权')
+  await expect(row.getByRole('button')).toHaveText(['断开'])
+  // 标签页在点击处理中就已关闭，点击本身可能报“页面已关闭”。
+  await Promise.all([tab.waitForEvent('close'), tab.getByRole('button', { name: '关闭此页' }).click().catch(() => undefined)])
+
+  await row.getByRole('button', { name: '断开' }).click()
+  const confirm = page.getByRole('dialog', { name: '断开 GitHub？' })
+  await expect(confirm).toContainText('平台删除你的授权，之后的对话不再使用 GitHub。如需彻底撤销，请到 GitHub 的设置中操作。')
+  await confirm.getByRole('button', { name: '断开' }).click()
+  await expect(row).toContainText('未授权')
+})
+
+test('NC-03: the bell lists notifications newest first, filters unread and jumps to the group', async ({ page }) => {
+  await page.goto('/c/chats')
   const bell = page.getByRole('button', { name: '通知，2 条未读' })
-  const avatar = page.getByRole('button', { name: '打开用户中心' })
   await expect(bell).toBeVisible()
-  const [bellBox, avatarBox] = [await bell.boundingBox(), await avatar.boundingBox()]
-  expect((bellBox?.y ?? 0) + (bellBox?.height ?? 0)).toBeLessThanOrEqual(avatarBox?.y ?? 0)
 
   await bell.click()
   const panel = page.getByRole('dialog', { name: '通知' })
@@ -86,11 +142,11 @@ test('NC-03: the sidebar bell above the avatar opens notifications and jumps to 
   // 已不可见的通知点了不跳转，就地提示。
   await list.getByRole('button', { name: '一条通知（该内容已不可见）' }).click()
   await expect(page.getByText('该内容已不可见', { exact: true })).toBeVisible()
-  await expect(page).toHaveURL(/\/workbench$/)
+  await expect(page).toHaveURL(/\/c\/chats$/)
 
   await list.getByRole('button', { name: /把你加入了项目/ }).click()
   await expect(panel).toBeHidden()
-  await expect(page).toHaveURL(/\/workspaces\/ws-supply/)
+  await expect(page).toHaveURL(/\/c\/chats\/group\/ws-supply$/)
   await expect(page.getByRole('button', { name: '通知，1 条未读' })).toBeVisible()
 
   await page.getByRole('button', { name: '通知，1 条未读' }).click()
@@ -102,46 +158,9 @@ test('NC-03: the sidebar bell above the avatar opens notifications and jumps to 
   await expect(panel).toBeHidden()
 })
 
-test('NC-03: on narrow screens the bell stays in the side menu and the panel is full screen', async ({ page }) => {
-  await page.setViewportSize({ width: 375, height: 760 })
-  await page.goto('/workbench')
-  await expect(page.getByTestId('mobile-menu-notification-dot')).toBeVisible()
-  await page.getByRole('button', { name: '打开导航' }).click()
-  await page.getByRole('button', { name: '通知，2 条未读' }).click()
-  const panel = page.getByRole('dialog', { name: '通知' })
-  await expect(panel).toBeVisible()
-  const box = await panel.boundingBox()
-  expect(box?.x ?? -1).toBe(0)
-  expect(box?.width ?? 0).toBeGreaterThanOrEqual(370)
-  await panel.getByRole('button', { name: /把你加入了项目/ }).click()
-  await expect(page).toHaveURL(/\/workspaces\/ws-supply/)
-  // 跳转后侧栏收起（移出视口），回到页面。
-  await expect(page.getByRole('navigation', { name: '员工工作台主导航' })).not.toBeInViewport()
-  await expect(page.getByTestId('mobile-menu-notification-dot')).toBeVisible()
-
-  // 读完全部后，菜单按钮上的未读圆点消失。
-  await page.getByRole('button', { name: '打开导航' }).click()
-  await page.getByRole('button', { name: '通知，1 条未读' }).click()
-  await panel.getByRole('button', { name: '全部标为已读' }).click()
-  await panel.getByRole('button', { name: '关闭通知' }).click()
-  await expect(page.getByTestId('mobile-menu-notification-dot')).toHaveCount(0)
-  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
-  expect(overflow).toBeLessThanOrEqual(0)
-})
-
-test('SKC-04: Skill plaza opens a new chat with the Skill creator, nothing prefilled', async ({ page }) => {
-  await enableSkillCreator(page)
-  await page.goto('/skills')
-  await expect(page.getByRole('navigation', { name: 'Skill 分类筛选' })).toBeVisible()
-  await page.getByRole('button', { name: '创建 Skill' }).click()
-  await expect(page).toHaveURL(/\/workbench\?agent=skill-creator$/)
-  await expect(page.getByLabel('已选择 AI 同事', { exact: true })).toContainText('Skill 创建专家')
-  await expect(page.getByText('你好，我可以帮你把常用的工作方法做成 Skill', { exact: false })).toBeVisible()
-  await expect(page.getByLabel('对话输入')).toHaveValue('')
-})
-
 test('EX-ENHANCE-01 P0: enhance prompt applies to the composer and can be undone', async ({ page }) => {
-  await page.goto('/workbench')
+  await page.goto('/')
+  await page.getByRole('button', { name: /^与 AI 同事开始对话：/ }).first().click()
   const input = page.getByLabel('对话输入')
   await input.fill('帮我写一份周报')
   await page.getByRole('button', { name: '增强提问' }).click()
@@ -149,45 +168,6 @@ test('EX-ENHANCE-01 P0: enhance prompt applies to the composer and can be undone
   await page.getByRole('button', { name: '撤销增强' }).click()
   await expect(input).toHaveValue('帮我写一份周报')
 })
-
-test('VOICE-INPUT-01 P0: record, stop and insert the transcript', async ({ page }) => {
-  await page.context().grantPermissions(['microphone'])
-  await page.addInitScript(() => {
-    class FakeMediaRecorder {
-      static isTypeSupported() { return true }
-      state = 'inactive'
-      mimeType = 'audio/webm;codecs=opus'
-      ondataavailable: ((event: { data: Blob }) => void) | null = null
-      onstop: (() => void) | null = null
-      constructor(_stream: unknown, options?: { mimeType?: string }) { if (options?.mimeType) this.mimeType = options.mimeType }
-      start() {
-        this.state = 'recording'
-        setTimeout(() => this.ondataavailable?.({ data: new Blob(['audio'], { type: this.mimeType }) }), 10)
-      }
-      stop() {
-        this.state = 'inactive'
-        setTimeout(() => this.onstop?.(), 0)
-      }
-    }
-    Object.defineProperty(window, 'MediaRecorder', { value: FakeMediaRecorder, configurable: true })
-    const stream = { getTracks: () => [{ stop: () => undefined }] }
-    try {
-      Object.defineProperty(navigator.mediaDevices, 'getUserMedia', { value: async () => stream, configurable: true })
-    } catch {
-      Object.defineProperty(navigator, 'mediaDevices', { value: { getUserMedia: async () => stream }, configurable: true })
-    }
-  })
-  await page.goto('/workbench')
-  const status = await page.request.get('/api/workbench/v1/speech-transcription/status')
-  expect((await status.json()).data.enabled).toBe(true)
-  const input = page.getByLabel('对话输入')
-  await input.fill('会议记录：')
-  await page.getByRole('button', { name: '语音输入' }).click()
-  await expect(page.getByRole('button', { name: '停止录音' })).toBeVisible()
-  await page.getByRole('button', { name: '停止录音' }).click()
-  await expect(input).toHaveValue(/你好，这是语音转写/)
-})
-
 test('P0: legacy personal links redirect after the server authorizes the workspace', async ({ page }) => {
   const spaces = await page.request.get('/api/workbench/v1/workspaces')
   const personal = (await spaces.json()).data.find((row: { type: string }) => row.type === 'personal')
@@ -199,5 +179,5 @@ test('P0: legacy personal links redirect after the server authorizes the workspa
   await expect(page.getByRole('alert').filter({ hasText: '不可用' })).toBeVisible()
   await page.goto('/workspaces/ws-personal-nonexistent')
   await expect(page.getByText('工作空间不存在或你没有访问权限', { exact: true })).toBeVisible()
-  await expect(page).toHaveURL(/ws-personal-nonexistent$/)
+  await expect(page).toHaveURL(/\/c\/chats\/group\/ws-personal-nonexistent$/)
 })

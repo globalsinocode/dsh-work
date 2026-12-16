@@ -1,3 +1,4 @@
+import { tenantId } from '../../../domain/tenant.ts'
 import type { DatabaseClient } from '../../../infrastructure/postgres/database.ts'
 import { requestInvalid } from '../../../domain/authorization-errors.ts'
 import { defaultPlatformSettings, type PlatformSettingsReader } from '../../../domain/platform-settings.ts'
@@ -5,7 +6,6 @@ import { notFound } from '../../../domain/request-errors.ts'
 import { readableWorkspacePredicate } from './postgres-workspace-service.ts'
 import type { UserNotificationKind, UserNotificationObjectType } from '../../notification/user-notification-writer.ts'
 
-const tenantId = 'tenant-dsh-work'
 
 /**
  * 功能规则 3.7：只保留最近 N 天的通知（运行参数 `notifications.retention_days`，默认 90）；

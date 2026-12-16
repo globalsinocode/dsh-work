@@ -44,7 +44,7 @@ function requireValue(name: string, value: string | undefined): string {
   return value
 }
 
-const numericKeys = ['prepare_ms', 'worker_spawn_ms', 'worker_init_ms', 'session_ready_ms', 'first_output_ms', 'execution_ms',
+const numericKeys = ['prepare_ms', 'worker_spawn_ms', 'worker_init_ms', 'session_ready_ms', 'mcp_ready_ms', 'first_output_ms', 'execution_ms',
   'artifact_collect_ms', 'elapsed_ms', 'worker_rss_kb', 'worker_cpu_ms', 'input_tokens', 'output_tokens', 'tool_call_count']
 
 function asNumber(value: unknown): number | null {

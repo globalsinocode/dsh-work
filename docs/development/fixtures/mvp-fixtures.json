@@ -8,15 +8,14 @@
   "roles": [
     { "id": "role-employee", "code": "employee", "name": "普通员工", "permissions": ["workbench.use", "session.own.read", "artifact.allowed.read"] },
     { "id": "role-manager", "code": "manager", "name": "部门经理", "permissions": ["workbench.use", "workspace.manage", "artifact.workspace.read"] },
-    { "id": "role-admin", "code": "enterprise_admin", "name": "企业管理员", "permissions": ["admin.use", "agent.manage", "skill.manage", "workspace.manage", "runtime.manage"] },
-    { "id": "role-auditor", "code": "auditor", "name": "审计员", "permissions": ["admin.use", "session.governance.read", "usage.read", "audit.read"] }
+    { "id": "role-admin", "code": "enterprise_admin", "name": "企业管理员", "permissions": ["admin.use", "agent.manage", "skill.manage", "workspace.manage", "runtime.manage"] }
   ],
   "users": [
-    { "id": "usr-linlan", "externalSubject": "sso-demo-10086", "displayName": "林岚", "department": "华东供应链", "roleIds": ["role-employee"], "dataScopes": ["region:east", "domain:supply-chain"] },
-    { "id": "usr-zhouheng", "externalSubject": "sso-demo-10021", "displayName": "周衡", "department": "华东供应链", "roleIds": ["role-manager"], "dataScopes": ["region:east", "domain:supply-chain"] },
-    { "id": "usr-chenmo", "externalSubject": "sso-demo-00008", "displayName": "陈默", "department": "数字化中心", "roleIds": ["role-admin"], "dataScopes": ["governance:enterprise"] },
-    { "id": "usr-xuning", "externalSubject": "sso-demo-00019", "displayName": "许宁", "department": "审计部", "roleIds": ["role-auditor"], "dataScopes": ["governance:audit"] },
-    { "id": "usr-zhaoning", "externalSubject": "sso-demo-10218", "displayName": "赵宁", "department": "华南采购", "roleIds": ["role-employee"], "dataScopes": ["region:south", "domain:purchasing"] }
+    { "id": "usr-linlan", "externalSubject": "sso-demo-10086", "displayName": "林岚", "department": "华东供应链", "roleIds": ["role-employee"] },
+    { "id": "usr-zhouheng", "externalSubject": "sso-demo-10021", "displayName": "周衡", "department": "华东供应链", "roleIds": ["role-manager"] },
+    { "id": "usr-chenmo", "externalSubject": "sso-demo-00008", "displayName": "陈默", "department": "数字化中心", "roleIds": ["role-admin"] },
+    { "id": "usr-xuning", "externalSubject": "sso-demo-00019", "displayName": "许宁", "department": "审计部", "roleIds": ["role-employee"] },
+    { "id": "usr-zhaoning", "externalSubject": "sso-demo-10218", "displayName": "赵宁", "department": "华南采购", "roleIds": ["role-employee"] }
   ],
   "workspaces": [
     {

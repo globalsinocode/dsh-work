@@ -69,6 +69,13 @@ export function registerToolRoutes(router: Router, mcp: PostgresMcpConnectorServ
       actor: requireRequestIdentity(context, 'admin').userId,
     }), 'postgres')
   })
+  router.patch(`${basePath}/connectors/mcp/token-instructions`, async (request, context) => {
+    const input = await readJsonBody<{ connectorId: string; tokenInstructions: string }>(request)
+    return envelope('admin', await mcp.updateMcpTokenInstructions({
+      ...input,
+      actor: requireRequestIdentity(context, 'admin').userId,
+    }), 'postgres')
+  })
   router.post(`${basePath}/connectors/check`, async (request, context) => {
     const input = await readJsonBody<{ connectorId: string }>(request)
     return envelope('admin', await mcp.checkMcpConnector({
@@ -83,14 +90,6 @@ export function registerToolRoutes(router: Router, mcp: PostgresMcpConnectorServ
       actor: requireRequestIdentity(context, 'admin').userId,
     }), 'postgres')
   })
-  // 外部业务应用接入方案 EA-S1：“发送员工身份”开关，只能为 Bearer 认证且凭据独占的 Connector 开启。
-  router.patch(`${basePath}/connectors/mcp/employee-identity`, async (request, context) => {
-    const input = await readJsonBody<{ connectorId: string; enabled: boolean }>(request)
-    return envelope('admin', await mcp.setMcpEmployeeIdentity({
-      ...input,
-      actor: requireRequestIdentity(context, 'admin').userId,
-    }), 'postgres')
-  })
   router.patch(`${basePath}/connectors/mcp/status`, async (request, context) => {
     const input = await readJsonBody<{ connectorId: string; status: 'enabled' | 'disabled' }>(request)
     return envelope('admin', await mcp.setMcpConnectorStatus({
@@ -98,12 +97,21 @@ export function registerToolRoutes(router: Router, mcp: PostgresMcpConnectorServ
       actor: requireRequestIdentity(context, 'admin').userId,
     }), 'postgres')
   })
+  // 动态路径必须排在 `/connectors/mcp/credential`、`/token-instructions`、`/status` 等静态 PATCH 之后，否则会遮蔽它们。
+  router.patch(`${basePath}/connectors/mcp/:connectorId`, async (request, context) => {
+    const input = await readJsonBody<Record<string, unknown>>(request)
+    return envelope('admin', await mcp.updateMcpConnector({
+      connectorId: context.params['connectorId'] ?? '',
+      changes: input,
+      actor: requireRequestIdentity(context, 'admin').userId,
+    }), 'postgres')
+  })
 }
 
 function connectorSelectorView(connector: ConnectorDefinition) {
-  const { id, name, system, status, toolCount, protocol, scopeDescription, mcp } = connector
+  const { id, name, system, status, toolCount, protocol, authType, scopeDescription, mcp } = connector
   return {
-    id, name, system, status, toolCount, protocol, scopeDescription,
+    id, name, system, status, toolCount, protocol, authType, scopeDescription,
     ...(mcp ? { mcp: { serverName: mcp.serverName, approvalStatus: mcp.approvalStatus, capabilityCount: mcp.capabilityCount, capabilities: mcp.capabilities } } : {}),
   }
 }

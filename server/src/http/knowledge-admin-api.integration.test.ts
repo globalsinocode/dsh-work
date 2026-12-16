@@ -38,7 +38,7 @@ function identity(userId: string, audience: ApiAudience): RequestIdentity {
   const permissions = audience === 'admin' ? (userId === ADMIN ? ['admin:*'] : ['admin:read']) : ['workbench:use']
   return {
     audience, applicationId: 'knowledge-admin-test', sessionHash: `session-${userId}`, userId, subject: userId,
-    profile: { id: userId, name: userId, title: '管理员', department: '', avatarText: '管', role: 'platform_admin', dataScopes: [] },
+    profile: { id: userId, name: userId, title: '管理员', department: '', avatarText: '管', role: 'platform_admin'},
     roleIds: [], permissions, dataScopes: [], authorizationVersion: 1, identityProvider: 'local-password',
   }
 }
@@ -89,7 +89,7 @@ before(async () => {
 
   for (const [id, role] of [[READER, 'role-employee'], [EMPLOYEE, 'role-employee']] as const) {
     await database`insert into users (id, tenant_id, external_subject, display_name, status) values (${id}, ${tenantId}, ${`test:${id}`}, ${id}, 'active')`
-    await database`insert into user_roles (tenant_id, user_id, role_id) values (${tenantId}, ${id}, ${role})`
+    await database`insert into user_roles (tenant_id, user_id, role_id) values (${tenantId}, ${id}, ${role}) on conflict do nothing`
   }
   await database`
     insert into org_departments (id, tenant_id, parent_id, name, path, status) values
@@ -264,6 +264,41 @@ test('KB-ADM-02 全部知识库：跨部门授权、归属部门、需重建与�
   } finally {
     double.failWith = null
   }
+})
+
+test('KB-ADM-02 维护人：管理员整体设置，只能选在职业务员工，维护人可见并管理文档（RO8）', async () => {
+  let list = await ok('POST', `${adminBase}/bases`, { name: '供应链维护人库', ownerDepartmentId: 'dept-supply' })
+  const base = list.items.find((item: any) => item.name === '供应链维护人库')
+  assert.deepEqual(base.maintainers, [])
+  const visible = async () => (await ok('GET', '/api/workbench/v1/knowledge-bases?stats=false', undefined, EMPLOYEE)).map((item: any) => item.name)
+  assert.ok(!(await visible()).includes('供应链维护人库'))
+
+  // 非业务账号不能当维护人。
+  assert.equal((await api(ADMIN, 'PUT', `${adminBase}/bases/${base.id}/maintainers`, { userIds: [EMPLOYEE] })).status, 422)
+  await database`update users set business_user = true where tenant_id = ${tenantId} and id = ${EMPLOYEE}`
+  assert.equal((await api(ADMIN, 'PUT', `${adminBase}/bases/${base.id}/maintainers`, { userIds: ['U-missing'] })).status, 422)
+  assert.equal((await api(ADMIN, 'PUT', `${adminBase}/bases/${base.id}/maintainers`, {
+    userIds: Array.from({ length: 21 }, (_, index) => `U-${index}`),
+  })).status, 422)
+  assert.equal((await api(READER, 'PUT', `${adminBase}/bases/${base.id}/maintainers`, { userIds: [EMPLOYEE] })).status, 403)
+
+  list = await ok('PUT', `${adminBase}/bases/${base.id}/maintainers`, { userIds: [EMPLOYEE] })
+  assert.deepEqual(list.items.find((item: any) => item.id === base.id).maintainers.map((user: any) => user.id), [EMPLOYEE])
+  const [audit] = await database<{ text: string }[]>`
+    select safe_context::text as text from audit_events where tenant_id = ${tenantId} and action = 'knowledge.maintainers.set' order by occurred_at desc limit 1
+  `
+  assert.match(audit?.text ?? '', /供应链维护人库/)
+
+  // 财务部员工不在可见部门中，成为维护人后能看到并管理文档。
+  assert.ok((await visible()).includes('供应链维护人库'))
+  const detail = await ok('GET', `/api/workbench/v1/knowledge-bases/${base.id}`, undefined, EMPLOYEE)
+  assert.equal(detail.canManageDocuments, true)
+  assert.equal(detail.canManageBase, false)
+
+  list = await ok('PUT', `${adminBase}/bases/${base.id}/maintainers`, { userIds: [] })
+  assert.deepEqual(list.items.find((item: any) => item.id === base.id).maintainers, [])
+  assert.ok(!(await visible()).includes('供应链维护人库'))
+  await ok('DELETE', `${adminBase}/bases/${base.id}`)
 })
 
 test('KB-ADM-05 配置提示：摘要模型标记、重排序结果，管理员再次授予的授权归管理员（功能规则第 11 节）', async () => {

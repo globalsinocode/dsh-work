@@ -186,10 +186,18 @@ test('AG-AUTO-24: a full automation lane does not block an interactive Run', asy
   await runNowFromPage(page, secondName)
   await expect.poll(async () => (await executions(page.request, second.id))[0]?.runStatus).toBe('queued')
 
-  await page.goto('/workbench')
-  await page.getByLabel('对话输入').fill(`P1-交互保留容量-${randomUUID().slice(0, 8)}`)
-  await page.getByRole('button', { name: '发送消息', exact: true }).click()
-  await expect(page.getByText(/受控测试运行已完成/).first()).toBeVisible()
+  // 自动化通道已满时，员工自己发起的执行照常完成（单聊最近一段是排队中的定时执行，这里经接口发起新会话）。
+  const interactivePrompt = `P1-交互保留容量-${randomUUID().slice(0, 8)}`
+  const created = await page.request.post('/api/workbench/v1/sessions', { data: { title: interactivePrompt } })
+  expect(created.ok()).toBeTruthy()
+  const sessionId = (await created.json()).data.id as string
+  const started = await page.request.post(`/api/workbench/v1/sessions/${sessionId}/runs`, {
+    data: { prompt: interactivePrompt, idempotencyKey: randomUUID() },
+  })
+  expect(started.ok()).toBeTruthy()
+  const interactiveRunId = (await started.json()).data.id as string
+  await expect.poll(async () => (await (await page.request.get(`/api/workbench/v1/runs/${interactiveRunId}`)).json()).data.status,
+    { timeout: 20_000 }).toBe('succeeded')
 
   const drawer = await openExecutions(page, firstName)
   await drawer.getByRole('button', { name: '取消', exact: true }).click()

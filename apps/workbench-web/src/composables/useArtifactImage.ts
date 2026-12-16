@@ -11,6 +11,8 @@ export function useArtifactImage(source: () => Pick<Artifact, 'id' | 'version'> 
   const url = ref('')
   const loading = ref(false)
   const error = ref(false)
+  /** 最近一次失败的原因，供预览正文显示与上报；缩略图不用。 */
+  const failure = ref<unknown>(null)
   let requestSeq = 0
 
   function release() {
@@ -23,6 +25,7 @@ export function useArtifactImage(source: () => Pick<Artifact, 'id' | 'version'> 
     const seq = ++requestSeq
     release()
     error.value = false
+    failure.value = null
     if (!artifact) {
       loading.value = false
       return
@@ -32,8 +35,10 @@ export function useArtifactImage(source: () => Pick<Artifact, 'id' | 'version'> 
       const blob = await workbenchApi.downloadArtifact(artifact.id, artifact.version)
       if (seq !== requestSeq) return
       url.value = URL.createObjectURL(blob)
-    } catch {
-      if (seq === requestSeq) error.value = true
+    } catch (cause) {
+      if (seq !== requestSeq) return
+      error.value = true
+      failure.value = cause
     } finally {
       if (seq === requestSeq) loading.value = false
     }
@@ -45,5 +50,5 @@ export function useArtifactImage(source: () => Pick<Artifact, 'id' | 'version'> 
     release()
   })
 
-  return { url, loading, error, reload: load }
+  return { url, loading, error, failure, reload: load }
 }

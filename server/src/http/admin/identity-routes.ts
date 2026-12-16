@@ -23,15 +23,19 @@ export function registerIdentityAdministrationRoutes(
       total: page.total,
       page: page.page,
       pageSize: page.pageSize,
-      items: page.items.map(({ id, name, department, status }) => ({ id, name, department, status, roles: [], departmentRoles: [] })),
+      items: page.items.map(({ id, name, department, status }) => ({ id, name, department, status, roles: [] })),
     }, 'postgres')
   })
 
+  router.get(`${basePath}/users/:userId/usable-resources`, async (_request, context) => envelope(
+    'admin', { items: await administration.usableResources(context.params.userId ?? '') }, 'postgres',
+  ))
+
   router.get(`${basePath}/roles`, async (_request, context) => {
     const roles = await administration.listRoles()
-    // 只凭 Skill 修改权限读取时（选择可见角色，功能规则第 13 节）不返回角色的权限与数据范围。
+    // 只凭 Skill 修改权限读取时（选择可见角色，功能规则第 13 节）不返回角色的权限。
     return envelope('admin', context.adminView === 'selector'
-      ? roles.map(({ id, code, name, status }) => ({ id, code, name, status, permissions: [], dataScopes: [], userCount: 0 }))
+      ? roles.map(({ id, code, name, status }) => ({ id, code, name, status, permissions: [], userCount: 0 }))
       : roles, 'postgres')
   })
   router.get(`${basePath}/permissions`, () => envelope(
@@ -45,7 +49,6 @@ export function registerIdentityAdministrationRoutes(
       name: string
       description?: string
       permissions?: string[]
-      dataScopes?: string[]
     }>(request)
     const actorId = requireRequestIdentity(context, 'admin').userId
     return envelope('admin', await administration.createRole({ ...input, actorId }), 'postgres')
@@ -56,7 +59,6 @@ export function registerIdentityAdministrationRoutes(
       description?: string
       status: 'active' | 'disabled'
       permissions: string[]
-      dataScopes: string[]
     }>(request)
     const actorId = requireRequestIdentity(context, 'admin').userId
     return envelope('admin', await administration.updateRole({
@@ -79,15 +81,6 @@ export function registerIdentityAdministrationRoutes(
     return envelope('admin', await administration.revokeRole({
       userId: context.params.userId ?? '',
       roleId: context.params.roleId ?? '',
-      actorId,
-    }), 'postgres')
-  })
-  router.patch(`${basePath}/users/:userId/scopes`, async (request, context) => {
-    const input = await readJsonBody<{ dataScopes: string[] }>(request)
-    const actorId = requireRequestIdentity(context, 'admin').userId
-    return envelope('admin', await administration.replaceUserScopes({
-      userId: context.params.userId ?? '',
-      dataScopes: input.dataScopes,
       actorId,
     }), 'postgres')
   })

@@ -55,6 +55,9 @@ const toolVerbs: Record<string, string> = {
   list_colleague_agents: '查看可推荐的 AI 同事',
   recommend_agents: '推荐 AI 同事',
   knowledge_search: '检索企业知识库',
+  delegate_task: '委派子任务',
+  propose_plan: '提出执行计划',
+  ask_user: '向员工提问',
 }
 
 /** 工具的易懂名称；未知工具显示原名。进行中加“正在”。 */

@@ -5,7 +5,6 @@ import { after, before, test } from 'node:test'
 import { createThrowawayDatabase, type ThrowawayDatabase } from '../../infrastructure/postgres/test-database.ts'
 import { DingTalkDirectoryDouble } from '../../testing/dingtalk-double.ts'
 import { PostgresEncryptedCredentialStore } from '../tool/postgres-encrypted-credential-store.ts'
-import { IdentityAdministrationService } from './administration-service.ts'
 import { DingTalkAdministrationService } from './dingtalk/dingtalk-admin-service.ts'
 import { loadDingTalkConfiguration, type DingTalkConfiguration } from './dingtalk/dingtalk-config.ts'
 import { DingTalkDirectoryError } from './dingtalk/dingtalk-directory.ts'
@@ -60,7 +59,6 @@ before(async () => {
   const local = new LocalAuthService(config, database.client)
   adminId = (await local.bootstrap({ username: 'dt.settings.admin@example.invalid', name: '陈默', password })).userId
   employeeId = (await local.createAccount({ username: 'dt.settings.e@example.invalid', name: '员工', password }, adminId)).userId
-  await new IdentityAdministrationService(database.client).grantRole({ userId: employeeId, roleId: 'role-employee', actorId: adminId })
 })
 
 after(async () => { if (database) await database.dispose() })

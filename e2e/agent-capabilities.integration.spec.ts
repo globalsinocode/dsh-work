@@ -18,42 +18,49 @@ test('P1 Agent work procedures, default tools, and MCP scopes use the same persi
 
   await page.goto('/agents')
   await page.getByRole('button', { name: '创建 Agent' }).click()
-  const create = page.getByRole('dialog', { name: '创建 Agent' })
-  await create.getByRole('textbox', { name: 'Agent 名称' }).fill(name)
-  await create.getByRole('textbox', { name: 'Agent 说明' }).fill('验证工作规程、内置工具装配与 MCP Connector 选择随 Agent 草稿保存。')
-  await create.getByRole('textbox', { name: /SOUL\.md/ }).fill('你是独立的 AI 员工，只能处理获准的业务数据，并为每个结论留下可核对的依据。')
-  await create.getByRole('button', { name: '创建并继续配置' }).click()
+  await expect(page).toHaveURL(/\/agents\/new$/)
+  await page.getByRole('textbox', { name: '名称' }).fill(name)
+  await page.getByRole('textbox', { name: '说明' }).fill('验证工作规程、内置工具装配与 MCP Connector 选择随 Agent 草稿保存。')
+  await page.getByRole('button', { name: '下一步：人格与规程' }).click()
 
-  // 草稿编辑流程自动保存：工作规程与 MCP 选择不需要点击保存。
-  await expect(page).toHaveURL(/\/draft\?step=profile$/)
+  // 配置页自动保存：工作规程与 MCP 选择不需要点击保存。
+  await expect(page).toHaveURL(/\/agents\/agent-[0-9a-f]+\?section=soul$/)
   const status = page.getByTestId('draft-save-status')
-  await page.getByRole('region', { name: '职责与人格' }).getByRole('textbox', { name: /AGENTS\.md/ }).fill(procedures)
+  await page.getByRole('textbox', { name: 'AGENTS.md' }).fill(procedures)
   await expect(status).toHaveText('已保存')
   await page.getByRole('button', { name: '下一步：能力' }).click()
   const capabilities = page.getByRole('region', { name: '能力' })
-  await capabilities.getByRole('radio', { name: '仅使用选定 MCP' }).press('Space')
-  const choice = capabilities.getByRole('combobox', { name: '选择 MCP Connector' })
-  await choice.press('Enter')
-  await expect(page.getByRole('option', { name: new RegExp(connectorName) })).toBeVisible()
-  await choice.press('ArrowDown')
-  await choice.press('Enter')
-  await expect(capabilities.getByText(connectorName, { exact: true })).toBeVisible()
+  await capabilities.getByRole('tab', { name: /MCP 连接/ }).click()
+  const mcp = capabilities.getByTestId('picker-MCP')
+  await mcp.getByPlaceholder('搜索 MCP 或系统名').fill(connectorName)
+  // Element Plus 把真实勾选框视觉隐藏：点击可见的行标签。
+  await mcp.locator('label.el-checkbox', { has: page.getByRole('checkbox', { name: connectorName }) }).first().click()
+  await expect(mcp.getByTestId('picker-chosen-MCP')).toHaveText([new RegExp(connectorName)])
+  await expect(status).toHaveText('已保存')
+  // 新建时能力开关默认全部开启；关闭联网搜索后不再装配 web_search。
+  await capabilities.getByRole('tab', { name: /高级配置/ }).click()
+  const webSearch = capabilities.getByRole('switch', { name: '允许联网搜索' })
+  await expect(webSearch).toBeChecked()
+  await capabilities.getByTestId('agent-capability-web-search-switch').click()
+  await expect(webSearch).not.toBeChecked()
 
   const agents = await data<Array<{ id: string; name: string }>>(await page.request.get('/api/admin/v1/agents'))
   const agentId = agents.find(item => item.name === name)?.id
   expect(agentId).toBeTruthy()
   type Version = { id: string; agentId: string; version: string; mcpScope: { mode: string; connectorIds: string[] } }
-  const draftVersion = async () => (await data<Version[]>(await page.request.get('/api/admin/v1/agent-versions')))
-    .find(item => item.agentId === agentId)
+  // 工作版本（草稿）：先从 Agent 列表取版本号，再按 Agent 与版本号读取。
+  const draftVersion = async () => {
+    const current = (await data<Array<{ id: string; version: string }>>(await page.request.get('/api/admin/v1/agents')))
+      .find(item => item.id === agentId)
+    expect(current, `Agent 列表中应有 ${agentId}`).toBeTruthy()
+    return data<Version>(await page.request.get(`/api/admin/v1/agents/${agentId}/versions/${current!.version}`))
+  }
   await expect.poll(async () => (await draftVersion())?.mcpScope).toEqual({ mode: 'selected', connectorIds: [connector.id] })
   await expect(status).toHaveText('已保存')
   const version = await draftVersion()
-  // 退出编辑回到只读详情页。草稿尚未发布：版本历史只列出草稿，没有回滚目标。
-  await page.getByRole('button', { name: '退出编辑' }).click()
-  await page.getByRole('tab', { name: '版本历史' }).click()
-  const history = page.getByRole('region', { name: '版本历史' })
-  await expect(history.getByRole('row', { name: new RegExp(`v${version!.version}`) })).toContainText('草稿')
-  await expect(history.getByRole('button', { name: '回滚至此' })).toHaveCount(0)
+  // 草稿尚未发布：只有配置步骤，没有版本、运行记录等运营标签。
+  await expect(page.getByRole('tab', { name: '版本' })).toHaveCount(0)
+  await expect(page.getByRole('navigation', { name: '配置步骤' }).getByRole('button')).toHaveCount(5)
   const evidence = async () => data<{ systemPrompt: string; runtimeTools: string[]; mcpConnectorIds: string[] }>(
     await page.request.get(`/api/admin/v1/test/agent-capabilities/evidence?version_id=${version!.id}`),
   )

@@ -165,6 +165,7 @@ function projectTask(overrides: Partial<ProjectTask> = {}): ProjectTask {
     title: '分析缺货原因',
     description: '',
     createdBy: { userId: 'U00002', displayName: '周航' },
+    follower: { userId: 'U00002', displayName: '周航' },
     assignee: { type: 'agent', agentMemberId: 'wam-7', name: '缺货分析助手' },
     status: 'in_progress',
     sessionId: 'session-001',
@@ -179,6 +180,8 @@ function projectTask(overrides: Partial<ProjectTask> = {}): ProjectTask {
     deliverableFiles: [],
     completionNote: null,
     completedAt: null,
+    progress: null,
+    progressUpdatedAt: null,
     dueDate: null,
     createdAt: '2026-09-10T09:00:00.000Z',
     updatedAt: '2026-09-10T10:00:00.000Z',
@@ -193,7 +196,7 @@ async function mountView(options: { item?: TaskRun | null; workspace?: Workspace
   api.getSession.mockResolvedValue({
     user: {
       id: 'U00001', name: '林岚', title: '', department: '', avatarText: '林',
-      role: 'employee', dataScopes: [],
+      role: 'employee',
     },
     identityProvider: 'local',
   })
@@ -663,18 +666,18 @@ describe('ConversationView 归档只读态（design §2.7 / AC-23）', () => {
     expect(router.replace).toHaveBeenCalledWith('/conversations/run-new')
   })
 
-  it('hides the composer for a viewer reading a shared team session', async () => {
+  it('hides the composer when the identity is unknown in a shared team session', async () => {
     route.params = { id: 'session-001' }
-    api.getSessionThread.mockResolvedValue(sessionThread({ currentUserRole: 'viewer' }))
+    api.getSessionThread.mockResolvedValue(sessionThread({ currentUserRole: null }))
     const { wrapper } = await mountView({ item: null })
 
     expect(wrapper.find('task-composer-stub').exists()).toBe(false)
     expect(wrapper.find('[data-testid="conversation-readonly-notice"]').exists()).toBe(true)
   })
 
-  it('hides the composer and retry affordances for a viewer reading a shared run', async () => {
+  it('hides the composer and retry affordances when the identity is unknown on a shared run', async () => {
     route.params = { id: 'run-001' }
-    const { wrapper } = await mountView({ item: task({ currentUserRole: 'viewer' }) })
+    const { wrapper } = await mountView({ item: task({ currentUserRole: null }) })
 
     expect(wrapper.find('task-composer-stub').exists()).toBe(false)
     expect(wrapper.find('[data-testid="conversation-readonly-notice"]').exists()).toBe(true)
@@ -970,7 +973,7 @@ describe('ConversationView 空间内嵌套视图（TW-10 导航）', () => {
     route.params = { id: 'session-001' }
     api.getSessionThread.mockResolvedValue(sessionThread())
     await mountView({ item: null })
-    expect(router.replace).toHaveBeenCalledWith('/workspaces/ws-team/conversations/session-001')
+    expect(router.replace).toHaveBeenCalledWith('/c/chats/group/ws-team/conversations/session-001')
   })
 
   it('keeps a personal session on the standalone URL without redirect', async () => {
@@ -981,7 +984,7 @@ describe('ConversationView 空间内嵌套视图（TW-10 导航）', () => {
   })
 
   it('loads the thread by conversationId when embedded and does not redirect', async () => {
-    route.name = 'workspace-conversation'
+    route.name = 'collab-group-conversation'
     route.params = { id: 'ws-team', conversationId: 'session-001' }
     api.getSessionThread.mockResolvedValue(sessionThread())
     const { wrapper } = await mountView({ item: null })
@@ -991,26 +994,27 @@ describe('ConversationView 空间内嵌套视图（TW-10 导航）', () => {
   })
 
   it('moves a task thread opened in the 对话 tab into its task detail', async () => {
-    route.name = 'workspace-conversation'
+    route.name = 'collab-group-conversation'
     route.params = { id: 'ws-team', conversationId: 'session-001' }
     api.getSessionThread.mockResolvedValue(sessionThread())
     api.listProjectTasks.mockResolvedValue(page([projectTask()]))
     await mountView({ item: null })
-    expect(router.replace).toHaveBeenCalledWith('/workspaces/ws-team/tasks/ptask-1/thread/session-001')
+    expect(router.replace).toHaveBeenCalledWith('/c/chats/group/ws-team/tasks/ptask-1/thread/session-001')
   })
 
   it('keeps task threads in place when already inside the task detail', async () => {
-    route.name = 'workspace-task-thread'
+    route.name = 'collab-group-task-thread'
     route.params = { id: 'ws-team', taskId: 'ptask-1', conversationId: 'session-001' }
     api.getSessionThread.mockResolvedValue(sessionThread())
     api.listProjectTasks.mockResolvedValue(page([projectTask()]))
     const { wrapper } = await mountView({ item: null })
     expect(router.replace).not.toHaveBeenCalled()
-    // 标题、返回与任务标识由外层任务详情提供；输入框上方是发送方式切换。
+    // 标题、返回与任务标识由外层任务详情提供；@ Agent 才执行，没有发送方式切换。
     expect(wrapper.find('.conversation-header').exists()).toBe(false)
     expect(wrapper.find('[data-testid="task-thread-badge"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="task-thread-notice"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="task-send-agent"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="task-send-agent"]').exists()).toBe(false)
+    expect(wrapper.getComponent(TaskComposer).props('mentionOptions')).toEqual([expect.objectContaining({ id: 'wam-7' })])
   })
 
   describe('S3 任务对话', () => {
@@ -1021,14 +1025,13 @@ describe('ConversationView 空间内嵌套视图（TW-10 导航）', () => {
         events: ref(eventValues ?? []),
         can: () => true,
         start: vi.fn().mockResolvedValue(true),
-        openComplete: vi.fn(),
         refresh: vi.fn().mockResolvedValue(undefined),
         ...rest,
       }
     }
 
     beforeEach(() => {
-      route.name = 'workspace-task-thread'
+      route.name = 'collab-group-task-thread'
       route.params = { id: 'ws-team', taskId: 'ptask-1', conversationId: 'session-001' }
     })
 
@@ -1052,10 +1055,10 @@ describe('ConversationView 空间内嵌套视图（TW-10 导航）', () => {
       expect(wrapper.findAll('[data-testid="task-conversation-tag"]').map(node => node.text())).toEqual(['评论'])
       expect(wrapper.get('[data-testid="task-conversation-run"]').text()).toContain('周航 交给 缺货分析助手 执行 · 执行完成')
       await wrapper.get('[data-testid="task-conversation-run"]').trigger('click')
-      expect(router.push).toHaveBeenCalledWith('/workspaces/ws-team/tasks/ptask-1/thread/run-9')
+      expect(router.push).toHaveBeenCalledWith('/c/chats/group/ws-team/tasks/ptask-1/thread/run-9')
     })
 
-    it('默认交给 Agent，可切到“仅评论”；发送后停留在任务对话', async () => {
+    it('@ Agent 才执行，不 @ 是评论；发送后停留在任务对话', async () => {
       api.getSessionThread.mockResolvedValue(sessionThread({
         runs: [{ runId: 'run-9', status: 'succeeded', requestedBy: 'U00002', requesterName: '周航', createdAt: '2026-09-10T09:05:00.000Z' }],
       }))
@@ -1065,13 +1068,12 @@ describe('ConversationView 空间内嵌套视图（TW-10 导航）', () => {
       const { wrapper, taskStore } = await mountView({ item: null, bridge: detail })
       vi.spyOn(taskStore, 'subscribe').mockImplementation(() => {})
 
-      wrapper.getComponent(TaskComposer).vm.$emit('submit', { prompt: '再看看华南', files: [], workspaceId: 'ws-team', mentions: [] })
+      wrapper.getComponent(TaskComposer).vm.$emit('submit', { prompt: '再看看华南', files: [], workspaceId: 'ws-team', mentions: ['wam-7'] })
       await flushPromises()
       expect(api.startRun).toHaveBeenCalledWith('session-001', expect.objectContaining({ workspaceAgentMemberId: 'wam-7' }))
       expect(router.replace).not.toHaveBeenCalled()
       expect(detail.refresh).toHaveBeenCalled()
 
-      await wrapper.get('[data-testid="task-send-comment"]').trigger('click')
       wrapper.getComponent(TaskComposer).vm.$emit('submit', { prompt: '口径要和上周一致', files: [], workspaceId: 'ws-team', mentions: [] })
       await flushPromises()
       expect(api.postSessionMessage).toHaveBeenCalledWith('session-001', '口径要和上周一致', expect.any(String), [])
@@ -1098,29 +1100,28 @@ describe('ConversationView 空间内嵌套视图（TW-10 导航）', () => {
       expect(wrapper.findAll('[data-testid="task-conversation-event"]').map(node => node.text()).join(' ')).toContain('定时执行已暂停：连续失败 3 次')
     })
 
-    it('S4：已完成的 Agent 任务只能评论；未完成时可在对话中标记完成', async () => {
+    it('S4：已完成的 Agent 任务只能评论', async () => {
       api.getSessionThread.mockResolvedValue(sessionThread({
         runs: [{ runId: 'run-9', status: 'succeeded', requestedBy: 'U00002', requesterName: '周航', createdAt: '2026-09-10T09:05:00.000Z' }],
       }))
-      const open = await mountView({ item: null, bridge: bridge() })
-      expect(open.wrapper.find('[data-testid="task-complete-from-conversation"]').exists()).toBe(true)
-      open.wrapper.unmount()
       const done = await mountView({ item: null, bridge: bridge({ taskValue: projectTask({ status: 'done' }) }) })
-      expect(done.wrapper.get('[data-testid="task-send-agent"]').attributes('disabled')).toBeDefined()
-      expect(done.wrapper.get('[data-testid="task-send-hint"]').text()).toContain('任务已完成')
       expect(done.wrapper.find('[data-testid="task-complete-from-conversation"]').exists()).toBe(false)
+      done.wrapper.getComponent(TaskComposer).vm.$emit('submit', { prompt: '再跑一次', files: [], workspaceId: 'ws-team', mentions: ['wam-7'] })
+      await flushPromises()
+      expect(api.startRun).not.toHaveBeenCalled()
+      expect(api.postSessionMessage).not.toHaveBeenCalled()
     })
 
-    it('D37：协作模式的“标记完成”在任务详情菜单里，任务对话不再重复提供', async () => {
+    it('D37：“标记完成”在任务详情菜单里，Agent 任务对话不提供', async () => {
       api.getSessionThread.mockResolvedValue(sessionThread({
         runs: [{ runId: 'run-9', status: 'succeeded', requestedBy: 'U00002', requesterName: '周航', createdAt: '2026-09-10T09:05:00.000Z' }],
       }))
-      const { wrapper } = await mountView({ item: null, bridge: bridge({ completeInMenu: true }) })
-      expect(wrapper.find('[data-testid="task-send-agent"]').exists()).toBe(true)
+      const { wrapper } = await mountView({ item: null, bridge: bridge() })
+      expect(wrapper.find('[data-testid="task-conversation-modes"]').exists()).toBe(false)
       expect(wrapper.find('[data-testid="task-complete-from-conversation"]').exists()).toBe(false)
     })
 
-    it('D37：回复下显示该次执行的成果与执行步骤，“继续修改”带着引用交给 Agent', async () => {
+    it('D37：回复下显示该次执行的成果与执行步骤，“继续修改”的引用随 @ Agent 的消息执行', async () => {
       const artifact: Artifact = {
         id: 'art-1', name: '缺货原因.md', type: 'markdown', version: 2, size: '2 KB', createdAt: '09:06', runId: 'run-9',
         workspaceId: 'ws-team', fileId: 'file-art-1', canReference: true, summary: '',
@@ -1145,7 +1146,7 @@ describe('ConversationView 空间内嵌套视图（TW-10 导航）', () => {
 
       await reply.get('[data-testid="continue-editing-art-1"]').trigger('click')
       expect(wrapper.get('[data-testid="referenced-artifacts"]').text()).toContain('缺货原因.md · V2')
-      wrapper.getComponent(TaskComposer).vm.$emit('submit', { prompt: '加上华南', files: [], workspaceId: 'ws-team', mentions: [] })
+      wrapper.getComponent(TaskComposer).vm.$emit('submit', { prompt: '加上华南', files: [], workspaceId: 'ws-team', mentions: ['wam-7'] })
       await flushPromises()
       expect(api.startRun).toHaveBeenCalledWith('session-001', expect.objectContaining({
         workspaceAgentMemberId: 'wam-7', fileIds: ['file-art-1'],
@@ -1190,17 +1191,18 @@ describe('ConversationView 空间内嵌套视图（TW-10 导航）', () => {
       expect(wrapper.find('[data-testid="run-progress-card"]').exists()).toBe(false)
     })
 
-    it('执行中只能评论', async () => {
+    it('执行中只能评论，@ Agent 不会再发起执行', async () => {
       api.getSessionThread.mockResolvedValue(sessionThread({
         runs: [{ runId: 'run-9', status: 'running', requestedBy: 'U00002', requesterName: '周航', createdAt: '2026-09-10T09:05:00.000Z' }],
       }))
       api.postSessionMessage.mockResolvedValue({ messageId: 'm9', sessionId: 'session-001' })
       const { wrapper } = await mountView({ item: null, bridge: bridge({ taskValue: projectTask({ status: 'in_progress' }) }) })
-      expect(wrapper.get('[data-testid="task-send-agent"]').attributes('disabled')).toBeDefined()
-      expect(wrapper.get('[data-testid="task-send-hint"]').text()).toContain('执行中，暂时只能评论')
       wrapper.getComponent(TaskComposer).vm.$emit('submit', { prompt: '先别发给供应商', files: [], workspaceId: 'ws-team', mentions: [] })
       await flushPromises()
       expect(api.postSessionMessage).toHaveBeenCalledWith('session-001', '先别发给供应商', expect.any(String), [])
+      wrapper.getComponent(TaskComposer).vm.$emit('submit', { prompt: '再跑一次', files: [], workspaceId: 'ws-team', mentions: ['wam-7'] })
+      await flushPromises()
+      expect(api.postSessionMessage).toHaveBeenCalledTimes(1)
       expect(api.startRun).not.toHaveBeenCalled()
     })
 
@@ -1217,22 +1219,24 @@ describe('ConversationView 空间内嵌套视图（TW-10 导航）', () => {
       const { wrapper } = await mountView({ item: null, bridge: bridge({ taskValue: projectTask({ status: 'in_progress' }) }) })
       expect(api.getRun).toHaveBeenCalledWith('run-9')
       expect(wrapper.find('[data-testid="run-progress-card"]').exists()).toBe(true)
-      await wrapper.get('.run-progress__details').trigger('click')
-      expect(router.push).toHaveBeenCalledWith('/workspaces/ws-team/tasks/ptask-1/thread/run-9')
+      expect(wrapper.find('.run-progress__details').exists()).toBe(false)
+      expect(wrapper.get('[data-testid="run-progress-card"]').text()).not.toContain('查看执行过程')
+      await wrapper.get('[data-testid="task-conversation-run"]').trigger('click')
+      expect(router.push).toHaveBeenCalledWith('/c/chats/group/ws-team/tasks/ptask-1/thread/run-9')
     })
 
-    it('未开始的 Agent 任务：“交给 Agent”经任务启动并带上补充要求', async () => {
+    it('未开始的 Agent 任务：@ Agent 经任务启动并带上补充要求', async () => {
       api.getSessionThread.mockResolvedValue(sessionThread())
       const detail = bridge({ taskValue: projectTask({ status: 'todo', latestRunId: null }) })
       const { wrapper } = await mountView({ item: null, bridge: detail })
       expect(wrapper.find('[data-testid="task-conversation-start"]').exists()).toBe(true)
-      wrapper.getComponent(TaskComposer).vm.$emit('submit', { prompt: '先看华东', files: [], workspaceId: 'ws-team', mentions: [] })
+      wrapper.getComponent(TaskComposer).vm.$emit('submit', { prompt: '先看华东', files: [], workspaceId: 'ws-team', mentions: ['wam-7'] })
       await flushPromises()
       expect(detail.start).toHaveBeenCalledWith('先看华东')
       expect(api.startRun).not.toHaveBeenCalled()
     })
 
-    it('员工任务：只能发言（不触发 Agent），展示状态记录与完成说明，可从输入框旁标记完成', async () => {
+    it('员工任务：只能发言（不触发 Agent），展示状态记录与完成说明，标记完成在任务详情菜单里', async () => {
       const employeeTask = projectTask({
         assignee: { type: 'employee', userId: 'U00002', displayName: '周航' },
         status: 'in_progress',
@@ -1266,14 +1270,38 @@ describe('ConversationView 空间内嵌套视图（TW-10 导航）', () => {
       await flushPromises()
       expect(api.postSessionMessage).toHaveBeenCalledWith('session-001', '明天完成剩余部分', expect.any(String), [])
       expect(api.startRun).not.toHaveBeenCalled()
+      expect(wrapper.find('[data-testid="task-complete-from-conversation"]').exists()).toBe(false)
+    })
 
-      await wrapper.get('[data-testid="task-complete-from-conversation"]').trigger('click')
-      expect(detail.openComplete).toHaveBeenCalled()
+    it('员工任务（TK-S1）：没有“设为当前进展”，发言只发送一次，当前进展由服务端写入', async () => {
+      const employeeTask = projectTask({
+        assignee: { type: 'employee', userId: 'U00002', displayName: '周航' },
+        status: 'in_progress',
+        latestRunId: null,
+      })
+      api.listProjectTasks.mockResolvedValue(page([employeeTask]))
+      api.getSessionThread.mockResolvedValue(sessionThread())
+      api.postSessionMessage.mockResolvedValue({ messageId: 'm9', sessionId: 'session-001' })
+      const detail = bridge({
+        taskValue: employeeTask,
+        eventValues: [
+          { id: 'e1', kind: 'progress_updated', sessionId: 'session-001', actor: { userId: 'U00002', displayName: '周航' }, metadata: { progress: '已核对前 20 个' }, createdAt: '2026-09-10T10:00:01.000Z' },
+        ],
+      })
+      const { wrapper } = await mountView({ item: null, bridge: detail })
+      expect(wrapper.findAll('[data-testid="task-conversation-event"]').map(node => node.text()).join())
+        .toContain('周航 将当前进展更新为“已核对前 20 个”')
+      expect(wrapper.text()).not.toContain('设为当前进展')
+      wrapper.getComponent(TaskComposer).vm.$emit('submit', { prompt: '等财务权限，预计明天核完', files: [], workspaceId: 'ws-team', mentions: [] })
+      await flushPromises()
+      expect(api.postSessionMessage).toHaveBeenCalledTimes(1)
+      expect(api.postSessionMessage).toHaveBeenCalledWith('session-001', '等财务权限，预计明天核完', expect.any(String), [])
+      expect(detail.refresh).toHaveBeenCalled()
     })
   })
 
   it('opens session runs within the workspace URL when embedded', async () => {
-    route.name = 'workspace-conversation'
+    route.name = 'collab-group-conversation'
     route.params = { id: 'ws-team', conversationId: 'session-001' }
     api.getSessionThread.mockResolvedValue(sessionThread({
       runs: [{
@@ -1286,25 +1314,25 @@ describe('ConversationView 空间内嵌套视图（TW-10 导航）', () => {
     }))
     const { wrapper } = await mountView({ item: null })
     await wrapper.get('[data-testid="session-run"]').trigger('click')
-    expect(router.push).toHaveBeenCalledWith('/workspaces/ws-team/conversations/run-9')
+    expect(router.push).toHaveBeenCalledWith('/c/chats/group/ws-team/conversations/run-9')
   })
 
   it('goes back to the workspace conversation list, not the default tasks tab', async () => {
-    route.name = 'workspace-conversation'
+    route.name = 'collab-group-conversation'
     route.params = { id: 'ws-team', conversationId: 'session-001' }
     api.getSessionThread.mockResolvedValue(sessionThread())
     const { wrapper } = await mountView({ item: null })
     await wrapper.get('.conversation-header__back').trigger('click')
-    expect(router.push).toHaveBeenCalledWith('/workspaces/ws-team?tab=conversations&view=history')
+    expect(router.push).toHaveBeenCalledWith('/c/chats/group/ws-team')
   })
 
   it('re-roots to the owning workspace when the embedded target belongs elsewhere', async () => {
     // 手改 URL/陈旧链接可能把 B 空间的会话挂进 A 空间外壳：归位到其真实空间。
-    route.name = 'workspace-conversation'
+    route.name = 'collab-group-conversation'
     route.params = { id: 'ws-other', conversationId: 'session-001' }
     api.getSessionThread.mockResolvedValue(sessionThread())
     await mountView({ item: null })
-    expect(router.replace).toHaveBeenCalledWith('/workspaces/ws-team/conversations/session-001')
+    expect(router.replace).toHaveBeenCalledWith('/c/chats/group/ws-team/conversations/session-001')
   })
 
   it('refreshes the shared thread when the workspace session stream reports new activity', async () => {
@@ -1322,7 +1350,7 @@ describe('ConversationView 空间内嵌套视图（TW-10 导航）', () => {
       }
     }
     vi.stubGlobal('EventSource', FakeSessionStream)
-    route.name = 'workspace-conversation'
+    route.name = 'collab-group-conversation'
     route.params = { id: 'ws-team', conversationId: 'session-001' }
     api.getSessionThread.mockResolvedValue(sessionThread())
     const { wrapper } = await mountView({ item: null })
@@ -1364,7 +1392,7 @@ describe('ConversationView 空间内嵌套视图（TW-10 导航）', () => {
       close() { return undefined }
     }
     vi.stubGlobal('EventSource', NoopSessionStream)
-    route.name = 'workspace-conversation'
+    route.name = 'collab-group-conversation'
     route.params = { id: 'ws-personal', conversationId: 'session-001' }
     api.getSessionThread.mockResolvedValue(sessionThread({
       workspaceId: 'ws-personal',

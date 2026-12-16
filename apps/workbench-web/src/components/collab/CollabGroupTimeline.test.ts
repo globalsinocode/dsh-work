@@ -65,6 +65,17 @@ async function submit(wrapper: Awaited<ReturnType<typeof mountTimeline>>, prompt
   return confirm
 }
 
+function topicMessage(id: string, sessionId: string, sessionTitle: string, content: string, at: string): WorkspaceTimelineItem {
+  return {
+    kind: 'message', id, at, sessionId, sessionTitle, role: 'user', content, senderId: 'U2', senderName: '周航',
+    agentName: null, runId: null, runRequesterName: null, mentionedUserIds: [],
+  }
+}
+
+function systemRecord(id: string, activityKind: string, subjectName: string | null, at: string): WorkspaceTimelineItem {
+  return { kind: 'system', id, at, activityKind, actorId: 'U1', actorName: '林岚', subjectName, safeMetadata: {} }
+}
+
 describe('CollabGroupTimeline (S5d 群聊)', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
@@ -75,7 +86,7 @@ describe('CollabGroupTimeline (S5d 群聊)', () => {
     api.workspaceSessionEventsUrl.mockImplementation((id: string) => `/events/${id}`)
     api.runEventsUrl.mockImplementation((id: string) => `/runs/${id}/events`)
     router.push.mockReset()
-    vi.spyOn(useAuthStore(), 'user', 'get').mockReturnValue({ id: 'U1', name: '林岚', title: '', department: '', avatarText: '林', role: 'employee', dataScopes: [] })
+    vi.spyOn(useAuthStore(), 'user', 'get').mockReturnValue({ id: 'U1', name: '林岚', title: '', department: '', avatarText: '林', role: 'employee'})
     Element.prototype.scrollTo = vi.fn()
   })
 
@@ -100,6 +111,155 @@ describe('CollabGroupTimeline (S5d 群聊)', () => {
     expect(cards[2]!.text()).toContain('执行规则 · 手动')
   })
 
+  it('SM1：连续的建群、添加成员与 Agent 合为一行，点开看逐条；其他系统消息各占一行', async () => {
+    const at = (minute: number) => new Date(Date.UTC(2026, 11, 10, 8, 11 + minute)).toISOString()
+    const system = (id: string, activityKind: string, subjectName: string | null, minute: number): WorkspaceTimelineItem => ({
+      kind: 'system', id, at: at(minute), activityKind, actorId: 'U1', actorName: '林岚', subjectName, safeMetadata: {},
+    })
+    // 接口新到旧。
+    api.getWorkspaceTimeline.mockResolvedValue({ workspaceId: 'ws-1', nextCursor: null, items: [
+      system('a:removed', 'member_removed', '林夕', 20),
+      system('a:agent-2', 'agent_member_added', '风险分析助手', 1),
+      system('a:agent-1', 'agent_member_added', '规划助手', 1),
+      system('a:member-2', 'member_added', '林夕', 0),
+      system('a:member-1', 'member_added', '周航', 0),
+      system('w:ws', 'workspace_created', null, 0),
+    ] })
+    const wrapper = await mountTimeline()
+
+    const records = wrapper.findAll('[data-testid="group-system-record"]')
+    expect(records).toHaveLength(2)
+    const toggle = records[0]!.get('button')
+    expect(toggle.text()).toContain('林岚 创建了群组，添加了 周航、林夕 和 规划助手 等 2 个 Agent ·')
+    expect(toggle.attributes('aria-expanded')).toBe('false')
+    expect(records[0]!.find('li').exists()).toBe(false)
+
+    await toggle.trigger('click')
+    expect(toggle.attributes('aria-expanded')).toBe('true')
+    const entries = records[0]!.findAll('li').map(item => item.text())
+    expect(entries).toHaveLength(5)
+    expect(entries[0]).toContain('林岚 创建了群组')
+    expect(entries[1]).toContain('林岚 添加了 周航')
+    expect(entries[3]).toContain('林岚 添加了 Agent 规划助手')
+    expect(records[0]!.get('ul').attributes('id')).toBe(toggle.attributes('aria-controls'))
+
+    await toggle.trigger('click')
+    expect(records[0]!.find('li').exists()).toBe(false)
+
+    expect(records[1]!.find('button').exists()).toBe(false)
+    expect(records[1]!.text()).toContain('林岚 移除了 林夕')
+  })
+
+  it('SM5：第一段话题的名称就是首条消息（含超过 40 字截断）时不插入分隔，跳转锚点挂在这条消息上；改过名的话题照常分隔', async () => {
+    const long = '请把华东区本月所有延期订单按风险高低排好，给出每一单的跟进负责人和预计交付时间，并在周五前同步给大家。'
+    expect(long.length).toBeGreaterThan(40)
+    api.getWorkspaceTimeline.mockResolvedValue({ workspaceId: 'ws-1', nextCursor: null, items: [
+      topicMessage('m:2', 's-b', '改名后的话题', '你好', '2026-10-02T00:00:00Z'),
+      topicMessage('m:1', 's-a', `${long.slice(0, 40)}…`, `  ${long}\n`, '2026-10-01T00:00:00Z'),
+    ] })
+    const scrolled: Element[] = []
+    Element.prototype.scrollIntoView = function scrollIntoView(this: Element) { scrolled.push(this) }
+    const wrapper = mount(CollabGroupTimeline, {
+      props: { ...props, focusSessionId: 's-a' },
+      global: { plugins: [ElementPlus] },
+      attachTo: document.body,
+    })
+    await flushPromises()
+
+    const dividers = wrapper.findAll('.collab-group-timeline__divider')
+    expect(dividers.map(item => item.attributes('data-session-id'))).toEqual(['s-b'])
+    expect(dividers[0]!.text()).toContain('改名后的话题 ·')
+    const anchors = wrapper.findAll('.collab-group-timeline__message[data-session-id]').map(item => item.attributes('data-session-id'))
+    expect(anchors).toEqual(['s-a'])
+    expect(scrolled.at(-1)?.getAttribute('data-session-id')).toBe('s-a')
+  })
+
+  it('SM5：从别的话题换过来时照常插入分隔，即使话题名就是首条消息', async () => {
+    api.getWorkspaceTimeline.mockResolvedValue({ workspaceId: 'ws-1', nextCursor: null, items: [
+      topicMessage('m:4', 's-a', '大家看看', '我先补充一下', '2026-10-01T10:10:00Z'),
+      topicMessage('m:3', 's-b', '下周排产怎么安排', '下周排产怎么安排', '2026-10-01T10:05:00Z'),
+      topicMessage('m:2', 's-a', '大家看看', '收到', '2026-10-01T10:01:00Z'),
+      topicMessage('m:1', 's-a', '大家看看', '大家看看', '2026-10-01T10:00:00Z'),
+    ] })
+    const wrapper = await mountTimeline()
+
+    const dividers = wrapper.findAll('.collab-group-timeline__divider')
+    expect(dividers.map(item => item.attributes('data-session-id'))).toEqual(['s-b', 's-a'])
+    expect(dividers[0]!.text()).toContain('下周排产怎么安排 ·')
+    expect(dividers[1]!.text()).toContain('大家看看 ·')
+    expect(wrapper.findAll('.collab-group-timeline__message[data-session-id]').map(item => item.attributes('data-session-id'))).toEqual(['s-a'])
+  })
+
+  it('SM1：先收拢同一执行新建的任务，原本只隔着任务卡片的系统消息随之合并', async () => {
+    const at = (minute: number) => new Date(Date.UTC(2026, 11, 10, 8, minute)).toISOString()
+    const created = (id: string, minute: number): WorkspaceTimelineItem => ({
+      kind: 'task', id: `tc:${id}`, at: at(minute), event: 'created', actorName: '林岚', viaAgentName: '规划助手', viaRunId: 'run-plan',
+      task: { id, title: `任务 ${id}`, status: 'todo', assigneeType: 'employee', assigneeName: '周航', schedule: null, removed: false }, run: null, note: null,
+    } as WorkspaceTimelineItem)
+    api.getWorkspaceTimeline.mockResolvedValue({ workspaceId: 'ws-1', nextCursor: null, items: [
+      systemRecord('a:m2', 'member_added', '林夕', at(4)),
+      created('p2', 3),
+      systemRecord('a:m1', 'member_added', '周航', at(2)),
+      created('p1', 1),
+      systemRecord('w:ws', 'workspace_created', null, at(0)),
+    ] })
+    const wrapper = await mountTimeline()
+
+    expect(wrapper.findAll('[data-testid="group-task-batch-card"]')).toHaveLength(1)
+    const records = wrapper.findAll('[data-testid="group-system-record"]').map(item => item.text())
+    expect(records).toHaveLength(2)
+    expect(records[0]).toContain('林岚 创建了群组 ·')
+    expect(records[1]).toContain('林岚 添加了 周航、林夕 ·')
+  })
+
+  it('已展开的合并系统消息在加载更早的消息后拆成两行时，只有含原组首的那行展开', async () => {
+    const at = (minute: number) => new Date(Date.UTC(2026, 11, 10, 8, minute)).toISOString()
+    api.getWorkspaceTimeline
+      .mockResolvedValueOnce({ workspaceId: 'ws-1', nextCursor: 'older', items: [
+        systemRecord('a:agent', 'agent_member_added', '规划助手', at(8)),
+        systemRecord('a:m2', 'member_added', '林夕', at(6)),
+        systemRecord('a:m1', 'member_added', '周航', at(3)),
+      ] })
+      .mockResolvedValueOnce({ workspaceId: 'ws-1', nextCursor: null, items: [
+        systemRecord('w:ws', 'workspace_created', null, at(0)),
+      ] })
+    const wrapper = await mountTimeline()
+    await wrapper.get('[data-testid="group-system-record"] button').trigger('click')
+    expect(wrapper.findAll('[data-testid="group-system-record"] li')).toHaveLength(3)
+
+    await wrapper.get('.thread-earlier').trigger('click')
+    await flushPromises()
+    const records = wrapper.findAll('[data-testid="group-system-record"]')
+    expect(records).toHaveLength(2)
+    expect(records[0]!.get('button').text()).toContain('林岚 创建了群组，添加了 周航')
+    expect(records[0]!.get('button').attributes('aria-expanded')).toBe('true')
+    expect(records[0]!.findAll('li')).toHaveLength(2)
+    expect(records[1]!.get('button').attributes('aria-expanded')).toBe('false')
+    expect(records[1]!.find('li').exists()).toBe(false)
+  })
+
+  it('已展开的合并系统消息在加载更早的消息、组首换成更早的一条之后保持展开', async () => {
+    const at = (minute: number) => new Date(Date.UTC(2026, 11, 10, 8, minute)).toISOString()
+    api.getWorkspaceTimeline
+      .mockResolvedValueOnce({ workspaceId: 'ws-1', nextCursor: 'older', items: [
+        systemRecord('a:m2', 'member_added', '林夕', at(1)),
+        systemRecord('a:m1', 'member_added', '周航', at(0)),
+      ] })
+      .mockResolvedValueOnce({ workspaceId: 'ws-1', nextCursor: null, items: [
+        systemRecord('w:ws', 'workspace_created', null, at(0)),
+      ] })
+    const wrapper = await mountTimeline()
+    await wrapper.get('[data-testid="group-system-record"] button').trigger('click')
+    expect(wrapper.findAll('[data-testid="group-system-record"] li')).toHaveLength(2)
+
+    await wrapper.get('.thread-earlier').trigger('click')
+    await flushPromises()
+    const record = wrapper.get('[data-testid="group-system-record"]')
+    expect(record.get('button').text()).toContain('林岚 创建了群组，添加了 周航、林夕')
+    expect(record.get('button').attributes('aria-expanded')).toBe('true')
+    expect(record.findAll('li')).toHaveLength(3)
+  })
+
   it('refreshes only on its own group activity and keeps unchanged messages as the same props', async () => {
     const wrapper = await mountTimeline()
     const store = useTaskStore()
@@ -117,6 +277,92 @@ describe('CollabGroupTimeline (S5d 群聊)', () => {
     const after = wrapper.findAllComponents(ConversationMessageItem).map(item => item.props('message'))
     expect(after).toHaveLength(before.length)
     after.forEach((message, index) => expect(message).toBe(before[index]))
+  })
+
+  it('宿主请求刷新时重取最新一页：新的系统消息出现在底部，停在底部时贴底，上翻阅读时不动', async () => {
+    const wrapper = await mountTimeline()
+    expect(api.getWorkspaceTimeline).toHaveBeenCalledTimes(1)
+    const added: WorkspaceTimelineItem = {
+      kind: 'system', id: 'a:member-new', at: '2026-10-09T00:00:00Z', activityKind: 'member_added',
+      actorId: 'U1', actorName: '林岚', subjectName: '周航', safeMetadata: { userId: 'U2', role: 'member' },
+    }
+    api.getWorkspaceTimeline.mockResolvedValue({ workspaceId: 'ws-1', items: [added, ...items], nextCursor: null })
+    const scrollTo = vi.mocked(Element.prototype.scrollTo)
+    scrollTo.mockClear()
+
+    await wrapper.setProps({ refreshRequest: 1 })
+    await flushPromises()
+    expect(api.getWorkspaceTimeline).toHaveBeenCalledTimes(2)
+    expect(wrapper.findAll('[data-testid="group-system-record"]').at(-1)!.text()).toMatch(/^林岚 添加了 周航 · /)
+    expect(scrollTo).toHaveBeenCalled()
+
+    // 上翻阅读历史时只更新内容，不把人拉回底部。
+    Object.defineProperties(wrapper.get('.collab-group-timeline__scroll').element, {
+      scrollHeight: { configurable: true, value: 2000 },
+      clientHeight: { configurable: true, value: 600 },
+      scrollTop: { configurable: true, writable: true, value: 200 },
+    })
+    scrollTo.mockClear()
+    await wrapper.setProps({ refreshRequest: 2 })
+    await flushPromises()
+    expect(api.getWorkspaceTimeline).toHaveBeenCalledTimes(3)
+    expect(scrollTo).not.toHaveBeenCalled()
+  })
+
+  it('刷新最新一页时，已加载的更早内容里与这一页最后一条同一毫秒的条目不丢', async () => {
+    const at = (minute: number) => new Date(Date.UTC(2026, 9, 1, 10, minute)).toISOString()
+    const message = (id: string, content: string, minute: number) => topicMessage(id, 's-a', '排产', content, at(minute))
+    api.getWorkspaceTimeline
+      .mockResolvedValueOnce({ workspaceId: 'ws-1', nextCursor: 'older', items: [message('m:n1', '第三条', 1), message('m:a', '第二条甲', 0)] })
+      .mockResolvedValueOnce({ workspaceId: 'ws-1', nextCursor: null, items: [message('m:b', '第二条乙', 0), message('m:c', '第一条', -1)] })
+    const wrapper = await mountTimeline()
+    await wrapper.get('.thread-earlier').trigger('click')
+    await flushPromises()
+    const contents = () => wrapper.findAllComponents(ConversationMessageItem).map(item => item.props('message').content)
+    expect(contents()).toEqual(['第一条', '第二条乙', '第二条甲', '第三条'])
+
+    api.getWorkspaceTimeline.mockResolvedValueOnce({ workspaceId: 'ws-1', nextCursor: 'newest-page-end', items: [
+      message('m:n2', '第四条', 2), message('m:n1', '第三条', 1), message('m:a', '第二条甲', 0),
+    ] })
+    await wrapper.setProps({ refreshRequest: 1 })
+    await flushPromises()
+    expect(contents()).toEqual(['第一条', '第二条乙', '第二条甲', '第三条', '第四条'])
+    // 更早内容都已在列表里：不出现“加载更早的消息”。
+    expect(wrapper.find('.thread-earlier').exists()).toBe(false)
+  })
+
+  it('输入区在提示与输入框之间切换时，停在底部的再贴底，上翻阅读时不动', async () => {
+    const wrapper = await mountTimeline({ hasAgentMembers: false, mentionOptions: [] })
+    expect(wrapper.find('[data-testid="group-no-agent-notice"]').exists()).toBe(true)
+    const scroller = wrapper.get('.collab-group-timeline__scroll').element
+    const scrollTo = vi.mocked(Element.prototype.scrollTo)
+
+    // 加入第一个 Agent：提示换成输入框与预选行。
+    scrollTo.mockClear()
+    await wrapper.setProps({ hasAgentMembers: true, mentionOptions: [{ id: 'wam-1', name: '库存助手' }] })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="group-preset"]').exists()).toBe(true)
+    expect(scrollTo).toHaveBeenCalledWith(expect.objectContaining({ behavior: 'auto' }))
+    expect(scrollTo.mock.contexts).toContain(scroller)
+
+    // 上翻阅读历史时归档：只换输入区，不把人拉回底部。
+    Object.defineProperties(scroller, {
+      scrollHeight: { configurable: true, value: 2000 },
+      clientHeight: { configurable: true, value: 600 },
+      scrollTop: { configurable: true, writable: true, value: 200 },
+    })
+    scrollTo.mockClear()
+    await wrapper.setProps({ archived: true, canWrite: false })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="group-archived-notice"]').exists()).toBe(true)
+    expect(scrollTo).not.toHaveBeenCalled()
+
+    // 停在底部时恢复群组：提示换回输入框后再贴底。
+    scroller.scrollTop = 1400
+    await wrapper.setProps({ archived: false, canWrite: true })
+    await flushPromises()
+    expect(wrapper.findComponent(TaskComposer).exists()).toBe(true)
+    expect(scrollTo).toHaveBeenCalledWith(expect.objectContaining({ behavior: 'auto' }))
   })
 
   it('S6：经 Agent 的改派与编辑卡片列出改动，不显示为完成说明', async () => {
@@ -137,6 +383,49 @@ describe('CollabGroupTimeline (S5d 群聊)', () => {
     expect(reassigned.text()).toContain('负责人 周衡 → roy')
     expect(reassigned.get('.collab-task-card__via').text()).toBe(`经 ${via}`)
     expect(cards.find(card => card.text().includes('修改了任务'))!.text()).toContain('截止 2026-10-25 → 2026-10-24')
+  })
+
+  it('同一次执行新建的多个任务合为一张汇总卡片，点任务进入任务详情（方案 14.4）', async () => {
+    const task = (id: string, title: string) => ({ id, title, status: 'todo' as const, assigneeType: 'employee' as const, assigneeName: '周衡', schedule: null, removed: false })
+    const created = (id: string, title: string, at: string) => ({
+      kind: 'task' as const, id: `tc:${id}`, at, event: 'created' as const, actorName: '周衡', viaAgentName: '规划助手', viaRunId: 'run-plan',
+      task: task(id, title), run: null, note: null,
+    })
+    api.getWorkspaceTimeline.mockResolvedValue({
+      workspaceId: 'ws-1',
+      items: [
+        { kind: 'message', id: 'm:r', at: '2026-10-09T00:02:00Z', sessionId: 's1', sessionTitle: '拆解', role: 'assistant', content: '已新建 2 个任务', senderId: null, senderName: null, agentName: '规划助手', runId: 'run-plan', runRequesterName: '周衡' },
+        created('p2', '整理渠道数据', '2026-10-09T00:01:00Z'),
+        created('p1', '访谈三家经销商', '2026-10-09T00:00:00Z'),
+      ],
+      nextCursor: null,
+    })
+    const wrapper = await mountTimeline()
+    expect(wrapper.findAll('[data-testid="group-task-card"]')).toHaveLength(0)
+    const card = wrapper.get('[data-testid="group-task-batch-card"]')
+    expect(card.text()).toContain('周衡 新建了 2 个任务')
+    expect(card.get('.collab-task-card__via').text()).toBe('经 规划助手')
+    const rows = card.findAll('.collab-task-card__batch-row')
+    expect(rows.map(row => row.text())).toEqual([expect.stringContaining('访谈三家经销商'), expect.stringContaining('整理渠道数据')])
+    await rows[1]!.trigger('click')
+    expect(router.push).toHaveBeenCalledWith(expect.stringContaining('/tasks/p2'))
+  })
+
+  it('规划助手不算作“只有一个 Agent 时预选”的对象：仍预选唯一的工作 Agent', async () => {
+    const wrapper = await mountTimeline({
+      mentionOptions: [{ id: 'wam-1', name: '库存助手' }, { id: 'wam-plan', name: '规划助手' }],
+      plannerMemberId: 'wam-plan',
+    } as never)
+    expect(wrapper.get('[data-testid="group-preset"]').text()).toBe('@库存助手')
+    expect(wrapper.find('[aria-label="改为讨论"]').exists()).toBe(true)
+  })
+
+  it('“拆解项目”的草稿填进输入框，并通知宿主已填入', async () => {
+    const wrapper = await mountTimeline()
+    await wrapper.setProps({ draftRequest: { seq: 1, text: '@规划助手 按项目目标拆解任务，直接加到任务列表' } })
+    await flushPromises()
+    expect((wrapper.get('textarea').element as HTMLTextAreaElement).value).toBe('@规划助手 按项目目标拆解任务，直接加到任务列表')
+    expect(wrapper.emitted('draft-applied')).toHaveLength(1)
   })
 
   it('opens the task detail and run detail inside the group', async () => {
@@ -180,7 +469,7 @@ describe('CollabGroupTimeline (S5d 群聊)', () => {
       { id: 'wam-2', name: '排产助手', kind: 'agent' },
       ...colleagueOptions,
     ])
-    expect(wrapper.text()).toContain('@ 同事只提醒对方')
+    expect(wrapper.find('.collab-group-timeline__preset').exists()).toBe(false)
     const store = useTaskStore()
     const post = vi.spyOn(store, 'postSessionMessage').mockResolvedValue(undefined as never)
     const start = vi.spyOn(store, 'startRunWithSessionFiles').mockResolvedValue({ id: 'run-z' } as TaskRun)
@@ -249,10 +538,9 @@ describe('CollabGroupTimeline (S5d 群聊)', () => {
     expect(wrapper.emitted('clear-file')).toHaveLength(1)
   })
 
-  it('shows no input for read-only members, archived groups and groups without agents', async () => {
-    const viewer = await mountTimeline({ canWrite: false })
-    expect(viewer.findComponent(TaskComposer).exists()).toBe(false)
-    expect(viewer.get('[data-testid="group-readonly-notice"]').text()).toContain('只读成员')
+  it('shows no input for unknown identities, archived groups and groups without agents', async () => {
+    const unknown = await mountTimeline({ canWrite: false, roleKnown: false })
+    expect(unknown.findComponent(TaskComposer).exists()).toBe(false)
     const archived = await mountTimeline({ canWrite: false, archived: true })
     expect(archived.get('[data-testid="group-archived-notice"]').text()).toContain('已归档')
     const noAgent = await mountTimeline({ hasAgentMembers: false, mentionOptions: [] })
