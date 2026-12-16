@@ -110,7 +110,7 @@ test('KB-ADM-P0: 可见部门授给全公司、撤销，授给指定人员，修
 
 test('KB-ADM-P0: 为知识库指定维护人（功能规则第 11 节，RO8）', async ({ page }) => {
   await page.goto(`${adminUrl}/knowledge`)
-  const row = page.getByRole('row', { name: /计划组工作手册/ })
+  const row = page.getByRole('row', { name: /^计划组工作手册/ })
   await expect(row).toContainText('未设置')
   await row.getByRole('button', { name: '维护人' }).click()
   const dialog = page.getByRole('dialog', { name: /维护人/ })

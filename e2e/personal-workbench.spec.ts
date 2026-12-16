@@ -159,15 +159,15 @@ test('NC-03: the bell lists notifications newest first, filters unread and jumps
 })
 
 test('EX-ENHANCE-01 P0: enhance prompt applies to the composer and can be undone', async ({ page }) => {
-  await page.goto('/')
-  await page.getByRole('button', { name: /^与 AI 同事开始对话：/ }).first().click()
-  const input = page.getByLabel('对话输入')
+  await page.goto('/c/chats/agent/dsh-work-assistant')
+  const input = page.getByLabel('对话输入', { exact: true })
   await input.fill('帮我写一份周报')
   await page.getByRole('button', { name: '增强提问' }).click()
   await expect(input).toHaveValue(/请补充目标、约束和期望的交付格式/)
   await page.getByRole('button', { name: '撤销增强' }).click()
   await expect(input).toHaveValue('帮我写一份周报')
 })
+
 test('P0: legacy personal links redirect after the server authorizes the workspace', async ({ page }) => {
   const spaces = await page.request.get('/api/workbench/v1/workspaces')
   const personal = (await spaces.json()).data.find((row: { type: string }) => row.type === 'personal')

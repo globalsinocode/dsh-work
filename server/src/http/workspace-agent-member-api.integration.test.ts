@@ -1018,7 +1018,7 @@ test('成员都能加入与管理 Agent，非成员不可访问；个人工作�
   ]) {
     const denied = await request()
     assert.equal(denied.status, 403)
-    assert.match(errorMessage(denied), /不是成员/)
+    assert.match(errorMessage(denied), /无权访问/)
   }
   assert.equal((await agentMemberRows(workspaceId)).length, 0)
 

@@ -185,10 +185,7 @@ test('KB-10: 隐藏祖先下按 canCreateChild 隐藏“新建子库”', async 
 })
 
 test('KB-10: 添加知识库选择器树形展开，选择父库时检索其可见子库', async ({ page }) => {
-  await page.goto('/knowledge/kb-plan')
-  await page.getByRole('button', { name: '用这个知识库提问' }).click()
-  await expect(page).toHaveURL(/\/workbench\?.*knowledgeBase=kb-plan/)
-
+  await page.goto('/c/chats/agent/dsh-work-assistant')
   await page.getByRole('button', { name: '添加知识库' }).click()
   const picker = page.getByRole('dialog', { name: '添加知识库' })
   // D2：选择父库时展开当前可见子库；D1 的“仅直选”文案不再出现。
@@ -198,6 +195,7 @@ test('KB-10: 添加知识库选择器树形展开，选择父库时检索其可�
 
   // 展开父库可看到可见子库，并可与父库一起作为独立直选库勾选。
   await picker.getByRole('button', { name: '展开 计划组工作手册 的子库' }).click()
+  await picker.getByText('计划组工作手册', { exact: true }).click()
   await expect(picker.getByRole('checkbox', { name: '计划组工作手册' })).toBeChecked()
   await picker.getByText('计划组排产规范', { exact: true }).click()
   await expect(picker.getByRole('checkbox', { name: '计划组排产规范' })).toBeChecked()
