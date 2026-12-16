@@ -3,6 +3,7 @@ import { readFileSync, realpathSync } from 'node:fs'
 import { request as httpRequest } from 'node:http'
 import { request as httpsRequest } from 'node:https'
 import { basename } from 'node:path'
+import * as tls from 'node:tls'
 import { fileURLToPath } from 'node:url'
 
 /**
@@ -73,9 +74,31 @@ export function parseOptions(argv) {
   return options
 }
 
+/**
+ * Giving Node a `ca` replaces every root it would otherwise trust, so a health URL on a publicly
+ * issued certificate (for example a gateway domain set as the default workbench origin) would
+ * never verify against the internal CA alone. Keep what Node trusts by default (its bundled
+ * roots, and the OS store when started with --use-system-ca), the OS store itself and
+ * NODE_EXTRA_CA_CERTS, then add the internal CA. Node versions without getCACertificates fall
+ * back to the bundled roots.
+ */
+export function trustedCertificateAuthorities(caCertPath = '', tlsModule = tls) {
+  if (!caCertPath) return undefined
+  const roots = typeof tlsModule.getCACertificates === 'function'
+    ? ['default', 'system', 'extra'].flatMap(type => {
+      try {
+        return tlsModule.getCACertificates(type)
+      } catch {
+        return []
+      }
+    })
+    : [...tlsModule.rootCertificates]
+  return [...new Set(roots), readFileSync(caCertPath, 'utf8')]
+}
+
 /** One request per call; never rejects: transport errors resolve with statusCode 0. */
 export function createRequester({ caCertPath = '', requestTimeoutMs = RELEASE_REQUEST_TIMEOUT_MS } = {}) {
-  const ca = caCertPath ? [readFileSync(caCertPath)] : undefined
+  const ca = trustedCertificateAuthorities(caCertPath)
   return function request(url) {
     return new Promise(resolve => {
       let parsed
@@ -120,10 +143,17 @@ export async function waitForHttpOk({ request, url, budgetMs, intervalMs, now, s
     const response = await request(url)
     if (response.statusCode === 200) return { ok: true, attempts, elapsedMs: now() - startedAt }
     const elapsedMs = now() - startedAt
-    if (elapsedMs >= budgetMs) return { ok: false, attempts, elapsedMs }
-    if (attempts % HEALTH_PROGRESS_EVERY_ATTEMPTS === 0) onProgress?.(elapsedMs)
+    const last = describeFailure(response)
+    if (elapsedMs >= budgetMs) return { ok: false, attempts, elapsedMs, last }
+    if (attempts % HEALTH_PROGRESS_EVERY_ATTEMPTS === 0) onProgress?.(elapsedMs, last)
     await sleep(intervalMs)
   }
+}
+
+/** What the last attempt got, so a wait that can never pass (TLS, DNS) is visible in the log. */
+function describeFailure(response) {
+  if (response.statusCode) return `HTTP ${response.statusCode}`
+  return response.error?.code || response.error?.message || 'no response'
 }
 
 export async function waitForReadiness({ request, url, attempts, intervalMs, sleep, onPythonUnavailable }) {
@@ -167,12 +197,12 @@ export async function runReleaseWait(options, dependencies = {}) {
     intervalMs: options.pollIntervalMs,
     now,
     sleep,
-    onProgress: elapsedMs => stdout(
-      `release health check waiting (${Math.floor(elapsedMs / 1000)}s/${options.healthBudgetSeconds}s): ${options.healthUrl}`,
+    onProgress: (elapsedMs, last) => stdout(
+      `release health check waiting (${Math.floor(elapsedMs / 1000)}s/${options.healthBudgetSeconds}s): ${options.healthUrl} (last: ${last})`,
     ),
   })
   if (!health.ok) {
-    stderr(`release health check failed: ${options.healthUrl} (waited ${options.healthBudgetSeconds}s)`)
+    stderr(`release health check failed: ${options.healthUrl} (waited ${options.healthBudgetSeconds}s, last: ${health.last})`)
     return { code: 1, phase: 'health' }
   }
   stdout(`release health check passed after ${Math.ceil(health.elapsedMs / 1000)}s: ${options.healthUrl}`)

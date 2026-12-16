@@ -586,8 +586,12 @@ docker compose --env-file "${DWP_ROOT}/runtime.env" \
    - **服务就绪**：`release.sh` 调用 `scripts/deploy/release-wait.mjs`，公网 `/health` 等待
      预算为 **1500 s（25 分钟）**，覆盖 DSH 探针（约 94 s）与 execution-container 三次探针
      （单次上限约 400 s，总上界约 21–22 分钟）；每约 30 s 输出一次
-     `release health check waiting (…s/1500s)`，超时输出
+     `release health check waiting (…s/1500s): <地址> (last: <最后一次失败原因>)`，超时输出
      `release health check failed: …` 并按 `fail_after_migration` 回滚。
+     健康地址取自 `DSH_WORK_WORKBENCH_DEFAULT_ORIGIN`。包含 globalsinocode/dsh-work#42 的版本起，等待程序在内部 CA
+     之外，还信任 Node 默认根证书、系统证书和 `NODE_EXTRA_CA_CERTS`，所以默认地址可以是
+     公网证书的网关域名；如果 `last` 一直是证书错误（例如 `UNABLE_TO_GET_ISSUER_CERT_LOCALLY`），
+     说明该地址的证书链不受信任，服务本身可能已经正常。
 3. **部署就绪门禁**：`/health/ready` 返回 200 后，`release-wait.mjs` 一次性断言
    `executionCapabilities.dsh.status` 与 `executionCapabilities.executionContainer.status`
    均为 `available`；缺失时立即输出
@@ -752,7 +756,9 @@ bash "${DWP_ROOT}/current/scripts/deploy/rollback.sh" "${DWP_ROLLBACK_VERSION}" 
 ```
 
 回滚仍会验证 GitHub Release 并执行备份，因此需要 GitHub 可达和 NAS 就绪；不是离线
-切软链接。它只回滚应用，不降级数据库，不能用来修复破坏性迁移；破坏性迁移（删除表或列、旧版本不能在其后运行，目前为 0129、0176）之后要先恢复发布前备份。备份恢复属于破坏性操作，
+切软链接。回滚用的是**目标旧版本自带**的健康等待程序：回滚到不含 #42 的版本（v2026.12.16-03 及更早）时，
+它只信任内部 CA。如果 `DSH_WORK_WORKBENCH_DEFAULT_ORIGIN` 是公网证书的域名，回滚前先把它临时改回
+内网地址（例如 `https://192.168.1.99:4174`），否则健康检查会等满 1500 s 后失败；回滚完成后再改回来。它只回滚应用，不降级数据库，不能用来修复破坏性迁移；破坏性迁移（删除表或列、旧版本不能在其后运行，目前为 0129、0176）之后要先恢复发布前备份。备份恢复属于破坏性操作，
 需在确认的维护窗口按本文第 12 节执行。
 
 最后安排共享服务器的维护窗口，验证 Mac mini 重启并登录、Docker Desktop 重启后

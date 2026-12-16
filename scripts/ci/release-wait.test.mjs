@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { rootCertificates } from 'node:tls'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
@@ -12,6 +16,7 @@ import {
   isMainModule,
   parseOptions,
   runReleaseWait,
+  trustedCertificateAuthorities,
   validateReadiness,
   waitForHttpOk,
   waitForReadiness,
@@ -220,7 +225,7 @@ test('runReleaseWait fails with the documented message when /health never answer
   })
   assert.equal(result.code, 1)
   assert.equal(result.phase, 'health')
-  assert.ok(stderr.some(line => line === 'release health check failed: https://192.0.2.10:4174/health (waited 5s)'))
+  assert.ok(stderr.some(line => line === 'release health check failed: https://192.0.2.10:4174/health (waited 5s, last: no response)'))
 })
 
 test('runReleaseWait succeeds and warns about missing python', async () => {
@@ -286,4 +291,59 @@ test('createRequester talks HTTP and never rejects on a bad URL', async () => {
   } finally {
     await new Promise(resolve => { server.close(resolve) })
   }
+})
+
+test('the internal CA adds to the default, OS and extra roots instead of replacing them', () => {
+  assert.equal(trustedCertificateAuthorities(''), undefined)
+  const directory = mkdtempSync(join(tmpdir(), 'release-wait-ca-'))
+  try {
+    const caPath = join(directory, 'ca.pem')
+    const internalCa = '-----BEGIN CERTIFICATE-----\ninternal\n-----END CERTIFICATE-----\n'
+    writeFileSync(caPath, internalCa)
+    const stores = { default: ['bundled-a', 'bundled-b'], system: ['bundled-a', 'keychain'], extra: ['extra'] }
+    assert.deepEqual(
+      trustedCertificateAuthorities(caPath, { getCACertificates: type => stores[type] }),
+      ['bundled-a', 'bundled-b', 'keychain', 'extra', internalCa],
+    )
+    const unreadableSystem = type => { if (type === 'system') throw new Error('keychain unavailable'); return stores[type] }
+    assert.deepEqual(
+      trustedCertificateAuthorities(caPath, { getCACertificates: unreadableSystem }),
+      ['bundled-a', 'bundled-b', 'extra', internalCa],
+    )
+    assert.deepEqual(trustedCertificateAuthorities(caPath, { rootCertificates: ['legacy'] }), ['legacy', internalCa])
+    const actual = trustedCertificateAuthorities(caPath)
+    assert.ok(rootCertificates.every(certificate => actual.includes(certificate)))
+    assert.equal(actual.at(-1), internalCa)
+  } finally {
+    rmSync(directory, { recursive: true, force: true })
+  }
+})
+
+test('health progress names why the last attempt failed', async () => {
+  const clock = fakeClock()
+  const progress = []
+  const tlsFailure = { statusCode: 0, body: '', error: Object.assign(new Error('unable to get local issuer certificate'), { code: 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY' }) }
+  const result = await waitForHttpOk({
+    request: async () => tlsFailure,
+    url: 'https://dshw.example/health',
+    budgetMs: 60_000,
+    intervalMs: 1000,
+    now: clock.now,
+    sleep: clock.sleep,
+    onProgress: (elapsedMs, last) => progress.push(last),
+  })
+  assert.equal(result.ok, false)
+  assert.equal(result.last, 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY')
+  assert.ok(progress.length > 0)
+  assert.ok(progress.every(last => last === 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY'))
+
+  const blank = await waitForHttpOk({
+    request: async () => ({ statusCode: 0, body: '', error: new Error('') }),
+    url: 'https://dshw.example/health',
+    budgetMs: 0,
+    intervalMs: 1000,
+    now: clock.now,
+    sleep: clock.sleep,
+  })
+  assert.equal(blank.last, 'no response')
 })
