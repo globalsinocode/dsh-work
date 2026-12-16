@@ -39,6 +39,7 @@ import { PostgresMcpUserConnectionService } from './modules/tool/mcp-user-connec
 import { listAgentMcpUsage } from './modules/agent/agent-workbench-directory.ts'
 import { PostgresDingTalkSelfBindingService } from './modules/identity/dingtalk/dingtalk-self-service.ts'
 import { registerConversationTargetRoutes } from './http/workbench/conversation-target-routes.ts'
+import { registerConversationDeletionRoutes } from './http/workbench/conversation-deletion-routes.ts'
 import { registerUserNotificationRoutes } from './http/workbench/user-notification-routes.ts'
 import { registerAppShortcutRoutes } from './http/workbench/app-shortcut-routes.ts'
 import { PostgresAppShortcutService } from './modules/workbench/application/postgres-app-shortcut-service.ts'
@@ -111,6 +112,7 @@ import { PostgresProjectService } from './modules/workbench/application/postgres
 import { mapProjectTaskToolError, ProjectTaskTools } from './modules/workbench/application/project-task-tools.ts'
 import { PostgresWorkspaceActivityService } from './modules/workbench/application/postgres-workspace-activity-service.ts'
 import { PostgresConversationTargetService } from './modules/workbench/application/postgres-conversation-target-service.ts'
+import { PostgresConversationDeletionService } from './modules/workbench/application/postgres-conversation-deletion-service.ts'
 import { PostgresUserNotificationService } from './modules/workbench/application/postgres-user-notification-service.ts'
 import { PostgresWorkspaceTimelineService } from './modules/workbench/application/postgres-workspace-timeline-service.ts'
 import { PostgresWorkspaceUsageService } from './modules/workbench/application/postgres-workspace-usage-service.ts'
@@ -872,7 +874,12 @@ async function start() {
   registerWorkspaceActivityRoutes(router, workspaceActivity, authorization)
   registerDingTalkBindingRoutes(router, new PostgresDingTalkSelfBindingService(database, dingtalkSettings))
   registerMcpConnectionRoutes(router, mcpUserConnections, mcpAuthorizations)
-  registerConversationTargetRoutes(router, new PostgresConversationTargetService(database, agents), authorization)
+  const conversationTargets = new PostgresConversationTargetService(database, agents)
+  registerConversationTargetRoutes(router, conversationTargets, authorization)
+  registerConversationDeletionRoutes(router, new PostgresConversationDeletionService(conversations, conversationTargets), {
+    authorization,
+    audit: (...args) => operations.appendAudit(...args),
+  })
   const userNotifications = new PostgresUserNotificationService(database, { settings: platformSettings })
   registerUserNotificationRoutes(router, userNotifications, authorization)
   const appShortcuts = runtimePorts.provide('appShortcuts', new PostgresAppShortcutService(database))

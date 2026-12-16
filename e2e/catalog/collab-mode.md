@@ -120,6 +120,22 @@
 
 **验收：** 列表与分段只含本人可读内容；续写判断由服务端给出；接口与 OpenAPI 一致。
 
+### CHAT-DELETE-01 对话删除接口（CD-S1）
+
+**优先级：** P1
+**角色：** 员工 A、员工 B（受控测试身份）
+**运行层级：** 专用可丢弃 PostgreSQL（服务端集成测试，经 HTTP 路由）
+**前置数据：** A 的个人多轮对话（含被拦下的提问、运行中与失败的一轮）、一个项目空间与其中的讨论、已生成与生成中的摘要
+**spec：** `server/src/infrastructure/postgres/chat-delete.integration.test.ts`（`pnpm test:integration server/src/infrastructure/postgres/chat-delete.integration.test.ts`）
+
+1. `DELETE /sessions/:id/messages/:messageId`：从提问或回答删除都删掉整轮；不进模型上下文、单聊显示、任务列表与轮数；删的是标题来源那一轮且标题未改时换成下一轮提问（被拦下的提问不做标题）；一轮不剩时对话归档；再删幂等。运行中的一轮 409；群组对话与他人对话 403；不存在的消息 404。
+2. 删除的一轮不能重试：接口 409，创建 Attempt 时在 Run 锁内拒绝；并发删除与重试不会都成功；并发删除最后一轮与发起新一轮不会留下带运行中 Run 的已归档对话。
+3. 摘要：删除后旧摘要不再使用；删除前读到的修订号不能预留摘要；生成期间删过的摘要完成时记为失败（stale_revision）。
+4. `DELETE /me/conversation-targets/agent/:agentId/sessions`：有一段在运行时整体 409、一段也不归档；之后归档全部并返回段数；再调返回 0；不影响他人。
+5. `POST`/`DELETE /me/conversation-targets/group/:id/hide`：移除后列表不含该群组；群里有新消息时回来且只有新消息算未读；可显式恢复；无权群组 404。
+
+**验收：** 删除只影响本人可见的内容与发给模型的上下文；排障记录与审计保留。
+
 ### MODE-E2E-09 群聊时间线与 @Agent（S5d）
 
 **优先级：** P0（展示）+ P1（发言、@Agent 执行、只读与归档）

@@ -23,6 +23,8 @@ export class MemoryConversationTargetStore implements ConversationTargetStore {
   private readonly repository: SmokeRepository
   /** 已读的对话对象（进程内，S5e）：未读数为夹具中该对象的 Agent 回复数，标记已读后为 0。 */
   private readonly readTargets = new Set<string>()
+  /** 对话删除：本人移除的群组（进程内；冒烟没有新消息，直到恢复才回到列表）。 */
+  private readonly hiddenGroups = new Set<string>()
 
   /**
    * D38：预置一条 @ 测试身份的未读提醒（`ws-supply` 的一段讨论），供冒烟验证“[有人@我]”与打开即已读；
@@ -66,8 +68,26 @@ export class MemoryConversationTargetStore implements ConversationTargetStore {
     return { type: input.type, id: input.id, lastReadAt: at.toISOString() }
   }
 
+  async hideGroup(input: { workspaceId: string }): Promise<{ workspaceId: string; hidden: true }> {
+    await this.requireGroup(input.workspaceId)
+    this.hiddenGroups.add(input.workspaceId)
+    this.readTargets.add(`group:${input.workspaceId}`)
+    return { workspaceId: input.workspaceId, hidden: true }
+  }
+
+  async unhideGroup(input: { workspaceId: string }): Promise<{ workspaceId: string; hidden: false }> {
+    await this.requireGroup(input.workspaceId)
+    this.hiddenGroups.delete(input.workspaceId)
+    return { workspaceId: input.workspaceId, hidden: false }
+  }
+
+  private async requireGroup(workspaceId: string) {
+    const workspaces = await this.repository.read('workspaces')
+    if (!workspaces.some(item => item.id === workspaceId && item.type === 'team')) throw notFound('群组不存在或无权访问')
+  }
+
   async listTargets(input: { query?: string; cursor?: string; limit?: number }): Promise<ConversationTargetPage> {
-    const all = await this.allTargets()
+    const all = (await this.allTargets()).filter(item => item.type !== 'group' || !this.hiddenGroups.has(item.id))
     const query = input.query?.toLowerCase()
     const filtered = query ? all.filter(item => item.name.toLowerCase().includes(query)) : all
     const start = input.cursor ? filtered.findIndex(item => item.id === decodeTargetCursor(input.cursor!).id) + 1 : 0
@@ -194,7 +214,7 @@ export class MemoryConversationTargetStore implements ConversationTargetStore {
   }
 }
 
-function agentIdOf(agentVersion: string) {
+export function agentIdOf(agentVersion: string) {
   return agentVersion.split('@')[0] ?? agentVersion
 }
 

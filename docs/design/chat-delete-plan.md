@@ -53,7 +53,8 @@
 
 | 表 | 变更 |
 | --- | --- |
-| `messages` | 新增 `removed_at timestamptz`、`removed_by text`；部分索引 `(tenant_id, session_id) where removed_at is null` |
+| `messages` | 新增 `removed_at timestamptz`、`removed_by text`；部分索引 `(tenant_id, session_id, created_at, id) where removed_at is null` |
+| `runs` | 新增 `removed_at timestamptz`：与这一轮的消息同一事务标记，供轮次计数、任务列表、附件延续与重试复核按 Run 判断 |
 | `sessions` | 新增 `history_revision integer not null default 0`：删除轮次时加一 |
 | `session_summaries` | 新增 `history_revision integer not null default 0`：生成摘要时读到的会话修订号 |
 | `conversation_read_states` | 新增 `hidden_at timestamptz`（只用于群组） |
@@ -75,10 +76,10 @@
 
 1. 复核本人是会话创建者、会话活动、空间可写。
 2. 这一轮的 Run 在途时拒绝（`409`，“这一轮还在运行，请先停止”）；同会话其他 Run 在途不影响。
-3. 给这一轮的消息写 `removed_at`、`removed_by`。
-4. **摘要：** 会话的 `history_revision` 加一。摘要只在它的修订号等于会话当前修订号时可用，因此删除后已有摘要全部失效，之后几轮退回裁剪，下一次触发摘要时从头生成（没有可用摘要，`previous` 为空）。为堵住 `scheduleAfterRun` 读消息与插入进行中摘要之间的空档：读消息与读修订号放在同一个查询（同一快照），进行中的摘要记下这个修订号；插入时在会话锁下复核修订号未变，完成回写时再复核一次，不等则放弃，不存为成功摘要。
-5. **标题：** 删除的是首轮、且会话标题仍等于首条提问前 40 字时，标题换成剩余最早提问的前 40 字；没有剩余提问则不变（会话随第 6 步移除）。用户改过的标题不动。
-6. **最后一轮：** 会话中已没有未删除的提问时，按现有 `archiveSession` 的规则把会话标为 `archived`，这一段从单聊与“历史对话”中消失，续写目标随之改变。
+3. 给这一轮的消息写 `removed_at`、`removed_by`，有 Run 时同时写 `runs.removed_at`。
+4. **摘要：** 会话的 `history_revision` 加一。摘要只在它的修订号等于会话当前修订号时可用，因此删除后已有摘要全部失效，之后几轮退回裁剪，下一次触发摘要时从头生成（没有可用摘要，`previous` 为空）。为堵住 `scheduleAfterRun` 读消息与插入进行中摘要之间的空档：先读修订号、再读消息（其间删过则修订号已过期，只会多拒绝一次），进行中的摘要记下这个修订号；插入时在会话锁下复核修订号未变，完成回写时再复核一次，不等则记为失败（`stale_revision`），不存为成功摘要。
+5. **标题：** 删除的是首轮（删除前最早的未删除提问）、且会话标题仍等于它的前 40 字时，标题换成剩余最早提问的前 40 字；数据防护拦下的提问可能含机密，不拿来做标题，只剩这类提问时标题为“未发送的对话”；没有剩余提问则不变（会话随第 6 步移除）。用户改过的标题不动。
+6. **最后一轮：** 会话中已没有未删除的提问（被拦下的提问也算一轮）时，按现有 `archiveSession` 的规则把会话标为 `archived`，这一段从单聊与“历史对话”中消失，续写目标随之改变。
 7. 审计 `session.round.remove`（会话、Run 或消息 ID、条数），不记正文。
 
 ### 4.5 读取过滤
@@ -86,11 +87,12 @@
 以下读取排除 `removed_at` 非空的消息：
 
 - 发给模型的历史与摘要输入（`getConversationHistory`、`getConversationMessages`）。首条提问自动由剩余最早的提问顶替（现有 SQL 取过滤后的第一条）；
-- 单聊显示（`loadTaskMessages`、`queryMessageRows`）与任务结果中的消息查找；
+- 单聊显示（`loadTaskMessages`、`queryMessageRows`）与任务结果中的消息查找；任务列表（`listTasks`）不列已删除的一轮，按 Run 打开详情时只显示未删除的消息；
+- 多轮详情的各轮状态（`threadRuns`）与随消息发送的附件（同一文件只记在最早一轮，跳过已删除的轮次）；
 - 对话列表的最后一条消息预览与未读计数；
 - 附件延续（`listCarriedSessionFileIds`）：跳过提问已删除的 Run，被删一轮的附件不再自动带入下一轮；
 - 轮次计数与状态：“历史对话”的“N 轮任务”、单聊分段的 `runCount` 与最近一轮状态不计已删除的轮次；
-- 重试：`getRunPrompt` 找不到未删除的提问时拒绝（`409`）；新建 Attempt 的事务在 Run 锁下再复核一次，防止与删除同时发生时答案在没有提问的一轮里重新出现。
+- 重试：重试入口先按 `runs.removed_at` 拒绝（`409`）；新建 Attempt 的事务在 Run 锁下再复核一次，防止与删除同时发生时答案在没有提问的一轮里重新出现。`getRunPrompt` 不变（执行记录与管理助手也用它）。
 
 不过滤：错误记录（含“成功但没有回答”的分类）、运行问题、审计、用量统计，以及群聊时间线（群聊不支持删除）。
 
@@ -107,6 +109,7 @@
 
 - 写 `conversation_read_states.hidden_at = now()`（没有记录时新建，`last_read_at` 取 `now()`，移除视为已读）。
 - 对话列表：群组的最后一条消息时间（群内未删除的提问与回答）晚于 `hidden_at` 时照常显示，否则不显示；回来时按现有规则显示未读与“有人@我”。
+- 已知边界：消息时间与 `hidden_at` 都取事务开始时间，与移除同时提交的一条消息可能早于 `hidden_at`，这一条不会让群回来，也不计未读；之后的消息或本人打开群时照常回来。不为此加锁。
 - 本人打开这个群时回到列表（CD6）：不能依赖 `markRead`，前端只在列表里有这一行、且有未读或 @ 时才调用它，而移除的群不在列表里、移除时又已标为已读。改为前端打开群聊页面时，若对话列表里没有这一行，调用 `DELETE /api/workbench/v1/me/conversation-targets/group/:workspaceId/hide` 清除 `hidden_at`（幂等），再刷新列表。
 - 不影响成员身份、通知、@ 提醒与静音；被移出群组或群组归档后照现有规则不再出现。
 - 审计 `conversation_target.hide`。

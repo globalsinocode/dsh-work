@@ -648,6 +648,7 @@ export class RunOrchestrationService {
     }
     const session = await this.deps.conversations.findSessionRow(run.sessionId)
     if (!session) throw authorizationDenied(`Session 不存在或不可访问：${run.sessionId}`)
+    if (await this.deps.conversations.isRunRemoved(run.id)) throw stateConflict('这一轮对话已删除，不能重试')
     const workspaceType = this.deps.authorization
       ? await this.deps.authorization.workspaceTypeOf(session.workspaceId)
       : null

@@ -236,13 +236,27 @@ test('unavailable conversation commands return an actionable 503 instead of a ro
   assert.match(body.error.suggestion, /联系管理员/)
   assert.match(body.error.traceId, /^trace-http-/)
 
-  const deleteResponse = await fetch(`${baseUrl}/api/workbench/v1/sessions/session-demo-001`, {
-    method: 'DELETE',
-  })
-  const deleteBody = await deleteResponse.json() as ErrorEnvelope
-  assert.equal(deleteResponse.status, 503)
-  assert.equal(deleteBody.error.code, 'workbench_runtime_not_configured')
-  assert.equal(deleteBody.error.object, '对话 session-demo-001')
+})
+
+test('prototype conversation deletion works on the in-memory fixtures (chat-delete plan 4.8)', async () => {
+  // 冒烟后端实现对话删除，供员工端删除交互的浏览器冒烟；真实锁序与过滤由 CHAT-DELETE-01 集成测试保证。
+  const team = await fetch(`${baseUrl}/api/workbench/v1/sessions/session-1002/messages/msg-1`, { method: 'DELETE' })
+  assert.equal(team.status, 403)
+
+  const round = await fetch(`${baseUrl}/api/workbench/v1/sessions/session-0991/messages/msg-32`, { method: 'DELETE' })
+  assert.equal(round.status, 200)
+  const roundBody = await round.json() as { data: { removedMessageIds: string[]; sessionArchived: boolean } }
+  assert.deepEqual(roundBody.data.removedMessageIds, ['msg-31', 'msg-32'])
+  assert.equal(roundBody.data.sessionArchived, true)
+  const tasks = await getJson<{ data: Array<{ id: string }> }>('/api/workbench/v1/tasks')
+  assert.equal(tasks.body.data.some(task => task.id === 'run-260827-002'), false)
+
+  const removed = await fetch(`${baseUrl}/api/workbench/v1/sessions/session-demo-001`, { method: 'DELETE' })
+  assert.equal(removed.status, 200)
+  assert.equal((await removed.json() as { data: { archived: boolean } }).data.archived, true)
+
+  const hidden = await fetch(`${baseUrl}/api/workbench/v1/me/conversation-targets/group/no-such-group/hide`, { method: 'POST' })
+  assert.equal(hidden.status, 404)
 })
 
 test('prototype run result route reports unavailable persistence rather than a route 404', async () => {

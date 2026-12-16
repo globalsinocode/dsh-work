@@ -44,6 +44,9 @@ export class SessionSummaryEntry {
     try {
       const workspaceId = await this.deps.conversations.summarizableSessionWorkspace(sessionId)
       if (!workspaceId) return
+      // 修订号先于消息读取：其间删过轮次时修订号已过期，预留会被拒绝，不会用删除前的内容生成摘要。
+      const historyRevision = await this.deps.conversations.getSessionHistoryRevision(sessionId)
+      if (historyRevision === null) return
       const [messages, summary] = await Promise.all([
         this.deps.conversations.getConversationMessages(sessionId, null),
         this.deps.conversations.getCurrentConversationSummary(sessionId),
@@ -54,6 +57,7 @@ export class SessionSummaryEntry {
         sessionId,
         coverThrough: request.coverThrough,
         coveredMessageCount: request.coveredMessageCount,
+        historyRevision,
       })
       if (!summaryId) return
       try {

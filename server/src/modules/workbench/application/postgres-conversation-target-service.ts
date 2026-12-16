@@ -166,6 +166,8 @@ export class PostgresConversationTargetService implements ConversationTargetStor
           ) unread_messages
         ) unread on true
        where ${pattern === null ? sql`true` : sql`t.name ilike ${pattern} escape '\\'`}
+         -- 对话删除：本人移除的群组在群里有晚于移除时间的消息之前不出现。
+         and (t.type <> 'group' or rs.hidden_at is null or preview.created_at > rs.hidden_at)
          and ${cursor === null ? sql`true` : sql`(
            t.last_active_at < ${cursor.lastActiveAt}::text::timestamptz
            or (t.last_active_at = ${cursor.lastActiveAt}::text::timestamptz and (t.type, t.id) > (${cursor.type}, ${cursor.id}))
@@ -211,13 +213,14 @@ export class PostgresConversationTargetService implements ConversationTargetStor
       select s.id as "sessionId", s.title, s.created_at as "createdAt", s.last_active_at as "lastActiveAt",
              to_char(s.last_active_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as "cursorTimestamp",
              av.version as "agentVersion", av.id as "agentVersionId",
-             (select count(*)::integer from runs r where r.tenant_id = s.tenant_id and r.session_id = s.id) as "runCount",
+             (select count(*)::integer from runs r where r.tenant_id = s.tenant_id and r.session_id = s.id
+                and r.removed_at is null) as "runCount",
              latest.id as "latestRunId", latest.status as "latestRunStatus"
         from sessions s
         join workspaces w on w.tenant_id = s.tenant_id and w.id = s.workspace_id
         join agent_versions av on av.tenant_id = s.tenant_id and av.id = s.agent_version_id
         left join lateral (select r.id, r.status from runs r where r.tenant_id = s.tenant_id and r.session_id = s.id
-          order by r.created_at desc, r.id desc limit 1) latest on true
+          and r.removed_at is null order by r.created_at desc, r.id desc limit 1) latest on true
        where s.tenant_id = ${tenantId} and s.audience = 'workbench' and s.status = 'active'
          and s.created_by = ${input.userId}
          and w.workspace_type = 'personal' and w.created_by = ${input.userId}
@@ -328,6 +331,42 @@ export class PostgresConversationTargetService implements ConversationTargetStor
     return { type: input.type, id: input.id, lastReadAt: row!.lastReadAt.toISOString() }
   }
 
+  /**
+   * 对话删除：把群组从本人对话列表移除（只写本人的记录）。群里之后有新消息时自动回到列表；
+   * 移除时视为已读到此刻，回来时只有之后的消息算未读。成员身份、通知与免打扰不受影响。
+   */
+  async hideGroup(input: { userId: string; workspaceId: string }): Promise<{ workspaceId: string; hidden: true }> {
+    const sql = this.database
+    await this.requireReadableGroup(input.userId, input.workspaceId)
+    await sql`
+      insert into conversation_read_states as rs (tenant_id, user_id, target_type, target_id, last_read_at, hidden_at)
+      values (${tenantId}, ${input.userId}, 'group', ${input.workspaceId}, now(), now())
+      on conflict (tenant_id, user_id, target_type, target_id) do update
+        set hidden_at = now(), last_read_at = greatest(rs.last_read_at, now()), updated_at = now()
+    `
+    return { workspaceId: input.workspaceId, hidden: true }
+  }
+
+  /** 对话删除：打开一个不在列表里的群组时恢复显示。没有移除记录时不写入。 */
+  async unhideGroup(input: { userId: string; workspaceId: string }): Promise<{ workspaceId: string; hidden: false }> {
+    await this.requireReadableGroup(input.userId, input.workspaceId)
+    await this.database`
+      update conversation_read_states set hidden_at = null, updated_at = now()
+       where tenant_id = ${tenantId} and user_id = ${input.userId}
+         and target_type = 'group' and target_id = ${input.workspaceId} and hidden_at is not null
+    `
+    return { workspaceId: input.workspaceId, hidden: false }
+  }
+
+  private async requireReadableGroup(userId: string, workspaceId: string) {
+    const sql = this.database
+    const [target] = await sql<Array<{ id: string }>>`
+      select w.id from workspaces w
+       where w.tenant_id = ${tenantId} and w.id = ${workspaceId} and w.workspace_type = 'team'
+         and (${readableWorkspacePredicate(sql, userId)})`
+    if (!target) throw notFound('群组不存在或无权访问')
+  }
+
   async listMentions(input: { userId: string }): Promise<{ items: MentionSummary[] }> {
     const sql = this.database
     const rows = await sql<Array<{ workspaceId: string; sessionId: string; count: number; latestAt: Date }>>`
@@ -370,7 +409,7 @@ export class PostgresConversationTargetService implements ConversationTargetStor
 
 /** 一个对话对象的消息范围（与预览、未读同一口径），需要 `t`（对话对象）、`m`、`ms`、`mw` 别名。 */
 function targetMessageScope(sql: DatabaseClient, userId: string) {
-  return sql`m.tenant_id = ${tenantId} and m.role in ('user', 'assistant')
+  return sql`m.tenant_id = ${tenantId} and m.role in ('user', 'assistant') and m.removed_at is null
     and ms.audience = 'workbench' and ms.status = 'active'
     and (
       (t.type = 'agent' and ms.created_by = ${userId}

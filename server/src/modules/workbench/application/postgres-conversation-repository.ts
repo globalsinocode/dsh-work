@@ -16,7 +16,7 @@ import {
   withTextPreview,
   type ArtifactTextPreviewState,
 } from './artifact-text-preview.ts'
-import { stateConflict } from '../../../domain/request-errors.ts'
+import { notFound, stateConflict } from '../../../domain/request-errors.ts'
 import type { ContextMessage, MessagePosition, StoredConversationSummary } from '../../../domain/conversation-context.ts'
 import { recordMentionNotifications } from '../../notification/user-notification-writer.ts'
 import { stripCitationFooters } from '../../../domain/citation-footer.ts'
@@ -114,6 +114,16 @@ export interface UserSessionSummary extends WorkspaceSessionSummary {
   workspaceStatus: 'active' | 'archived'
   canContinue: boolean
   canRemove: boolean
+}
+
+/** 按轮删除的结果：removedMessageIds 为空表示这一轮此前已删除或会话已归档（幂等）。 */
+export interface RemovedRound {
+  sessionId: string
+  workspaceId: string
+  runId: string | null
+  removedMessageIds: string[]
+  title: string
+  sessionArchived: boolean
 }
 
 export interface UserSessionQuery {
@@ -449,32 +459,191 @@ export class PostgresConversationRepository {
       if (session.status === 'archived') return { sessionId: session.id, title: session.title,
         archived: true as const, removedFromHistory: true as const, physicalDeletion: false as const }
 
-      const [activeRun] = await transaction<{ id: string }[]>`
-        select id from runs
-         where tenant_id = ${tenantId} and session_id = ${sessionId}
-           and status in ('queued', 'running', 'waiting', 'cancel_requested')
-         limit 1
-      `
-      if (activeRun) throw stateConflict('对话当前状态不能删除：仍有运行正在执行，请先停止当前运行')
-
-      await transaction`
-        update sessions set status = 'archived', last_active_at = now()
-         where tenant_id = ${tenantId} and id = ${sessionId}
-      `
-      // M-R4：归档对 SSE 是「提交后可见」的变更——last_active_at 用 now()
-      // 记的是事务开始时间，晚提交时可能早于观察者的水位线。同一事务里
-      //  bump 空间修订号：修订号只在提交后递增，作为与归档一致的变更信号
-      // 触发订阅方做无时间过滤的补扫，同时顺带收紧读轨缓存有效期。
-      await transaction`
-        update workspaces set team_auth_revision = team_auth_revision + 1
-         where tenant_id = ${tenantId} and id = ${session.workspaceId}
-      `
+      await this.archiveLockedSessions(transaction, [sessionId], session.workspaceId)
       return { sessionId: session.id, title: session.title, workspaceId: session.workspaceId,
         archived: true as const, removedFromHistory: true as const, physicalDeletion: false as const }
     }).then(({ workspaceId, ...rest }) => {
       notifyWorkspaceActivity(workspaceId)
       return rest
     })
+  }
+
+  /**
+   * 归档已在锁内（Workspace → Session）的会话：仍有运行中的 Run 时拒绝。移除对话、删除最后一轮与
+   * 删除 AI 同事全部对话共用，调用方先完成锁定与写入校验。
+   */
+  private async archiveLockedSessions(transaction: DatabaseTransaction, sessionIds: string[], workspaceId: string) {
+    if (!sessionIds.length) return
+    const [activeRun] = await transaction<{ id: string }[]>`
+      select id from runs
+       where tenant_id = ${tenantId} and session_id = any(${sessionIds}::text[])
+         and status in ('queued', 'running', 'waiting', 'cancel_requested')
+       limit 1
+    `
+    if (activeRun) throw stateConflict('对话当前状态不能删除：仍有运行正在执行，请先停止当前运行')
+
+    await transaction`
+      update sessions set status = 'archived', last_active_at = now()
+       where tenant_id = ${tenantId} and id = any(${sessionIds}::text[])
+    `
+    // M-R4：归档对 SSE 是「提交后可见」的变更——last_active_at 用 now()
+    // 记的是事务开始时间，晚提交时可能早于观察者的水位线。同一事务里
+    //  bump 空间修订号：修订号只在提交后递增，作为与归档一致的变更信号
+    // 触发订阅方做无时间过滤的补扫，同时顺带收紧读轨缓存有效期。
+    await transaction`
+      update workspaces set team_auth_revision = team_auth_revision + 1
+       where tenant_id = ${tenantId} and id = ${workspaceId}
+    `
+  }
+
+  /**
+   * 对话删除（CD-S1）：删除个人对话里的一轮——该消息所属 Run 的提问与全部回答；没有 Run 的消息
+   * （数据防护拦下的提问）只删它自己。逻辑删除，管理端排障与审计不受影响。
+   * 锁序 Workspace → Session → Run；该轮 Run 仍在运行时拒绝。会话历史修订号加一，使旧摘要失效。
+   * 删的是标题来源那一轮且标题未改过时，标题换成剩下最早一轮的提问；一轮不剩时归档会话。
+   * 已删除的消息或已归档的会话按幂等成功处理。
+   */
+  async removeRound(input: { sessionId: string; messageId: string; userId: string }): Promise<RemovedRound> {
+    const { sessionId, messageId, userId } = input
+    return this.database.begin(async (transaction) => {
+      const [workspace] = await transaction<{ id: string; type: 'personal' | 'team' }[]>`
+        select w.id, w.workspace_type as type from sessions s
+        join workspaces w on w.tenant_id = s.tenant_id and w.id = s.workspace_id
+         where s.tenant_id = ${tenantId} and s.id = ${sessionId}
+           and s.created_by = ${userId} and s.audience = 'workbench'
+         for update of w
+      `
+      if (!workspace) throw authorizationDenied('Session 不存在或不可访问')
+      if (workspace.type !== 'personal') throw authorizationDenied('群组里的对话不能删除单轮')
+      await this.requireWritableWorkspace(workspace.id, userId, transaction)
+      const [session] = await transaction<{ title: string; status: string }[]>`
+        select title, status from sessions
+         where tenant_id = ${tenantId} and id = ${sessionId} and created_by = ${userId}
+           and audience = 'workbench' and status in ('active', 'archived')
+         for update
+      `
+      if (!session) throw authorizationDenied(`Session 不存在或不可访问：${sessionId}`)
+      const unchanged = { sessionId, workspaceId: workspace.id, removedMessageIds: [] as string[],
+        title: session.title, sessionArchived: session.status === 'archived', runId: null as string | null }
+      if (session.status === 'archived') return unchanged
+
+      const [message] = await transaction<{ runId: string | null; removed: boolean }[]>`
+        select run_id as "runId", removed_at is not null as removed from messages
+         where tenant_id = ${tenantId} and session_id = ${sessionId} and id = ${messageId}
+           and role in ('user', 'assistant')
+      `
+      if (!message) throw notFound('消息不存在')
+      if (message.removed) return { ...unchanged, runId: message.runId }
+
+      // 标题来源：删除前最早一条未删除、未被拦下的提问（被拦下的提问从不做标题）。
+      const [titleSource] = await transaction<{ id: string; content: string }[]>`
+        select id, content from messages
+         where tenant_id = ${tenantId} and session_id = ${sessionId}
+           and role = 'user' and removed_at is null and not not_sent_to_model
+         order by created_at, id limit 1
+      `
+
+      let removed: { id: string }[]
+      if (message.runId) {
+        const [run] = await transaction<{ status: RunState }[]>`
+          select status from runs
+           where tenant_id = ${tenantId} and id = ${message.runId} and session_id = ${sessionId}
+           for update
+        `
+        if (run && ['queued', 'running', 'waiting', 'cancel_requested'].includes(run.status)) {
+          throw stateConflict('这一轮还在运行，请先停止')
+        }
+        removed = await transaction<{ id: string }[]>`
+          update messages set removed_at = now(), removed_by = ${userId}
+           where tenant_id = ${tenantId} and session_id = ${sessionId}
+             and run_id = ${message.runId} and removed_at is null
+          returning id
+        `
+        await transaction`
+          update runs set removed_at = now()
+           where tenant_id = ${tenantId} and id = ${message.runId} and removed_at is null
+        `
+      } else {
+        removed = await transaction<{ id: string }[]>`
+          update messages set removed_at = now(), removed_by = ${userId}
+           where tenant_id = ${tenantId} and id = ${messageId} and removed_at is null
+          returning id
+        `
+      }
+      await transaction`
+        update sessions set history_revision = history_revision + 1
+         where tenant_id = ${tenantId} and id = ${sessionId}
+      `
+
+      const [remaining] = await transaction<{ visible: number; content: string | null }[]>`
+        select count(*)::integer as visible,
+               (select content from messages
+                 where tenant_id = ${tenantId} and session_id = ${sessionId}
+                   and role = 'user' and removed_at is null and not not_sent_to_model
+                 order by created_at, id limit 1) as content
+          from messages
+         where tenant_id = ${tenantId} and session_id = ${sessionId}
+           and role = 'user' and removed_at is null
+      `
+      let title = session.title
+      const removedIds = new Set(removed.map(row => row.id))
+      if (titleSource && removedIds.has(titleSource.id) && session.title === truncateTitle(titleSource.content)
+        && remaining && remaining.visible > 0) {
+        // 数据防护拦下的提问可能含机密，不拿来做标题（同 scrubTitleDerivedFromPrompt）。
+        title = remaining.content === null ? '未发送的对话' : truncateTitle(remaining.content)
+        await transaction`
+          update sessions set title = ${title}
+           where tenant_id = ${tenantId} and id = ${sessionId}
+        `
+      }
+      let sessionArchived = false
+      if (!remaining || remaining.visible === 0) {
+        await this.archiveLockedSessions(transaction, [sessionId], workspace.id)
+        sessionArchived = true
+      }
+      return { sessionId, workspaceId: workspace.id, removedMessageIds: [...removedIds], title, sessionArchived,
+        runId: message.runId }
+    }).then(result => {
+      if (result.removedMessageIds.length) notifyWorkspaceActivity(result.workspaceId)
+      return result
+    })
+  }
+
+  /**
+   * 对话删除（CD-S1）：归档本人与这位 AI 同事的全部个人对话（任何 Agent 版本）。有一段仍在运行时
+   * 整体拒绝；按会话 id 顺序加锁。没有可删的对话时返回 0（幂等）。
+   */
+  async archiveAgentSessions(input: { agentId: string; userId: string }): Promise<{ archivedCount: number; sessionIds: string[] }> {
+    const { agentId, userId } = input
+    const result = await this.database.begin(async (transaction) => {
+      const workspaces = await transaction<{ id: string }[]>`
+        select w.id from workspaces w
+         where w.tenant_id = ${tenantId} and w.workspace_type = 'personal' and w.created_by = ${userId}
+           and w.status = 'active'
+         order by w.id
+         for update
+      `
+      const archived: string[] = []
+      for (const workspace of workspaces) {
+        const sessions = await transaction<{ id: string }[]>`
+          select s.id from sessions s
+          join agent_versions av on av.tenant_id = s.tenant_id and av.id = s.agent_version_id
+           where s.tenant_id = ${tenantId} and s.workspace_id = ${workspace.id}
+             and s.created_by = ${userId} and s.audience = 'workbench' and s.status = 'active'
+             and av.agent_id = ${agentId}
+           order by s.id
+           for update of s
+        `
+        if (!sessions.length) continue
+        await this.requireWritableWorkspace(workspace.id, userId, transaction)
+        const ids = sessions.map(row => row.id)
+        await this.archiveLockedSessions(transaction, ids, workspace.id)
+        archived.push(...ids)
+      }
+      return { archived, workspaceIds: workspaces.map(row => row.id) }
+    })
+    if (result.archived.length) for (const workspaceId of result.workspaceIds) notifyWorkspaceActivity(workspaceId)
+    return { archivedCount: result.archived.length, sessionIds: result.archived }
   }
 
   async appendMessage(input: {
@@ -614,6 +783,14 @@ export class PostgresConversationRepository {
     `
   }
 
+  /** 对话删除：这一轮（Run）是否已被删除；重试前的快速拒绝，权威复核在创建 Attempt 的 Run 锁内。 */
+  async isRunRemoved(runId: string) {
+    const [row] = await this.database<{ removed: boolean }[]>`
+      select removed_at is not null as removed from runs where tenant_id = ${tenantId} and id = ${runId}
+    `
+    return row?.removed ?? false
+  }
+
   async getRunPrompt(runId: string) {
     const [row] = await this.database<{ content: string }[]>`
       select content from messages
@@ -668,6 +845,7 @@ export class PostgresConversationRepository {
          and m.created_at < current_run.created_at
          and m.role in ('user', 'assistant')
          and not m.not_sent_to_model
+         and m.removed_at is null
        order by m.created_at desc, m.id desc
        limit ${conversationHistoryMessageLimit}
     `
@@ -717,6 +895,7 @@ export class PostgresConversationRepository {
            and s.audience = 'workbench'
            and m.role in ('user', 'assistant')
            and not m.not_sent_to_model
+           and m.removed_at is null
            and (${beforeRunId}::text is null or (
              current_run.session_id = ${sessionId}
              and m.run_id is distinct from current_run.id
@@ -740,14 +919,19 @@ export class PostgresConversationRepository {
     }))
   }
 
-  /** EX-02: the latest succeeded summary of a Session. */
+  /**
+   * EX-02: the latest succeeded summary of a Session. 对话删除：只取与会话当前历史修订号一致的摘要——
+   * 删除轮次后，已并入旧摘要的内容不再交给模型。
+   */
   async getCurrentConversationSummary(sessionId: string): Promise<StoredConversationSummary | null> {
     const [row] = await this.database<Array<{ content: string; messageId: string; createdAt: string; count: number }>>`
-      select content, covered_through_message_id as "messageId", covered_message_count as count,
-             to_char(covered_through_created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as "createdAt"
-        from session_summaries
-       where tenant_id = ${tenantId} and session_id = ${sessionId} and status = 'succeeded'
-       order by covered_through_created_at desc, covered_through_message_id desc, completed_at desc
+      select ss.content, ss.covered_through_message_id as "messageId", ss.covered_message_count as count,
+             to_char(ss.covered_through_created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as "createdAt"
+        from session_summaries ss
+        join sessions s on s.tenant_id = ss.tenant_id and s.id = ss.session_id
+       where ss.tenant_id = ${tenantId} and ss.session_id = ${sessionId} and ss.status = 'succeeded'
+         and ss.history_revision = s.history_revision
+       order by ss.covered_through_created_at desc, ss.covered_through_message_id desc, ss.completed_at desc
        limit 1
     `
     return row ? { content: row.content, coveredThrough: { createdAt: row.createdAt, id: row.messageId }, coveredMessageCount: row.count } : null
@@ -762,8 +946,18 @@ export class PostgresConversationRepository {
     sessionId: string
     coverThrough: MessagePosition
     coveredMessageCount: number
+    /** 读取摘要输入之前读到的会话历史修订号（{@link getSessionHistoryRevision}）；之后删过轮次则不再预留。 */
+    historyRevision: number
   }): Promise<string | null> {
     return this.database.begin(async transaction => {
+      // 与按轮删除同一把会话锁：删除提交后修订号已变，这里拒绝；删除在后则修订号不一致，摘要不会被采用。
+      const [session] = await transaction<{ revision: number }[]>`
+        select history_revision as revision from sessions
+         where tenant_id = ${tenantId} and id = ${input.sessionId}
+           and status = 'active' and audience = 'workbench'
+         for update
+      `
+      if (!session || session.revision !== input.historyRevision) return null
       await transaction`
         update session_summaries
            set status = 'failed', failure_reason = 'stale', completed_at = now()
@@ -774,13 +968,10 @@ export class PostgresConversationRepository {
       const inserted = await transaction<{ id: string }[]>`
         insert into session_summaries (
           id, tenant_id, session_id, status, covered_through_message_id,
-          covered_through_created_at, covered_message_count
+          covered_through_created_at, covered_message_count, history_revision
         )
-        select ${id}, ${tenantId}, s.id, 'pending', ${input.coverThrough.id},
-               ${input.coverThrough.createdAt}::timestamptz, ${input.coveredMessageCount}
-          from sessions s
-         where s.tenant_id = ${tenantId} and s.id = ${input.sessionId}
-           and s.status = 'active' and s.audience = 'workbench'
+        values (${id}, ${tenantId}, ${input.sessionId}, 'pending', ${input.coverThrough.id},
+                ${input.coverThrough.createdAt}::timestamptz, ${input.coveredMessageCount}, ${input.historyRevision})
         on conflict (tenant_id, session_id) where status = 'pending' do nothing
         returning id
       `
@@ -795,14 +986,23 @@ export class PostgresConversationRepository {
     `
   }
 
-  /** Closes the pending summary of a summary Run; returns whether one was closed. */
+  /**
+   * Closes the pending summary of a summary Run; returns whether one was closed.
+   * 生成期间删过轮次（修订号已变）的摘要记为失败（stale_revision），不保存内容。
+   */
   async finishConversationSummary(runId: string, result: { content: string; sha256: string } | { failure: string }): Promise<boolean> {
     const rows = 'content' in result
       ? await this.database`
-          update session_summaries
-             set status = 'succeeded', content = ${result.content}, content_sha256 = ${result.sha256}, completed_at = now()
-           where tenant_id = ${tenantId} and source_run_id = ${runId} and status = 'pending'
-          returning id
+          update session_summaries ss
+             set status = case when s.history_revision = ss.history_revision then 'succeeded' else 'failed' end,
+                 content = case when s.history_revision = ss.history_revision then ${result.content} end,
+                 content_sha256 = case when s.history_revision = ss.history_revision then ${result.sha256} end,
+                 failure_reason = case when s.history_revision = ss.history_revision then null else 'stale_revision' end,
+                 completed_at = now()
+            from sessions s
+           where ss.tenant_id = ${tenantId} and ss.source_run_id = ${runId} and ss.status = 'pending'
+             and s.tenant_id = ss.tenant_id and s.id = ss.session_id
+          returning ss.id
         `
       : await this.database`
           update session_summaries
@@ -811,6 +1011,15 @@ export class PostgresConversationRepository {
           returning id
         `
     return rows.length > 0
+  }
+
+  /** 对话删除：会话当前的历史修订号（每删除一轮加一）；会话不存在时为 null。 */
+  async getSessionHistoryRevision(sessionId: string): Promise<number | null> {
+    const [row] = await this.database<{ revision: number }[]>`
+      select history_revision as revision from sessions
+       where tenant_id = ${tenantId} and id = ${sessionId}
+    `
+    return row ? row.revision : null
   }
 
   /** Closes a reserved summary slot whose Run could not be created or dispatched. */
@@ -950,7 +1159,8 @@ export class PostgresConversationRepository {
              s.last_active_at as "lastActiveAt",
              to_char(s.last_active_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as "cursorTimestamp", w.id as "workspaceId", w.name as "workspaceName",
              w.workspace_type as "workspaceType", w.status as "workspaceStatus",
-             (select count(*)::integer from runs r where r.tenant_id = s.tenant_id and r.session_id = s.id) as "runCount",
+             (select count(*)::integer from runs r where r.tenant_id = s.tenant_id and r.session_id = s.id
+                and r.removed_at is null) as "runCount",
              latest.id as "latestRunId", latest.status as "latestRunStatus",
              (w.status = 'active' and (w.workspace_type = 'personal' or exists (
                 select 1 from workspace_members m where m.tenant_id = w.tenant_id and m.workspace_id = w.id
@@ -964,7 +1174,7 @@ export class PostgresConversationRepository {
         join users u on u.tenant_id = s.tenant_id and u.id = s.created_by
         join workspaces w on w.tenant_id = s.tenant_id and w.id = s.workspace_id
         left join lateral (select r.id, r.status from runs r where r.tenant_id = s.tenant_id and r.session_id = s.id
-          order by r.created_at desc, r.id desc limit 1) latest on true
+          and r.removed_at is null order by r.created_at desc, r.id desc limit 1) latest on true
        where s.tenant_id = ${tenantId} and s.audience = 'workbench' and s.status = 'active'
          and s.created_by = ${input.actorUserId}
          and (${readableWorkspacePredicate(this.database, input.actorUserId)})
@@ -1025,6 +1235,7 @@ export class PostgresConversationRepository {
           on selected_skill.tenant_id = s.tenant_id and selected_skill.id = s.selected_skill_version_id
        where r.tenant_id = ${tenantId} and r.requested_by = ${userId}
          and s.status = 'active' and s.audience = 'workbench'
+         and r.removed_at is null
        order by r.created_at desc
        limit 50
     `
@@ -1124,6 +1335,7 @@ export class PostgresConversationRepository {
       this.database<{ id: string }[]>`
         select id from messages
          where tenant_id = ${tenantId} and run_id = ${row.id} and role = 'assistant'
+           and removed_at is null
       `,
       this.loadTaskBundlesBatch({
         rows: [row],
@@ -1181,6 +1393,7 @@ export class PostgresConversationRepository {
           select jsonb_agg(to_jsonb(msg)) from (
             select id, run_id as "runId" from messages
              where tenant_id = ${tenantId} and run_id = any(${runIds}::text[]) and role = 'assistant'
+               and removed_at is null
           ) msg
         ), '[]'::jsonb) as "messageIds",
         coalesce((
@@ -1340,6 +1553,7 @@ export class PostgresConversationRepository {
         left join agents ag on ag.tenant_id = av.tenant_id and ag.id = av.agent_id
        where m.tenant_id = ${tenantId}
          and m.role in ('user', 'assistant')
+         and m.removed_at is null
          and ${where}
        ${tail}
     `
@@ -1732,6 +1946,7 @@ export class PostgresConversationRepository {
                    join runs er on er.tenant_id = earlier.tenant_id and er.id = earlier.run_id
                   where earlier.tenant_id = rif.tenant_id and earlier.file_id = rif.file_id
                     and er.session_id = r.session_id and er.created_at < r.created_at
+                    and er.removed_at is null
                )
              group by rif.run_id, rif.file_id, f.original_name
              order by min(rif.created_at), f.original_name
@@ -1747,6 +1962,7 @@ export class PostgresConversationRepository {
               left join users stopper on stopper.tenant_id = r.tenant_id and stopper.id = r.cancel_requested_by
              where ${multiTurnSessionIds.length > 0}
                and r.tenant_id = ${tenantId} and r.session_id = any(${multiTurnSessionIds}::text[])
+               and r.removed_at is null
              order by r.created_at asc
           ) sr
         ), '[]'::jsonb) as "sessionRuns"
@@ -1855,6 +2071,7 @@ export class PostgresConversationRepository {
         join users ru on ru.tenant_id = r.tenant_id and ru.id = r.requested_by
         left join users stopper on stopper.tenant_id = r.tenant_id and stopper.id = r.cancel_requested_by
        where r.tenant_id = ${tenantId} and r.session_id = any(${sessionIds})
+         and r.removed_at is null
        order by r.created_at asc
     `
   }
@@ -1902,6 +2119,7 @@ export class PostgresConversationRepository {
              join runs er on er.tenant_id = earlier.tenant_id and er.id = earlier.run_id
             where earlier.tenant_id = rif.tenant_id and earlier.file_id = rif.file_id
               and er.session_id = r.session_id and er.created_at < r.created_at
+              and er.removed_at is null
          )
        group by rif.run_id, rif.file_id, f.original_name
        order by min(rif.created_at), f.original_name

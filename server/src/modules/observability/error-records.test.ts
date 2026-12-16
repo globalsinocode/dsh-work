@@ -284,11 +284,13 @@ test('every endpoint with a display name is a registered route', async () => {
   const { Router } = await import('../../http/router.ts')
   const { registerConversationRoutes } = await import('../../http/workbench/conversation-routes.ts')
   const { registerContentRoutes } = await import('../../http/workbench/content-routes.ts')
+  const { registerConversationDeletionRoutes } = await import('../../http/workbench/conversation-deletion-routes.ts')
   const { ENDPOINT_NAMES } = await import('./endpoint-names.ts')
   const router = new Router()
   const stub = {} as never
   registerConversationRoutes(router, stub, stub, stub, stub, stub)
   registerContentRoutes(router, stub, stub)
+  registerConversationDeletionRoutes(router, stub)
   const registered = new Set(router.listRoutes().map(route => `${route.method} ${route.path}`))
   for (const endpoint of Object.keys(ENDPOINT_NAMES)) assert.ok(registered.has(endpoint), `${endpoint} 未注册`)
   const [method, template] = 'POST /api/workbench/v1/sessions/:sessionId/runs'.split(' ') as [string, string]

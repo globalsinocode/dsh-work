@@ -28,6 +28,8 @@ import { PostgresConversationTargetService } from '../../modules/workbench/appli
 import { Router, envelope, requireRequestIdentity } from '../../http/router.ts'
 import { AgentRecommendationService } from '../../modules/agent/agent-recommendation-service.ts'
 import { registerConversationRoutes } from '../../http/workbench/conversation-routes.ts'
+import { registerConversationDeletionRoutes } from '../../http/workbench/conversation-deletion-routes.ts'
+import { PostgresConversationDeletionService } from '../../modules/workbench/application/postgres-conversation-deletion-service.ts'
 import { registerContentRoutes } from '../../http/workbench/content-routes.ts'
 import { registerAutomationRoutes } from '../../http/workbench/automation-routes.ts'
 import { AutomationService } from '../../modules/automation/automation-service.ts'
@@ -127,6 +129,8 @@ export async function personalWorkbenchFixture(prefix: string, options: {
     return user ? { ...identity, userId: String(user) } : identity
   } })
   registerConversationRoutes(router, conversations, orchestration, runs, agents, auth)
+  // 对话删除（CD-S1）：按轮删除、删除 AI 同事全部对话、群组从本人列表移除。
+  registerConversationDeletionRoutes(router, new PostgresConversationDeletionService(conversations, new PostgresConversationTargetService(db.client, agents)), { authorization: auth })
   registerContentRoutes(router, content, auth)
   registerSkillSubmissionRoutes(router, skillSubmissions)
   // 站内通知（NC-S1/S2）：两种模式的铃铛都会请求，与 main.ts 一致挂上。
