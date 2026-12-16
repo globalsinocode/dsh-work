@@ -380,6 +380,12 @@ test('完整升级链：旧账本两次重命名后逐步升级到当前版本�
     )
     assert.equal(await migrationCount(client), 204)
 
+    // 部署中的旧平台允许这些历史活动，独立安装默认不生成它们。
+    await client.unsafe(`
+      alter table workspace_activity_events drop constraint workspace_activity_events_kind_check;
+      alter table workspace_activity_events add constraint workspace_activity_events_kind_check
+        check (kind in ('discussion_posted', 'member_mentioned', 'run_completed', 'run_failed'));
+    `)
     const oldKinds = ['discussion_posted', 'member_mentioned', 'run_completed', 'run_failed']
     for (const kind of oldKinds) await client`
       insert into workspace_activity_events (id, tenant_id, workspace_id, kind, actor_user_id, object_type, object_id, dedupe_key)
