@@ -52,6 +52,18 @@ export const renamedMigrations: ReadonlyArray<readonly [string, string]> = [
   ...renamedMigrations20261216,
 ]
 
+// 已发布的上游迁移缩窄了空间动态种类。原生产平台已经写入这些历史事件。
+const upstreamWorkspaceActivityChecksums: Readonly<Record<string, string>> = {
+  '0170_project_task_activity.sql': 'db8ff8b13355bf0a8416f72b76d54c1e6c96b0171c452e294b44d071e1ccf7e6',
+  '0171_project_task_progress.sql': 'd89441748af72c75e38c20945c65b651e6d0c26dabe48e896101f861bb1c3910',
+}
+
+function upgradeWorkspaceActivitySql(version: string, checksum: string, sql: string): string {
+  if (upstreamWorkspaceActivityChecksums[version] !== checksum) return sql
+  // 原文件与账本摘要保持不变，已安装的上游版本仍可读。仅在初次升级时扩展约束以保留原始活动。
+  return sql.replace("  'brief_updated',", "  'discussion_posted', 'member_mentioned', 'run_completed', 'run_failed',\n  'brief_updated',")
+}
+
 export async function runMigrations(
   database: DatabaseClient,
   migrationsDirectory = resolve(import.meta.dirname, '../../../migrations'),
@@ -102,7 +114,7 @@ export async function runMigrations(
       await transaction`select pg_advisory_xact_lock(${migrationLockKey})`
       const [concurrent] = await transaction`select 1 from schema_migrations where version = ${version}`
       if (concurrent) return false
-      await transaction.unsafe(sqlText)
+      await transaction.unsafe(upgradeWorkspaceActivitySql(version, checksum, sqlText))
       await transaction`insert into schema_migrations (version, checksum) values (${version}, ${checksum})`
       return true
     })

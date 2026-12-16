@@ -156,6 +156,7 @@ flowchart LR
 | `mcp_connector_profiles` | MCP 连接器的发现清单与生效清单 | 只支持 Streamable HTTP；新增或输入 Schema 变化的 Tool 须确认后进入生效清单；员工个人 Token 的 Connector（`connectors.auth_type = 'user_token'`）没有清单，`token_instructions` 为员工获取 Token 的方法（迁移 0177，UA10） |
 | `mcp_user_authorizations` | 员工对个人 Token 的 Connector 的授权（迁移 0177，[MCP 员工个人授权方案](mcp-user-authorization-plan.md) 5.2） | 每个 Connector 每名员工一条；Token 存为该员工独占的凭据引用（`credential_ref_id` 唯一，删除凭据引用级联删除授权）；状态为有效或需要重新授权（启动前检查认证无效时标记，只改本次检查所用的凭据）；启动前检查通过时记最近使用时间；删除 Connector 或停用员工时删除授权与密文；员工 OAuth（迁移 0180）的访问令牌与刷新令牌合为一份密文，`token_expires_at` 为有效期（提供方没有给时为空），`refresh_claim_id`、`refresh_claim_until` 为限时的刷新占用，刷新写入新的凭据引用、授权时间不变 |
 | `mcp_oauth_clients` | 员工 OAuth 的 Connector 的客户端与授权服务器信息（迁移 0180，[MCP 员工个人授权方案](mcp-user-authorization-plan.md) 5.3） | 每个 Connector 一份；自动注册或管理员填写；`network_scope` 为登记时确定的地址范围，OAuth 请求按它限制；Client Secret 存为独占的凭据引用；`scopes` 为登记时选定的权限，`offline_access` 单独记；重新注册换掉客户端并作废全部授权；删除 Connector 时一并删除 |
+| `mcp_oauth_subject_bindings` | 员工 OAuth 预置的外部身份（迁移 0188） | 同一租户、连接器下，员工与提供方 subject 一一对应。平台管理员预置。仅对声明身份核对的提供方生效，回调核对通过后才保存员工令牌。 |
 | `mcp_oauth_authorization_requests` | 员工发起的 OAuth 授权请求及其结果（迁移 0180） | `state` 只存摘要、只能用一次，用掉后清空 `code_verifier`；`result` 为空表示进行中，过了 `expires_at` 仍为空即超时；过期满 1 天后每天清理 |
 | `mcp_attempt_skips` | 运行时跳过的个人授权 Connector（迁移 0177） | 按 Attempt + Connector 唯一；原因为未授权、需要重新授权或连不上；Worker 启动时写入，同一 Attempt 再次启动时按本次结果覆盖，加载成功的删除；随 Attempt 删除 |
 | `credential_refs`、`credential_secrets` | 凭据引用与加密密文 | 密文为 AES-256-GCM；接口不回显、不导出密钥正文 |
@@ -303,3 +304,5 @@ Run 和 Attempt 的普通状态转换不能从终态回退。只有失败或取�
 模型隐藏推理和密钥不进入数据库、日志或 SSE。消息正文与运营审计分开管理；管理端治理摘要不等于开放全量业务消息读取。文件进入 Runtime 前执行权限、类型和路径校验，企业扫描、保留期、备份与清理策略需要按环境落实。数据库与 `DSH_WORK_DATA_ROOT`（上传文件、成果、Skill 文件）必须成组备份和恢复。
 
 完整契约见 [内部端口与契约](../development/internal-ports.md)，回归和真实验收要求见 [开发与测试](../development/development.md)。
+
+- [OAuth 身份映射](../../server/migrations/0188_mcp_oauth_verified_subjects.sql)新增按连接器保存的用户信息地址和身份映射。管理端探活只核对操作员本人已授权的会话。

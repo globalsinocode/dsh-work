@@ -380,9 +380,23 @@ test('完整升级链：旧账本两次重命名后逐步升级到当前版本�
     )
     assert.equal(await migrationCount(client), 204)
 
+    const oldKinds = ['discussion_posted', 'member_mentioned', 'run_completed', 'run_failed']
+    for (const kind of oldKinds) await client`
+      insert into workspace_activity_events (id, tenant_id, workspace_id, kind, actor_user_id, object_type, object_id, dedupe_key)
+      select ${'legacy-activity-'+kind}, ${tenantId}, id, ${kind}, ${actorId}, 'workspace', id, ${kind}
+      from workspaces where tenant_id = ${tenantId} order by id limit 1
+    `
+    const readLegacyActivities = () => client`
+      select id, kind, workspace_id, actor_user_id, safe_metadata from workspace_activity_events
+      where id like 'legacy-activity-%' order by id
+    `
+    const activities = await readLegacyActivities()
+    assert.equal(activities.length, oldKinds.length)
+
     // 当前版本：旧名 0150～0153 → 0183～0186（不重复执行），再应用尚未执行的迁移；全部迁移都有校验和。
     const ledgerBefore = new Set((await client<{ version: string }[]>`select version from schema_migrations`).map(row => row.version))
     const fullResults = await runMigrations(client)
+    assert.deepEqual(await readLegacyActivities(), activities)
     const renamedTo = new Set(renamedMigrations20261216.map(([, current]) => current))
     const expected = (await migrationFiles()).filter(file => !ledgerBefore.has(file) && !renamedTo.has(file))
     assert.deepEqual(fullResults.filter(result => result.applied).map(result => result.version), expected)
