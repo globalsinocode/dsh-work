@@ -5,7 +5,7 @@ import { RequestError, notFound, stateConflict } from '../../domain/request-erro
 import { tenantId } from '../../domain/tenant.ts'
 import type { DatabaseClient, DatabaseTransaction } from '../../infrastructure/postgres/database.ts'
 import type { AuditTrail } from '../../domain/audit-trail.ts'
-import { requireAdminModuleActor } from '../authorization/admin-actor.ts'
+import { requireAdminModuleActor, requirePlatformAdminOnly } from '../authorization/admin-actor.ts'
 import {
   McpOAuthDiscoveryError, McpOAuthProtocol,
   type McpOAuthClientCredentials, type McpOAuthDiscovery, type McpOAuthTokenAuthMethod, type McpOAuthTransport,
@@ -94,12 +94,12 @@ export class PostgresMcpOAuthClientService {
       await transaction`
         insert into mcp_oauth_clients (
           tenant_id, connector_id, registration, client_id, client_secret_ref_id, token_auth_method, redirect_uri, resource, issuer,
-          authorization_endpoint, token_endpoint, registration_endpoint, revocation_endpoint, network_scope, iss_parameter_supported,
+          authorization_endpoint, token_endpoint, registration_endpoint, revocation_endpoint, userinfo_endpoint, network_scope, iss_parameter_supported,
           scopes, offline_access, created_by, updated_by
         ) values (
           ${tenantId}, ${connector.id}, ${input.registration}, ${client.clientId}, ${secretRefId}, ${client.tokenAuthMethod},
           ${this.options.callbackUrl}, ${discovery.resource}, ${discovery.issuer},
-          ${discovery.authorizationEndpoint}, ${discovery.tokenEndpoint}, ${discovery.registrationEndpoint}, ${discovery.revocationEndpoint},
+          ${discovery.authorizationEndpoint}, ${discovery.tokenEndpoint}, ${discovery.registrationEndpoint}, ${discovery.revocationEndpoint}, ${discovery.userinfoEndpoint ?? null},
           ${discovery.networkScope}, ${discovery.issParameterSupported},
           ${scopes}, ${discovery.offlineAccess}, ${actor.id}, ${actor.id}
         )
@@ -108,6 +108,43 @@ export class PostgresMcpOAuthClientService {
     await this.audit(actor.id, 'connector.mcp.register', connector.id,
       `登记员工 OAuth 的 MCP Connector（${manual ? '手工填写客户端' : '自动注册客户端'}）；员工各自授权后开放其全部工具`)
     return this.connectors.requireConnector(connector.id)
+  }
+
+  async bindVerifiedSubject(input: { connectorId: string; userId: unknown; subject: unknown; actor: string }): Promise<void> {
+    const actor = await requirePlatformAdminOnly(this.database, input.actor)
+    const { userId, subject } = input
+    if (typeof userId !== 'string' || !userId || typeof subject !== 'string' || !subject ||
+        subject !== subject.trim() || subject.length > 512) throw invalidMcpConnectionInput('用户与外部 subject 必须有效')
+    await this.database.begin(async transaction => {
+      await this.lockClient(transaction, input.connectorId)
+      const [eligible] = await transaction<{ ok: boolean }[]>`
+        select o.userinfo_endpoint is not null and exists (
+          select 1 from users u where u.tenant_id = o.tenant_id and u.id = ${userId}
+            and u.status = 'active' and u.business_user
+        ) as ok
+        from mcp_oauth_clients o where o.tenant_id = ${tenantId} and o.connector_id = ${input.connectorId}
+      `
+      if (!eligible?.ok) throw invalidMcpConnectionInput('目标用户或 OAuth 连接器不支持预置身份')
+      const [bound] = await transaction<{ userId: string; subject: string }[]>`
+        select user_id as "userId", subject from mcp_oauth_subject_bindings
+         where tenant_id = ${tenantId} and connector_id = ${input.connectorId} and (user_id = ${userId} or subject = ${subject})
+      `
+      if (bound && (bound.userId !== userId || bound.subject !== subject)) throw stateConflict('该员工或外部身份已绑定')
+      if (!bound) await transaction`
+        insert into mcp_oauth_subject_bindings (tenant_id, connector_id, user_id, subject)
+        values (${tenantId}, ${input.connectorId}, ${userId}, ${subject})
+      `
+    })
+    await this.audit(actor.id, 'connector.mcp.oauth_subject_bind', input.connectorId, '预置员工外部身份')
+  }
+
+  async probeVerifiedIdentity(input: { connectorId: string; actor: string }): Promise<{ verified: true }> {
+    const actor = await requireAdminModuleActor(this.database, input.actor, 'connector', 'write')
+    if (!this.options.oauth) throw mcpCredentialStoreUnavailable()
+    if (!await this.options.oauth.verifyOperatorIdentity(input.connectorId, actor.id)) {
+      throw new RequestError(403, 'MCP_OAUTH_PROBE_IDENTITY', '管理端探活未通过本人外部身份核对')
+    }
+    return { verified: true }
   }
 
   /** UA16：手工填写的客户端更换 Client Secret；已有授权不受影响。 */
