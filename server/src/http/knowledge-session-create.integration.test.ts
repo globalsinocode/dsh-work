@@ -28,6 +28,8 @@ for (const old of [false, true]) test(old ? '已有 Run 的旧会话可以补选
   if (old) {
     const run = await f.orchestration.startRun({ userId: 'U00001', sessionId: id, prompt: '先进行一轮问答', idempotencyKey: `kb-regression-${id}` })
     assert.ok(run?.id)
+    // 等这一轮执行收尾再继续：否则用例结束、夹具关库后执行仍在写库（CONNECTION_ENDED）。
+    await waitForRun(run.id)
   }
   const selected = await f.api(`/sessions/${id}/knowledge-bases`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ knowledgeBaseIds: ['kb-regression'] }) })
   assert.equal(selected.status, 200, JSON.stringify(selected.body))
@@ -37,3 +39,13 @@ for (const old of [false, true]) test(old ? '已有 Run 的旧会话可以补选
   const [session] = await f.db.client`select status from sessions where tenant_id=${testTenant} and id=${id}`
   assert.equal(session?.status, 'active')
 })
+
+async function waitForRun(runId: string, timeoutMs = 10_000) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    const [row] = await f.db.client<{ status: string }[]>`select status from runs where tenant_id = ${testTenant} and id = ${runId}`
+    if (row && ['succeeded', 'failed', 'cancelled'].includes(row.status)) return
+    await new Promise(resolve => setTimeout(resolve, 100))
+  }
+  throw new Error(`等待 Run 终态超时：${runId}`)
+}
