@@ -3,6 +3,7 @@ import { onMounted, ref } from 'vue'
 import { workbenchApi } from '@/api/client'
 import PageHeader from '@/components/PageHeader.vue'
 import DingTalkSettingsSection from '@/components/DingTalkSettingsSection.vue'
+import McpConnectionsSection from '@/components/McpConnectionsSection.vue'
 import { User } from '@element-plus/icons-vue'
 
 import { roleLabels, useAuthStore } from '@/stores/auth'
@@ -33,9 +34,10 @@ onMounted(() => { void loadPolicy() })
           <div><dt>员工编号</dt><dd class="mono">{{ authStore.user.id }}</dd></div>
           <div><dt>部门</dt><dd>{{ authStore.user.department }}</dd></div>
           <div><dt>角色</dt><dd>{{ roleLabels[authStore.user.role] }}</dd></div>
-          <div class="identity-grid__wide"><dt>数据范围</dt><dd>{{ authStore.user.dataScopes.join('、') }}</dd></div>
         </dl>
       </section>
+
+      <McpConnectionsSection />
 
       <DingTalkSettingsSection v-if="!authStore.inAndroidApp" />
 
@@ -102,10 +104,6 @@ onMounted(() => { void loadPolicy() })
 .identity-grid div {
   padding: 11px 0;
   border-bottom: 1px solid #eef0f4;
-}
-
-.identity-grid__wide {
-  grid-column: 1 / -1;
 }
 
 .identity-grid dt {

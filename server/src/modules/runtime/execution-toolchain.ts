@@ -28,6 +28,7 @@ const TOOLS = [
     id: 'soffice', required: true, probe: ['soffice', '--version'], label: 'LibreOffice（soffice）',
     usage: 'Office 文件转换，例如 soffice --headless --convert-to pdf --outdir output 报告.docx；也可在 docx/xlsx/pptx 之间转换',
   },
+  { id: 'curl', required: true, probe: ['curl', '--version'], label: 'curl', usage: '经出站白名单访问内部服务、上传文件（只在本次运行有出站白名单时可用）' },
   { id: 'pdftoppm', required: true, probe: ['pdftoppm', '-v'], label: 'pdftoppm', usage: 'PDF 页面转为 PNG 图片' },
   { id: 'pdftotext', required: false, probe: ['pdftotext', '-v'], label: 'pdftotext', usage: '提取 PDF 文本' },
   { id: 'pandoc', required: false, probe: ['pandoc', '--version'], label: 'pandoc', usage: 'Markdown、HTML 与 docx 互转' },

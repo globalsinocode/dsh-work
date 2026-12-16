@@ -14,6 +14,7 @@ import {
 } from './platform-tool-contracts.ts'
 
 const baseContract: PlatformToolContract = {
+  description: 'Test tool.',
   inputSchema: {
     type: 'object', additionalProperties: false,
     properties: { value: { type: 'string', minLength: 1 } }, required: ['value'],
@@ -106,7 +107,7 @@ test('platform tools are registered once and injected only for their run purpose
   )
   assert.deepEqual(
     builtinTools.filter(tool => tool.source === 'platform' && tool.assembly === 'runtime').map(tool => tool.name).sort(),
-    ['activate_skill', 'propose_memory', 'python_execute'],
+    ['activate_skill', 'propose_memory', 'python_execute', 'verify_artifact'],
   )
   assert.deepEqual(
     platformToolsForPurpose('admin-assistant').map(tool => tool.id).sort(),

@@ -1,5 +1,8 @@
-import { inflateRawSync, inflateSync } from 'node:zlib'
+import { inflateSync } from 'node:zlib'
 import { extname } from 'node:path'
+import { readZip } from '../../../domain/zip-reader.ts'
+
+export { readZip }
 
 const maxExtractedCharacters = 512_000
 const maxSpreadsheetCells = 20_000
@@ -11,9 +14,6 @@ const maxSpreadsheetLayoutCells = maxExtractedCharacters
 const maxCsvRows = 10_000
 const maxPdfInflatedStreamBytes = 8 * 1024 * 1024
 const maxPdfInflatedTotalBytes = 32 * 1024 * 1024
-const maxZipEntries = 2_048
-const maxZipEntryBytes = 32 * 1024 * 1024
-const maxZipTotalBytes = 64 * 1024 * 1024
 
 export interface DocumentExtractionResult {
   detectedType: 'pdf' | 'docx' | 'xlsx' | 'csv' | 'text'
@@ -212,75 +212,6 @@ function decodePdfHex(bytes: Buffer) {
   return bytes.toString('latin1')
 }
 
-/**
- * Bounded ZIP reader for OOXML: entry count, per-entry and total inflated size are capped.
- * Duplicate names and encrypted entries are refused (a duplicate would silently shadow a part).
- */
-export function readZip(bytes: Buffer) {
-  const signature = 0x06054b50
-  let eocdOffset = -1
-  for (let index = bytes.length - 22; index >= Math.max(0, bytes.length - 65_557); index -= 1) {
-    if (bytes.readUInt32LE(index) === signature) { eocdOffset = index; break }
-  }
-  if (eocdOffset < 0) throw extractionError('ZIP_STRUCTURE_INVALID', 'Office 文件不是有效的 ZIP 容器')
-  const entryCount = bytes.readUInt16LE(eocdOffset + 10)
-  if (entryCount > maxZipEntries) {
-    throw extractionError('ZIP_ENTRY_LIMIT_EXCEEDED', `Office 文件超过 ${maxZipEntries} 个 ZIP 条目限制`)
-  }
-  let offset = bytes.readUInt32LE(eocdOffset + 16)
-  let totalUncompressedBytes = 0
-  const entries = new Map<string, Buffer>()
-  for (let entry = 0; entry < entryCount; entry += 1) {
-    assertBufferRange(bytes, offset, 46, 'ZIP_DIRECTORY_INVALID', 'Office 文件目录结构无效')
-    if (bytes.readUInt32LE(offset) !== 0x02014b50) throw extractionError('ZIP_DIRECTORY_INVALID', 'Office 文件目录结构无效')
-    const flags = bytes.readUInt16LE(offset + 8)
-    const method = bytes.readUInt16LE(offset + 10)
-    const compressedSize = bytes.readUInt32LE(offset + 20)
-    const uncompressedSize = bytes.readUInt32LE(offset + 24)
-    const nameLength = bytes.readUInt16LE(offset + 28)
-    const extraLength = bytes.readUInt16LE(offset + 30)
-    const commentLength = bytes.readUInt16LE(offset + 32)
-    const localOffset = bytes.readUInt32LE(offset + 42)
-    if (uncompressedSize > maxZipEntryBytes) {
-      throw extractionError('ZIP_ENTRY_TOO_LARGE', `Office 文件单个 ZIP 条目解压后超过 32 MB 限制`)
-    }
-    totalUncompressedBytes += uncompressedSize
-    if (totalUncompressedBytes > maxZipTotalBytes) {
-      throw extractionError('ZIP_TOTAL_SIZE_LIMIT_EXCEEDED', 'Office 文件 ZIP 条目累计解压后超过 64 MB 限制')
-    }
-    assertBufferRange(bytes, offset + 46, nameLength + extraLength + commentLength, 'ZIP_DIRECTORY_INVALID', 'Office 文件目录结构无效')
-    const name = bytes.subarray(offset + 46, offset + 46 + nameLength).toString('utf8')
-    if (flags & 0x1) throw extractionError('ZIP_ENTRY_ENCRYPTED', `Office 文件条目已加密：${name}`)
-    if (entries.has(name)) throw extractionError('ZIP_DUPLICATE_ENTRY', `Office 文件条目重复：${name}`)
-    assertBufferRange(bytes, localOffset, 30, 'ZIP_ENTRY_INVALID', `Office 文件条目无效：${name}`)
-    if (bytes.readUInt32LE(localOffset) !== 0x04034b50) throw extractionError('ZIP_ENTRY_INVALID', `Office 文件条目无效：${name}`)
-    const localNameLength = bytes.readUInt16LE(localOffset + 26)
-    const localExtraLength = bytes.readUInt16LE(localOffset + 28)
-    const dataOffset = localOffset + 30 + localNameLength + localExtraLength
-    assertBufferRange(bytes, dataOffset, compressedSize, 'ZIP_ENTRY_INVALID', `Office 文件条目无效：${name}`)
-    const compressed = bytes.subarray(dataOffset, dataOffset + compressedSize)
-    let value: Buffer
-    if (method === 0) {
-      if (compressedSize !== uncompressedSize) throw extractionError('ZIP_ENTRY_SIZE_MISMATCH', `Office 文件条目大小不一致：${name}`)
-      value = Buffer.from(compressed)
-    } else if (method === 8) {
-      try {
-        value = inflateRawSync(compressed, { maxOutputLength: maxZipEntryBytes })
-      } catch (cause) {
-        if (isOutputLimitExceeded(cause)) {
-          throw extractionError('ZIP_ENTRY_TOO_LARGE', `Office 文件条目解压后超过 32 MB 限制：${name}`)
-        }
-        throw extractionError('ZIP_ENTRY_INVALID', `Office 文件条目无法解压：${name}`)
-      }
-    }
-    else throw extractionError('ZIP_COMPRESSION_UNSUPPORTED', `Office 文件使用了不支持的压缩方法：${method}`)
-    if (value.length !== uncompressedSize) throw extractionError('ZIP_ENTRY_SIZE_MISMATCH', `Office 文件条目大小不一致：${name}`)
-    entries.set(name, value)
-    offset += 46 + nameLength + extraLength + commentLength
-  }
-  return entries
-}
-
 function parseSharedStrings(bytes: Buffer | undefined) {
   if (!bytes) return []
   const xml = bytes.toString('utf8')
@@ -393,18 +324,6 @@ function extractionError(code: string, message: string) {
   const error = new Error(message) as Error & { code?: string }
   error.code = code
   return error
-}
-
-function assertBufferRange(
-  bytes: Buffer,
-  offset: number,
-  length: number,
-  code: string,
-  message: string,
-) {
-  if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(length) || offset < 0 || length < 0 || offset + length > bytes.length) {
-    throw extractionError(code, message)
-  }
 }
 
 function isOutputLimitExceeded(cause: unknown) {

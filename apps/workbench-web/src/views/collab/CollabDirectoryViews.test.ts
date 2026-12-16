@@ -103,7 +103,7 @@ describe('CollabAgentsView', () => {
 describe('CollabGroupsView', () => {
   it('默认列出全部团队群组，筛选重新加载，详情按原型显示状态、任务、成员，管理群组打开群信息', async () => {
     vi.mocked(workbenchApi.listWorkspaceMembers).mockResolvedValue({
-      items: [{ userId: 'u1', displayName: '林岚', role: 'owner' }, { userId: 'u2', displayName: '赵六', role: 'viewer' }],
+      items: [{ userId: 'u1', displayName: '林岚', role: 'owner' }, { userId: 'u2', displayName: '赵六', role: 'member' }],
       currentUserRole: 'owner',
     } as never)
     const { wrapper, push } = await mountView(CollabGroupsView, '/c/groups/g1')
@@ -114,10 +114,10 @@ describe('CollabGroupsView', () => {
     expect(detail.text()).toContain('2 位员工 · 1 个 Agent')
     expect(detail.text()).toContain('本季度采购目标')
     expect(detail.get('dl').text()).toMatch(/状态\s*活动/)
-    expect(detail.get('dl').text()).toMatch(/任务\s*2 个进行中 · 1 个待办/)
+    expect(detail.get('dl').text()).toMatch(/任务\s*2 个进行中 · 1 个未开始/)
     expect(detail.get('dl').text()).toMatch(/最近活动\s*暂无活动/)
     const chips = detail.findAll('[aria-label="成员"] li').map(chip => chip.text())
-    expect(chips).toEqual(['林岚（负责人）', '赵六（只读）', '库存助手'])
+    expect(chips).toEqual(['林岚（创建人）', '赵六', '库存助手'])
     expect(detail.findAll('[aria-label="成员"] li')[2]!.classes()).toContain('is-agent')
     expect(wrapper.text()).toContain('新建群组')
 

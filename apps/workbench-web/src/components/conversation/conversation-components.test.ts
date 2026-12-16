@@ -9,11 +9,12 @@ import RunComposer from './RunComposer.vue'
 import RunMessageList from './RunMessageList.vue'
 import SessionDiscussionList from './SessionDiscussionList.vue'
 
-const { downloadArtifact, getArtifactText, submitSkillDraft, withdrawSkillDraft, getSkillDraftFile } = vi.hoisted(() => ({
+const { listMcpConnections, saveMcpConnection, downloadArtifact, getArtifactText, submitSkillDraft, withdrawSkillDraft, getSkillDraftFile } = vi.hoisted(() => ({
+  listMcpConnections: vi.fn(), saveMcpConnection: vi.fn(),
   downloadArtifact: vi.fn(), getArtifactText: vi.fn(),
   submitSkillDraft: vi.fn(), withdrawSkillDraft: vi.fn(), getSkillDraftFile: vi.fn(),
 }))
-vi.mock('@/api/client', () => ({ workbenchApi: { downloadArtifact, getArtifactText, submitSkillDraft, withdrawSkillDraft, getSkillDraftFile } }))
+vi.mock('@/api/client', () => ({ workbenchApi: { listMcpConnections, saveMcpConnection, downloadArtifact, getArtifactText, submitSkillDraft, withdrawSkillDraft, getSkillDraftFile } }))
 
 // S5b：从 ConversationView 拆出的消息组件，A 的对话详情与 B 的对话页共用。
 
@@ -285,6 +286,155 @@ describe('RunMessageList', () => {
     expect(wrapper.emitted('open-recommended-agent')).toEqual([[recommendation, '请分析本月订单的交期风险，列出可能延期的订单和原因。']])
   })
 
+  it('PLAN-01: the plan card sits under the run’s last reply; confirming or revising becomes the next message', async () => {
+    const mountList = (canFollowUp: boolean, id = 'run-1') => mount(RunMessageList, {
+      global,
+      props: {
+        task: run({
+          id,
+          messages: [
+            { id: 'u1', role: 'user', content: '帮我做本月销售报表', createdAt: '10:00', runId: 'run-1' },
+            { id: 'a1', role: 'assistant', content: '请先确认执行计划。', createdAt: '10:01', runId: 'run-1' },
+          ],
+          plans: [{ id: 'p-1', runId: 'run-1', summary: '汇总本月销售数据并生成报表。', steps: [{ title: '读取销售明细' }, { title: '生成汇总表', detail: '按区域和产品' }] }],
+        }),
+        isOwn: (m: ChatMessage) => m.role === 'user',
+        canFollowUp,
+      },
+    })
+    const wrapper = mountList(true)
+    const card = wrapper.get('[data-testid="agent-plans"]')
+    expect(card.text()).toContain('汇总本月销售数据并生成报表。')
+    expect(card.findAll('li').map(item => item.text())).toEqual(['读取销售明细', '生成汇总表按区域和产品'])
+    const button = (label: string) => wrapper.findAll('button').find(item => item.text() === label)!
+    expect(button('调整计划').attributes('disabled'), '没有修改意见时不能调整').toBeDefined()
+    await button('按此计划执行').trigger('click')
+    await wrapper.get('input[aria-label="计划的修改意见"]').setValue('只看华东区')
+    await button('调整计划').trigger('click')
+    expect(wrapper.emitted('answer-questions')).toEqual([['按这个计划执行。'], ['请按以下意见调整计划：只看华东区']])
+
+    for (const readonly of [mountList(false), mountList(true, 'run-2')]) {
+      expect(readonly.find('[data-testid="agent-plans"]').exists()).toBe(true)
+      expect(readonly.findAll('button').some(item => item.text() === '按此计划执行')).toBe(false)
+    }
+  })
+
+  it('UA-S1c: lists unused personal apps under the answer; only the latest round offers to authorize in place', async () => {
+    const jira = { runId: 'run-1', connectorId: 'jira', name: 'Jira', authType: 'user_token' as const, reason: 'not_authorized' as const, skippedAt: '2026-12-12T02:00:00.000Z', authorized: false, authorizable: true, scheduled: false }
+    const connection = { connectorId: 'jira', name: 'Jira', authType: 'user_token' as const, agents: ['代码助手'], status: 'not_authorized' as const, enabled: true, authorizedAt: null, lastUsedAt: null, tokenInstructions: '', revocable: false }
+    const mountList = (mcpSkips: TaskRun['mcpSkips'], overrides: Partial<TaskRun> = {}) => mount(RunMessageList, {
+      global: { ...global, stubs: { teleport: true } },
+      props: {
+        task: run({
+          messages: [
+            { id: 'u1', role: 'user', content: '有哪些问题？', createdAt: '10:00', runId: 'run-1' },
+            { id: 'a1', role: 'assistant', content: '查到三条。', createdAt: '10:01', runId: 'run-1' },
+          ],
+          mcpSkips, ...overrides,
+        }),
+        isOwn: (m: ChatMessage) => m.role === 'user',
+      },
+    })
+    const lines = (wrapper: ReturnType<typeof mountList>) => wrapper.findAll('[data-testid="mcp-skips"] .mcp-skips__text').map(item => item.text())
+    const buttons = (wrapper: ReturnType<typeof mountList>) => wrapper.findAll('[data-testid="mcp-skips"] button').map(item => item.text())
+
+    const wrapper = mountList([
+      jira,
+      { ...jira, connectorId: 'github', name: 'GitHub', reason: 'needs_reauth' },
+      { ...jira, connectorId: 'wiki', name: 'Wiki', reason: 'unavailable' },
+      { ...jira, connectorId: 'off', name: '旧系统', authorizable: false },
+    ])
+    expect(lines(wrapper)).toEqual(['Jira 未授权，本次没有使用', 'GitHub 需要重新授权，本次没有使用', 'Wiki 暂时连不上，本次没有使用', '旧系统 未授权，本次没有使用'])
+    expect(buttons(wrapper)).toEqual(['去授权', '重新授权'])
+
+    listMcpConnections.mockResolvedValue([connection])
+    saveMcpConnection.mockResolvedValue([{ ...connection, status: 'active' }])
+    await wrapper.findAll('[data-testid="mcp-skips"] button')[0]!.trigger('click')
+    await flushPromises()
+    await wrapper.get('input[aria-label="Token"]').setValue(' personal-token ')
+    await wrapper.get('form.mcp-authorize').trigger('submit')
+    await flushPromises()
+    expect(saveMcpConnection).toHaveBeenCalledWith('jira', 'personal-token')
+    expect(lines(wrapper)[0]).toBe('Jira 已授权，下次提问时使用')
+    expect(buttons(wrapper)).toEqual(['重新授权'])
+
+    expect(lines(mountList([{ ...jira, authorized: true, scheduled: true }]))).toEqual(['Jira 已授权，下次执行时使用'])
+    // 较早的轮次只说明当时的事实；本轮未结束时不显示。
+    const past = mountList([{ ...jira, authorized: true }], { id: 'run-2' })
+    expect(lines(past)).toEqual(['Jira 未授权，本次没有使用'])
+    expect(buttons(past)).toEqual([])
+    expect(lines(mountList([jira], { status: 'awaiting_approval' }))).toEqual([])
+
+    // 跳过之后已在别处重新授权：直接改写，不再要 Token；授权早于跳过（凭据解不开）仍弹窗。
+    for (const [authorizedAt, dialog] of [['2026-12-12T02:00:03.000Z', false], ['2026-12-11T02:00:00.000Z', true]] as const) {
+      listMcpConnections.mockResolvedValue([{ ...connection, status: 'active', authorizedAt }])
+      const stale = mountList([{ ...jira, reason: 'needs_reauth' }])
+      await stale.get('[data-testid="mcp-skips"] button').trigger('click')
+      await flushPromises()
+      expect(stale.find('input[aria-label="Token"]').exists()).toBe(dialog)
+      expect(lines(stale)).toEqual([dialog ? 'Jira 需要重新授权，本次没有使用' : 'Jira 已授权，下次提问时使用'])
+    }
+
+    // UA-S2b：钉钉内 OAuth 的应用只说明，个人 Token 照常授权。
+    vi.stubGlobal('navigator', { userAgent: 'AliApp(DingTalk/7.6.0)' })
+    const github = { ...jira, connectorId: 'github', name: 'GitHub', authType: 'user_oauth' as const }
+    const mobile = mountList([jira, github, { ...github, reason: 'unavailable' }])
+    expect(lines(mobile)).toEqual(['Jira 未授权，本次没有使用', 'GitHub 未授权，本次没有使用。请在电脑上授权', 'GitHub 暂时连不上，本次没有使用'])
+    expect(buttons(mobile)).toEqual(['去授权'])
+    vi.unstubAllGlobals()
+  })
+
+  it('ASK-01: the question card sits under the run’s last reply and turns the answer into the next message', async () => {
+    const questions = [{
+      id: 'q-1', runId: 'run-1',
+      questions: [
+        { id: 'period', header: '时间范围', question: '要统计哪个时间范围？', options: [{ label: '本月（推荐）' }, { label: '本季度', description: '按自然季度' }] },
+        { id: 'regions', question: '包括哪些区域？', options: [{ label: '华东' }, { label: '华南' }, { label: '华北' }], multiSelect: true },
+        { id: 'note', question: '还有其他要求吗？' },
+      ],
+    }]
+    const mountList = (canFollowUp: boolean, id = 'run-1') => mount(RunMessageList, {
+      global,
+      props: {
+        task: run({
+          id,
+          messages: [
+            { id: 'u1', role: 'user', content: '帮我统计销售额', createdAt: '10:00', runId: 'run-1' },
+            { id: 'a1', role: 'assistant', content: '先确认几件事', createdAt: '10:01', runId: 'run-1' },
+          ],
+          userQuestions: questions,
+        }),
+        isOwn: (m: ChatMessage) => m.role === 'user',
+        canFollowUp,
+      },
+    })
+    const wrapper = mountList(true)
+    const card = wrapper.get('[data-testid="user-questions"]')
+    expect(card.text()).toContain('要统计哪个时间范围？')
+    const send = () => wrapper.findAll('button').find(button => button.text() === '发送回答')!
+    expect(send().attributes('disabled'), '未作答时不能发送').toBeDefined()
+
+    const option = (label: string) => wrapper.findAll('.user-question__option').find(button => button.text().startsWith(label))!
+    await option('本季度').trigger('click')
+    await option('本月（推荐）').trigger('click')
+    expect(option('本月（推荐）').attributes('aria-checked'), '单选：选中新的取消旧的').toBe('true')
+    expect(option('本季度').attributes('aria-checked')).toBe('false')
+    await option('华东').trigger('click')
+    await option('华北').trigger('click')
+    const inputs = wrapper.findAll('input')
+    await inputs[1]!.setValue('不含退货')
+    await inputs[2]!.setValue('按周汇总')
+    await send().trigger('click')
+    expect(wrapper.emitted('answer-questions')).toEqual([['时间范围：本月（推荐）\n包括哪些区域？：华东、华北；不含退货\n还有其他要求吗？：按周汇总']])
+
+    // 员工已发出下一条消息（当前轮次已不是这一轮）或不能继续对话时，卡片只读。
+    for (const readonly of [mountList(false), mountList(true, 'run-2')]) {
+      expect(readonly.find('[data-testid="user-questions"]').exists()).toBe(true)
+      expect(readonly.findAll('button').some(button => button.text() === '发送回答')).toBe(false)
+      expect(readonly.findAll('input')).toHaveLength(0)
+    }
+  })
+
   it('SKC-01: the Skill draft card sits under the run’s last reply; the employee submits, withdraws and previews it', async () => {
     const draft = (overrides: Partial<SkillDraft> = {}): SkillDraft => ({
       submissionId: 'sub-1', versionId: 'ver-2', versionNumber: 2, runId: 'run-1', name: '销售周报汇总',
@@ -523,8 +673,8 @@ describe('RunMessageList', () => {
     expect(running.findAll('[data-testid="run-progress-card"] > .run-progress > .run-progress-steps [data-testid="run-progress-step"]')
       .map(row => row.find('.run-progress-step__label').text())).toEqual(['正在调用 erp.query，进行中'])
     expect(running.text()).not.toContain('没有新的输出')
-    await running.get('[data-testid="run-progress-card"] button').trigger('click')
-    expect(running.emitted('open-details')).toHaveLength(1)
+    expect(running.find('.run-progress__details').exists()).toBe(false)
+    expect(running.get('[data-testid="run-progress-card"]').text()).not.toContain('查看执行过程')
 
     const approval = mount(RunMessageList, { global, props: { task: run({ status: 'awaiting_approval', result: result({ outcome: 'pending' }) }), isOwn: () => false } })
     expect(approval.text()).toContain('等待本轮工具权限确认')

@@ -1,3 +1,4 @@
+import { tenantId } from '../../domain/tenant.ts'
 import { randomUUID } from 'node:crypto'
 
 import { isAuthorizationDenial } from '../../domain/authorization-errors.ts'
@@ -32,7 +33,6 @@ import {
   type RuntimeSummary,
 } from './runtime-parameters-overview.ts'
 
-const tenantId = 'tenant-dsh-work'
 
 interface SettingRow {
   key: string
@@ -279,7 +279,7 @@ export class PostgresPlatformSettingsService implements PlatformSettingsReader {
              (select count(*)::integer from agents a
                 join agent_versions av on av.tenant_id = a.tenant_id and av.id = a.active_version_id
                where a.tenant_id = ${tenantId} and a.status = 'published'
-                 and av.timeout_seconds > c."timeoutSeconds") as "agentsOverTimeout",
+                 and (av.agent_spec #>> '{limits,timeoutSeconds}')::integer > c."timeoutSeconds") as "agentsOverTimeout",
              -- 已启用的自动任务与主动任务中，实际运行超时（钉住版本的 Agent 超时与任务预算取小）大于 Runtime 超时的数量
              -- （RP-S3；PR #181 评审 N1：没有预算时按 Agent 超时）。
              (select count(*)::integer from (
@@ -288,9 +288,9 @@ export class PostgresPlatformSettingsService implements PlatformSettingsReader {
                 select input_template, agent_version_id from agent_routines where tenant_id = ${tenantId} and status = 'enabled'
               ) t
                join agent_versions av on av.tenant_id = ${tenantId} and av.id = t.agent_version_id
-               where least(av.timeout_seconds::numeric,
+               where least((av.agent_spec #>> '{limits,timeoutSeconds}')::numeric,
                            case when jsonb_typeof(t.input_template->'budget'->'timeoutSeconds') = 'number'
-                                then (t.input_template->'budget'->>'timeoutSeconds')::numeric else av.timeout_seconds::numeric end)
+                                then (t.input_template->'budget'->>'timeoutSeconds')::numeric else (av.agent_spec #>> '{limits,timeoutSeconds}')::numeric end)
                      > c."timeoutSeconds") as "automationsOverTimeout"
         from configured c
        order by (c.scheduling_status = 'accepting') desc, c.id

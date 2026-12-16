@@ -6,12 +6,12 @@ const basePath = '/api/admin/v1/organization'
 type OrganizationStore = Pick<
   PostgresOrganizationService,
   'snapshot' | 'createDepartment' | 'updateDepartment' | 'reorderDepartment' | 'removeDepartment'
-  | 'addMembers' | 'removeMember' | 'setPrimaryDepartment' | 'grantRole' | 'revokeGrant'
+  | 'addMembers' | 'removeMember' | 'setPrimaryDepartment' | 'setManagers' | 'visibleResources'
 >
 
 /**
- * 组织架构 ORG-S1/S2：部门树、成员与主部门，按部门授予角色。读取返回整棵树与员工清单（企业内部门与员工规模小），
- * 写操作返回更新后的同一结构，页面直接替换。只有平台管理员可以写。
+ * 组织架构 ORG-S1、RO-S4：部门树、成员、主部门与部门负责人。读取返回整棵树与员工清单（企业内部门与员工规模小），
+ * 写操作返回更新后的同一结构，页面直接替换。部门的可见资源（RO-S4b）单独读取。
  */
 export function registerOrganizationRoutes(
   router: Router,
@@ -21,6 +21,10 @@ export function registerOrganizationRoutes(
   const actor = (context: Parameters<typeof requireRequestIdentity>[0]) => requireRequestIdentity(context, 'admin').userId
 
   router.get(basePath, async () => envelope('admin', await organization.snapshot(), adapter))
+
+  router.get(`${basePath}/departments/:departmentId/visible-resources`, async (_request, context) => envelope(
+    'admin', { items: await organization.visibleResources(context.params.departmentId ?? '') }, adapter,
+  ))
 
   router.post(`${basePath}/departments`, async (request, context) => {
     const input = await readJsonBody<{ parentId?: unknown; name?: unknown }>(request)
@@ -66,14 +70,10 @@ export function registerOrganizationRoutes(
     departmentId: context.params.departmentId ?? '', userId: context.params.userId ?? '', actorId: actor(context),
   }), adapter))
 
-  router.post(`${basePath}/departments/:departmentId/grants`, async (request, context) => {
-    const input = await readJsonBody<{ roleId?: unknown; includeDescendants?: unknown }>(request)
-    return envelope('admin', await organization.grantRole({
-      departmentId: context.params.departmentId ?? '', roleId: input.roleId, includeDescendants: input.includeDescendants, actorId: actor(context),
+  router.put(`${basePath}/departments/:departmentId/managers`, async (request, context) => {
+    const input = await readJsonBody<{ userIds?: unknown }>(request)
+    return envelope('admin', await organization.setManagers({
+      departmentId: context.params.departmentId ?? '', userIds: input.userIds, actorId: actor(context),
     }), adapter)
   })
-
-  router.delete(`${basePath}/grants/:grantId`, async (_request, context) => envelope('admin', await organization.revokeGrant({
-    grantId: context.params.grantId ?? '', actorId: actor(context),
-  }), adapter))
 }

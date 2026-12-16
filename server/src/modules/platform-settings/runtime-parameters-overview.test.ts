@@ -103,3 +103,16 @@ test('the overview never carries secrets or environment values beyond the whitel
   // 凭据只出现名称（“钉钉 CorpId / AppKey / AppSecret”），不出现任何取值或环境变量。
   assert.doesNotMatch(text, /DATABASE_URL|sessionSecret|MASTER_KEY|secretHint|apiKey"|DSH_WORK_/)
 })
+
+test('voice input: max duration and retention are platform config items; the connection lives on the model governance page', () => {
+  const overview = buildRuntimeParametersOverview(input({ canEdit: owner => owner.kind === 'module' && owner.module === 'model' }))
+  const connection = overview.entries.find(entry => entry.id === 'speech.connection')!
+  assert.deepEqual(
+    { group: connection.group, link: connection.link, owner: connection.owner, canEdit: connection.canEdit },
+    { group: 'other', link: '/model-governance', owner: { kind: 'module', module: 'model' }, canEdit: true },
+  )
+  for (const key of ['speech.max_duration_seconds', 'speech_sessions.retention_days']) {
+    const entry = overview.entries.find(item => item.id === key)!
+    assert.deepEqual({ group: entry.group, owner: entry.owner, canEdit: entry.canEdit }, { group: 'config', owner: { kind: 'module', module: 'config' }, canEdit: false }, key)
+  }
+})

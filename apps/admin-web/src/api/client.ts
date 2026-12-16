@@ -1,4 +1,4 @@
-import { ApiError, createApiClient, errorReporter, redirectToLogin, type ApiErrorPayload } from '@dsh-work/ui-core'
+import { ApiError, createApiClient, errorReporter, redirectToLogin, type ApiErrorPayload, type FailedRequest } from '@dsh-work/ui-core'
 import type {
   KnowledgeAdminBaseInput,
   KnowledgeAdminBaseList,
@@ -11,7 +11,13 @@ import type { AdminConversation, SkillInstallation } from '../types/assistant'
 import type {
   AdminSession,
   AdminTaskSummary,
+  EgressAllowlistEntry,
+  EgressAllowlistPage,
+  RunEgressAttempt,
+  AgentCapabilityDescriptor,
   AgentDefinition,
+  AgentLimits,
+  AgentSummary,
   AgentJoinedWorkspaceRecord,
   AgentAccess,
   AgentRoutine,
@@ -30,6 +36,8 @@ import type {
   McpConnectionTestResult,
   McpConnectorDeletionResult,
   McpInvocationAudit,
+  McpOAuthInspection,
+  McpOAuthRegistrationInput,
   McpReconciliationPage,
   DingTalkBindingView,
   DingTalkBoundEmployee,
@@ -42,11 +50,15 @@ import type {
   HealthComponent,
   IdentityRoleSummary,
   UpdateAgentAccessInput,
+  VisibilityAudiencePreview,
+  VisibilityInput,
+  VisibilityOptions,
   IdentityUserPage,
   IdentityUserSummary,
   ListPage,
   LocalPermissionDefinition,
   OrganizationSnapshot,
+  VisibleResource,
   DataProtectionAllowRecord,
   DataProtectionFilter,
   DataProtectionOverview,
@@ -74,26 +86,30 @@ import type {
   SkillDefinition,
   SkillReleaseRecord,
   SkillTestRunProgress,
-  SpeechTranscriptionAdmin,
   SkillVersionRecord,
   UpdateAgentDraftInput,
   UpdateRuntimeConfigurationInput,
   SkillSubmissionReviewDetail,
   SkillSubmissionReviewItem,
-  ErrorGroupDetail,
-  ErrorGroupFilter,
-  ErrorGroupSummary,
+  ErrorOccurrenceDetail,
+  ErrorOccurrenceFilter,
+  ErrorOccurrencePage,
   ErrorLookupResult,
   ErrorRange,
   PlatformConfig,
   RuntimeLimit,
   PlatformSetting,
-  RunProblemSummary,
+  RunProblemDetail,
+  RunProblemPage,
+  RunProblemReason,
   UsageIdlePerson,
   UsageOverview,
   UsagePerson,
   UsagePersonDetail,
   UsageRange,
+  SpeechAdminSettings,
+  SpeechAdminUpdate,
+  SpeechUsageSummary,
 } from '../types/domain'
 
 const baseUrl = import.meta.env.VITE_ADMIN_API_BASE_URL ?? '/api/admin/v1'
@@ -109,11 +125,11 @@ export class AdminApiError extends ApiError {
  * 错误记录（OBS-S1）：管理端没有统一的失败提示入口，页面都经此请求函数拿到失败；
  * 5xx 按接口失败上报，其余（401 跳登录除外）按“提示”类上报，模板取接口的第一段路径。
  */
-function reportAdminFailure(path: string, error: AdminApiError) {
+function reportAdminFailure(path: string, error: AdminApiError, failed: FailedRequest) {
   const reporter = errorReporter()
   if (!reporter || error.status === 401) return
   if (error.status >= 500) {
-    reporter.reportApiFailure({ status: error.status, code: error.code, traceId: error.traceId })
+    reporter.reportApiFailure({ status: error.status, code: error.code, traceId: error.traceId, request: failed })
     return
   }
   const segment = path.split('?')[0]!.split('/').filter(Boolean)[0] ?? 'admin'
@@ -175,6 +191,10 @@ export const adminApi = {
     request<KnowledgeAdminBaseList>(`/knowledge/bases/${encodeURIComponent(knowledgeBaseId)}`, { method: 'DELETE' }),
   addKnowledgeGrant: (knowledgeBaseId: string, input: { departmentId: string; includeDescendants?: boolean }) =>
     request<KnowledgeAdminBaseList>(`/knowledge/bases/${encodeURIComponent(knowledgeBaseId)}/grants`, { method: 'POST', body: JSON.stringify(input) }),
+  setKnowledgeMaintainers: (knowledgeBaseId: string, userIds: string[]) =>
+    request<KnowledgeAdminBaseList>(`/knowledge/bases/${encodeURIComponent(knowledgeBaseId)}/maintainers`, { method: 'PUT', body: JSON.stringify({ userIds }) }),
+  setKnowledgeAudience: (knowledgeBaseId: string, input: { allEmployees: boolean; userIds: string[] }) =>
+    request<KnowledgeAdminBaseList>(`/knowledge/bases/${encodeURIComponent(knowledgeBaseId)}/audience`, { method: 'PUT', body: JSON.stringify(input) }),
   revokeKnowledgeGrant: (knowledgeBaseId: string, grantId: string) =>
     request<KnowledgeAdminBaseList>(`/knowledge/bases/${encodeURIComponent(knowledgeBaseId)}/grants/${encodeURIComponent(grantId)}`, { method: 'DELETE' }),
   getExperienceIterationAgents: () =>
@@ -225,11 +245,21 @@ export const adminApi = {
     request<RuntimeDefinition>('/runtimes/check', { method: 'POST', body: JSON.stringify(input) }),
   updateRuntimeConfiguration: (input: UpdateRuntimeConfigurationInput) =>
     request<RuntimeDefinition>('/runtimes/configuration', { method: 'PATCH', body: JSON.stringify(input) }),
-  getSessions: (input: { query?: string; status?: string; workspace?: string; user?: string; page?: number; pageSize?: number } = {}) =>
-    request<SessionListPage>(`/sessions${listQuery(input)}`),
+  getSessions: ({ runId, sessionId, ...input }: {
+    query?: string; status?: string; workspace?: string; user?: string; runId?: string; sessionId?: string; page?: number; pageSize?: number
+  } = {}) =>
+    request<SessionListPage>(`/sessions${listQuery({ ...input, run_id: runId, session_id: sessionId })}`),
   getWorkspaces: () => request<ManagedWorkspaceDefinition[]>('/workspaces'),
-  getAgents: () => request<AgentDefinition[]>('/agents'),
-  getAgentVersions: () => request<AgentVersionRecord[]>('/agent-versions'),
+  /** 列表只返回摘要字段；完整定义用 getAgent。 */
+  getAgents: () => request<AgentSummary[]>('/agents'),
+  getAgent: (agentId: string) =>
+    request<{ agent: AgentDefinition }>(`/agents/${encodeURIComponent(agentId)}?view=definition`),
+  /** 定义字段边界与验证限额（与服务端同一份）。 */
+  getAgentLimits: () => request<AgentLimits>('/agent-limits'),
+  /** 能力开关注册表：能力页按此渲染开关。 */
+  getAgentCapabilities: () => request<AgentCapabilityDescriptor[]>('/agent-capabilities'),
+  getAgentVersion: (agentId: string, version: string) =>
+    request<AgentVersionRecord>(`/agents/${encodeURIComponent(agentId)}/versions/${encodeURIComponent(version)}`),
   createAgentDraft: (input: CreateAgentDraftInput) =>
     request<{ agent: AgentDefinition; version: AgentVersionRecord }>('/agents', {
       method: 'POST',
@@ -240,15 +270,20 @@ export const adminApi = {
       method: 'PATCH',
       body: JSON.stringify(input),
     }),
-  setAgentStatus: (input: { agentId: string; status: 'published' | 'disabled' }) =>
+  setAgentStatus: (input: { agentId: string; status: 'published' | 'disabled'; expectedRevision?: string }) =>
     request<{ agent: AgentDefinition }>(`/agents/${encodeURIComponent(input.agentId)}/status`, {
       method: 'PATCH',
-      body: JSON.stringify({ status: input.status }),
+      body: JSON.stringify({ status: input.status, expectedRevision: input.expectedRevision }),
     }),
-  rollbackAgent: (input: { agentId: string; version: string }) =>
+  rollbackAgent: (input: { agentId: string; version: string; expectedRevision?: string }) =>
     request<{ agent: AgentDefinition }>(`/agents/${encodeURIComponent(input.agentId)}/rollback`, {
       method: 'POST',
-      body: JSON.stringify({ version: input.version }),
+      body: JSON.stringify({ version: input.version, expectedRevision: input.expectedRevision }),
+    }),
+  /** 放弃工作草稿，回到当前版本；从未发布的 Agent 不可放弃。 */
+  discardAgentDraft: (agentId: string, expectedRevision?: string) =>
+    request<AgentReleaseOverview>(`/agents/${encodeURIComponent(agentId)}/draft/discard`, {
+      method: 'POST', body: JSON.stringify({ expectedRevision }),
     }),
   setAgentWorkspaceJoin: (input: { agentId: string; allowWorkspaceJoin: boolean }) =>
     request<{ agent: AgentDefinition }>(`/agents/${encodeURIComponent(input.agentId)}`, {
@@ -273,7 +308,7 @@ export const adminApi = {
     request<AgentRoutine>(`/agents/${encodeURIComponent(agentId)}/routines/${encodeURIComponent(routineId)}`, {
       method: 'PATCH', body: JSON.stringify(input),
     }),
-  enableAgentRoutine: (agentId: string, routineId: string, input: { expectedRevision: number; roleIds: string[]; dataScopes: string[] }) =>
+  enableAgentRoutine: (agentId: string, routineId: string, input: { expectedRevision: number }) =>
     request<AgentRoutine>(`/agents/${encodeURIComponent(agentId)}/routines/${encodeURIComponent(routineId)}/enable`, {
       method: 'POST', body: JSON.stringify(input),
     }),
@@ -295,8 +330,14 @@ export const adminApi = {
     request<{ agent: AgentDefinition; release: AgentReleaseOverview }>(`/agents/${encodeURIComponent(agentId)}`),
   getAgentRuns: (agentId: string, limit = 20) =>
     request<{ items: AgentRunSummary[] }>(`/agents/${encodeURIComponent(agentId)}/runs?limit=${limit}`),
-  getAgentVersionHistory: (agentId: string) =>
-    request<{ items: AgentVersionHistoryItem[] }>(`/agents/${encodeURIComponent(agentId)}/versions`),
+  /** 不传 limit 时返回全部版本（轻量字段）；传 limit 时按游标分页，`before` 为上一页的 nextCursor。 */
+  getAgentVersionHistory: (agentId: string, page: { limit?: number; before?: string | null } = {}) => {
+    const query = new URLSearchParams()
+    if (page.limit !== undefined) query.set('limit', String(page.limit))
+    if (page.before) query.set('before', page.before)
+    const suffix = query.size ? `?${query}` : ''
+    return request<{ items: AgentVersionHistoryItem[]; nextCursor?: string | null }>(`/agents/${encodeURIComponent(agentId)}/versions${suffix}`)
+  },
   replaceAgentTestCases: (agentId: string, prompts: string[]) =>
     request<AgentReleaseOverview>(`/agents/${encodeURIComponent(agentId)}/test-cases`, {
       method: 'PUT', body: JSON.stringify({ prompts }),
@@ -309,6 +350,11 @@ export const adminApi = {
     request<AgentValidation>(`/agents/${encodeURIComponent(agentId)}/validations/${encodeURIComponent(validationId)}/cases/${encodeURIComponent(caseId)}/rerun`, { method: 'POST' }),
   setAgentValidationVerdict: (agentId: string, validationId: string, caseId: string, input: { verdict: 'passed' | 'failed'; note?: string }) =>
     request<AgentValidation>(`/agents/${encodeURIComponent(agentId)}/validations/${encodeURIComponent(validationId)}/cases/${encodeURIComponent(caseId)}/verdict`, {
+      method: 'POST', body: JSON.stringify(input),
+    }),
+  /** 只改了欢迎语、示例问题的草稿：沿用当前版本的验证结果直接发布。 */
+  publishAgentCatalogChange: (agentId: string, input: { note?: string } = {}) =>
+    request<AgentReleaseOverview>(`/agents/${encodeURIComponent(agentId)}/publish-catalog`, {
       method: 'POST', body: JSON.stringify(input),
     }),
   publishAgent: (agentId: string, input: { validationId: string; note?: string }) =>
@@ -325,13 +371,6 @@ export const adminApi = {
       body: JSON.stringify(input),
     }),
   getSkills: () => request<SkillDefinition[]>('/skills'),
-  getSpeechTranscription: () => request<SpeechTranscriptionAdmin>('/speech-transcription'),
-  saveSpeechTranscription: (input: {
-    displayName?: string; baseUrl: string; model: string; apiKey?: string; enabled: boolean;
-    approvedHost?: string; dataRegion?: string; retentionPolicy?: string; trainingUse?: string;
-    subprocessors?: string; zeroRetentionVerified?: boolean; approvalRef?: string;
-  }) => request<SpeechTranscriptionAdmin>('/speech-transcription', { method: 'PUT', body: JSON.stringify(input) }),
-  checkSpeechTranscription: () => request<SpeechTranscriptionAdmin>('/speech-transcription/check', { method: 'POST' }),
   getSkillCategories: () => request<{ categories: string[] }>('/skill-categories'),
   getSkillVersions: () => request<SkillVersionRecord[]>('/skill-versions'),
   getSkillReleaseRecords: () => request<SkillReleaseRecord[]>('/skill-release-records'),
@@ -360,13 +399,13 @@ export const adminApi = {
     request<SkillTestRunProgress>(`/skill-submissions/${encodeURIComponent(id)}/test-runs`, { method: 'POST', body: JSON.stringify({ versionId, ...(category ? { category } : {}) }) }),
   getSkillSubmissionTestRun: (id: string, runId: string) =>
     request<SkillTestRunProgress>(`/skill-submissions/${encodeURIComponent(id)}/test-runs/${encodeURIComponent(runId)}`),
-  approveSkillSubmission: (id: string, input: { versionId: string; visibleRoleIds: string[] | null }) =>
+  approveSkillSubmission: (id: string, input: { versionId: string; visibility: VisibilityInput }) =>
     request<SkillSubmissionReviewDetail & { skill: SkillDefinition }>(`/skill-submissions/${encodeURIComponent(id)}/approve`, { method: 'POST', body: JSON.stringify(input) }),
   rejectSkillSubmission: (id: string, input: { versionId: string; note: string }) =>
     request<SkillSubmissionReviewDetail>(`/skill-submissions/${encodeURIComponent(id)}/reject`, { method: 'POST', body: JSON.stringify(input) }),
   setSkillCategory: (skillId: string, input: { category: string; reason: string }) =>
     request<SkillDefinition>(`/skills/${encodeURIComponent(skillId)}/category`, { method: 'PUT', body: JSON.stringify(input) }),
-  setSkillVisibility: (skillId: string, input: { roleIds: string[] | null; reason: string }) =>
+  setSkillVisibility: (skillId: string, input: { visibility: VisibilityInput; reason: string }) =>
     request<SkillDefinition>(`/skills/${encodeURIComponent(skillId)}/visibility`, { method: 'PUT', body: JSON.stringify(input) }),
   getMcpReconciliation: (status: 'pending' | 'resolved', connectorId?: string) =>
     request<McpReconciliationPage>(`/connectors/mcp/invocations/reconciliation${listQuery({ status, connector_id: connectorId })}`),
@@ -383,22 +422,35 @@ export const adminApi = {
   registerMcpConnector: (input: {
     name: string
     endpoint: string
-    authType: 'none' | 'bearer'
+    authType: 'none' | 'bearer' | 'user_token'
     bearerToken?: string
+    tokenInstructions?: string
     scopeDescription: string
   }) => request<ConnectorDefinition>('/connectors/mcp', { method: 'POST', body: JSON.stringify(input) }),
+  updateMcpConnector: (connectorId: string, input: { name: string; scopeDescription: string }) =>
+    request<ConnectorDefinition>(`/connectors/mcp/${encodeURIComponent(connectorId)}`, { method: 'PATCH', body: JSON.stringify(input) }),
   deleteMcpConnector: (connectorId: string) =>
     request<McpConnectorDeletionResult>(`/connectors/mcp/${encodeURIComponent(connectorId)}`, { method: 'DELETE' }),
   rotateMcpCredential: (input: { connectorId: string; bearerToken: string }) =>
     request<ConnectorDefinition>('/connectors/mcp/credential', { method: 'PATCH', body: JSON.stringify(input) }),
+  updateMcpTokenInstructions: (input: { connectorId: string; tokenInstructions: string }) =>
+    request<ConnectorDefinition>('/connectors/mcp/token-instructions', { method: 'PATCH', body: JSON.stringify(input) }),
+  inspectMcpOAuth: (endpoint: string) =>
+    request<McpOAuthInspection>('/connectors/mcp/oauth/inspect', { method: 'POST', body: JSON.stringify({ endpoint }) }),
+  registerMcpOAuthConnector: (input: McpOAuthRegistrationInput) =>
+    request<ConnectorDefinition>('/connectors/mcp/oauth', { method: 'POST', body: JSON.stringify(input) }),
+  replaceMcpOAuthSecret: (connectorId: string, clientSecret: string) =>
+    request<ConnectorDefinition>(`/connectors/mcp/oauth/${encodeURIComponent(connectorId)}/client-secret`, { method: 'PUT', body: JSON.stringify({ clientSecret }) }),
+  reregisterMcpOAuthClient: (connectorId: string) =>
+    request<ConnectorDefinition>(`/connectors/mcp/oauth/${encodeURIComponent(connectorId)}/reregister`, { method: 'POST' }),
+  updateMcpOAuthRedirect: (connectorId: string) =>
+    request<ConnectorDefinition>(`/connectors/mcp/oauth/${encodeURIComponent(connectorId)}/redirect-uri`, { method: 'POST' }),
   checkConnector: (input: { connectorId: string }) =>
     request<ConnectorDefinition>('/connectors/check', { method: 'POST', body: JSON.stringify(input) }),
   approveMcpCapabilities: (input: { connectorId: string; capabilityDigest: string }) =>
     request<ConnectorDefinition>('/connectors/mcp/capabilities/approve', { method: 'POST', body: JSON.stringify(input) }),
   setMcpConnectorStatus: (input: { connectorId: string; status: 'enabled' | 'disabled' }) =>
     request<ConnectorDefinition>('/connectors/mcp/status', { method: 'PATCH', body: JSON.stringify(input) }),
-  setMcpEmployeeIdentity: (input: { connectorId: string; enabled: boolean }) =>
-    request<ConnectorDefinition>('/connectors/mcp/employee-identity', { method: 'PATCH', body: JSON.stringify(input) }),
   getAuditEvents: (input: { query?: string; status?: string; category?: string; page?: number; pageSize?: number } = {}) =>
     request<ListPage<AuditEvent>>(`/audit-events${listQuery(input)}`),
   getOperationsSummary: () => request<OperationsSummary>('/operations/summary'),
@@ -427,6 +479,15 @@ export const adminApi = {
   getModelUsageExecutions: (filter: ModelUsageFilter, page: number, pageSize: number) =>
     request<ListPage<ModelUsageExecution>>(`/model-usage/executions${listQuery({ ...filter, page, pageSize })}`),
   getPlatformConfig: () => request<PlatformConfig>('/platform-config'),
+  getEgressAllowlist: () => request<EgressAllowlistPage>('/platform-config/egress-allowlist'),
+  createEgressEntry: (input: { host: string; ports: string; note: string }) =>
+    request<EgressAllowlistEntry>('/platform-config/egress-allowlist', { method: 'POST', body: JSON.stringify(input) }),
+  updateEgressEntry: (id: string, input: { ports: string; note: string }) =>
+    request<EgressAllowlistEntry>(`/platform-config/egress-allowlist/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(input) }),
+  deleteEgressEntry: (id: string) =>
+    request<{ deleted: true }>(`/platform-config/egress-allowlist/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  getRunEgress: (runId: string) =>
+    request<{ attempts: RunEgressAttempt[] }>(`/error-records/runs/${encodeURIComponent(runId)}/egress`),
   /** 接受调度的 Runtime 的单次执行超时；Agent 权限按只读选择器访问。 */
   getRuntimeLimits: () => request<RuntimeLimit[]>('/platform-config/runtime-limits'),
   savePlatformSettings: (changes: Array<{ key: string; value: number; revision: number }>) =>
@@ -437,13 +498,18 @@ export const adminApi = {
     request<{ active: UsagePerson[]; idle: UsageIdlePerson[] }>(`/usage-analytics/people${listQuery({ range, department })}`),
   getUsagePerson: (userId: string, range: UsageRange) =>
     request<UsagePersonDetail>(`/usage-analytics/people/${encodeURIComponent(userId)}${listQuery({ range })}`),
-  getErrorGroups: (filter: ErrorGroupFilter) =>
-    request<{ items: ErrorGroupSummary[]; releases: string[] }>(`/error-records/groups${listQuery({
-      range: filter.range, source: filter.source, release: filter.release, sort: filter.sort,
+  getErrorOccurrences: (filter: ErrorOccurrenceFilter) =>
+    request<ErrorOccurrencePage>(`/error-records/occurrences${listQuery({
+      range: filter.range, source: filter.source, q: filter.q, group: filter.groupId, cursor: filter.cursor,
+      include_offline: filter.includeOffline ? 'true' : undefined,
       include_notice: filter.includeNotice ? 'true' : undefined,
     })}`),
-  getErrorGroup: (id: string, range: ErrorRange) => request<ErrorGroupDetail>(`/error-records/groups/${encodeURIComponent(id)}${listQuery({ range })}`),
-  getRunProblems: (range: ErrorRange) => request<RunProblemSummary>(`/error-records/run-problems${listQuery({ range })}`),
+  getErrorOccurrence: (id: string, range: ErrorRange) =>
+    request<ErrorOccurrenceDetail>(`/error-records/occurrences/${encodeURIComponent(id)}${listQuery({ range })}`),
+  getRunProblems: (query: { range: ErrorRange; reason?: RunProblemReason; code?: string; rule?: string; q?: string; cursor?: string }) =>
+    request<RunProblemPage>(`/error-records/run-problems${listQuery(query)}`),
+  getRunProblem: (runId: string, range: ErrorRange) =>
+    request<RunProblemDetail>(`/error-records/run-problems/${encodeURIComponent(runId)}${listQuery({ range })}`),
   lookupErrorRecords: (query: string) => request<ErrorLookupResult>(`/error-records/lookup${listQuery({ q: query })}`),
   getModelProviders: () => request<ModelProvider[]>('/model-providers'),
   createModelProvider: (input: {
@@ -479,6 +545,10 @@ export const adminApi = {
   setProviderModelStatus: (input: { modelId: string; status: 'active' | 'disabled' }) =>
     request<ModelProvider>('/provider-models/status', { method: 'PATCH', body: JSON.stringify(input) }),
   getModelRoutes: () => request<ModelRoute[]>('/model-routes'),
+  getSpeechSettings: () => request<SpeechAdminSettings>('/speech/settings'),
+  updateSpeechSettings: (input: SpeechAdminUpdate) =>
+    request<SpeechAdminSettings>('/speech/settings', { method: 'PUT', body: JSON.stringify(input) }),
+  getSpeechUsage: () => request<SpeechUsageSummary>('/speech/usage'),
   createModelRoute: (input: {
     key: string
     name: string
@@ -510,7 +580,6 @@ export const adminApi = {
     name: string
     description: string
     permissions: string[]
-    dataScopes: string[]
   }) => request<IdentityRoleSummary>('/identity/roles', {
     method: 'POST',
     body: JSON.stringify(input),
@@ -520,7 +589,6 @@ export const adminApi = {
     description: string
     status: IdentityRoleSummary['status']
     permissions: string[]
-    dataScopes: string[]
   }) => request<IdentityRoleSummary>(`/identity/roles/${encodeURIComponent(roleId)}`, {
     method: 'PATCH',
     body: JSON.stringify(input),
@@ -535,11 +603,6 @@ export const adminApi = {
       `/identity/users/${encodeURIComponent(userId)}/roles/${encodeURIComponent(roleId)}`,
       { method: 'DELETE' },
     ),
-  replaceIdentityUserScopes: (userId: string, dataScopes: string[]) =>
-    request<IdentityUserSummary>(`/identity/users/${encodeURIComponent(userId)}/scopes`, {
-      method: 'PATCH',
-      body: JSON.stringify({ dataScopes }),
-    }),
   revokeIdentityUserSessions: (userId: string) =>
     request<{ userId: string; revokedSessions: number }>(
       `/identity/users/${encodeURIComponent(userId)}/sessions/revoke`,
@@ -554,6 +617,10 @@ export const adminApi = {
   setLocalAccountStatus: (userId: string, status: 'active' | 'disabled') =>
     request<{ userId: string; status: string }>(`/identity/users/${encodeURIComponent(userId)}/status`, { method: 'PATCH', body: JSON.stringify({ status }) }),
   getOrganization: () => request<OrganizationSnapshot>('/organization'),
+  getVisibilityOptions: () => request<VisibilityOptions>('/visibility-options'),
+  /** 可见范围覆盖的在职员工人数与操作人本人是否在内（只读预览）。 */
+  previewVisibilityAudience: (visibility: VisibilityInput) =>
+    request<VisibilityAudiencePreview>(`/visibility-options/audience?visibility=${encodeURIComponent(JSON.stringify(visibility))}`),
   createDepartment: (parentId: string, name: string) =>
     request<OrganizationSnapshot>('/organization/departments', { method: 'POST', body: JSON.stringify({ parentId, name }) }),
   updateDepartment: (departmentId: string, input: { name?: string; parentId?: string }) =>
@@ -568,10 +635,12 @@ export const adminApi = {
     `/organization/departments/${encodeURIComponent(departmentId)}/members/${encodeURIComponent(userId)}${newPrimaryDepartmentId ? `?new_primary_department_id=${encodeURIComponent(newPrimaryDepartmentId)}` : ''}`,
     { method: 'DELETE' },
   ),
-  grantDepartmentRole: (departmentId: string, roleId: string, includeDescendants: boolean) =>
-    request<OrganizationSnapshot>(`/organization/departments/${encodeURIComponent(departmentId)}/grants`, { method: 'POST', body: JSON.stringify({ roleId, includeDescendants }) }),
-  revokeDepartmentGrant: (grantId: string) =>
-    request<OrganizationSnapshot>(`/organization/grants/${encodeURIComponent(grantId)}`, { method: 'DELETE' }),
+  departmentVisibleResources: (departmentId: string) =>
+    request<{ items: VisibleResource[] }>(`/organization/departments/${encodeURIComponent(departmentId)}/visible-resources`).then(page => page.items),
+  userUsableResources: (userId: string) =>
+    request<{ items: VisibleResource[] }>(`/identity/users/${encodeURIComponent(userId)}/usable-resources`).then(page => page.items),
+  setDepartmentManagers: (departmentId: string, userIds: string[]) =>
+    request<OrganizationSnapshot>(`/organization/departments/${encodeURIComponent(departmentId)}/managers`, { method: 'PUT', body: JSON.stringify({ userIds }) }),
   setPrimaryDepartment: (departmentId: string, userId: string) => request<OrganizationSnapshot>(
     `/organization/departments/${encodeURIComponent(departmentId)}/members/${encodeURIComponent(userId)}/primary`,
     { method: 'PUT' },

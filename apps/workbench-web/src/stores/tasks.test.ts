@@ -330,7 +330,6 @@ describe('task store', () => {
     expect(store.tasks[0]?.approval).toMatchObject({
       object: '工具 read',
       toolName: 'read',
-      dataScope: '供应链经营分析成员授权范围',
       nextStep: expect.stringContaining('平台管理员'),
     })
     expect(Object.keys(store)).not.toContain('approveTask')
@@ -462,7 +461,7 @@ describe('task store', () => {
       status: 'awaiting_approval' as const,
       approval: {
         object: '工具 erp.update', reason: '等待管理员审批', nextStep: '审批后继续',
-        toolName: 'erp.update', dataScope: '当前员工个人授权范围',
+        toolName: 'erp.update',
       },
     }
     const resumed = {
@@ -517,7 +516,7 @@ describe('task store', () => {
       status: 'awaiting_approval' as const,
       approval: {
         object: '工具 erp.update', reason: '等待管理员审批', nextStep: '审批后继续',
-        toolName: 'erp.update', dataScope: '当前员工个人授权范围',
+        toolName: 'erp.update',
       },
     }
     const resumed = {

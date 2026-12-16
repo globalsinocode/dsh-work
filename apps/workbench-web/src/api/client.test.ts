@@ -94,21 +94,6 @@ describe('workbench API client', () => {
     }))
   })
 
-  it('changes a member role through the members endpoint', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
-      data: { userId: 'user/1', displayName: '张伟', role: 'admin', joinedAt: '2026-09-09T10:00:00.000Z' },
-      meta: { api: 'workbench', adapter: 'postgres', timestamp: new Date().toISOString() },
-    }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
-    vi.stubGlobal('fetch', fetchMock)
-
-    await workbenchApi.updateMemberRole('ws-team-1', 'user/1', { role: 'admin' })
-
-    expect(fetchMock).toHaveBeenCalledWith('/api/workbench/v1/workspaces/ws-team-1/members/user%2F1', expect.objectContaining({
-      method: 'PATCH',
-      body: JSON.stringify({ role: 'admin' }),
-    }))
-  })
-
   it('removes a workspace member through the members endpoint', async () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
       data: { userId: 'user-1', removed: true },

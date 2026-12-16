@@ -1,3 +1,4 @@
+import { tenantId } from '../../domain/tenant.ts'
 import { authorizationDenied } from '../../domain/authorization-errors.ts'
 import { SkillError, skillNotFound, skillConflict, skillInvalid, skillUnavailable, skillInternalFailure } from './skill-errors.ts'
 import { ExecutionCapabilityUnavailableError } from '../runtime/execution-capabilities.ts'
@@ -18,6 +19,7 @@ import type {
 } from '../../domain/types.ts'
 import type { DatabaseClient, DatabaseTransaction } from '../../infrastructure/postgres/database.ts'
 import { requireAdminModuleActor } from '../authorization/admin-actor.ts'
+import type { ResourceVisibility } from '../../domain/types.ts'
 import type { AuditTrail } from '../../domain/audit-trail.ts'
 import { invalidSkillToolReferences } from '../runtime/builtin-tools.ts'
 import type { SkillArtifactStore } from './skill-artifact-store.ts'
@@ -26,8 +28,8 @@ import { missingPythonDependencies } from './skill-installation-plan.ts'
 import { normalizeSkillCategory } from './skill-categories.ts'
 import type { PythonModuleIndex } from '../runtime/execution-backend.ts'
 import { normalizeBuiltinSkillScenarios } from './builtin-skills.ts'
+import { describeVisibility, emptyVisibility, isEmptyVisibility, normalizeVisibility, readOneVisibility, readVisibility, replaceVisibility, visibleToUserSql } from '../authorization/resource-visibility.ts'
 
-const tenantId = 'tenant-dsh-work'
 
 interface SkillRow {
   id: string
@@ -57,7 +59,7 @@ interface SkillRow {
   toolIds: string[]
   testPrompt: string
   coveredBuiltinScenarios: string[]
-  visibleRoleIds: string[] | null
+  visibility?: ResourceVisibility
   /** 待发布版本来自员工提交（功能规则 5.6）：只能经“待审核”通过发布。 */
   submissionDraft: boolean
   updatedAt: Date
@@ -162,10 +164,14 @@ interface WorkbenchSkillRow extends Omit<WorkbenchSkillDefinition, 'updatedAt'> 
   updatedAt: Date
 }
 
+/** 已发布 Skill 包指令正文的缓存条数（每条为一个 Skill 版本）。 */
+const ARTIFACT_INSTRUCTIONS_CACHE_SIZE = 500
+
 export class PostgresSkillService {
   private publicationAvailabilityChecker?: (references: string[], requiredPackages: string[]) => Promise<void>
   private pythonEnvironment: { image: string; packages: readonly string[]; modules: PythonModuleIndex | null } | null = null
   private readonly pythonGaps = new Map<string, string[]>()
+  private readonly artifactInstructions = new Map<string, string>()
   setPublicationAvailabilityChecker(checker: (references: string[], requiredPackages: string[]) => Promise<void>) { this.publicationAvailabilityChecker = checker }
 
   /**
@@ -179,6 +185,27 @@ export class PostgresSkillService {
 
   private runtimeFingerprint(skill: RuntimeSkillConfiguration) {
     return runtimeSkillFingerprint(skill, this.pythonEnvironment?.image)
+  }
+
+  /**
+   * 已发布 Skill 包的指令正文。包内容按 artifactRef 与指令摘要寻址、发布后不可变，按此缓存，
+   * 运行快照不必每次从包存储读取；Skill 与版本是否仍已发布每次实时查询，不受缓存影响。
+   */
+  private async publishedArtifactInstructions(artifact: SkillPackageArtifact): Promise<string> {
+    const key = `${artifact.artifactRef}#${artifact.instructionsSha256}`
+    const cached = this.artifactInstructions.get(key)
+    if (cached !== undefined) {
+      // 最近使用的移到末尾，超出容量时淘汰最早的。
+      this.artifactInstructions.delete(key)
+      this.artifactInstructions.set(key, cached)
+      return cached
+    }
+    const { instructions } = await this.requireArtifactStore().read(artifact)
+    this.artifactInstructions.set(key, instructions)
+    if (this.artifactInstructions.size > ARTIFACT_INSTRUCTIONS_CACHE_SIZE) {
+      this.artifactInstructions.delete(this.artifactInstructions.keys().next().value!)
+    }
+    return instructions
   }
 
   /** 某个 Skill 版本（`id@version`）在当前镜像中缺少的 Python 依赖（声明的包与重新扫描的 import）；按版本缓存。 */
@@ -236,8 +263,8 @@ export class PostgresSkillService {
     return (await this.readSkillRows()).map(toSkillDefinition)
   }
 
-  /** 员工在 Skill 广场可选用的 Skill：已发布、为安装根节点，且可见范围为全员或包含员工当前角色之一。 */
-  async listWorkbenchSkills(roleIds: string[]): Promise<WorkbenchSkillDefinition[]> {
+  /** 员工在 Skill 广场可选用的 Skill：已发布、为安装根节点，且员工在可见范围内（RO-S2）。 */
+  async listWorkbenchSkills(userId: string): Promise<WorkbenchSkillDefinition[]> {
     const rows = await this.database<WorkbenchSkillRow[]>`
       select s.id, sv.name, sv.version, s.category, sv.description,
              s.id || '@' || sv.version as reference,
@@ -255,7 +282,7 @@ export class PostgresSkillService {
                 and installation.status = 'installed'
            )
          )
-         and ${this.visibleTo(roleIds)}
+         and ${visibleToUserSql(this.database, 'skill', 's.id', userId)}
        order by s.updated_at desc, sv.name asc
     `
     // 安装与员工提交的 Skill 默认带平台的试运行提示语，它面向管理员验证，不作为员工的“推荐提问”。
@@ -267,15 +294,20 @@ export class PostgresSkillService {
     }))
   }
 
-  /** 会话选择 Skill：前端传广场展示的精确 id@version；发送前版本已变化/撤回时拒绝，不静默升级。 */
-  async resolveWorkbenchSkillVersion(reference: string, roleIds: string[]) {
+  /**
+   * 会话选择 Skill：前端传广场展示的精确 id@version；发送前版本已变化/撤回时拒绝，不静默升级。
+   * 可见范围同 Skill 广场的口径；Skill 存在但员工不在可见范围内时按无权限拒绝。
+   */
+  async resolveWorkbenchSkillVersion(reference: string, userId: string) {
     assertSkillId(reference)
-    const requested = parseReference(reference)
+    // 不带版本时取当前发布版本（上游口径）；带 id@version 时锁定该版本。
+    const requested = reference.includes('@') ? parseReference(reference) : { id: reference, version: null }
     const [row] = await this.database<{ id: string; skillId: string; version: string; visible: boolean }[]>`
-      select sv.id, sv.skill_id as "skillId", sv.version, ${this.visibleTo(roleIds)} as visible
+      select sv.id, sv.skill_id as "skillId", sv.version, ${visibleToUserSql(this.database, 'skill', 's.id', userId)} as visible
         from skills s
         join skill_versions sv on sv.tenant_id = s.tenant_id and sv.id = s.active_version_id
-       where s.tenant_id = ${tenantId} and s.id = ${requested.id} and sv.version = ${requested.version}
+       where s.tenant_id = ${tenantId} and s.id = ${requested.id}
+         and (${requested.version}::text is null or sv.version = ${requested.version})
          and s.status = 'published' and sv.status = 'published'
          and (
            not (sv.manifest ? 'installationId')
@@ -287,7 +319,7 @@ export class PostgresSkillService {
          )
     `
     if (!row) throw skillNotFound('Skill 不存在、未发布或已停用')
-    if (!row.visible) throw authorizationDenied('当前用户角色不可使用所选 Skill')
+    if (!row.visible) throw authorizationDenied('你不在所选 Skill 的可见范围内，不可使用')
     return { id: row.id, reference: `${row.skillId}@${row.version}` }
   }
 
@@ -319,45 +351,35 @@ export class PostgresSkillService {
    * Skill 广场与之后的执行前复核。`roleIds` 为 null 表示全员；否则须为非空、现存且启用的角色。
    * 只约束员工选用，Agent 固定引用不受限。
    */
-  async setVisibleRoles(input: { skillId: string; roleIds: unknown; reason: unknown; actor: string }) {
+  /**
+   * 管理员设置 Skill 可见范围（功能规则 5.3，RO-S2）：Skill 级配置，不随版本固定，立即作用于
+   * Skill 广场与之后的执行前复核。须为全体员工或非空的部门与人员。只约束员工选用，Agent 固定引用不受限。
+   */
+  async setVisibility(input: { skillId: string; visibility: unknown; reason: unknown; actor: string }) {
     const actor = await this.requireActor(input.actor)
     assertSkillId(input.skillId)
     const reason = typeof input.reason === 'string' ? input.reason.trim() : ''
     if (!reason || reason.length > 500) throw skillInvalid('请填写 1～500 字的调整原因')
-    const roleIds = await this.normalizeVisibleRoles(input.roleIds)
-    const updated = await this.database<{ id: string }[]>`
-      update skills set visible_role_ids = ${roleIds ? this.database.json(roleIds) : null}, updated_at = now()
-       where tenant_id = ${tenantId} and id = ${input.skillId}
-       returning id
-    `
-    if (!updated.length) throw skillNotFound(`Skill 不存在：${input.skillId}`)
+    const visibility = await this.normalizeSkillVisibility(input.visibility)
+    await this.database.begin(async transaction => {
+      const [found] = await transaction<{ id: string }[]>`
+        select id from skills where tenant_id = ${tenantId} and id = ${input.skillId} for update
+      `
+      if (!found) throw skillNotFound(`Skill 不存在：${input.skillId}`)
+      await replaceVisibility(transaction, 'skill', input.skillId, visibility, actor.id)
+      await transaction`update skills set updated_at = now() where tenant_id = ${tenantId} and id = ${input.skillId}`
+    })
+    const saved = await readOneVisibility(this.database, 'skill', input.skillId)
     await this.audit(actor.id, 'skill.visibility.update', input.skillId, 'success',
-      `可见范围：${roleIds ? roleIds.join('、') : '全员'}；原因：${reason}`)
+      `可见范围：${describeVisibility(saved)}；原因：${reason}`)
     return this.requireSkill(input.skillId)
   }
 
-  /** 可见角色：null 为全员；否则须为非空、现存且启用的角色 ID 列表。 */
-  async normalizeVisibleRoles(value: unknown): Promise<string[] | null> {
-    if (value === null) return null
-    if (!Array.isArray(value) || !value.length || value.some(role => typeof role !== 'string' || !role.trim())) {
-      throw skillInvalid('可见角色须为非空的角色 ID 列表；全员可见时传 null')
-    }
-    const roleIds = unique(value as string[])
-    const found = await this.database<{ id: string }[]>`
-      select id from roles where tenant_id = ${tenantId} and status = 'active' and id in ${this.database(roleIds)}
-    `
-    const missing = roleIds.filter(role => !found.some(row => row.id === role))
-    if (missing.length) throw skillInvalid(`角色不存在或已停用：${missing.join('、')}`)
-    return roleIds
-  }
-
-  /** SQL 条件：Skill（别名 s）对这些角色可见。空角色列表只能看到全员可见的 Skill。 */
-  private visibleTo(roleIds: string[]) {
-    if (!roleIds.length) return this.database`s.visible_role_ids is null`
-    return this.database`(s.visible_role_ids is null or exists (
-      select 1 from jsonb_array_elements_text(s.visible_role_ids) visible(role_id)
-       where visible.role_id in ${this.database(roleIds)}
-    ))`
+  /** Skill 可见范围：全体员工，或非空的部门与人员。 */
+  async normalizeSkillVisibility(value: unknown) {
+    const visibility = await normalizeVisibility(this.database, value, 'Skill 可见范围')
+    if (isEmptyVisibility(visibility)) throw skillInvalid('请选择全体员工，或至少一个部门或人员')
+    return visibility
   }
 
   async getSkillVersions(): Promise<SkillVersionRecord[]> {
@@ -760,16 +782,33 @@ export class PostgresSkillService {
   }
 
   async assertPublishedReferences(references: string[]): Promise<void> {
-    for (const reference of unique(references)) {
-      const { id, version } = parseReference(reference)
-      const [row] = await this.database<{ id: string }[]>`
-        select sv.id from skills s
-        join skill_versions sv on sv.tenant_id = s.tenant_id and sv.skill_id = s.id
-         where s.tenant_id = ${tenantId} and s.id = ${id} and s.status = 'published'
-           and sv.version = ${version} and sv.status = 'published'
-      `
-      if (!row) throw skillConflict(`Agent 引用的 Skill 不存在、未发布或已停用：${reference}`, 'skill_dependency_unavailable')
-    }
+    const [missing] = await this.unpublishedReferences(references)
+    if (missing) throw skillConflict(`Agent 引用的 Skill 不存在、未发布或已停用：${missing}`, 'skill_dependency_unavailable')
+  }
+
+  /** 不存在、未发布或已停用的引用，按原顺序返回；一次查询校验全部引用（运行快照每次都会调用）。 */
+  async unpublishedReferences(references: string[]): Promise<string[]> {
+    // 格式错误的引用（例如缺少版本号的旧数据）同样记为不可用，不中断其余引用的校验。
+    const malformed: string[] = []
+    const parsed = unique(references).flatMap(reference => {
+      try {
+        return [{ reference, ...parseReference(reference) }]
+      } catch {
+        malformed.push(reference)
+        return []
+      }
+    })
+    if (!parsed.length) return malformed
+    const rows = await this.database<{ id: string; version: string }[]>`
+      select s.id, sv.version from skills s
+      join skill_versions sv on sv.tenant_id = s.tenant_id and sv.skill_id = s.id
+       where s.tenant_id = ${tenantId} and s.id in ${this.database(unique(parsed.map(item => item.id)))}
+         and s.status = 'published'
+         and sv.version in ${this.database(unique(parsed.map(item => item.version)))} and sv.status = 'published'
+    `
+    const published = new Set(rows.map(row => `${row.id}@${row.version}`))
+    const unpublished = new Set([...malformed, ...parsed.filter(item => !published.has(`${item.id}@${item.version}`)).map(item => item.reference)])
+    return unique(references).filter(reference => unpublished.has(reference))
   }
 
   /**
@@ -822,9 +861,9 @@ export class PostgresSkillService {
           { skillName: row.name, missing },
         )
       }
-      const artifactContent = row.manifest.artifact ? await this.requireArtifactStore().read(row.manifest.artifact) : null
+      const artifactInstructions = row.manifest.artifact ? await this.publishedArtifactInstructions(row.manifest.artifact) : null
       pending.push(...(row.manifest.dependencies ?? []))
-      resolved.push({ id, name: row.name, description: row.description, version, instructions: artifactContent?.instructions ?? row.instructions, tools: row.tools,
+      resolved.push({ id, name: row.name, description: row.description, version, instructions: artifactInstructions ?? row.instructions, tools: row.tools,
         ...(row.manifest.artifact ? { artifact: row.manifest.artifact, files: row.manifest.artifact.files, disableModelInvocation: row.manifest.artifact.disableModelInvocation } : {}), ...(row.manifest.dependencies?.length ? { dependencies: row.manifest.dependencies } : {}) })
     }
     return resolved
@@ -1118,7 +1157,7 @@ export class PostgresSkillService {
                   and installation.status = 'installed'
              ) as "isInstallationRoot",
              (sv.manifest ? 'installationId') as "strictTest", sv.test_prompt as "testPrompt",
-             s.covered_builtin_scenarios as "coveredBuiltinScenarios", s.visible_role_ids as "visibleRoleIds",
+             s.covered_builtin_scenarios as "coveredBuiltinScenarios",
              (sv.id = s.draft_version_id and sv.manifest ? 'submissionVersionId') as "submissionDraft",
              active.manifest->'artifact' as "activeArtifact",
              s.updated_at as "updatedAt"
@@ -1134,6 +1173,8 @@ export class PostgresSkillService {
        order by s.updated_at desc
     `
     for (const row of rows) if (row.artifact) row.instructions = (await this.requireArtifactStore().read(row.artifact)).instructions
+    const visibility = await readVisibility(this.database, 'skill', rows.map(row => row.id))
+    for (const row of rows) row.visibility = visibility.get(row.id)
     for (const row of rows) {
       if (row.activeVersion) row.missingPythonDependencies = await this.pythonDependencyGaps(`${row.id}@${row.activeVersion}`, row.activeArtifact)
     }
@@ -1219,7 +1260,7 @@ function toSkillDefinition(row: SkillRow): SkillDefinition {
     ...(row.dependencies?.length ? { dependencies: row.dependencies } : {}),
     testPrompt: row.testPrompt,
     coveredBuiltinScenarios: row.coveredBuiltinScenarios,
-    visibleRoleIds: row.visibleRoleIds,
+    visibility: row.visibility ?? emptyVisibility(),
     ...(row.submissionDraft ? { submissionDraft: true } : {}),
     ...(row.missingPythonDependencies?.length ? { missingPythonDependencies: row.missingPythonDependencies } : {}),
     updatedAt: formatDateTime(row.updatedAt),

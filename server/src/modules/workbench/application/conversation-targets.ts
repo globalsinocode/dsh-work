@@ -112,7 +112,7 @@ export function previewText(content: string) {
   return text.length > previewLength ? `${text.slice(0, previewLength - 1)}…` : text
 }
 
-function markdownToPlainText(content: string) {
+export function markdownToPlainText(content: string) {
   return content.split(/\r?\n/).flatMap(line => {
     if (/^\s*(```|~~~)/.test(line)) return []
     if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) return []

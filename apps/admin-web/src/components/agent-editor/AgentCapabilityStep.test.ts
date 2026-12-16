@@ -1,0 +1,84 @@
+import ElementPlus from 'element-plus'
+import { createPinia, setActivePinia } from 'pinia'
+import { defineComponent, h, ref } from 'vue'
+import { flushPromises, mount } from '@vue/test-utils'
+import { afterEach, expect, it, vi } from 'vitest'
+
+import { adminApi } from '@/api/client'
+import { provideAgentDraftEditor } from '@/composables/use-agent-draft'
+import { useAuthStore } from '@/stores/auth'
+import type { AgentAccess, AgentDefinition } from '@/types/domain'
+import AgentCapabilityStep from './AgentCapabilityStep.vue'
+
+afterEach(() => vi.restoreAllMocks())
+
+const agent: AgentDefinition = {
+  id: 'agent-capability-ui', name: '质量异常分析助手', description: '分析质量异常并给出 8D 报告初稿与改进建议。', owner: '陈默',
+  department: 'platform', visibility: '全体员工', allowWorkspaceJoin: true,
+  status: 'published', version: '1.1.0', activeVersion: '1.0.0', pendingVersionStatus: 'draft',
+  welcomeMessage: '', examplePrompts: ['帮我分析这批来料不良'], systemPrompt: '你是质量异常分析助手，只依据员工提供的数据分析原因。',
+  workInstructions: '', maxOutputBytes: 65536, maxToolCalls: 20, timeoutSeconds: 600,
+  skills: [], capabilities: { webSearchEnabled: true, webFetchEnabled: false }, mcpScope: { mode: 'none', connectorIds: [] },
+  updatedAt: '2026-12-08 08:00', revision: '1',
+}
+
+const access: AgentAccess = {
+  agentId: agent.id, revision: 3, principalId: 'principal-1', principalStatus: 'active',
+  visibility: { all: true, departments: [], users: [] },
+  capabilities: [
+    { key: 'switch:webSearch', kind: 'switch', label: '联网搜索', approved: false, platformDefault: false },
+    { key: 'knowledge', kind: 'knowledge', label: '检索企业知识库', approved: true, platformDefault: true },
+  ],
+  routines: [],
+} as AgentAccess
+
+async function mountStep() {
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  useAuthStore().$patch({ permissions: ['admin:write'] })
+  vi.spyOn(adminApi, 'getAgentLimits').mockRejectedValue(new Error('offline'))
+  vi.spyOn(adminApi, 'getAgentCapabilities').mockResolvedValue([
+    { key: 'webSearch', apiField: 'webSearchEnabled', label: '联网搜索', switchLabel: '允许联网搜索', description: '' },
+    { key: 'webFetch', apiField: 'webFetchEnabled', label: '读取网页', switchLabel: '允许读取网页', description: '' },
+  ])
+  vi.spyOn(adminApi, 'getAgentAccess').mockResolvedValue(access)
+  vi.spyOn(adminApi, 'getRuntimeLimits').mockResolvedValue([{ id: 'runtime-1', name: '默认 Runtime', timeoutSeconds: 300 }])
+  const update = vi.spyOn(adminApi, 'updateAgentAccess').mockImplementation(async (_id, input) => ({
+    ...access, revision: 4,
+    capabilities: access.capabilities.map(item => ({ ...item, approved: input.approvedCapabilities?.includes(item.key) ?? item.approved })),
+  }))
+  const Host = defineComponent({
+    setup() {
+      provideAgentDraftEditor(ref(agent), { canEdit: ref(true) })
+      return () => h(AgentCapabilityStep, { agentId: agent.id })
+    },
+  })
+  const wrapper = mount(Host, { attachTo: document.body, global: { plugins: [pinia, ElementPlus], stubs: { teleport: true } } })
+  await flushPromises()
+  return { wrapper, update }
+}
+
+it('Skill、MCP 与高级配置以紧凑分段切换，高级配置显示开关与实际生效的运行超时', async () => {
+  const { wrapper } = await mountStep()
+  const tabs = wrapper.get('[role="tablist"][aria-label="能力分类"]').findAll('[role="tab"]')
+  expect(tabs.map(tab => tab.text().replace(/\s+/g, ''))).toEqual(['Skill0', 'MCP连接0', '高级配置'])
+  await tabs[2]!.trigger('click')
+  expect(wrapper.get('[data-testid="advanced-summary"]').text()).toBe('开启 2/3 · 600 秒 · 20 次调用 · 64 KB')
+  // Runtime 的单次执行超时更短：提示实际生效的超时（RP-E2E-06）。
+  expect(wrapper.get('[data-testid="agent-effective-timeout"]').text()).toContain('实际 300 秒')
+  wrapper.unmount()
+})
+
+it('开启即批准：编辑人无权批准的开关显示“待批准”，平台管理员可就地批准', async () => {
+  const { wrapper, update } = await mountStep()
+  await wrapper.findAll('[role="tab"]')[2]!.trigger('click')
+  const webSearch = wrapper.findAll('.cap-switch').find(item => item.text().includes('联网搜索'))!
+  expect(webSearch.text()).toContain('待批准')
+  await webSearch.findAll('button').find(button => button.text() === '批准')!.trigger('click')
+  await flushPromises()
+  expect(update).toHaveBeenCalledWith(agent.id, expect.objectContaining({
+    expectedRevision: 3, approvedCapabilities: ['knowledge', 'switch:webSearch'],
+  }))
+  expect(wrapper.findAll('.cap-switch').find(item => item.text().includes('联网搜索'))!.text()).not.toContain('待批准')
+  wrapper.unmount()
+})

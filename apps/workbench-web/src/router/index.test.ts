@@ -18,11 +18,10 @@ describe('workbench authentication routes', () => {
   })
 
   it('routes employees to the AI colleague catalog', () => {
-    const route = router.resolve('/agents')
+    const route = router.resolve('/c/agents')
 
-    expect(route.name).toBe('agents')
+    expect(route.name).toBe('collab-agents')
     expect(route.meta.title).toBe('AI 同事')
-    expect(route.meta.section).toBe('员工工作台')
   })
 })
 
@@ -50,6 +49,5 @@ describe('Android App native pages', () => {
   it('serves the notifications page', () => {
     const route = router.resolve('/c/notifications')
     expect(route.name).toBe('collab-notifications')
-    expect(route.meta.mode).toBe('collab')
   })
 })

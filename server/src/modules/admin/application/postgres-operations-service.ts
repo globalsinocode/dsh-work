@@ -1,3 +1,5 @@
+import { formatMonthDayTimeZh } from '../../../domain/date-format.ts'
+import { tenantId } from '../../../domain/tenant.ts'
 import type { AttemptModelUsageLine } from '../../run/model-usage-meter-port.ts'
 import { randomUUID } from 'node:crypto'
 
@@ -24,7 +26,6 @@ import { requireAdminModuleActor } from '../../authorization/admin-actor.ts'
 import { redactSensitiveText, sanitizeSafeMetadata } from '../../../security/safe-observability.ts'
 import { dependencyUnavailable, invalidRequest, notFound, stateConflict } from '../../../domain/request-errors.ts'
 
-const tenantId = 'tenant-dsh-work'
 
 export interface RuntimeMutationSnapshot {
   runtimeId: string
@@ -287,10 +288,15 @@ export class PostgresOperationsService {
   }
 
   async getSessions(input: SessionListQuery = {}): Promise<SessionListPage> {
-    const query = input.query?.trim().slice(0, 100) ?? ''
-    const status = sessionStatusFilters.has(input.status ?? '') ? (input.status ?? '') : ''
-    const workspace = input.workspace?.trim().slice(0, 100) ?? ''
-    const user = input.user?.trim().slice(0, 100) ?? ''
+    // 按运行或会话定位时忽略其余筛选，免得“已定位”却被员工、状态等筛选挡掉。
+    const targeted = Boolean(input.runId?.trim() || input.sessionId?.trim())
+    const query = targeted ? '' : input.query?.trim().slice(0, 100) ?? ''
+    const status = !targeted && sessionStatusFilters.has(input.status ?? '') ? (input.status ?? '') : ''
+    const workspace = targeted ? '' : input.workspace?.trim().slice(0, 100) ?? ''
+    const user = targeted ? '' : input.user?.trim().slice(0, 100) ?? ''
+    // 按运行编号或会话编号定位（错误记录定位优化 EL3）：只列该运行所在的会话；找不到时列表为空。
+    const runId = input.runId?.trim().slice(0, 128) ?? ''
+    const sessionId = input.sessionId?.trim().slice(0, 128) ?? ''
     const page = clampInteger(input.page, 1, 1_000_000, 1)
     const pageSize = clampInteger(input.pageSize, 1, 500, 10)
     const offset = (page - 1) * pageSize
@@ -298,6 +304,17 @@ export class PostgresOperationsService {
     // 接口沿用 awaiting_approval，库里的等待态是 'waiting'（0061 迁移约束），此前该计数与筛选恒为 0。
     const dbStatus = status === 'awaiting_approval' ? 'waiting' : status
     return this.database.begin(async (transaction) => {
+      let target = sessionId
+      let located: SessionListPage['located']
+      if (runId) {
+        const [run] = await transaction<{ sessionId: string }[]>`
+          select session_id as "sessionId" from runs where tenant_id = ${tenantId} and id = ${runId}`
+        target = run?.sessionId ?? '#none'
+        located = run ? { runId, sessionId: run.sessionId } : null
+      } else if (sessionId) {
+        const [session] = await transaction<{ id: string }[]>`select id from sessions where tenant_id = ${tenantId} and id = ${sessionId}`
+        located = session ? { runId: null, sessionId: session.id } : null
+      }
       const [summary] = await transaction<{
         total: number; active: number; awaitingApproval: number; failed: number
       }[]>`
@@ -326,6 +343,7 @@ export class PostgresOperationsService {
                and (${workspace} = '' or s.workspace_id = ${workspace})
                and (${user} = '' or s.created_by = ${user}
                     or exists (select 1 from runs ur where ur.tenant_id = s.tenant_id and ur.session_id = s.id and ur.requested_by = ${user}))
+               and (${target} = '' or s.id = ${target})
                and (${dbStatus} = '' or coalesce(latest.status, 'queued') = ${dbStatus})
                and (${query} = '' or s.title ilike ${like} or s.id ilike ${like}
                     or u.display_name ilike ${like} or a.name ilike ${like}
@@ -369,6 +387,7 @@ export class PostgresOperationsService {
            and (${workspace} = '' or s.workspace_id = ${workspace})
            and (${user} = '' or s.created_by = ${user}
                 or exists (select 1 from runs ur where ur.tenant_id = s.tenant_id and ur.session_id = s.id and ur.requested_by = ${user}))
+           and (${target} = '' or s.id = ${target})
            and (${dbStatus} = '' or coalesce(latest.status, 'queued') = ${dbStatus})
            and (${query} = '' or s.title ilike ${like} or s.id ilike ${like}
                 or u.display_name ilike ${like} or a.name ilike ${like}
@@ -413,6 +432,7 @@ export class PostgresOperationsService {
         summary: summary ?? { total: 0, active: 0, awaitingApproval: 0, failed: 0 },
         facets: { workspaces },
         ...(user ? { filterUser: filterUser ?? null } : {}),
+        ...(located !== undefined ? { located } : {}),
       }
     })
   }
@@ -811,5 +831,5 @@ function auditObjectType(action: string) {
     : 'platform'
 }
 function formatDateTime(value: Date) {
-  return new Intl.DateTimeFormat('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }).format(value)
+  return formatMonthDayTimeZh(value)
 }

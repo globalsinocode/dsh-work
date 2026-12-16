@@ -35,7 +35,7 @@ const WORKDAYS = [1, 2, 3, 4, 5]
 const ACTIVE_RUN_STATUSES = ['queued', 'running', 'waiting', 'cancel_requested']
 
 export function defaultScheduleDraft(): ScheduleDraft {
-  return { mode: 'daily', timeOfDay: '09:00', weekdays: [1] }
+  return { mode: 'manual', timeOfDay: '09:00', weekdays: [1] }
 }
 
 function isWorkdays(weekdays: number[] | undefined): boolean {

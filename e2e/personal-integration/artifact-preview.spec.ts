@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { openAgentChat, send } from './agent-chat'
 
 // EX-ARTIFACT-07 / EX-ARTIFACT-08（P1）：Office/PDF 成果查看解析文本、图片成果预览，对话中在右栏打开。真实 PostgreSQL、HTTP 接口与
 // 成果发布流程；合成 Runtime（不调用模型），解析文本来自测试用解析器替身（不启动容器）。
@@ -10,10 +11,8 @@ function reply(page: Page, prompt: string) {
 
 test('P1: Office artifacts and images preview in the conversation side panel and in 我的文件', async ({ page }) => {
   const prompt = `P1-成果达成 P1-办公成果-${crypto.randomUUID().slice(0, 8)}`
-  await page.goto('/workbench')
-  await page.getByLabel('对话输入').fill(prompt)
-  await page.getByRole('button', { name: '发送消息', exact: true }).click()
-  await expect(page).toHaveURL(/\/conversations\/run-/)
+  await openAgentChat(page)
+  await send(page, prompt)
   const answer = reply(page, prompt)
   await expect(answer.getByText(/成果已登记/)).toBeVisible()
 
@@ -69,15 +68,14 @@ test('P1: Office artifacts and images preview in the conversation side panel and
   await expect(filesDialog).toBeHidden()
 })
 
-test('P1: the preview gives way to 对话详情 and becomes a drawer on narrow screens', async ({ page }) => {
+test('P1: the preview sits beside the chat and becomes a drawer on narrow screens', async ({ page }) => {
   const prompt = `P1-成果达成 P1-办公成果-${crypto.randomUUID().slice(0, 8)}`
-  await page.goto('/workbench')
-  await page.getByLabel('对话输入').fill(prompt)
-  await page.getByRole('button', { name: '发送消息', exact: true }).click()
+  await openAgentChat(page)
+  await send(page, prompt)
   const answer = reply(page, prompt)
   await expect(answer.getByText(/成果已登记/)).toBeVisible()
 
-  // 宽屏：右栏与对话并排，输入框仍可用；「对话详情」与预览同在右侧，打开一个就收起另一个。
+  // 宽屏：右栏与对话并排，输入框仍可用。
   await answer.getByRole('button', { name: '预览成果 华东营收.xlsx' }).click()
   const panel = page.getByRole('complementary', { name: '成果预览：华东营收.xlsx' })
   await expect(panel.getByRole('cell', { name: '华东', exact: true })).toBeVisible()
@@ -100,12 +98,8 @@ test('P1: the preview gives way to 对话详情 and becomes a drawer on narrow s
   await page.keyboard.press('Escape')
   await expect(panel.getByRole('button', { name: '全屏查看' })).toBeVisible()
   await expect.poll(async () => (await panel.boundingBox())?.x).toBe(panelBox.x)
-
-  await page.getByRole('button', { name: '对话详情' }).click()
-  await expect(page.getByRole('dialog', { name: '对话详情' })).toBeVisible()
+  await panel.getByRole('button', { name: '关闭成果预览' }).click()
   await expect(panel).toHaveCount(0)
-  await page.keyboard.press('Escape')
-  await expect(page.getByRole('dialog', { name: '对话详情' })).toBeHidden()
 
   // 窄屏：改为覆盖在对话上的抽屉，Esc 收起。
   await page.setViewportSize({ width: 1024, height: 768 })
@@ -116,8 +110,9 @@ test('P1: the preview gives way to 对话详情 and becomes a drawer on narrow s
   await page.keyboard.press('Escape')
   await expect(drawer).toBeHidden()
 
-  // 手机宽度：全屏。
+  // 手机宽度：预览全屏。
   await page.setViewportSize({ width: 390, height: 844 })
+  await expect(page.getByRole('region', { name: /^与 .+ 的对话$/ })).toBeVisible()
   await answer.getByRole('button', { name: '预览成果 季度经营报告.docx' }).click()
   const sheet = page.getByRole('dialog', { name: '成果预览：季度经营报告.docx' })
   await expect(sheet.getByText('华东区收入同比增长 12%。')).toBeVisible()

@@ -111,7 +111,7 @@ try {
   })
   mcpService = new PostgresMcpConnectorService(database, runtime, operations, secrets)
   const mcp = mcpService
-  const agents = new PostgresAgentService(database, operations, undefined, mcp)
+  const agents = new PostgresAgentService(database, undefined, mcp)
   const agentMembers = new PostgresWorkspaceAgentMemberService(database, authorization, agents)
   orchestration = new RunOrchestrationService(
     runs, conversations, new ModelGovernanceService(new PostgresModelGovernanceRepository(database)),
@@ -126,8 +126,8 @@ try {
     values (${actorId}, ${tenantId}, ${`directory:${actorId}`}, 'PF-07 一次性测试用户', null, 'active', 'local', true)
   `
   await database`
-    insert into user_roles (tenant_id, user_id, role_id, source_key)
-    values (${tenantId}, ${actorId}, 'role-employee', 'local')
+    insert into user_roles (tenant_id, user_id, role_id)
+    values (${tenantId}, ${actorId}, 'role-employee') on conflict do nothing
   `
   await database`
     insert into workspaces (id, tenant_id, name, description, workspace_type, created_by, status)
@@ -147,7 +147,7 @@ try {
       id, name: `一次性 ${suffix} 范围验证`,
       description: '仅在可丢弃本地服务中核对 Agent 的 MCP 使用范围。',
       owner: actorId, department: '验收', 
-      visibleRoleIds: ['role-employee'], 
+      visibility: { all: true }, 
       executionRoleIds: ['role-employee'], executionDataScopes: ['workspace:authorized'],
       welcomeMessage: '', examplePrompts: ['检查本次任务结果'],
       systemPrompt: '你是一次性 MCP 范围验收助手。只执行本次明确要求的任务，并核对结果。',

@@ -1,20 +1,27 @@
+import { tenantId } from '../../domain/tenant.ts'
 import { randomUUID } from 'node:crypto'
 
 import type { DatabaseClient, DatabaseTransaction } from '../../infrastructure/postgres/database.ts'
+import type { McpSkipReason } from '../../domain/types.ts'
 import { requireAdminModuleActor } from '../authorization/admin-actor.ts'
 import { assertAgentCapabilityWithinActor } from './agent-access-service.ts'
-import { resolveAudienceCeiling } from '../authorization/agent-audience-ceiling.ts'
 import type { PostgresSkillService } from '../skill/postgres-skill-service.ts'
 import type { McpScopePort } from '../tool/postgres-mcp-connector-service.ts'
 import type { PostgresAgentService } from './postgres-agent-service.ts'
 import type { ReleaseTrialResult, ReleaseTrialRunner } from './release-trial-runner.ts'
-import { unavailableSkillTools } from '../runtime/builtin-tools.ts'
-import type { AgentMcpScope } from '../../domain/types.ts'
+import { agentVersionOrderDesc } from './agent-version-number.ts'
 import { RequestError, invalidRequest, notFound, stateConflict } from '../../domain/request-errors.ts'
+import { appendAgentAudit } from './agent-audit.ts'
+import { assertAgentMutationRevision, retireAbandonedCandidates } from './agent-rows.ts'
+import {
+  evaluateReleaseChecks, failedChecksMessage, loadVersion, sameBehavior,
+  type ReleaseCheck, type VersionShape,
+} from './agent-release-checks.ts'
+import { AGENT_RELEASE_LIMITS } from './agent-release-limits.ts'
 
-const tenantId = 'tenant-dsh-work'
-const MAX_TEST_CASES = 20
-const MAX_TEST_CASE_CHARS = 2000
+export type { ReleaseCheck } from './agent-release-checks.ts'
+
+const { maxTestCases: MAX_TEST_CASES, maxTestCaseChars: MAX_TEST_CASE_CHARS, maxNoteChars: MAX_NOTE_CHARS } = AGENT_RELEASE_LIMITS
 /** Answers are kept in full for review up to this size. */
 const MAX_OUTPUT_CHARS = 64 * 1024
 
@@ -48,6 +55,8 @@ export interface ValidationCase {
   verdictAt: string | null
   startedAt: string | null
   finishedAt: string | null
+  /** 没有加载的员工个人授权 MCP（MCP 员工个人授权方案 5.2）：按操作人自己的授权加载（UA7）。 */
+  mcpSkips: Array<{ connectorId: string; name: string; reason: McpSkipReason; authorizable: boolean }>
 }
 
 export interface AgentValidation {
@@ -64,15 +73,6 @@ export interface AgentValidation {
   publishable: boolean
 }
 
-export interface ReleaseCheck {
-  id: 'audience' | 'roles' | 'principal' | 'dependencies' | 'authorization' | 'mcp' | 'cases' | 'bindings'
-  label: string
-  passed: boolean
-  detail: string
-  /** 不阻断验证的提示，例如有能力在验证范围之外。 */
-  warning?: string
-}
-
 export interface PlannedCase {
   source: ValidationCaseSource
   sourceRef: string | null
@@ -81,6 +81,8 @@ export interface PlannedCase {
 
 export interface AgentReleaseOverview {
   agentId: string
+  /** agents.revision：放弃草稿等改动 Agent 的操作原样回传。 */
+  revision: string
   activeVersion: { id: string; version: string } | null
   /** The editable working version (a draft, or the frozen candidate when nothing was edited since). */
   draft: { id: string; version: string; status: 'draft' | 'candidate' } | null
@@ -88,6 +90,11 @@ export interface AgentReleaseOverview {
   candidate: { id: string; version: string } | null
   /** A newer draft exists than the candidate under validation. */
   draftChanged: boolean
+  /**
+   * 工作版本与当前版本只有员工端展示内容（欢迎语、示例问题）不同：可以沿用当前版本的验证结果直接发布。
+   * 值为沿用的当前版本号；行为有变化或尚未发布时为 null。
+   */
+  catalogOnlyChangeOf: string | null
   testCases: Array<{ id: string; prompt: string }>
   /** Cases the next validation would run, from the working version. */
   plannedCases: PlannedCase[]
@@ -110,17 +117,13 @@ export interface AgentVersionHistoryItem {
   active: boolean
 }
 
-interface VersionShape {
-  id: string
-  agentId: string
-  version: string
-  status: 'draft' | 'candidate' | 'published' | 'disabled'
-  skills: string[]
-  webSearchEnabled: boolean
-  projectTasksEnabled: boolean
-  examplePrompts: string[]
-  mcpScope: AgentMcpScope | null
+export interface AgentVersionHistoryPage {
+  items: AgentVersionHistoryItem[]
+  /** 下一页游标（本页最后一个版本的 id）；null 表示没有更多。 */
+  nextCursor: string | null
 }
+
+const VERSION_HISTORY_PAGE_MAX = 100
 
 interface CaseRow {
   id: string
@@ -156,6 +159,13 @@ interface ValidationRow {
   completedAt: Date | null
 }
 
+interface AgentPointers {
+  revision: number
+  activeVersionId: string | null
+  activeVersion: string | null
+  draftVersionId: string | null
+}
+
 function validationBlocked(message: string) {
   return new RequestError(409, 'validation_blocked', message)
 }
@@ -164,11 +174,15 @@ function iso(value: Date | null): string | null {
   return value ? value.toISOString() : null
 }
 
+/** 自动判定通过时写入的判定说明；判定人为空，管理端和审计都能看出不是人工判定。 */
+const AUTO_PASS_NOTE = '机器检查全部通过，自动判定'
+const FAILED_CHECKS = { runRecorded: false, executionSucceeded: false, outputNonEmpty: false }
+
 /**
  * S3 验证与发布：点「验证」时草稿原地冻结为不可变的 candidate，案例（示例问题、主动任务
  * 提示词、自定义测试问题）在后台经 Run/Attempt → Runtime Adapter → DSH 并行执行；
- * 每个案例留下固定三项机器检查，管理员逐项判定，全部通过后发布。验证结论只绑定
- * 不可变的版本 ID，不再需要指纹、候选修订或封存修订。
+ * 每个案例留下固定三项机器检查，管理员判定，全部通过后发布。验证结论只绑定不可变的版本 ID。
+ * 只改员工端展示内容（欢迎语、示例问题）时可沿用当前版本的验证结果直接发布。
  */
 export class PostgresAgentValidationService {
   private readonly database: DatabaseClient
@@ -194,48 +208,55 @@ export class PostgresAgentValidationService {
   /* ---------- Reading ---------- */
 
   async getOverview(agentId: string): Promise<AgentReleaseOverview> {
-    const [agent] = await this.database<{
-      activeVersionId: string | null; activeVersion: string | null
-      draftVersionId: string | null; draftVersion: string | null; draftStatus: VersionShape['status'] | null
-    }[]>`
-      select a.active_version_id as "activeVersionId", active.version as "activeVersion",
-             a.draft_version_id as "draftVersionId", draft.version as "draftVersion", draft.status as "draftStatus"
-        from agents a
-        left join agent_versions active on active.tenant_id = a.tenant_id and active.id = a.active_version_id
-        left join agent_versions draft on draft.tenant_id = a.tenant_id and draft.id = a.draft_version_id
-       where a.tenant_id = ${tenantId} and a.id = ${agentId}
-    `
+    const agent = await this.readPointers(this.database, agentId)
     if (!agent) throw notFound(`Agent 不存在：${agentId}`)
     const validation = await this.latestValidation(agentId)
-    const working = agent.draftVersionId ? await this.loadVersion(agent.draftVersionId) : null
+    const working = agent.draftVersionId ? await loadVersion(this.database, agent.draftVersionId) : undefined
+    const editable = working && (working.status === 'draft' || working.status === 'candidate') ? working : undefined
     const candidate = working?.status === 'candidate'
       ? { id: working.id, version: working.version }
       : validation && ['running', 'completed'].includes(validation.status)
         ? { id: validation.agentVersionId, version: validation.version }
         : null
+    const testCases = await this.listTestCases(agentId)
     return {
       agentId,
+      revision: String(agent.revision),
       activeVersion: agent.activeVersionId ? { id: agent.activeVersionId, version: agent.activeVersion ?? '' } : null,
-      draft: working && (working.status === 'draft' || working.status === 'candidate')
-        ? { id: working.id, version: working.version, status: working.status }
-        : null,
+      draft: editable ? { id: editable.id, version: editable.version, status: editable.status as 'draft' | 'candidate' } : null,
       candidate,
       draftChanged: Boolean(candidate && working?.status === 'draft'),
-      testCases: await this.listTestCases(agentId),
-      plannedCases: working ? await this.plannedCases(agentId, working) : [],
-      checks: working ? await this.checkVersion(agentId, working) : [],
-      usesMcp: Boolean(working && working.mcpScope?.mode !== 'none'),
+      catalogOnlyChangeOf: editable ? await this.catalogOnlyChangeOf(this.database, agent, editable) : null,
+      testCases,
+      plannedCases: working ? await this.plannedCases(agentId, working, testCases) : [],
+      checks: working ? await this.evaluate(this.database, agentId, working) : [],
+      usesMcp: Boolean(working && working.mcpScope && working.mcpScope.mode !== 'none'),
       validation,
     }
   }
 
   async getValidation(agentId: string, validationId: string): Promise<AgentValidation> {
     const row = await this.requireValidation(agentId, validationId)
-    await this.reconcile(row.id)
-    return this.toValidation((await this.requireValidation(agentId, validationId)))
+    if (row.status === 'running') {
+      await this.reconcile(row.id)
+      return this.toValidation(await this.requireValidation(agentId, validationId))
+    }
+    return this.toValidation(row)
   }
 
-  async listVersions(agentId: string): Promise<AgentVersionHistoryItem[]> {
+  /**
+   * 版本历史，版本号从高到低，按游标分页：`before` 为上一页最后一个版本的 id，
+   * `nextCursor` 为 null 表示没有更多。不传 `limit` 时返回全部。
+   */
+  async listVersions(agentId: string, options: { limit?: number; before?: string | null } = {}): Promise<AgentVersionHistoryPage> {
+    const limit = options.limit === undefined ? undefined : Math.min(Math.max(Math.trunc(options.limit), 1), VERSION_HISTORY_PAGE_MAX)
+    const before = options.before?.trim() || null
+    if (before) {
+      const [cursor] = await this.database<{ id: string }[]>`
+        select id from agent_versions where tenant_id = ${tenantId} and agent_id = ${agentId} and id = ${before}
+      `
+      if (!cursor) throw invalidRequest('版本分页游标无效，请刷新后重试')
+    }
     const rows = await this.database<(Omit<AgentVersionHistoryItem, 'createdAt' | 'publishedAt'> & {
       createdAt: Date; publishedAt: Date | null
     })[]>`
@@ -248,11 +269,16 @@ export class PostgresAgentValidationService {
         left join users creator on creator.tenant_id = av.tenant_id and creator.id = av.created_by
         left join users publisher on publisher.tenant_id = av.tenant_id and publisher.id = av.published_by
        where av.tenant_id = ${tenantId} and av.agent_id = ${agentId}
-       order by split_part(av.version, '.', 1)::integer desc,
-                split_part(av.version, '.', 2)::integer desc,
-                split_part(av.version, '.', 3)::integer desc
+         ${before ? this.database`and (split_part(av.version, '.', 1)::integer, split_part(av.version, '.', 2)::integer,
+                split_part(av.version, '.', 3)::integer) < (
+           select split_part(c.version, '.', 1)::integer, split_part(c.version, '.', 2)::integer,
+                  split_part(c.version, '.', 3)::integer
+             from agent_versions c where c.tenant_id = ${tenantId} and c.id = ${before})` : this.database``}
+       order by ${agentVersionOrderDesc(this.database, 'av.version')}
+       ${limit ? this.database`limit ${limit + 1}` : this.database``}
     `
-    return rows.map(row => ({
+    const page = limit ? rows.slice(0, limit) : rows
+    const items = page.map(row => ({
       ...row,
       createdBy: row.createdBy ?? '',
       createdAt: row.createdAt.toISOString(),
@@ -260,6 +286,7 @@ export class PostgresAgentValidationService {
       publishedBy: row.publishedBy ?? null,
       active: Boolean(row.active),
     }))
+    return { items, nextCursor: limit && rows.length > limit ? items[items.length - 1]!.id : null }
   }
 
   /* ---------- Custom test questions ---------- */
@@ -275,14 +302,53 @@ export class PostgresAgentValidationService {
       const [agent] = await tx`select id from agents where tenant_id = ${tenantId} and id = ${agentId} for update`
       if (!agent) throw notFound(`Agent 不存在：${agentId}`)
       await tx`delete from agent_test_cases where tenant_id = ${tenantId} and agent_id = ${agentId}`
-      for (const [position, prompt] of values.entries()) {
-        await tx`
-          insert into agent_test_cases (id, tenant_id, agent_id, position, prompt, created_by)
-          values (${`agent-test-case-${randomUUID()}`}, ${tenantId}, ${agentId}, ${position}, ${prompt}, ${actor.id})
-        `
-      }
+      if (values.length) await tx`
+        insert into agent_test_cases ${tx(values.map((prompt, position) => ({
+          id: `agent-test-case-${randomUUID()}`, tenant_id: tenantId, agent_id: agentId, position, prompt, created_by: actor.id,
+        })))}
+      `
+      await appendAgentAudit(tx, { actorId: actor.id, action: 'agent.validation.test-cases', agentId, detail: `自定义测试问题 ${values.length} 条` })
     })
-    await this.audit(actor.id, 'agent.validation.test-cases', agentId, `自定义测试问题 ${values.length} 条`)
+    return this.getOverview(agentId)
+  }
+
+  /* ---------- Drafts ---------- */
+
+  /**
+   * 放弃工作草稿，回到当前版本：可编辑草稿直接删除；已冻结的候选版本取消其进行中的验证并停用（内容保留）。
+   * 从未发布的 Agent 只有这一个版本，不能放弃。
+   */
+  async discardDraft(agentId: string, userId: string, expectedRevision?: string): Promise<AgentReleaseOverview> {
+    const actor = await requireAdminModuleActor(this.database, userId, 'agent', 'write')
+    const cancelledRuns: string[] = []
+    await this.database.begin(async tx => {
+      const agent = await this.readPointers(tx, agentId, true)
+      if (!agent) throw notFound(`Agent 不存在：${agentId}`)
+      assertAgentMutationRevision(agent, expectedRevision)
+      if (!agent.draftVersionId) throw stateConflict('当前没有待发布的草稿')
+      if (!agent.activeVersionId) throw stateConflict('尚未发布的 Agent 只有这一个版本，不能放弃草稿')
+      const working = await loadVersion(tx, agent.draftVersionId)
+      await tx`
+        update agents set draft_version_id = null, revision = revision + 1, updated_at = now()
+         where tenant_id = ${tenantId} and id = ${agentId}
+      `
+      cancelledRuns.push(...await this.supersedeLiveValidations(tx, agentId, '草稿已放弃'))
+      if (working?.status === 'draft') {
+        // 未冻结的草稿没有验证记录，通常直接删除；若已被其他记录引用（例如主动任务选了它），改为停用保留。
+        try {
+          await tx.savepoint(sp => sp`delete from agent_versions where tenant_id = ${tenantId} and id = ${working.id} and status = 'draft'`)
+        } catch (error) {
+          if ((error as { code?: string }).code !== '23503') throw error
+          await tx`update agent_versions set status = 'disabled' where tenant_id = ${tenantId} and id = ${working.id} and status = 'draft'`
+        }
+      }
+      await retireAbandonedCandidates(tx, agentId)
+      await appendAgentAudit(tx, {
+        actorId: actor.id, action: 'agent.draft.discard', agentId,
+        detail: `放弃待发布版本 v${working?.version ?? '—'}，回到当前版本 v${agent.activeVersion ?? '—'}`,
+      })
+    })
+    await this.cancelRuns(cancelledRuns, '草稿已放弃，取消未完成的验证案例')
     return this.getOverview(agentId)
   }
 
@@ -294,28 +360,23 @@ export class PostgresAgentValidationService {
    */
   async startValidation(agentId: string, userId: string): Promise<AgentReleaseOverview> {
     const actor = await requireAdminModuleActor(this.database, userId, 'agent', 'write')
-    const [agent] = await this.database<{ draftVersionId: string | null }[]>`
-      select draft_version_id as "draftVersionId" from agents where tenant_id = ${tenantId} and id = ${agentId}
-    `
+    const agent = await this.readPointers(this.database, agentId)
     if (!agent) throw notFound(`Agent 不存在：${agentId}`)
-    if (!agent.draftVersionId) throw stateConflict('当前 Agent 没有待验证的草稿；先编辑配置生成新版本')
-    const working = await this.loadVersion(agent.draftVersionId)
+    const working = agent.draftVersionId ? await loadVersion(this.database, agent.draftVersionId) : undefined
     if (!working || (working.status !== 'draft' && working.status !== 'candidate')) {
       throw stateConflict('当前 Agent 没有待验证的草稿；先编辑配置生成新版本')
     }
-    const checks = await this.checkVersion(agentId, working)
-    const failed = checks.filter(check => !check.passed)
-    if (failed.length) throw validationBlocked(`验证前检查未通过：${failed.map(check => `${check.label}（${check.detail}）`).join('；')}`)
+    const blocked = failedChecksMessage(await this.evaluate(this.database, agentId, working), '验证前检查未通过')
+    if (blocked) throw validationBlocked(blocked)
     const cases = await this.plannedCases(agentId, working)
 
     const supersededRuns: string[] = []
-    const { validationId, versionId, version } = await this.database.begin(async tx => {
+    const validationId = await this.database.begin(async tx => {
       const [locked] = await tx<{ draftVersionId: string | null }[]>`
         select draft_version_id as "draftVersionId" from agents
          where tenant_id = ${tenantId} and id = ${agentId} for update
       `
       if (locked?.draftVersionId !== working.id) throw stateConflict('草稿已变化，请刷新后重新验证')
-      const target = { id: working.id, version: working.version }
       if (working.status === 'draft') {
         const frozen = await tx`
           update agent_versions set status = 'candidate'
@@ -324,45 +385,31 @@ export class PostgresAgentValidationService {
         `
         if (!frozen.length) throw stateConflict('草稿已变化，请刷新后重新验证')
       }
-      const live = await tx<{ id: string }[]>`
-        update agent_validations set status = 'superseded', completed_at = coalesce(completed_at, now())
-         where tenant_id = ${tenantId} and agent_id = ${agentId} and status in ('running', 'completed')
-        returning id
-      `
-      if (live.length) {
-        const pending = await tx<{ runId: string }[]>`
-          update agent_validation_cases set status = 'cancelled', finished_at = now(),
-                 error = coalesce(error, '已开始新的验证')
-           where tenant_id = ${tenantId} and validation_id = any(${live.map(item => item.id)})
-             and status in ('queued', 'running')
-          returning run_id as "runId"
-        `
-        supersededRuns.push(...pending.map(item => item.runId).filter(Boolean))
-      }
+      supersededRuns.push(...await this.supersedeLiveValidations(tx, agentId, '已开始新的验证'))
       const sessionId = `admin-session-${randomUUID()}`
       await tx`
         insert into sessions (id, tenant_id, created_by, title, status, audience, workspace_id, agent_version_id)
-        values (${sessionId}, ${tenantId}, ${actor.id}, ${`验证 ${agentId} v${target.version}`}, 'active', 'admin', null, null)
+        values (${sessionId}, ${tenantId}, ${actor.id}, ${`验证 ${agentId} v${working.version}`}, 'active', 'admin', null, null)
       `
       const id = `agent-validation-${randomUUID()}`
       await tx`
         insert into agent_validations (id, tenant_id, agent_id, agent_version_id, session_id, status, created_by)
-        values (${id}, ${tenantId}, ${agentId}, ${target.id}, ${sessionId}, 'running', ${actor.id})
+        values (${id}, ${tenantId}, ${agentId}, ${working.id}, ${sessionId}, 'running', ${actor.id})
       `
-      for (const [position, item] of cases.entries()) {
-        await tx`
-          insert into agent_validation_cases (id, tenant_id, validation_id, position, source, source_ref, prompt)
-          values (${`agent-validation-case-${randomUUID()}`}, ${tenantId}, ${id}, ${position},
-                  ${item.source}, ${item.sourceRef}, ${item.prompt})
-        `
-      }
-      return { validationId: id, versionId: target.id, version: target.version }
+      if (cases.length) await tx`
+        insert into agent_validation_cases ${tx(cases.map((item, position) => ({
+          id: `agent-validation-case-${randomUUID()}`, tenant_id: tenantId, validation_id: id, position,
+          source: item.source, source_ref: item.sourceRef, prompt: item.prompt,
+        })))}
+      `
+      await retireAbandonedCandidates(tx, agentId)
+      await appendAgentAudit(tx, {
+        actorId: actor.id, action: 'agent.validation.start', agentId,
+        detail: `验证 v${working.version}（${working.id}），${cases.length} 个案例`,
+      })
+      return id
     })
-    for (const runId of supersededRuns) {
-      await this.runner?.systemCancelRun(runId, 'system_revoke', '已开始新的验证，取消旧验证中未完成的案例').catch(() => undefined)
-    }
-    await this.audit(actor.id, 'agent.validation.start', agentId,
-      `验证 v${version}（${versionId}），${cases.length} 个案例`)
+    await this.cancelRuns(supersededRuns, '已开始新的验证，取消旧验证中未完成的案例')
     const rows = await this.caseRows(validationId)
     for (const row of rows) await this.startCase(validationId, row, actor.id)
     return this.getOverview(agentId)
@@ -371,7 +418,7 @@ export class PostgresAgentValidationService {
   async rerunCase(agentId: string, validationId: string, caseId: string, userId: string): Promise<AgentValidation> {
     const actor = await requireAdminModuleActor(this.database, userId, 'agent', 'write')
     const validation = await this.requireLiveValidation(agentId, validationId)
-    await this.reconcile(validation.id)
+    if (validation.status === 'running') await this.reconcile(validation.id)
     const row = (await this.caseRows(validation.id)).find(item => item.id === caseId)
     if (!row) throw notFound(`验证案例不存在：${caseId}`)
     if (row.status === 'queued' || row.status === 'running') throw stateConflict('该案例仍在运行，结束后才能重跑')
@@ -380,7 +427,7 @@ export class PostgresAgentValidationService {
        where tenant_id = ${tenantId} and id = ${validation.id} and status in ('running', 'completed')
     `
     await this.startCase(validation.id, row, actor.id)
-    await this.audit(actor.id, 'agent.validation.rerun', agentId, `重跑案例 ${row.position + 1}`)
+    await appendAgentAudit(this.database, { actorId: actor.id, action: 'agent.validation.rerun', agentId, detail: `重跑案例 ${row.position + 1}` })
     return this.getValidation(agentId, validation.id)
   }
 
@@ -391,58 +438,54 @@ export class PostgresAgentValidationService {
     const actor = await requireAdminModuleActor(this.database, userId, 'agent', 'write')
     if (input.verdict !== 'passed' && input.verdict !== 'failed') throw invalidRequest('判定只能是 passed 或 failed')
     const note = typeof input.note === 'string' ? input.note.trim() : ''
-    if (note.length > 2000) throw invalidRequest('判定说明最多 2000 字')
+    if (note.length > MAX_NOTE_CHARS) throw invalidRequest(`判定说明最多 ${MAX_NOTE_CHARS} 字`)
     if (input.verdict === 'failed' && !note) throw invalidRequest('判为不通过时必须填写原因')
     const validation = await this.requireLiveValidation(agentId, validationId)
-    await this.reconcile(validation.id)
+    if (validation.status === 'running') await this.reconcile(validation.id)
     const row = (await this.caseRows(validation.id)).find(item => item.id === caseId)
     if (!row) throw notFound(`验证案例不存在：${caseId}`)
     if (row.status === 'queued' || row.status === 'running') throw stateConflict('案例尚未运行结束，不能判定')
     if (input.verdict === 'passed' && !allChecksPassed(row)) {
       throw stateConflict('机器检查未全部通过（留下运行记录、执行成功、回答非空），不能判为通过')
     }
-    const updated = await this.database`
-      update agent_validation_cases
-         set verdict = ${input.verdict}, verdict_note = ${note || null}, verdict_by = ${actor.id}, verdict_at = now()
-       where tenant_id = ${tenantId} and id = ${caseId} and validation_id = ${validation.id}
-         and status not in ('queued', 'running') and run_count = ${row.runCount}
-      returning id
-    `
-    if (!updated.length) throw stateConflict('案例已重新运行，请刷新后再判定')
-    await this.audit(actor.id, 'agent.validation.verdict', agentId,
-      `案例 ${row.position + 1} 判为${input.verdict === 'passed' ? '通过' : `不通过：${note}`}`)
+    await this.database.begin(async tx => {
+      const updated = await tx`
+        update agent_validation_cases
+           set verdict = ${input.verdict as string}, verdict_note = ${note || null}, verdict_by = ${actor.id}, verdict_at = now()
+         where tenant_id = ${tenantId} and id = ${caseId} and validation_id = ${validation.id}
+           and status not in ('queued', 'running') and run_count = ${row.runCount}
+        returning id
+      `
+      if (!updated.length) throw stateConflict('案例已重新运行，请刷新后再判定')
+      await appendAgentAudit(tx, {
+        actorId: actor.id, action: 'agent.validation.verdict', agentId,
+        detail: `案例 ${row.position + 1} 判为${input.verdict === 'passed' ? '通过' : `不通过：${note}`}`,
+      })
+    })
     return this.getValidation(agentId, validation.id)
   }
 
   /**
-   * Publishes the validated candidate. All checks run again under the Agent and principal
-   * locks; publication moves the current-version pointer and never changes the version.
+   * Publishes the validated candidate. All checks run once, inside the transaction that holds the
+   * Agent and principal locks; publication moves the current-version pointer and never changes the version.
    */
   async publish(agentId: string, userId: string, input: { validationId: unknown; note?: unknown }): Promise<AgentReleaseOverview> {
     const actor = await requireAdminModuleActor(this.database, userId, 'agent', 'write')
-    // 发布把 Agent 的能力开放给可见角色：能力不能超过操作人（功能规则第 13 节）。
-    await assertAgentCapabilityWithinActor(this.database, actor.id, agentId)
     if (typeof input.validationId !== 'string' || !input.validationId) throw invalidRequest('缺少验证标识')
-    const note = typeof input.note === 'string' ? input.note.trim().slice(0, 2000) : ''
+    const note = readNote(input.note)
     const validation = await this.requireLiveValidation(agentId, input.validationId)
-    await this.reconcile(validation.id)
-    const candidate = await this.loadVersion(validation.agentVersionId)
-    if (!candidate || candidate.status !== 'candidate') throw stateConflict('待发布版本已变化，请重新验证')
-    const checks = (await this.checkVersion(agentId, candidate)).filter(check => check.id !== 'cases')
-    const failed = checks.filter(check => !check.passed)
-    if (failed.length) throw validationBlocked(`发布前检查未通过：${failed.map(check => `${check.label}（${check.detail}）`).join('；')}`)
+    if (validation.status === 'running') await this.reconcile(validation.id)
 
-    const version = await this.database.begin(async tx => {
-      const [agent] = await tx<{ draftVersionId: string | null; activeVersionId: string | null }[]>`
-        select draft_version_id as "draftVersionId", active_version_id as "activeVersionId"
-          from agents where tenant_id = ${tenantId} and id = ${agentId} for update
-      `
+    await this.database.begin(async tx => {
+      const agent = await this.readPointers(tx, agentId, true)
       if (!agent) throw notFound(`Agent 不存在：${agentId}`)
-      const [locked] = await tx<{ status: ValidationStatus; agentVersionId: string }[]>`
-        select status, agent_version_id as "agentVersionId" from agent_validations
+      const [locked] = await tx<{ status: ValidationStatus }[]>`
+        select status from agent_validations
          where tenant_id = ${tenantId} and id = ${validation.id} for update
       `
       if (!locked || locked.status !== 'completed') throw stateConflict('验证尚未完成或已被新的验证取代')
+      const candidate = await loadVersion(tx, validation.agentVersionId)
+      if (!candidate || candidate.status !== 'candidate') throw stateConflict('待发布版本已变化，请重新验证')
       const cases = await tx<{ status: ValidationCaseStatus; verdict: string | null; checks: Partial<ValidationChecks> }[]>`
         select status, verdict, checks from agent_validation_cases
          where tenant_id = ${tenantId} and validation_id = ${validation.id}
@@ -451,37 +494,50 @@ export class PostgresAgentValidationService {
       if (cases.some(item => item.verdict !== 'passed' || !allChecksPassed(item))) {
         throw stateConflict('全部案例判定通过后才能发布')
       }
-      await tx`
-        select id from execution_principals where tenant_id = ${tenantId} and kind = 'agent'
-          and agent_id = ${agentId} for update
-      `
-      await this.assertPublishable(tx, agentId, candidate)
-      const published = await tx`
-        update agent_versions set status = 'published', published_at = now(), published_by = ${actor.id}
-         where tenant_id = ${tenantId} and id = ${candidate.id} and status = 'candidate'
-        returning id
-      `
-      if (!published.length) throw stateConflict('待发布版本已变化，请刷新后重试')
-      // Publication does not re-enable a disabled Agent; that stays a separate action.
-      await tx`
-        update agents a
-           set active_version_id = av.id, name = av.name, description = av.description,
-               welcome_message = av.welcome_message,
-               draft_version_id = case when a.draft_version_id = av.id then null else a.draft_version_id end,
-               status = case when a.status = 'disabled' then 'disabled' else 'published' end,
-               updated_at = now()
-          from agent_versions av
-         where a.tenant_id = ${tenantId} and a.id = ${agentId}
-           and av.tenant_id = a.tenant_id and av.id = ${candidate.id}
-      `
+      await this.publishWithinTransaction(tx, actor.id, agentId, candidate)
       await tx`
         update agent_validations set status = 'published', completed_at = coalesce(completed_at, now())
          where tenant_id = ${tenantId} and id = ${validation.id}
       `
-      return candidate.version
+      await appendAgentAudit(tx, {
+        actorId: actor.id, action: 'agent.release.publish', agentId,
+        detail: `发布 v${candidate.version}（验证 ${validation.id}）${note ? `：${note}` : ''}`,
+      })
     })
-    await this.audit(actor.id, 'agent.release.publish', agentId,
-      `发布 v${version}（验证 ${validation.id}）${note ? `：${note}` : ''}`)
+    return this.getOverview(agentId)
+  }
+
+  /**
+   * 只改员工端展示内容（欢迎语、示例问题）的草稿：行为与当前版本相同，沿用当前版本的验证结果直接发布。
+   * 发布复核（岗位权限、能力依赖、MCP 范围）照常在事务内执行。
+   */
+  async publishCatalogChange(agentId: string, userId: string, input: { note?: unknown } = {}): Promise<AgentReleaseOverview> {
+    const actor = await requireAdminModuleActor(this.database, userId, 'agent', 'write')
+    const note = readNote(input.note)
+    const cancelledRuns: string[] = []
+    await this.database.begin(async tx => {
+      const agent = await this.readPointers(tx, agentId, true)
+      if (!agent) throw notFound(`Agent 不存在：${agentId}`)
+      const working = agent.draftVersionId ? await loadVersion(tx, agent.draftVersionId) : undefined
+      if (!working || (working.status !== 'draft' && working.status !== 'candidate')) throw stateConflict('当前没有待发布的草稿')
+      const reused = await this.catalogOnlyChangeOf(tx, agent, working)
+      if (!reused) throw validationBlocked('草稿改动了员工端展示内容以外的配置，需要验证后发布')
+      if (working.status === 'draft') {
+        const frozen = await tx`
+          update agent_versions set status = 'candidate'
+           where tenant_id = ${tenantId} and id = ${working.id} and status = 'draft'
+          returning id
+        `
+        if (!frozen.length) throw stateConflict('草稿已变化，请刷新后重试')
+      }
+      cancelledRuns.push(...await this.supersedeLiveValidations(tx, agentId, '已直接发布展示内容变更'))
+      await this.publishWithinTransaction(tx, actor.id, agentId, { ...working, status: 'candidate' })
+      await appendAgentAudit(tx, {
+        actorId: actor.id, action: 'agent.release.publish', agentId,
+        detail: `发布 v${working.version}：只改员工端展示内容（欢迎语、示例问题），沿用 v${reused} 的验证结果${note ? `：${note}` : ''}`,
+      })
+    })
+    await this.cancelRuns(cancelledRuns, '已直接发布，取消未完成的验证案例')
     return this.getOverview(agentId)
   }
 
@@ -490,12 +546,81 @@ export class PostgresAgentValidationService {
     const rows = await this.database<{ validationId: string }[]>`
       update agent_validation_cases
          set status = 'interrupted', error = '服务重启中断', finished_at = now(),
-             checks = ${this.database.json({ runRecorded: false, executionSucceeded: false, outputNonEmpty: false })}
+             checks = ${this.database.json(FAILED_CHECKS)}
        where tenant_id = ${tenantId} and status = 'queued' and run_id is null
       returning validation_id as "validationId"
     `
     for (const validationId of new Set(rows.map(row => row.validationId))) await this.finishIfDone(validationId)
     return { interrupted: rows.length }
+  }
+
+  /* ---------- Publication ---------- */
+
+  /**
+   * 发布事务的公共部分（已持有 Agent 行锁）：锁定执行身份，复核“授出不超过自身”与全部发布前检查，
+   * 把候选版本标为已发布并移动当前版本指针，停用被丢下的候选版本。
+   */
+  private async publishWithinTransaction(tx: DatabaseTransaction, actorId: string, agentId: string, candidate: VersionShape) {
+    await tx`
+      select id from execution_principals where tenant_id = ${tenantId} and kind = 'agent'
+        and agent_id = ${agentId} for update
+    `
+    // 发布把 Agent 的能力开放给可见角色：能力不能超过操作人（功能规则第 13 节）。
+    await assertAgentCapabilityWithinActor(tx, actorId, agentId)
+    const checks = (await this.evaluate(tx, agentId, candidate)).filter(check => check.id !== 'cases')
+    const blocked = failedChecksMessage(checks, '发布前检查未通过')
+    if (blocked) throw validationBlocked(blocked)
+    const published = await tx`
+      update agent_versions set status = 'published', published_at = now(), published_by = ${actorId}
+       where tenant_id = ${tenantId} and id = ${candidate.id} and status = 'candidate'
+      returning id
+    `
+    if (!published.length) throw stateConflict('待发布版本已变化，请刷新后重试')
+    // Publication does not re-enable a disabled Agent; that stays a separate action.
+    await tx`
+      update agents a
+         set active_version_id = av.id, name = av.agent_spec #>> '{metadata,name}',
+             description = av.agent_spec #>> '{metadata,description}',
+             welcome_message = coalesce(av.agent_spec #>> '{catalog,welcomeMessage}', ''),
+             draft_version_id = case when a.draft_version_id = av.id then null else a.draft_version_id end,
+             status = case when a.status = 'disabled' then 'disabled' else 'published' end,
+             revision = a.revision + 1, updated_at = now()
+        from agent_versions av
+       where a.tenant_id = ${tenantId} and a.id = ${agentId}
+         and av.tenant_id = a.tenant_id and av.id = ${candidate.id}
+    `
+    await retireAbandonedCandidates(tx, agentId)
+  }
+
+  /** 工作版本与当前版本只有展示内容不同时，返回沿用的当前版本号。 */
+  private async catalogOnlyChangeOf(sql: DatabaseClient | DatabaseTransaction, agent: AgentPointers, working: VersionShape): Promise<string | null> {
+    if (!agent.activeVersionId || working.id === agent.activeVersionId) return null
+    const active = await loadVersion(sql, agent.activeVersionId)
+    return active && sameBehavior(active, working) ? active.version : null
+  }
+
+  /** 取代进行中与已完成的验证，取消其未完成的案例；返回需要取消的 Run。 */
+  private async supersedeLiveValidations(tx: DatabaseTransaction, agentId: string, reason: string): Promise<string[]> {
+    const live = await tx<{ id: string }[]>`
+      update agent_validations set status = 'superseded', completed_at = coalesce(completed_at, now())
+       where tenant_id = ${tenantId} and agent_id = ${agentId} and status in ('running', 'completed')
+      returning id
+    `
+    if (!live.length) return []
+    const pending = await tx<{ runId: string | null }[]>`
+      update agent_validation_cases set status = 'cancelled', finished_at = now(),
+             error = coalesce(error, ${reason})
+       where tenant_id = ${tenantId} and validation_id = any(${live.map(item => item.id)})
+         and status in ('queued', 'running')
+      returning run_id as "runId"
+    `
+    return pending.flatMap(item => item.runId ? [item.runId] : [])
+  }
+
+  private async cancelRuns(runIds: string[], reason: string) {
+    for (const runId of runIds) {
+      await this.runner?.systemCancelRun(runId, 'system_revoke', reason).catch(() => undefined)
+    }
   }
 
   /* ---------- Case execution ---------- */
@@ -533,16 +658,13 @@ export class PostgresAgentValidationService {
         idempotencyKey: `${row.id}-${runCount}`,
         ...(routine?.timezone ? { timezone: routine.timezone } : {}),
       })
-      await this.database`
+      // 认领后验证被取代（supersede 会把案例改为 cancelled）：不再跟踪这次执行，立即取消刚创建的 Run。
+      const assigned = await this.database<{ id: string }[]>`
         update agent_validation_cases set status = 'running', run_id = ${runId}
          where tenant_id = ${tenantId} and id = ${row.id} and run_count = ${runCount} and status = 'queued'
+        returning id
       `
-      // 认领后验证被取代（supersede 会把案例改为 cancelled）：不再跟踪这次执行，立即取消刚创建的 Run。
-      const [assigned] = await this.database<{ id: string }[]>`
-        select id from agent_validation_cases
-         where tenant_id = ${tenantId} and id = ${row.id} and run_count = ${runCount} and run_id = ${runId}
-      `
-      if (!assigned) {
+      if (!assigned.length) {
         await this.runner.systemCancelRun(runId, 'system_revoke', '验证已被取代，取消本次案例执行').catch(() => undefined)
       }
     } catch (error) {
@@ -555,7 +677,7 @@ export class PostgresAgentValidationService {
     await this.database`
       update agent_validation_cases
          set status = 'failed', error = ${message.slice(0, 2000)}, finished_at = now(),
-             checks = ${this.database.json({ runRecorded: false, executionSucceeded: false, outputNonEmpty: false })}
+             checks = ${this.database.json(FAILED_CHECKS)}
        where tenant_id = ${tenantId} and id = ${caseId} and run_count = ${runCount} and status in ('queued', 'running')
     `
   }
@@ -563,7 +685,10 @@ export class PostgresAgentValidationService {
   /** Folds finished case Runs into their case rows. Safe to call repeatedly and concurrently. */
   private async reconcile(validationId: string): Promise<void> {
     if (!this.runner) return
-    const running = (await this.caseRows(validationId)).filter(row => row.status === 'running' && row.runId)
+    const running = await this.database<Pick<CaseRow, 'id' | 'runId' | 'runCount'>[]>`
+      select id, run_id as "runId", run_count as "runCount" from agent_validation_cases
+       where tenant_id = ${tenantId} and validation_id = ${validationId} and status = 'running' and run_id is not null
+    `
     for (const row of running) {
       const result = await this.runner.getReleaseTrialResult(row.runId!)
       if (!result) {
@@ -572,15 +697,32 @@ export class PostgresAgentValidationService {
       }
       const outcome = caseOutcome(result)
       if (!outcome) continue
-      await this.database`
-        update agent_validation_cases
-           set status = ${outcome.status}, attempt_id = ${result.attemptId},
-               checks = ${this.database.json(outcome.checks as never)},
-               output = ${result.output.slice(0, MAX_OUTPUT_CHARS)}, error = ${outcome.error},
-               finished_at = now()
-         where tenant_id = ${tenantId} and id = ${row.id} and run_id = ${row.runId}
-           and run_count = ${row.runCount} and status = 'running'
-      `
+      // 三项机器检查全部通过的案例自动判定为通过（系统判定，判定人为空）；管理员仍可改判为不通过。
+      const autoPass = outcome.status === 'succeeded' && allChecksPassed(outcome)
+      await this.database.begin(async tx => {
+        const [updated] = await tx<{ position: number; agentId: string }[]>`
+          update agent_validation_cases c
+             set status = ${outcome.status}, attempt_id = ${result.attemptId},
+                 checks = ${tx.json(outcome.checks as never)},
+                 output = ${result.output.slice(0, MAX_OUTPUT_CHARS)}, error = ${outcome.error},
+                 finished_at = now(),
+                 verdict = case when ${autoPass}::boolean then 'passed' else c.verdict end,
+                 verdict_note = case when ${autoPass}::boolean then ${AUTO_PASS_NOTE} else c.verdict_note end,
+                 verdict_by = case when ${autoPass}::boolean then null else c.verdict_by end,
+                 verdict_at = case when ${autoPass}::boolean then now() else c.verdict_at end
+            from agent_validations v
+           where c.tenant_id = ${tenantId} and c.id = ${row.id} and c.run_id = ${row.runId}
+             and c.run_count = ${row.runCount} and c.status = 'running'
+             and v.tenant_id = c.tenant_id and v.id = c.validation_id
+          returning c.position, v.agent_id as "agentId"
+        `
+        if (updated && autoPass) {
+          await appendAgentAudit(tx, {
+            actorType: 'system', actorId: 'system', action: 'agent.validation.auto_verdict', agentId: updated.agentId,
+            detail: `案例 ${updated.position + 1} 机器检查全部通过，自动判为通过`,
+          })
+        }
+      })
     }
     await this.finishIfDone(validationId)
   }
@@ -596,115 +738,27 @@ export class PostgresAgentValidationService {
     `
   }
 
-  /* ---------- Checks ---------- */
-
-  /** Checks of one version against the Agent's current access and dependencies. */
-  private async checkVersion(agentId: string, version: VersionShape): Promise<ReleaseCheck[]> {
-    const [agent] = await this.database<{ visibleRoleIds: string[] }[]>`
-      select visible_role_ids as "visibleRoleIds" from agents where tenant_id = ${tenantId} and id = ${agentId}
-    `
-    const audience = agent?.visibleRoleIds ?? []
-    const activeAudience = audience.length ? await this.database<{ id: string }[]>`
-      select id from roles where tenant_id = ${tenantId} and status = 'active' and id = any(${audience})
-    ` : []
-    const principal = await this.agents.getAgentExecutionPrincipal(agentId)
-    const missing: string[] = []
-    for (const reference of version.skills) {
-      try { await this.skills?.assertPublishedReferences([reference]) } catch { missing.push(reference) }
-    }
-    let authorizationError: string | undefined
-    // Validation runs under the audience ceiling, so what the declared capabilities need
-    // must be reachable by the visible roles too, not only granted to the Agent.
-    const ceiling = await resolveAudienceCeiling(this.database, agentId, principal)
-    // 项目空间 S0：团队空间按 Agent 全部岗位角色执行，可见角色以外的角色不在验证范围内。
-    const unverifiedRoleIds = principal.roleIds.filter(role => !ceiling.roleIds.includes(role))
-    const unverifiedRoles = unverifiedRoleIds.length ? await this.database<{ name: string }[]>`
-      select name from roles where tenant_id = ${tenantId} and status = 'active' and id = any(${unverifiedRoleIds})
-       order by name
-    ` : []
-    try {
-      if (this.skills && !missing.length) {
-        const runtimeSkills = await this.skills.resolveRuntimeSkills(version.skills)
-        const problems = unavailableSkillTools(runtimeSkills.flatMap(skill => skill.tools), version)
-        if (problems.length) authorizationError = `所选 Skill 需要的工具不可用：${problems.join('、')}`
-      }
-    } catch (error) {
-      authorizationError = error instanceof Error ? error.message : String(error)
-    }
-    let mcpError: string | undefined
-    if (version.mcpScope?.mode === 'selected') {
-      try {
-        if (!this.mcp) throw new Error('MCP Connector 服务未接入')
-        await this.mcp.resolveConnections(version.mcpScope)
-      } catch (error) {
-        mcpError = error instanceof Error ? error.message : String(error)
-      }
-    }
-    const examples = version.examplePrompts.filter(item => item.trim())
-    const audienceError = !audience.length ? '请在岗位权限中选择至少一个可见角色'
-      : activeAudience.length !== audience.length ? '可见角色包含不存在或已停用的角色' : undefined
-    return [
-      { id: 'audience', label: '可见角色', passed: !audienceError, detail: audienceError ?? `${audience.length} 个当前有效角色可以请求工作` },
-      // 岗位角色必填：Agent 作为 AI 员工必须由管理员明确授予至少一个当前有效的岗位角色（已停用的授予不计）。
-      {
-        id: 'roles', label: '岗位角色', passed: principal.roleIds.length > 0,
-        detail: principal.roleIds.length ? `持有 ${principal.roleIds.length} 个当前有效岗位角色` : '请在岗位权限中授予至少一个有效的岗位角色',
-      },
-      {
-        id: 'principal', label: '执行身份', passed: principal.status === 'active',
-        detail: principal.status === 'active' ? '执行身份有效' : '执行身份已停用',
-      },
-      {
-        id: 'dependencies', label: '能力依赖', passed: !missing.length,
-        detail: missing.length ? `不可用：${missing.join('、')}` : '所有 Skill 均为可用的已发布版本',
-      },
-      {
-        id: 'authorization', label: '能力所需授权', passed: !authorizationError,
-        detail: authorizationError ?? `已声明的能力都已获授权；验证按可见角色可及的权限执行（${ceiling.roleIds.length} 个角色、${ceiling.dataScopes.length} 个数据范围）`,
-        ...(unverifiedRoles.length ? {
-          warning: `岗位角色“${unverifiedRoles.map(role => role.name).join('、')}”不在可见角色内，验证不会覆盖这些角色。`,
-        } : {}),
-      },
-      {
-        id: 'mcp', label: 'MCP 范围', passed: !mcpError,
-        detail: mcpError ?? (version.mcpScope?.mode === 'none' ? '不使用 MCP' : '可用；验证中不执行 MCP 调用'),
-      },
-      {
-        id: 'cases', label: '验证案例', passed: examples.length > 0,
-        detail: examples.length ? `${examples.length} 条示例问题` : '至少需要 1 条员工端示例问题',
-      },
-    ]
-  }
-
-  /** Publication gate inside the locked transaction: current access and capability dependencies. */
-  private async assertPublishable(tx: DatabaseTransaction, agentId: string, candidate: VersionShape) {
-    const [agent] = await tx<{ visibleRoleIds: string[] }[]>`
-      select visible_role_ids as "visibleRoleIds" from agents where tenant_id = ${tenantId} and id = ${agentId}
-    `
-    const audience = agent?.visibleRoleIds ?? []
-    if (!audience.length) throw validationBlocked('发布前必须在岗位权限中配置可见角色')
-    const activeAudience = await tx<{ id: string }[]>`
-      select id from roles where tenant_id = ${tenantId} and status = 'active' and id = any(${audience})
-    `
-    if (activeAudience.length !== audience.length) throw validationBlocked('可见角色已失效，请在岗位权限中更新')
-    const principal = await this.agents.getAgentExecutionPrincipal(agentId, tx)
-    if (principal.status !== 'active') throw validationBlocked('Agent 执行身份已停用')
-    // 与验证前检查一致：岗位角色必填，验证后撤掉全部岗位角色时不能发布。
-    if (!principal.roleIds.length) throw validationBlocked('发布前必须在岗位权限中授予至少一个有效的岗位角色')
-    if (this.skills) {
-      const runtimeSkills = await this.skills.resolveRuntimeSkills(candidate.skills)
-      const problems = unavailableSkillTools(runtimeSkills.flatMap(skill => skill.tools), candidate)
-      if (problems.length) throw validationBlocked(`所选 Skill 需要的工具不可用：${problems.join('、')}`)
-    }
-    if (candidate.mcpScope?.mode === 'selected') {
-      if (!this.mcp) throw new Error('MCP Connector 服务未接入')
-      await this.mcp.resolveConnections(candidate.mcpScope)
-    }
-  }
-
   /* ---------- Queries ---------- */
 
-  private async plannedCases(agentId: string, version: VersionShape): Promise<PlannedCase[]> {
+  private evaluate(sql: DatabaseClient | DatabaseTransaction, agentId: string, version: VersionShape) {
+    return evaluateReleaseChecks({ agents: this.agents, skills: this.skills, mcp: this.mcp }, sql, agentId, version)
+  }
+
+  private async readPointers(sql: DatabaseClient | DatabaseTransaction, agentId: string, lock = false): Promise<AgentPointers | undefined> {
+    const [agent] = await sql<AgentPointers[]>`
+      select a.revision, a.active_version_id as "activeVersionId", active.version as "activeVersion",
+             a.draft_version_id as "draftVersionId"
+        from agents a
+        left join agent_versions active on active.tenant_id = a.tenant_id and active.id = a.active_version_id
+       where a.tenant_id = ${tenantId} and a.id = ${agentId}
+       ${lock ? sql`for update of a` : sql``}
+    `
+    return agent
+  }
+
+  private async plannedCases(
+    agentId: string, version: VersionShape, custom?: Array<{ id: string; prompt: string }>,
+  ): Promise<PlannedCase[]> {
     const examples = version.examplePrompts.map(prompt => prompt.trim()).filter(Boolean)
       .map(prompt => ({ source: 'example' as const, sourceRef: null, prompt }))
     const routines = await this.database<{ id: string; prompt: string | null }[]>`
@@ -712,12 +766,11 @@ export class PostgresAgentValidationService {
        where tenant_id = ${tenantId} and agent_id = ${agentId} and status <> 'disabled'
        order by created_at
     `
-    const custom = await this.listTestCases(agentId)
     return [
       ...examples,
       ...routines.filter(item => item.prompt?.trim())
         .map(item => ({ source: 'routine' as const, sourceRef: item.id, prompt: item.prompt!.trim() })),
-      ...custom.map(item => ({ source: 'custom' as const, sourceRef: item.id, prompt: item.prompt })),
+      ...(custom ?? await this.listTestCases(agentId)).map(item => ({ source: 'custom' as const, sourceRef: item.id, prompt: item.prompt })),
     ]
   }
 
@@ -728,24 +781,13 @@ export class PostgresAgentValidationService {
     `
   }
 
-  private async loadVersion(versionId: string): Promise<VersionShape | undefined> {
-    const [row] = await this.database<VersionShape[]>`
-      select id, agent_id as "agentId", version, status, skill_refs as skills,
-             web_search_enabled as "webSearchEnabled",
-             project_tasks_enabled as "projectTasksEnabled",
-             example_prompts as "examplePrompts", mcp_scope as "mcpScope"
-        from agent_versions where tenant_id = ${tenantId} and id = ${versionId}
-    `
-    return row
-  }
-
   private async latestValidation(agentId: string): Promise<AgentValidation | null> {
-    const [row] = await this.database<{ id: string }[]>`
-      select id from agent_validations where tenant_id = ${tenantId} and agent_id = ${agentId}
+    const [row] = await this.database<{ id: string; status: ValidationStatus }[]>`
+      select id, status from agent_validations where tenant_id = ${tenantId} and agent_id = ${agentId}
        order by (status in ('running', 'completed')) desc, created_at desc limit 1
     `
     if (!row) return null
-    await this.reconcile(row.id)
+    if (row.status === 'running') await this.reconcile(row.id)
     const validation = await this.validationRow(row.id)
     return validation ? this.toValidation(validation) : null
   }
@@ -789,8 +831,25 @@ export class PostgresAgentValidationService {
     `
   }
 
+  private async mcpSkips(attemptIds: string[]): Promise<Map<string, ValidationCase['mcpSkips']>> {
+    const byAttempt = new Map<string, ValidationCase['mcpSkips']>()
+    if (!attemptIds.length) return byAttempt
+    const rows = await this.database<Array<ValidationCase['mcpSkips'][number] & { attemptId: string }>>`
+      select s.attempt_id as "attemptId", s.connector_id as "connectorId", c.name, s.reason,
+             (c.deleted_at is null and c.status <> 'disabled') as authorizable
+        from mcp_attempt_skips s
+        join connectors c on c.tenant_id = s.tenant_id and c.id = s.connector_id
+       where s.tenant_id = ${tenantId} and s.attempt_id = any(${attemptIds})
+       order by c.name, c.id
+    `
+    for (const { attemptId, ...skip } of rows) byAttempt.set(attemptId, [...(byAttempt.get(attemptId) ?? []), skip])
+    return byAttempt
+  }
+
   private async toValidation(row: ValidationRow): Promise<AgentValidation> {
-    const cases = (await this.caseRows(row.id)).map(toCase)
+    const rows = await this.caseRows(row.id)
+    const skips = await this.mcpSkips(rows.flatMap(item => item.attemptId ? [item.attemptId] : []))
+    const cases = rows.map(item => toCase(item, skips.get(item.attemptId ?? '') ?? []))
     return {
       id: row.id,
       agentId: row.agentId,
@@ -806,17 +865,13 @@ export class PostgresAgentValidationService {
           && item.checks.runRecorded && item.checks.executionSucceeded && item.checks.outputNonEmpty),
     }
   }
-
-  private async audit(actorId: string, action: string, agentId: string, summary: string) {
-    await this.database`
-      insert into audit_events (id, tenant_id, actor_type, actor_id, action, object_type, object_id, result, trace_id, safe_context)
-      values (${`audit-${randomUUID()}`}, ${tenantId}, 'user', ${actorId}, ${action}, 'agent', ${agentId}, 'success',
-              ${`trace-${randomUUID()}`}, ${this.database.json({ summary })})
-    `
-  }
 }
 
-function allChecksPassed(row: { checks: Partial<ValidationChecks>; status?: string }) {
+function readNote(value: unknown) {
+  return typeof value === 'string' ? value.trim().slice(0, MAX_NOTE_CHARS) : ''
+}
+
+function allChecksPassed(row: { checks: Partial<ValidationChecks> }) {
   return row.checks.runRecorded === true && row.checks.executionSucceeded === true && row.checks.outputNonEmpty === true
 }
 
@@ -837,7 +892,7 @@ function caseOutcome(result: ReleaseTrialResult): {
   return { status: 'failed', checks, error: result.errorCode ? `执行失败（${result.errorCode}）` : '执行失败' }
 }
 
-function toCase(row: CaseRow): ValidationCase {
+function toCase(row: CaseRow, mcpSkips: ValidationCase['mcpSkips']): ValidationCase {
   const finished = !['queued', 'running'].includes(row.status)
   return {
     id: row.id,
@@ -862,5 +917,6 @@ function toCase(row: CaseRow): ValidationCase {
     verdictAt: iso(row.verdictAt),
     startedAt: iso(row.startedAt),
     finishedAt: iso(row.finishedAt),
+    mcpSkips,
   }
 }

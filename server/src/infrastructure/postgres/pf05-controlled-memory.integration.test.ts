@@ -44,7 +44,7 @@ test('PF-05 requires explicit consent and review, then fixes a retrievable versi
   assert.equal(candidate.status, 'pending')
   assert.deepEqual(await memory.resolveContext({
     query: '生成分析报告', userId: 'U00001', workspaceId: source.manifest.workspace_id,
-    agentVersionId: source.manifest.agent_version_id, roleIds: ['role-employee'],
+    agentVersionId: source.manifest.agent_version_id,
   }), [], 'unreviewed content must not enter Runtime context')
 
   const replay = await memory.submitCandidate({
@@ -73,7 +73,7 @@ test('PF-05 requires explicit consent and review, then fixes a retrievable versi
   assert.ok(approved.approvedVersionId)
   const resolved = await memory.resolveContext({
     query: '请生成分析报告并列出待确认数据', userId: 'U00001', workspaceId: source.manifest.workspace_id,
-    agentVersionId: source.manifest.agent_version_id, roleIds: ['role-employee'],
+    agentVersionId: source.manifest.agent_version_id,
   })
   assert.equal(resolved.length, 1)
   assert.equal(resolved[0]?.memoryVersionId, approved.approvedVersionId)
@@ -98,7 +98,7 @@ test('PF-05 requires explicit consent and review, then fixes a retrievable versi
   assert.notEqual(revised.approvedVersionId, approved.approvedVersionId)
   const latest = await memory.resolveContext({
     query: '请生成分析报告并列出待确认数据', userId: 'U00001', workspaceId: source.manifest.workspace_id,
-    agentVersionId: source.manifest.agent_version_id, roleIds: ['role-employee'],
+    agentVersionId: source.manifest.agent_version_id,
   })
   assert.ok(latest.some(item => item.memoryVersionId === revised.approvedVersionId), 'new Attempts use the current version')
   assert.equal(latest.some(item => item.memoryVersionId === approved.approvedVersionId), false)
@@ -182,7 +182,7 @@ test('AE-04 stages an Agent proposal but requires requester consent and admin re
   assert.equal(listed[0]?.id, first.proposalId)
   assert.deepEqual(await memory.resolveContext({
     query: '核对资料', userId: 'U00001', workspaceId: source.manifest.workspace_id,
-    agentVersionId: source.manifest.agent_version_id, roleIds: ['role-employee'],
+    agentVersionId: source.manifest.agent_version_id,
   }), [], 'an Agent proposal cannot directly enter future context')
   await assert.rejects(memory.submitCandidate({
     userId: 'U00001', attemptId: source.manifest.attempt_id, submissionKey: `wrong-${randomUUID()}`,
@@ -205,12 +205,12 @@ test('AE-04 stages an Agent proposal but requires requester consent and admin re
   }), (error: unknown) => typeof error === 'object' && error !== null && 'code' in error && error.code === 'MEMORY_PROPOSAL_CONFLICT')
   assert.deepEqual(await memory.resolveContext({
     query: '核对资料', userId: 'U00001', workspaceId: source.manifest.workspace_id,
-    agentVersionId: source.manifest.agent_version_id, roleIds: ['role-employee'],
+    agentVersionId: source.manifest.agent_version_id,
   }), [], 'employee consent is still insufficient without admin review')
   await memory.reviewCandidate({ candidateId: candidate.id, decision: 'approved', actor: 'U00001', resolutionKey: `review-${randomUUID()}` })
   assert.equal((await memory.resolveContext({
     query: '核对资料', userId: 'U00001', workspaceId: source.manifest.workspace_id,
-    agentVersionId: source.manifest.agent_version_id, roleIds: ['role-employee'],
+    agentVersionId: source.manifest.agent_version_id,
   })).length, 1)
 })
 
@@ -398,7 +398,7 @@ test('AE-04 revisions from a newer Agent Version advance one stable memory entry
   assert.equal(version?.version, 2)
   const resolved = await memory.resolveContext({
     query: '跨版本核对方法', userId: 'U00001', workspaceId: newSource.manifest.workspace_id,
-    agentVersionId: newSource.manifest.agent_version_id, roleIds: ['role-employee'],
+    agentVersionId: newSource.manifest.agent_version_id,
   })
   assert.equal(resolved[0]?.memoryVersionId, second.approvedVersionId)
 })
@@ -419,7 +419,7 @@ test('AE-04 disables, re-enables and rolls back a published experience by moving
   const mine = new Set([first.approvedVersionId, second.approvedVersionId])
   const resolve = async () => (await memory.resolveContext({
     query: '退款异常复核顺序', userId: 'U00001', workspaceId: source.manifest.workspace_id,
-    agentVersionId: source.manifest.agent_version_id, roleIds: ['role-employee'],
+    agentVersionId: source.manifest.agent_version_id,
   })).filter(item => mine.has(item.memoryVersionId))
   const references = async () => ({
     memory_context: await resolve(), user_context: source.manifest.user_context,
@@ -519,7 +519,7 @@ test('AE-04 approves a legacy pending candidate into the stable Agent entry afte
   assert.deepEqual(state, { entryCount: 1, oldCandidateKey: newer.memoryKey, versionCount: 2 })
   const resolved = await memory.resolveContext({
     query: '跨版本同名经验', userId: 'U00001', workspaceId: newSource.manifest.workspace_id,
-    agentVersionId: newSource.manifest.agent_version_id, roleIds: ['role-employee'],
+    agentVersionId: newSource.manifest.agent_version_id,
   })
   assert.deepEqual(resolved.filter(item => item.title === '跨版本同名经验').map(item => item.memoryVersionId),
     [older.approvedVersionId])
@@ -540,14 +540,14 @@ test('PF-05 withdrawal blocks new retrieval while preserving historical referenc
   })
   const before = await memory.resolveContext({
     query: '异常分析核对', userId: 'U00001', workspaceId: source.manifest.workspace_id,
-    agentVersionId: source.manifest.agent_version_id, roleIds: ['role-employee'],
+    agentVersionId: source.manifest.agent_version_id,
   })
   assert.ok(before.some(item => item.memoryVersionId === approved.approvedVersionId))
   const withdrawn = await memory.withdrawConsent({ userId: 'U00001', consentId: candidate.consentId })
   assert.equal(withdrawn.status, 'withdrawn')
   const after = await memory.resolveContext({
     query: '异常分析核对', userId: 'U00001', workspaceId: source.manifest.workspace_id,
-    agentVersionId: source.manifest.agent_version_id, roleIds: ['role-employee'],
+    agentVersionId: source.manifest.agent_version_id,
   })
   assert.equal(after.some(item => item.memoryVersionId === approved.approvedVersionId), false)
   await assert.rejects(
@@ -568,7 +568,7 @@ test('PF-05 withdrawal blocks new retrieval while preserving historical referenc
   assert.equal(approved.status, 'approved', 'the immutable review record remains historical evidence')
 })
 
-test('AE-04 shares reviewed memory across versions of the same Agent while preserving role and workspace ACL', async () => {
+test('AE-04 shares reviewed memory across versions of the same Agent while preserving workspace ACL', async () => {
   const source = await succeededFixture('acl')
   const candidate = await memory.submitCandidate({
     userId: 'U00001', attemptId: source.manifest.attempt_id, submissionKey: `submit-${randomUUID()}`,
@@ -579,13 +579,9 @@ test('AE-04 shares reviewed memory across versions of the same Agent while prese
   await memory.reviewCandidate({
     candidateId: candidate.id, decision: 'approved', actor: 'U00001', resolutionKey: `approve-${randomUUID()}`,
   })
-  assert.deepEqual(await memory.resolveContext({
-    query: '库存风险', userId: 'U00001', workspaceId: source.manifest.workspace_id,
-    agentVersionId: source.manifest.agent_version_id, roleIds: ['role-unrelated'],
-  }), [], 'current role ACL is mandatory')
   const inherited = await memory.resolveContext({
     query: '库存风险', userId: 'U00001', workspaceId: source.manifest.workspace_id,
-    agentVersionId: 'agent-version-dsh-work-assistant-output-1', roleIds: ['role-employee'],
+    agentVersionId: 'agent-version-dsh-work-assistant-output-1',
   })
   assert.equal(inherited.length, 1, 'a newer version of the same Agent inherits reviewed memory')
   await memory.assertCurrentReferences({
@@ -601,7 +597,7 @@ test('AE-04 shares reviewed memory across versions of the same Agent while prese
   try {
     assert.deepEqual(await memory.resolveContext({
       query: '库存风险', userId: 'U00001', workspaceId: source.manifest.workspace_id,
-      agentVersionId: 'agent-version-dsh-work-assistant-output-1', roleIds: ['role-employee'],
+      agentVersionId: 'agent-version-dsh-work-assistant-output-1',
     }), [], 'disabled Agent identity cannot retrieve inherited memory')
     await assert.rejects(memory.assertCurrentReferences({
       memory_context: inherited,
@@ -645,12 +641,12 @@ test('PF-05 never injects private memory into a team workspace', async () => {
   })
   const personal = await memory.resolveContext({
     query: '答复偏好', userId: 'U00001', workspaceId: 'ws-personal-U00001',
-    agentVersionId: source.manifest.agent_version_id, roleIds: ['role-employee'],
+    agentVersionId: source.manifest.agent_version_id,
   })
   assert.ok(personal.some(item => item.memoryVersionId === approved.approvedVersionId))
   assert.deepEqual(await memory.resolveContext({
     query: '答复偏好', userId: 'U00001', workspaceId: 'ws-supply',
-    agentVersionId: source.manifest.agent_version_id, roleIds: ['role-employee'],
+    agentVersionId: source.manifest.agent_version_id,
   }), [])
   await assert.rejects(
     memory.assertCurrentReferences({
@@ -664,42 +660,32 @@ test('PF-05 never injects private memory into a team workspace', async () => {
   )
 })
 
-test('PF-05 intersects current roles with the roles pinned by the source Attempt', async () => {
-  const source = await succeededFixture('role-revocation')
+test('PF-05 不再按角色过滤：员工须仍在 Agent 的可见范围内（RO-S5c）', async () => {
+  const source = await succeededFixture('agent-visibility')
   const candidate = await memory.submitCandidate({
     userId: 'U00001', attemptId: source.manifest.attempt_id, submissionKey: `submit-${randomUUID()}`,
-    kind: 'experience', title: '角色受控分析经验',
-    content: '这条经验只能在来源 Attempt 固定的角色仍然属于当前用户时进入运行上下文。',
+    kind: 'experience', title: '可见范围受控分析经验',
+    content: '这条经验只在员工仍能使用该 Agent 时进入运行上下文。',
     visibility: 'private', retentionDays: 30,
   })
   const approved = await memory.reviewCandidate({
     candidateId: candidate.id, decision: 'approved', actor: 'U00001', resolutionKey: `approve-${randomUUID()}`,
   })
-  const fixed = await memory.resolveContext({
-    query: '角色受控分析经验', userId: 'U00001', workspaceId: source.manifest.workspace_id,
-    agentVersionId: source.manifest.agent_version_id, roleIds: source.manifest.user_context.role_ids,
-  })
+  const query = {
+    query: '可见范围受控分析经验', userId: 'U00001', workspaceId: source.manifest.workspace_id,
+    agentVersionId: source.manifest.agent_version_id,
+  }
+  const fixed = await memory.resolveContext(query)
   assert.ok(fixed.some(item => item.memoryVersionId === approved.approvedVersionId))
 
-  const replacementRoleId = `role-memory-replacement-${randomUUID()}`
-  await database`
-    insert into roles (id, tenant_id, code, name, permissions)
-    values (${replacementRoleId}, ${tenantId}, ${replacementRoleId}, '替代工作台角色', '["workbench:use"]'::jsonb)
+  const agentId = 'agent-dsh-work-assistant'
+  const saved = await database<{ id: string; subjectType: string; subjectId: string | null }[]>`
+    select id, subject_type as "subjectType", subject_id as "subjectId" from resource_visibility_grants
+     where tenant_id = ${tenantId} and resource_type = 'agent' and resource_id = ${agentId}
   `
-  await database`
-    insert into user_roles (tenant_id, user_id, role_id)
-    values (${tenantId}, 'U00001', ${replacementRoleId})
-  `
-  await database`
-    delete from user_roles where tenant_id = ${tenantId} and user_id = 'U00001' and role_id = 'role-employee'
-  `
+  await database`delete from resource_visibility_grants where tenant_id = ${tenantId} and resource_type = 'agent' and resource_id = ${agentId}`
   try {
-    const afterRoleChange = await memory.resolveContext({
-      query: '角色受控分析经验', userId: 'U00001', workspaceId: source.manifest.workspace_id,
-      agentVersionId: source.manifest.agent_version_id, roleIds: source.manifest.user_context.role_ids,
-    })
-    assert.equal(afterRoleChange.some(item => item.memoryVersionId === approved.approvedVersionId), false,
-      'stale snapshot roles must not authorize a new retrieval')
+    assert.deepEqual(await memory.resolveContext(query), [], '不在 Agent 可见范围内时不检索受控记忆')
     await assert.rejects(
       memory.assertCurrentReferences({
         memory_context: fixed,
@@ -711,10 +697,12 @@ test('PF-05 intersects current roles with the roles pinned by the source Attempt
         && error.code === 'permission_denied',
     )
   } finally {
-    await database`
-      insert into user_roles (tenant_id, user_id, role_id)
-      values (${tenantId}, 'U00001', 'role-employee') on conflict do nothing
-    `
+    for (const grant of saved) {
+      await database`
+        insert into resource_visibility_grants (id, tenant_id, resource_type, resource_id, subject_type, subject_id)
+        values (${grant.id}, ${tenantId}, 'agent', ${agentId}, ${grant.subjectType}, ${grant.subjectId})
+      `
+    }
   }
 })
 
@@ -763,7 +751,7 @@ test('PF-05 requires current access to the source workspace at submission, revie
   })
   const before = await memory.resolveContext({
     query: '持续授权 来源经验', userId: 'U00001', workspaceId: 'ws-personal-U00001',
-    agentVersionId: source.manifest.agent_version_id, roleIds: ['role-employee'],
+    agentVersionId: source.manifest.agent_version_id,
   })
   assert.ok(before.some(item => item.memoryVersionId === approved.approvedVersionId))
   const unavailableMemory = new PostgresControlledMemoryService(database, {
@@ -775,7 +763,7 @@ test('PF-05 requires current access to the source workspace at submission, revie
   await assert.rejects(
     unavailableMemory.resolveContext({
       query: '持续授权 来源经验', userId: 'U00001', workspaceId: 'ws-personal-U00001',
-      agentVersionId: source.manifest.agent_version_id, roleIds: ['role-employee'],
+      agentVersionId: source.manifest.agent_version_id,
     }),
     /authorization database unavailable/,
     'an authorization infrastructure failure must not be disguised as an empty memory result',
@@ -784,7 +772,7 @@ test('PF-05 requires current access to the source workspace at submission, revie
   await database`delete from workspace_members where tenant_id = ${tenantId} and workspace_id = ${workspaceId} and user_id = 'U00001'`
   const afterRevocation = await memory.resolveContext({
     query: '持续授权 来源经验', userId: 'U00001', workspaceId: 'ws-personal-U00001',
-    agentVersionId: source.manifest.agent_version_id, roleIds: ['role-employee'],
+    agentVersionId: source.manifest.agent_version_id,
   })
   assert.equal(afterRevocation.some(item => item.memoryVersionId === approved.approvedVersionId), false)
   await assert.rejects(

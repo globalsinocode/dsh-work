@@ -9,8 +9,7 @@ import WorkspaceSettingsDialog from './WorkspaceSettingsDialog.vue'
 
 const members: WorkspaceMember[] = [
   { userId: 'u-owner', displayName: '林岚', role: 'owner', joinedAt: '2026-09-01T00:00:00.000Z' },
-  { userId: 'u-owner-2', displayName: '郑野', role: 'owner', joinedAt: '2026-09-01T06:00:00.000Z' },
-  { userId: 'u-admin', displayName: '周航', role: 'admin', joinedAt: '2026-09-02T00:00:00.000Z' },
+  { userId: 'u-member-2', displayName: '周航', role: 'member', joinedAt: '2026-09-02T00:00:00.000Z' },
   { userId: 'u-member', displayName: '陈默', role: 'member', joinedAt: '2026-09-03T00:00:00.000Z' },
 ]
 
@@ -72,7 +71,7 @@ describe('WorkspaceSettingsDialog', () => {
     expect(panel.find('[data-testid="settings-description"]').exists()).toBe(true)
     expect(panel.find('[data-testid="settings-save"]').exists()).toBe(true)
     expect(panel.find('[data-testid="settings-transfer"]').exists()).toBe(true)
-    // 退出区对负责人同样呈现，但唯一负责人会被引导先转交（TW-01）。
+    // 退出区对创建人同样呈现，但会被引导先转交（TW-01）。
     expect(panel.find('[data-testid="settings-exit"]').exists()).toBe(true)
   })
 
@@ -105,14 +104,15 @@ describe('WorkspaceSettingsDialog', () => {
     expect(update).not.toHaveBeenCalled()
   })
 
-  it('keeps settings read-only for admins and members, showing only their exit action', async () => {
+  it('lets members edit name and description but keeps transfer and archive with the creator', async () => {
     const wrapper = mountDialog({ currentUserRole: 'member' })
     await flushPromises()
     const panel = panelOf(wrapper)
 
-    expect(panel.find('[data-testid="settings-name"]').attributes('disabled')).toBeDefined()
-    expect(panel.find('[data-testid="settings-save"]').exists()).toBe(false)
+    expect(panel.find('[data-testid="settings-name"]').attributes('disabled')).toBeUndefined()
+    expect(panel.find('[data-testid="settings-save"]').exists()).toBe(true)
     expect(panel.find('[data-testid="settings-transfer"]').exists()).toBe(false)
+    expect(panel.find('[data-testid="settings-archive"]').exists()).toBe(false)
     expect(panel.find('[data-testid="settings-exit"]').exists()).toBe(true)
     expect(panel.text()).toContain('贡献')
   })
@@ -132,7 +132,7 @@ describe('WorkspaceSettingsDialog', () => {
     await flushPromises()
 
     expect(ElMessageBox.confirm).toHaveBeenCalled()
-    expect(vi.mocked(ElMessageBox.confirm).mock.calls[0]?.[0]).toContain('普通成员')
+    expect(vi.mocked(ElMessageBox.confirm).mock.calls[0]?.[0]).toContain('新的创建人')
     expect(transfer).toHaveBeenCalledWith('ws-team', { toUserId: 'u-member' })
     expect(wrapper.emitted('transferred')).toBeTruthy()
   })
@@ -151,7 +151,7 @@ describe('WorkspaceSettingsDialog', () => {
     expect(transfer).not.toHaveBeenCalled()
   })
 
-  it('blocks exit for the only owner and requires a transfer first (TW-01)', async () => {
+  it('blocks exit for the creator and requires a transfer first (TW-01)', async () => {
     const exit = vi.spyOn(workbenchApi, 'exitWorkspace')
     const wrapper = mountDialog({ currentUserRole: 'owner', members: [members[0]!] })
     await flushPromises()
@@ -161,7 +161,7 @@ describe('WorkspaceSettingsDialog', () => {
     await panel.find('[data-testid="settings-exit"]').trigger('click')
     await flushPromises()
 
-    expect(panel.text()).toContain('需先转交负责人')
+    expect(panel.text()).toContain('需先转交创建人')
     expect(exit).not.toHaveBeenCalled()
   })
 

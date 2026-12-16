@@ -64,13 +64,11 @@ export interface RuntimeManifest {
   manifest_version: '1.0'
   /** Admin-authored, immutable expectations for one trial scenario. */
   test_scenario?: SkillTestScenario
-  purpose?: AdminRunPurpose | 'automation' | 'agent-routine' | 'session-summary' | 'project-archive' | 'prompt-enhancement'
+  purpose?: AdminRunPurpose | 'automation' | 'agent-routine' | 'session-summary' | 'prompt-enhancement'
   /** EX-02: the Session and last message a `session-summary` run summarizes. */
   summary_target?: { session_id: string; covered_through_message_id: string }
   /** 提示词增强系统运行的目标业务记录与可选对象。 */
   prompt_enhancement_target?: { enhancement_id: string; agent_version_id?: string; skill_version_id?: string }
-  /** 项目空间 S2：`project-archive` 运行所整理的项目空间与整理批次。 */
-  archive_target?: { workspace_id: string; update_id: string }
   installation_source?: string
   /** 管理端安装助手选择的根包分类；只能由平台写入，不交给模型生成。 */
   installation_category?: string
@@ -171,7 +169,7 @@ export interface RuntimeManifest {
   /** PF-05 reviewed, ACL-filtered memory versions fixed for this Attempt. */
   memory_context?: RuntimeControlledMemory[]
   /**
-   * 项目空间 S1/S2：项目任务线程的执行固定当时的项目简报与项目档案版本，至少携带其一。参考资料，不是操作授权。
+   * 项目空间 S1/S2：项目任务线程的执行固定当时的项目简报版本。参考资料，不是操作授权。
    */
   project_context?: {
     brief?: {
@@ -180,13 +178,6 @@ export interface RuntimeManifest {
       content: string
       content_sha256: string
       due_date: string | null
-    }
-    /** 项目空间 S2：执行时的项目档案版本（条目列表）。参考资料，不是操作授权。 */
-    archive?: {
-      version_id: string
-      version_no: number
-      items: string[]
-      items_sha256: string
     }
   }
   model_route_id?: string | null
@@ -293,8 +284,19 @@ export interface McpConnectionSnapshot {
   server_name: string
   transport: 'streamable-http'
   endpoint: string
-  auth_type: 'none' | 'bearer'
+  /**
+   * `user_token`、`user_oauth`：员工个人授权（MCP 员工个人授权方案 5.4）。快照不含凭据，Worker 启动时按 Manifest 的员工解析；
+   * 没有能力清单，`capability_digest` 固定为全 0。
+   */
+  auth_type: McpAuthType
   capability_digest: string
+}
+
+export type McpAuthType = 'none' | 'bearer' | 'user_token' | 'user_oauth'
+
+/** 员工个人授权的 Connector（MCP 员工个人授权方案 5.1）。 */
+export function isPersonalMcpAuthType(authType: string): authType is 'user_token' | 'user_oauth' {
+  return authType === 'user_token' || authType === 'user_oauth'
 }
 
 /** Runtime Manifest 与租户当前可用 MCP Connector 共用的硬上限。 */
@@ -319,7 +321,8 @@ export interface RuntimeKnowledgeDocument {
   title: string
   version: string
   effectiveDate: string
-  dataScope: string
+  /** 来源标签，如 `knowledge:<知识库名称>`（RO-S7 前名为 dataScope）。 */
+  source: string
   contentChecksum: string
   excerpt: string
 }

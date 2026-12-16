@@ -19,7 +19,6 @@ import { createThrowawayDatabase } from '../../server/src/infrastructure/postgre
 import { PostgresAuthorizationService } from '../../server/src/modules/authorization/postgres-authorization-service.ts'
 import { loadIdentityConfiguration } from '../../server/src/modules/identity/config.ts'
 import type { LocalIdentityConfiguration } from '../../server/src/modules/identity/types.ts'
-import { IdentityAdministrationService } from '../../server/src/modules/identity/administration-service.ts'
 import { LocalAuthService } from '../../server/src/modules/identity/local-auth-service.ts'
 import { PostgresRunRepository } from '../../server/src/modules/run/postgres-run-repository.ts'
 import { PostgresConversationRepository } from '../../server/src/modules/workbench/application/postgres-conversation-repository.ts'
@@ -131,7 +130,6 @@ async function main() {
     const password = 'Baseline-Password-2026!'
     const adminId = (await setup.bootstrap({ username: 'baseline.admin@example.invalid', name: '基线管理员', password })).userId
     const userId = (await setup.createAccount({ username: 'baseline.user@example.invalid', name: '基线员工', password }, adminId)).userId
-    await new IdentityAdministrationService(throwaway.client).grantRole({ userId, roleId: 'role-employee', actorId: adminId })
     await throwaway.client`update local_user_credentials set must_change_password = false where user_id = ${userId}`
     const login = await setup.login(fakeRequest('POST'), 'workbench', { username: 'baseline.user@example.invalid', password }) as { sessionCookie?: string }
     if (!login.sessionCookie) throw new Error('登录失败，未取得会话 Cookie')
@@ -160,9 +158,8 @@ async function main() {
     await record(`listTasks（${seeded.runCount} 个 Run，${options.sessions} 个会话×${options.runsPerSession} 轮）`, 'GET /tasks 的仓储部分，不含路由层 attachListRoles', () =>
       conversations.listTasks(userId))
     const runId = 'bench-run-0-0'
-    await record('SSE 单次轮询：readEventsAfterEvent + getRun', '每个打开的运行流每 250ms 一次', async () => {
-      await runs.readEventsAfterEvent(tenantId, runId, `${runId}-e5`)
-      await runs.getRun(tenantId, runId)
+    await record('SSE 单次轮询：readRunStreamBatch', '生产运行流单次查询（事件唤醒 + 5s 兜底）', async () => {
+      await runs.readRunStreamBatch(tenantId, runId, `${runId}-e5`)
     })
     await record('getTask（单个 Run 详情）', 'POST /runs 返回 202 前也调一次；未接推荐与 Skill 草稿读取，生产个人会话至少再多 2 条', () => conversations.getTask(runId, userId))
 

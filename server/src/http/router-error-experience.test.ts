@@ -111,7 +111,7 @@ test('identity administration routes follow the identity module; escalation is r
     subject: 'subject-writer',
     profile: {
       id: 'user-writer', name: '管理写用户', title: '', department: '', avatarText: '管',
-      role: 'employee', dataScopes: [],
+      role: 'employee',
     },
     roleIds: ['role-admin-writer'],
     permissions: ['admin:read', 'admin:write'],

@@ -1,5 +1,5 @@
 /** Workbench API DTOs. They are intentionally owned by the employee application. */
-export type UserRole = 'employee' | 'department_manager' | 'business_admin' | 'platform_admin' | 'auditor'
+export type UserRole = 'employee' | 'department_manager' | 'business_admin' | 'platform_admin'
 
 export interface UserProfile {
   id: string
@@ -8,7 +8,6 @@ export interface UserProfile {
   department: string
   avatarText: string
   role: UserRole
-  dataScopes: string[]
 }
 
 export type RunStatus =
@@ -45,7 +44,6 @@ export interface TaskSource {
   description: string
   version?: string
   effectiveAt?: string
-  dataScope?: string
   /** 企业知识引用快照：原文件名与所属知识库名称。 */
   fileName?: string
   knowledgeBaseName?: string
@@ -184,6 +182,30 @@ export interface AgentRecommendation {
   /** 推荐时写给该同事的问题（员工口吻）；“去聊天”优先预填它，没有时预填该轮员工的原问题。 */
   suggestedPrompt?: string
   available: boolean
+}
+
+/** Agent 向员工提出的一个问题（功能规则 2.5）：给出选项时可点选，也可另外补充说明。 */
+export interface AgentUserQuestionItem {
+  id: string
+  question: string
+  header?: string
+  options?: Array<{ label: string; description?: string }>
+  multiSelect?: boolean
+}
+
+/** 提问卡片：挂在该 Run 最后一条回复下，员工作答后作为同一对话的下一条消息发出。 */
+export interface AgentUserQuestion {
+  id: string
+  runId: string
+  questions: AgentUserQuestionItem[]
+}
+
+/** 计划卡片（功能规则 2.6）：挂在该 Run 最后一条回复下，员工确认或提出修改意见后作为下一条消息发出。 */
+export interface AgentPlan {
+  id: string
+  runId: string
+  summary: string
+  steps: Array<{ title: string; detail?: string }>
 }
 
 /**
@@ -331,6 +353,9 @@ export interface TaskRun {
   /** 推荐 AI 同事：个人会话中各 Run 当前 Attempt 的推荐卡片，按 runId 挂到该 Run 的回复下。 */
   recommendations?: AgentRecommendation[]
   skillDrafts?: SkillDraft[]
+  userQuestions?: AgentUserQuestion[]
+  plans?: AgentPlan[]
+  mcpSkips?: McpSkip[]
   /**
    * EX-PROGRESS-01：客户端时钟减服务端事件时间（毫秒），收到实时事件时更新。进行中步骤的
    * 计时据此把服务端时间换算到本机，避免两边时钟不一致；只有快照时缺省，按 0 计。
@@ -349,7 +374,6 @@ export interface TaskRun {
     reason: string
     nextStep: string
     toolName: string
-    dataScope: string
   }
 }
 
@@ -490,6 +514,10 @@ export type WorkspaceActivityKind =
   | 'brief_updated'
   | 'project_task_created'
   | 'project_task_completed'
+  | 'project_task_reassigned'
+  | 'project_task_run_succeeded'
+  | 'project_task_run_failed'
+  | 'project_task_progress_updated'
 
 export type WorkspaceActivityObjectType = 'member' | 'agent_member' | 'file' | 'workspace' | 'brief' | 'project_task'
 
@@ -503,27 +531,9 @@ export interface ProjectBrief {
   updatedAt: string
 }
 
-/** 项目空间 S2：项目档案的一个版本（条目列表）。来源按版本记录。 */
-export interface ProjectArchiveVersion {
-  versionId: string
-  versionNo: number
-  items: string[]
-  sourceKind: 'archivist' | 'manual' | 'rollback'
-  /** 档案员版本所依据的项目任务。 */
-  sourceTasks: Array<{ id: string; title: string }>
-  rollbackFromVersionNo: number | null
-  createdBy: { userId: string; displayName: string } | null
-  createdAt: string
-}
-
-export interface ProjectArchive {
-  current: ProjectArchiveVersion | null
-  archivistRunning: boolean
-}
-
 /** S4：两类任务状态相同，由人推进；单次执行的结果见 `latestRunStatus`。 */
 export type ProjectTaskStatus = 'todo' | 'in_progress' | 'done'
-export type ProjectTaskAction = 'edit' | 'remove' | 'start' | 'set_status' | 'complete' | 'resume'
+export type ProjectTaskAction = 'edit' | 'remove' | 'start' | 'set_status' | 'complete' | 'resume' | 'update_progress'
 
 /** S4：Agent 任务的执行规则；“工作日”是 weekly + 周一至周五。 */
 export interface ProjectTaskSchedule {
@@ -555,6 +565,8 @@ export interface ProjectTask {
   title: string
   description: string
   createdBy: { userId: string; displayName: string }
+  /** TK-S2：跟进人（默认创建人，可更改）；退出或被移除后为 null，通知改发空间创建人。 */
+  follower: { userId: string; displayName: string } | null
   assignee:
     | { type: 'employee'; userId: string; displayName: string }
     | { type: 'agent'; agentMemberId: string; name: string }
@@ -574,6 +586,9 @@ export interface ProjectTask {
   deliverableFiles: ProjectTaskFile[]
   completionNote: string | null
   completedAt: string | null
+  /** 当前进展：一句话；Agent 任务执行成功后自动写入，成员可改写。 */
+  progress: string | null
+  progressUpdatedAt: string | null
   dueDate: string | null
   createdAt: string
   updatedAt: string
@@ -592,6 +607,7 @@ export interface ProjectTaskEvent {
     | 'status_changed' | 'completed' | 'reassigned' | 'edited'
     | 'schedule_changed' | 'schedule_paused' | 'schedule_resumed' | 'schedule_stopped'
     | 'scheduled_run' | 'execution_skipped' | 'execution_missed'
+    | 'progress_updated' | 'follower_changed'
   sessionId: string | null
   /** 定时执行类事件的 actor 是规则设置人（仅归因），界面显示为“定时执行”。 */
   actor: { userId: string; displayName: string }
@@ -605,11 +621,20 @@ export interface ProjectTaskEvent {
     reason?: string
     runId?: string | null
     slot?: string
+    /** 服务重启中断后的自动重试：被重试的那次执行的 Run。 */
+    retryOf?: string
+    /** progress_updated：新的当前进展；auto 为 Agent 执行后自动写入。 */
+    progress?: string
+    agentName?: string
+    /** follower_changed：新的跟进人名称。 */
+    followerName?: string
     title?: string
     description?: string
     dueDate?: string | null
     /** 经 Agent 写入时的归因（S6）。 */
     via?: { agentMemberId: string; agentName: string; runId: string }
+    /** completed：TK-S3 由 Agent 在执行中判断已完成。 */
+    agentJudged?: boolean
     count?: number
     failures?: number
   }
@@ -628,7 +653,7 @@ export interface ProjectTaskInput {
   assignee: { type: 'employee' | 'agent'; id: string }
   inputFileIds?: string[]
   dueDate?: string | null
-  /** S4：Agent 任务的执行规则；不传时服务端默认每天 09:00。 */
+  /** S4：Agent 任务的执行规则；不传时服务端默认手动。 */
   schedule?: ProjectTaskScheduleInput
   /** S4：新建时“保存并立即执行”。 */
   startNow?: boolean
@@ -643,10 +668,14 @@ export interface WorkspaceActivityItem {
   kind: WorkspaceActivityKind
   actorUserId: string
   actorDisplayName: string
+  /** 动态指向的成员或 Agent 的名称（服务端解析，SM2）；其他种类或取不到时为 null。 */
+  subjectDisplayName?: string | null
   objectType: WorkspaceActivityObjectType
   objectId: string
   /** safeMetadata：仅含 id／角色／版本号白名单，不含名称与正文。 */
   safeMetadata: Record<string, unknown>
+  /** 任务类动态：服务端按当前任务解析的标题；任务已移除时为 null。 */
+  taskTitle?: string | null
   occurredAt: string
 }
 
@@ -729,8 +758,8 @@ export interface WorkspaceUsageQuery {
   range?: WorkspaceUsageRange
 }
 
-/** 团队空间员工角色：负责人、管理员、成员、只读成员。 */
-export type TeamMemberRole = 'owner' | 'admin' | 'member' | 'viewer'
+/** 空间身份（员工）：创建人与成员；成员权限相同，归档、恢复与转交只属于创建人。 */
+export type TeamMemberRole = 'owner' | 'member'
 
 /** 成员选择所需的最小员工字段；不暴露管理端全量身份数据。 */
 export interface MemberCandidate {
@@ -759,7 +788,7 @@ export interface WorkspaceMember {
 
 /**
  * 团队员工成员名册 + 调用者自己的角色。服务端返回调用者角色，使员工端按服务端
- * 状态渲染允许动作：负责人转交后创建者不再是负责人，不能按创建者推断权限。
+ * 状态渲染允许动作：创建人转交后原创建者不再是创建人，不能按内容创建者推断权限。
  */
 export interface WorkspaceMemberDirectory {
   items: WorkspaceMember[]
@@ -815,7 +844,6 @@ export interface AgentCandidate {
    */
   skillNames?: string[]
   toolNames?: string[]
-  dataScope?: string
 }
 
 export interface AgentCandidatePage {
@@ -849,7 +877,7 @@ export interface WorkspaceAgentMember {
   unavailableReason?: string | null
   /**
    * 项目空间 S0：Agent 在本空间可交付的数据范围（Agent 授权 ∩ 全体现任成员共同范围）。
-   * 仅负责人与管理员获得；其他角色缺省。
+   * 全体成员可见。
    */
   deliverableDataScopes?: string[]
 }
@@ -866,14 +894,6 @@ export interface MemberDisclosureImpact {
   agentMemberId: string
   name: string
   lostDataScopes: string[]
-}
-
-/** 员工端界面模式（S5，D19）：work = A 工作模式（缺省），collab = B 协作模式。 */
-export type UiMode = 'work' | 'collab'
-
-export interface UserPreferences {
-  uiMode: UiMode
-  updatedAt: string | null
 }
 
 /** 协作模式对话列表的一行（S5c）：与某个 AI 同事的单聊或一个群组，而不是单个 Session。 */
@@ -934,6 +954,10 @@ export type WorkspaceTimelineItem =
       event: 'created' | 'run_finished' | 'completed' | 'edited' | 'reassigned' | 'status_changed'
       actorName: string | null
       viaAgentName: string | null
+      /** TK-S3：Agent 在执行中判断任务已完成。 */
+      agentJudged?: boolean
+      /** 经 Agent 新建任务的那次执行：同一执行新建的多个任务合为一张汇总卡片。 */
+      viaRunId?: string | null
       task: {
         id: string; title: string; status: 'todo' | 'in_progress' | 'done'; assigneeType: 'employee' | 'agent'
         assigneeName: string; schedule: ProjectTaskSchedule | null; removed: boolean
@@ -944,7 +968,15 @@ export type WorkspaceTimelineItem =
       /** 经 Agent 的修改内容（S6）：edited 为新值与 previous，reassigned / status_changed 为 from / to。 */
       changes?: TimelineTaskChanges | null
     }
-  | { kind: 'system'; id: string; at: string; activityKind: string; actorName: string; safeMetadata: Record<string, unknown> }
+  | {
+      kind: 'system'; id: string; at: string; activityKind: string
+      /** 操作人 id（SM8 按它合并连续系统消息）。 */
+      actorId?: string | null
+      actorName: string
+      /** 动态指向的成员或 Agent 的名称（SM2）；取不到时为 null。 */
+      subjectName?: string | null
+      safeMetadata: Record<string, unknown>
+    }
 
 export interface TimelineTaskChanges {
   title?: string
@@ -976,13 +1008,6 @@ export interface WorkbenchAgent {
   canCreateSkills?: boolean
 }
 
-/** 语音转写能力（功能规则第 2.5 节）。 */
-export interface SpeechTranscriptionStatus {
-  enabled: boolean
-  maxSeconds: number
-  maxBytes: number
-  supportedFormats: string[]
-}
 
 export interface WorkbenchSkill {
   id: string
@@ -1068,7 +1093,7 @@ export interface Automation {
   lastExecution?: AutomationLastExecution | null
 }
 
-export type AutomationExecutionKind = 'scheduled' | 'manual' | 'missed'
+export type AutomationExecutionKind = 'scheduled' | 'manual' | 'missed' | 'retry'
 export type AutomationAdmissionStatus = 'accepted' | 'skipped' | 'interrupted'
 
 export interface AutomationExecution {
@@ -1170,6 +1195,58 @@ export interface MentionSummary {
   latestAt: string
 }
 
+/** 一次执行没有加载的个人授权应用（MCP 员工个人授权 UA-S1c），列在该 Run 的回答下方。 */
+export interface McpSkip {
+  runId: string
+  connectorId: string
+  name: string
+  authType: 'user_token' | 'user_oauth'
+  reason: 'not_authorized' | 'needs_reauth' | 'unavailable'
+  skippedAt: string
+  /** 本人在这次跳过之后已授权。 */
+  authorized: boolean
+  /** 应用仍启用，可以授权。 */
+  authorizable: boolean
+  scheduled: boolean
+}
+
+/** 用户中心 › 已连接的应用（UA-S1c）；不含 Token。 */
+export interface McpUserConnection {
+  connectorId: string
+  name: string
+  authType: 'user_token' | 'user_oauth'
+  /** 用到它的 AI 同事；为空时只能断开。 */
+  agents: string[]
+  status: 'not_authorized' | 'active' | 'needs_reauth'
+  /** 管理员是否启用。 */
+  enabled: boolean
+  authorizedAt: string | null
+  lastUsedAt: string | null
+  tokenInstructions: string
+  /** OAuth 提供方有撤销端点，断开时平台会通知它；个人 Token 为 false。不检查令牌能否解开，解不开时不会通知。 */
+  revocable: boolean
+}
+
+/** 提供方带回回调页的参数（UA-S2b）。 */
+export interface McpOAuthCallbackParameters {
+  state?: string
+  code?: string
+  error?: string
+  iss?: string
+}
+
+/** 一次员工 OAuth 授权没有完成的原因（UA-S2b）。 */
+export type McpAuthorizationFailure =
+  | 'expired' | 'denied' | 'wrong_account' | 'rejected' | 'insufficient_scope' | 'unreachable'
+  | 'client_rejected' | 'token_too_large' | 'connector_changed'
+
+/** 新标签页中的发起与回调结果；`invalid`：链接已用过或不存在，`redirect`：前往 `url`。 */
+export interface McpAuthorizationOutcome {
+  status: 'authorized' | 'invalid' | 'redirect' | McpAuthorizationFailure
+  name: string | null
+  url?: string
+}
+
 /** 用户中心 › 钉钉（钉钉接入 DT-S1）。`enabled` 为部署是否配置了钉钉应用。 */
 export interface DingTalkSelfBinding {
   enabled: boolean
@@ -1184,4 +1261,17 @@ export interface DingTalkSelfBinding {
   } | null
   invalid: { reason: string | null; at: string } | null
   selfRebindLocked: boolean
+}
+
+/** 个人应用目录快捷入口（功能规则 5.7）：仅本人可见，由应用开发专家发布到 Ferry 后自动收录。 */
+export interface AppShortcutItem {
+  id: string
+  appKey: string
+  name: string
+  url: string
+  description: string
+  sourceSessionId: string | null
+  sourceRunId: string | null
+  createdAt: string
+  updatedAt: string
 }

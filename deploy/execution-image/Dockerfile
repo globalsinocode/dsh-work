@@ -27,7 +27,7 @@ RUN set -eux; \
       'Acquire::Retries "10";' \
       'APT::Install-Recommends "false";' \
       > /etc/apt/apt.conf.d/99dsh-work-snapshot; \
-    packages='fontconfig fonts-liberation2 fonts-noto-cjk libreoffice-calc-nogui libreoffice-impress-nogui libreoffice-writer-nogui pandoc poppler-utils'; \
+    packages='ca-certificates curl fontconfig fonts-liberation2 fonts-noto-cjk libreoffice-calc-nogui libreoffice-impress-nogui libreoffice-writer-nogui pandoc poppler-utils'; \
     # snapshot.debian.org resets connections under load and apt's own retries are immediate, so
     # each fetch is retried with backoff. Separate loops: the base image's docker-clean hook empties
     # the package cache on every `apt-get update`, while a repeated download-only run keeps what it

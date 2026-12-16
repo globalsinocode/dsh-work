@@ -9,6 +9,7 @@ import {
   Document,
   Grid,
   Iphone,
+  Menu as MenuIcon,
   Monitor,
   Notebook,
   Setting,
@@ -19,18 +20,20 @@ import {
 
 import { AppLogo } from '@dsh-work/ui-core'
 import DingTalkFlashBanner from '@/components/DingTalkFlashBanner.vue'
-import ModeSwitchMenu from '@/components/ModeSwitchMenu.vue'
 import NotificationCenter from '@/components/NotificationCenter.vue'
 import { useMediaQuery } from '@/composables/useMediaQuery'
 import { useWorkbenchBootstrap } from '@/composables/useWorkbenchBootstrap'
-import { isAndroidAppContainer } from '@/container/android'
-import { isDingTalkContainer } from '@/container/dingtalk'
+import { hostHasNavigationBar, NARROW_SCREEN_QUERY } from '@/container/host'
 import { roleLabels, useAuthStore } from '@/stores/auth'
 import { useCollabConversationStore } from '@/stores/collab-conversations'
 import { useKnowledgeStore } from '@/stores/knowledge'
 import { useNotificationStore } from '@/stores/notifications'
+import { canOfferAppDownload, openAdminConsole, openAppDownload } from '@/utils/app-links'
 
-/** 协作模式壳层（项目空间方案 12.3）：窄图标栏（只显示图标）+ 主内容；窄屏改为底部标签栏。 */
+/**
+ * 协作模式壳层（项目空间方案 12.3）：宽屏为窄图标栏（只显示图标）+ 主内容；窄屏（≤820px）为底部标签栏。
+ * 窄屏布局与导航在浏览器和钉钉中是同一套，只有宿主导航栏（钉钉才有）带来的差异由 `hostNavBar` 控制。
+ */
 const route = useRoute()
 const router = useRouter()
 const authStore = useAuthStore()
@@ -38,30 +41,33 @@ const conversations = useCollabConversationStore()
 
 const knowledge = useKnowledgeStore()
 const notifications = useNotificationStore()
-const inDingTalk = isDingTalkContainer()
+/** 宿主自带导航栏（钉钉）：窄屏页面标题与返回交给它。浏览器里没有，页内标题与返回照常显示。 */
+const hostNavBar = hostHasNavigationBar()
 // 窄屏底部标签栏已显示入口名称，不再弹悬停提示（触屏点按后提示会停留在标签上）。
-const narrow = useMediaQuery('(max-width: 820px)')
+const narrow = useMediaQuery(NARROW_SCREEN_QUERY)
 
-/**
- * 钉钉容器内窄屏复用钉钉导航栏（功能规则：B 主导航的钉钉例外）：不显示网页顶栏，底部四个标签——
- * 对话、通讯录（AI 同事与群组，页内切换）、知识库、我的；铃铛与头像菜单的入口收进“我的”。
- */
-const dingTalkNav = computed(() => inDingTalk && narrow.value)
+/** 从“我的”进入的页面（通知、定时任务、应用与原头像菜单的入口）。 */
+const meSubpages = ['/c/notifications', '/automations', '/apps', '/skills', '/files', '/history', '/settings']
 
 interface NavItem { label: string; path: string; icon: unknown; match?: string[] }
-// B 协作模式主导航（WK12）：知识库排在群组之后；企业知识库未启用或本人不能查看时不显示。
-const navigation = computed<NavItem[]>(() => dingTalkNav.value
+/**
+ * B 协作模式主导航（WK12）：知识库排在群组之后；企业知识库未启用或本人不能查看时不显示。
+ * 窄屏（浏览器与钉钉相同，功能规则：B 主导航的窄屏例外）不显示网页顶栏，底部四个标签——对话、通讯录
+ * （AI 同事与群组，页内切换）、知识库、我的；铃铛与头像菜单的入口收进“我的”，“我的”的子页也高亮“我的”。
+ */
+const navigation = computed<NavItem[]>(() => narrow.value
   ? [
       { label: '对话', path: '/c/chats', icon: ChatDotRound },
       { label: '通讯录', path: '/c/agents', icon: UserFilled, match: ['/c/agents', '/c/groups'] },
       ...(knowledge.enabled ? [{ label: '知识库', path: '/knowledge', icon: Notebook }] : []),
-      { label: '我的', path: '/c/me', icon: User },
+      { label: '我的', path: '/c/me', icon: User, match: ['/c/me', ...meSubpages] },
     ]
   : [
       { label: '对话', path: '/c/chats', icon: ChatDotRound },
       { label: 'AI 同事', path: '/c/agents', icon: UserFilled },
       { label: '群组', path: '/c/groups', icon: Collection },
       ...(knowledge.enabled ? [{ label: '知识库', path: '/knowledge', icon: Notebook }] : []),
+      { label: '应用', path: '/apps', icon: MenuIcon },
       { label: '定时任务', path: '/automations', icon: AlarmClock },
     ])
 
@@ -70,7 +76,7 @@ function mentionDot(path: string) {
   return path === '/c/chats' && conversations.hasMention
 }
 
-/** 钉钉“我的”标签上的未读通知数（没有网页顶栏的铃铛时由它提示）。 */
+/** 窄屏“我的”标签上的未读通知数（没有网页顶栏的铃铛时由它提示）。 */
 function unreadBadge(path: string) {
   if (path !== '/c/me' || notifications.unread <= 0) return ''
   return notifications.unread > 99 ? '99+' : String(notifications.unread)
@@ -90,12 +96,9 @@ function isActive(item: NavItem) {
   return (item.match ?? [item.path]).some(matches)
 }
 
-/** 钉钉内从“我的”进入的页面：不显示底部标签栏，用钉钉返回键回到“我的”。 */
-const meSubpages = ['/c/notifications', '/automations', '/skills', '/files', '/history', '/settings']
-
 /**
- * 窄屏进入单聊或群聊（含群内任务、执行详情）时整页显示对话（钉钉内 H5 体验）：隐藏顶栏与底部标签栏，
- * 由页内返回回到列表。只用样式隐藏，铃铛等组件保持挂载；宽屏不受影响。
+ * 窄屏进入单聊或群聊（含群内任务、执行详情）时整页显示对话：隐藏底部标签栏，由页内返回（钉钉内为钉钉返回键）
+ * 回到列表。只用样式隐藏，铃铛等组件保持挂载；宽屏不受影响。
  */
 const chatPage = computed(() => route.matched.some(record => record.name === 'collab-agent-chat' || record.name === 'collab-group-chat'))
 
@@ -108,36 +111,23 @@ const hasInAppBack = computed(() => {
   return Boolean((window.history.state as { back?: unknown } | null)?.back)
 })
 
+/**
+ * “我的”的子页在钉钉内不显示底部标签栏，用钉钉返回键回到“我的”；浏览器没有宿主返回键，子页保留标签栏。
+ */
 const immersive = computed(() => chatPage.value
-  || (dingTalkNav.value && hasInAppBack.value && meSubpages.some(matches)))
+  || (hostNavBar && narrow.value && hasInAppBack.value && meSubpages.some(matches)))
 
 function navigate(path: string) {
   void router.push(path)
 }
 
-function openAdmin() {
-  const baseUrl = siblingApplicationUrl(import.meta.env.VITE_ADMIN_URL, '4180')
-  window.location.assign(`${baseUrl}/overview`)
-}
-
-function siblingApplicationUrl(configured: string | undefined, port: string) {
-  if (configured) return configured.replace(/\/$/, '')
-  const url = new URL(window.location.href)
-  url.port = port
-  return url.origin
-}
-
 // 手机 App 下载页：App 和钉钉里不显示（已经在手机上用）。
-const showAppDownload = !isAndroidAppContainer() && !inDingTalk
-
-function openAppDownload() {
-  window.open(router.resolve('/app/android').href, '_blank', 'noopener')
-}
+const showAppDownload = canOfferAppDownload()
 
 function onAccountCommand(command: string | number | object) {
   const value = String(command)
-  if (value === 'app-download') return openAppDownload()
-  if (value === 'admin') openAdmin()
+  if (value === 'app-download') return openAppDownload(router.resolve('/app/android').href)
+  if (value === 'admin') openAdminConsole()
   else if (value === 'logout') authStore.logout()
   else if (value.startsWith('/')) navigate(value)
 }
@@ -152,12 +142,10 @@ onMounted(() => {
 
 <template>
   <!-- Android App 内导航由原生提供（移动端方案 M0），不渲染图标栏、顶栏与底部标签栏。 -->
-  <div class="collab-shell" :class="{ 'collab-shell--app': authStore.inAndroidApp, 'collab-shell--immersive': immersive, 'collab-shell--dingtalk': inDingTalk, 'collab-shell--keep-back': inDingTalk && chatPage && !hasInAppBack }">
+  <div class="collab-shell" :class="{ 'collab-shell--app': authStore.inAndroidApp, 'collab-shell--immersive': immersive, 'collab-shell--host-nav': hostNavBar, 'collab-shell--keep-back': hostNavBar && chatPage && !hasInAppBack }">
     <aside v-if="!authStore.inAndroidApp" class="collab-rail">
       <div class="collab-rail__logo">
-        <ModeSwitchMenu placement="right-start">
-          <AppLogo compact />
-        </ModeSwitchMenu>
+        <AppLogo compact />
       </div>
 
       <nav class="collab-rail__nav" aria-label="协作模式主导航">
@@ -234,7 +222,7 @@ onMounted(() => {
 .collab-shell {
   --collab-rail-width: 56px;
   --collab-tabbar-height: 60px;
-  /* 与工作模式侧栏（EmployeeShell）同一组中性色；协作模式各页面的选中、悬停与筛选也取这里。 */
+  /* 侧栏中性色；协作模式各页面的选中、悬停与筛选也取这里。 */
   --collab-nav-bg: #f4f4f2;
   --collab-nav-border: #e7e7e5;
   --collab-nav-text: #464744;
@@ -355,32 +343,32 @@ onMounted(() => {
 @media (max-width: 820px) {
   .collab-shell--app .collab-main {
     --dsh-page-topbar-offset: var(--collab-safe-top);
-    /* App 里没有网页顶栏和底部标签栏，整页高度只扣安全区。 */
+    /* App 里没有底部标签栏，整页高度只扣安全区。 */
     --collab-chrome-height: calc(var(--collab-safe-top) + var(--collab-safe-bottom));
     padding-top: var(--collab-safe-top);
     padding-bottom: var(--collab-safe-bottom);
   }
 
+  /*
+   * 窄屏没有网页顶栏（浏览器与钉钉相同）：logo、铃铛、头像收起但保持挂载，铃铛继续刷新未读数；
+   * 通知与头像菜单的入口在“我的”。图标栏只剩下面固定在底部的标签栏。
+   */
   .collab-rail {
     inset: 0 0 auto 0;
     width: auto;
-    height: calc(52px + var(--collab-safe-top));
-    flex-direction: row;
-    justify-content: space-between;
-    padding: var(--collab-safe-top) 16px 0;
-    /* 不用 backdrop-filter：它会让下方 fixed 的底部标签栏以本栏为包含块，标签栏被顶到页面上方。 */
-    border-bottom: 1px solid var(--dsh-color-border);
-    background: #fff;
+    height: 0;
+    padding: 0;
+    border: 0;
   }
 
-  .collab-rail__logo { min-height: 0; }
-  .collab-rail__account { flex-direction: row; gap: 6px; }
+  .collab-rail__logo,
+  .collab-rail__account { display: none; }
 
   .collab-rail__nav {
     position: fixed;
     z-index: 30;
     inset: auto 0 0 0;
-    /* 全面屏底部有 Home 指示条：宿主 WebView 报告安全区时，标签栏向上让出（没有时为 0）。 */
+    /* 全面屏底部有 Home 指示条：宿主报告安全区时，标签栏向上让出（没有时为 0）。 */
     height: calc(var(--collab-tabbar-height) + var(--collab-safe-bottom));
     flex: none;
     flex-direction: row;
@@ -414,46 +402,48 @@ onMounted(() => {
   .collab-nav-item--active,
   .collab-nav-item--active:hover { color: var(--collab-nav-active-text); background: var(--collab-nav-active); }
 
-  /* 钉钉内：没有网页顶栏（logo、铃铛、头像收起但保持挂载，铃铛继续刷新未读数）。 */
-  .collab-shell--dingtalk .collab-rail {
-    height: 0;
-    padding: 0;
-    border: 0;
-  }
-
-  .collab-shell--dingtalk .collab-rail__logo,
-  .collab-shell--dingtalk .collab-rail__account { display: none; }
-
-  .collab-shell--dingtalk .collab-main {
+  .collab-main {
     --dsh-page-topbar-offset: var(--collab-safe-top);
+    /* 底部标签栏 60px（加安全区），整页高度的页面（对话、通讯录）要扣掉。 */
     --collab-chrome-height: calc(var(--collab-tabbar-height) + var(--collab-safe-top) + var(--collab-safe-bottom));
+    margin-left: 0;
     padding-top: var(--collab-safe-top);
+    padding-bottom: calc(var(--collab-tabbar-height) + var(--collab-safe-bottom));
   }
-
-  /* 页面标题由钉钉导航栏显示：页头与目录标题只留给读屏，页头只剩操作按钮（没有操作时整行不显示）。 */
-  .collab-shell--dingtalk :deep(.page-topbar__title),
-  .collab-shell--dingtalk :deep(.dir-layout__title) {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip: rect(0 0 0 0);
-    white-space: nowrap;
-  }
-
-  .collab-shell--dingtalk :deep(.page-topbar) { justify-content: flex-end; }
-  .collab-shell--dingtalk :deep(.page-topbar--bare) { display: none; }
-  .collab-shell--dingtalk :deep(.dir-layout__title-row) { justify-content: flex-end; }
 
   .collab-shell--immersive .collab-rail,
   .collab-shell--immersive .collab-rail__nav { display: none; }
 
+  .collab-shell--immersive .collab-main {
+    --collab-chrome-height: calc(var(--collab-safe-top) + var(--collab-safe-bottom));
+    padding-bottom: var(--collab-safe-bottom);
+  }
+
+  /*
+   * 以下只在宿主有自己的导航栏（钉钉）时生效：页面标题显示在宿主导航栏，页头与目录标题只留给读屏，
+   * 页头只剩操作按钮（没有操作时整行不显示）。浏览器没有宿主导航栏，标题照常显示。
+   */
+  .collab-shell--host-nav :deep(.page-topbar__title),
+  .collab-shell--host-nav :deep(.dir-layout__title) {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
+
+  .collab-shell--host-nav :deep(.page-topbar) { justify-content: flex-end; }
+  .collab-shell--host-nav :deep(.page-topbar--bare) { display: none; }
+  .collab-shell--host-nav :deep(.dir-layout__title-row) { justify-content: flex-end; }
+
   /*
    * 钉钉内对话页：标题与返回由钉钉导航栏提供（useContainerPageTitle 设置标题，返回键即浏览器后退）。
    * 单聊对话头整行只留给读屏（名称仍是一级标题）；群聊隐藏返回与群名，保留成员数、添加成员与群信息。
+   * 没有应用内上一页时（keep-back）保留页内返回，否则钉钉返回键会直接关闭页面。
    */
-  .collab-shell--dingtalk:not(.collab-shell--keep-back) :deep(.collab-agent-chat__header),
-  .collab-shell--dingtalk:not(.collab-shell--keep-back) :deep(.collab-group-header__title h1) {
+  .collab-shell--host-nav:not(.collab-shell--keep-back) :deep(.collab-agent-chat__header),
+  .collab-shell--host-nav:not(.collab-shell--keep-back) :deep(.collab-group-header__title h1) {
     position: absolute;
     width: 1px;
     height: 1px;
@@ -463,26 +453,9 @@ onMounted(() => {
     white-space: nowrap;
   }
 
-  .collab-shell--dingtalk:not(.collab-shell--keep-back) :deep(.collab-agent-chat__back),
-  .collab-shell--dingtalk:not(.collab-shell--keep-back) :deep(.collab-group-header__back) {
+  .collab-shell--host-nav:not(.collab-shell--keep-back) :deep(.collab-agent-chat__back),
+  .collab-shell--host-nav:not(.collab-shell--keep-back) :deep(.collab-group-header__back) {
     display: none;
-  }
-
-  .collab-shell--immersive .collab-main {
-    --dsh-page-topbar-offset: var(--collab-safe-top);
-    --collab-chrome-height: calc(var(--collab-safe-top) + var(--collab-safe-bottom));
-    padding-top: var(--collab-safe-top);
-    padding-bottom: var(--collab-safe-bottom);
-  }
-
-  .collab-main {
-    /* 统一页头吸在固定顶栏之下。 */
-    --dsh-page-topbar-offset: calc(52px + var(--collab-safe-top));
-    /* 顶栏 52px + 底部标签栏 60px（各加安全区），整页高度的页面（对话、通讯录）要扣掉。 */
-    --collab-chrome-height: calc(112px + var(--collab-safe-top) + var(--collab-safe-bottom));
-    margin-left: 0;
-    padding-top: calc(52px + var(--collab-safe-top));
-    padding-bottom: calc(var(--collab-tabbar-height) + var(--collab-safe-bottom));
   }
 }
 </style>

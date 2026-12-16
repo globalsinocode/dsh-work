@@ -7,7 +7,8 @@ import ArtifactPreviewBody from './ArtifactPreviewBody.vue'
 
 const { downloadArtifact, getArtifactText } = vi.hoisted(() => ({ downloadArtifact: vi.fn(), getArtifactText: vi.fn() }))
 vi.mock('@/api/client', () => ({ workbenchApi: { downloadArtifact, getArtifactText } }))
-const notifyActionFailure = vi.hoisted(() => vi.fn())
+const { reportNotice, notifyActionFailure } = vi.hoisted(() => ({ reportNotice: vi.fn(), notifyActionFailure: vi.fn() }))
+vi.mock('@dsh-work/ui-core', async original => ({ ...await original<typeof import('@dsh-work/ui-core')>(), errorReporter: () => ({ reportNotice }) }))
 vi.mock('@/utils/feedback', () => ({ notifyActionFailure }))
 
 type Previewable = Pick<Artifact, 'id' | 'version' | 'name' | 'type'>
@@ -22,6 +23,7 @@ describe('ArtifactPreviewBody', () => {
     downloadArtifact.mockReset()
     getArtifactText.mockReset()
     notifyActionFailure.mockReset()
+    reportNotice.mockReset()
   })
   afterEach(() => vi.restoreAllMocks())
 
@@ -50,16 +52,30 @@ describe('ArtifactPreviewBody', () => {
     expect(wrapper.get('.artifact-preview-body__plain').text()).toBe('区域,收入\n华东,1200')
   })
 
-  it('reports a failed load, notifies once and retries on request', async () => {
+  it('shows a failed load inline without a notification, records it once and retries on request', async () => {
     downloadArtifact.mockRejectedValueOnce(new Error('network down')).mockResolvedValueOnce(new Blob(['恢复后的正文']))
     const wrapper = mountBody(memo)
     await flushPromises()
     expect(wrapper.get('[data-testid="artifact-preview-error"]').text()).toContain('成果内容加载失败')
-    expect(notifyActionFailure).toHaveBeenCalledTimes(1)
+    expect(notifyActionFailure).not.toHaveBeenCalled()
+    expect(reportNotice).toHaveBeenCalledTimes(1)
+    expect(reportNotice.mock.calls[0]![0]).toBe('加载成果预览')
+    expect(wrapper.get('[data-testid="artifact-preview-error-detail"]').text()).toBe('network down')
     await wrapper.get('[data-testid="artifact-preview-retry"]').trigger('click')
     await flushPromises()
     expect(downloadArtifact).toHaveBeenCalledTimes(2)
     expect(wrapper.text()).toContain('恢复后的正文')
+  })
+
+  it('shows the server reason and trace id under the failure, and records image failures too', async () => {
+    const denied = Object.assign(new Error('无权访问该成果'), { traceId: 'trace-http-abc' })
+    downloadArtifact.mockRejectedValue(denied)
+    const wrapper = mountBody({ id: 'a-png', version: 1, name: '图.png', type: 'png' })
+    await flushPromises()
+    expect(wrapper.get('[data-testid="artifact-preview-error-detail"]').text()).toBe('无权访问该成果 · 链路编号 trace-http-abc')
+    expect(reportNotice).toHaveBeenCalledTimes(1)
+    expect(reportNotice).toHaveBeenCalledWith('加载成果预览', denied)
+    expect(notifyActionFailure).not.toHaveBeenCalled()
   })
 
   it('shows Office text with sheet tabs when asked, and only the extracted text', async () => {

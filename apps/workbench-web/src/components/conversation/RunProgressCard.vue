@@ -17,7 +17,6 @@ const props = withDefaults(defineProps<{
   /** 本轮执行中已收到的回答文字（含模型对进展的说明），显示在步骤下方；结束后作为正常回复显示。 */
   liveText?: string
 }>(), { liveText: '' })
-const emit = defineEmits<{ 'open-details': [] }>()
 
 const now = ref(Date.now())
 const timer = setInterval(() => { now.value = Date.now() }, 1000)
@@ -73,7 +72,6 @@ const agentName = computed(() => runAgentName(props.task))
       <div v-if="liveText.trim()" class="run-progress__live" data-testid="run-progress-live-text">
         <AssistantMessageContent :text="liveText" />
       </div>
-      <button type="button" class="run-progress__details" @click="emit('open-details')">查看执行过程</button>
     </div>
   </article>
 </template>

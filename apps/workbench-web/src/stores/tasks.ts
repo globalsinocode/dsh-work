@@ -341,7 +341,10 @@ export const useTaskStore = defineStore('tasks', () => {
     stream.onerror = () => {
       if (isTerminal(getTask(runId)?.status)) closeStream(runId)
       // 服务端拒绝时 EventSource 置 CLOSED、不再自动重连：员工看不到后续进度，按“实时流”问题上报。
-      else if (stream.readyState === EventSource.CLOSED) errorReporter()?.report({ kind: 'stream', message: '运行进度实时流已断开且不再重连', runId })
+      else if (stream.readyState === EventSource.CLOSED) errorReporter()?.report({
+        kind: 'stream', message: '运行进度实时流已断开且不再重连', runId,
+        endpoint: { method: 'GET', path: `/runs/${encodeURIComponent(runId)}/events` },
+      })
     }
   }
 
@@ -461,7 +464,6 @@ export const useTaskStore = defineStore('tasks', () => {
           ? '平台管理员处理后会自动继续执行，无需重复提交。'
           : '当前动作正在自动确认，无需手动操作；确认结果会自动更新。',
         toolName,
-        dataScope: task.workspaceName === '我的空间' ? '当前员工个人授权范围' : `${task.workspaceName}成员授权范围`,
       }
     }
     if (event.event_type === 'run.waiting') task.status = 'awaiting_approval'

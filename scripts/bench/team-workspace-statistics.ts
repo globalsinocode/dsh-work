@@ -312,8 +312,8 @@ async function seed(database: DatabaseClient, options: Options) {
       on conflict do nothing
     `
     await database`
-      insert into user_roles (tenant_id, user_id, role_id, source_key)
-      values (${tenantId}, ${userId}, 'role-employee', 'local') on conflict do nothing
+      insert into user_roles (tenant_id, user_id, role_id)
+      values (${tenantId}, ${userId}, 'role-employee') on conflict do nothing
     `
   }
 
@@ -609,17 +609,21 @@ async function explainPlans(database: DatabaseClient, seeded: Seeded) {
   }
 
   await capture(
-    'listWorkspaces 主查询（可见空间 + 成员/会话/成果计数 + updatedAt 排序）',
+    'listWorkspaces 主查询（可见空间 + 标量子查询计数 + updatedAt 排序）',
     database`
-      select w.id, count(distinct wm.user_id)::integer as "memberCount",
-             count(distinct s.id)::integer as "sessionCount",
-             count(distinct a.id)::integer as "artifactCount",
-             greatest(w.created_at, coalesce(max(s.last_active_at), w.created_at)) as "updatedAt"
+      select w.id,
+             (select count(*)::integer from workspace_members mc
+               where mc.tenant_id = w.tenant_id and mc.workspace_id = w.id) as "memberCount",
+             (select count(*)::integer from sessions sc
+               where sc.tenant_id = w.tenant_id and sc.workspace_id = w.id) as "sessionCount",
+             (select count(*)::integer from artifacts ac
+               where ac.tenant_id = w.tenant_id and ac.workspace_id = w.id) as "artifactCount",
+             greatest(w.created_at, coalesce((
+               select max(s.last_active_at) from sessions s
+                where s.tenant_id = w.tenant_id and s.workspace_id = w.id
+             ), w.created_at)) as "updatedAt"
         from workspaces w
         join users creator on creator.tenant_id = w.tenant_id and creator.id = w.created_by
-        left join workspace_members wm on wm.tenant_id = w.tenant_id and wm.workspace_id = w.id
-        left join sessions s on s.tenant_id = w.tenant_id and s.workspace_id = w.id
-        left join artifacts a on a.tenant_id = w.tenant_id and a.workspace_id = w.id
        where w.tenant_id = ${tenantId} and w.status = 'active'
          and (
            (w.workspace_type = 'personal' and w.created_by = ${actor})
@@ -628,7 +632,6 @@ async function explainPlans(database: DatabaseClient, seeded: Seeded) {
               where access.tenant_id = w.tenant_id and access.workspace_id = w.id and access.user_id = ${actor}
            ))
          )
-       group by w.id, creator.display_name
        order by "updatedAt" desc
     `,
   )

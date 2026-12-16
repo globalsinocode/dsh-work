@@ -6,7 +6,8 @@ test.beforeEach(async ({ page }) => {
 })
 
 // P0 页面冒烟：详情页经验分区按 Agent 审核经验申请；申请由路由夹具提供。
-const agentId = 'operations-analyst'
+// 经验分区属于已发布 Agent 的运营标签。
+const agentId = 'dsh-work-assistant'
 const adminUrl = `http://localhost:${process.env.DSH_WORK_ADMIN_PORT ?? 4180}`
 
 const pending = {

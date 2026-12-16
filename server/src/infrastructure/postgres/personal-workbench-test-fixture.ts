@@ -26,9 +26,7 @@ import { registerWorkbenchAgentRoutes } from '../../http/workbench/agent-routes.
 import { registerConversationTargetRoutes } from '../../http/workbench/conversation-target-routes.ts'
 import { registerWorkspaceTimelineRoutes } from '../../http/workbench/workspace-timeline-routes.ts'
 import { PostgresWorkspaceTimelineService } from '../../modules/workbench/application/postgres-workspace-timeline-service.ts'
-import { registerUserPreferenceRoutes } from '../../http/workbench/preference-routes.ts'
 import { PostgresConversationTargetService } from '../../modules/workbench/application/postgres-conversation-target-service.ts'
-import { PostgresUserPreferenceService } from '../../modules/workbench/application/postgres-user-preference-service.ts'
 import { Router, envelope, requireRequestIdentity } from '../../http/router.ts'
 import { AgentRecommendationService } from '../../modules/agent/agent-recommendation-service.ts'
 import { registerConversationRoutes } from '../../http/workbench/conversation-routes.ts'
@@ -38,7 +36,6 @@ import { AutomationService } from '../../modules/automation/automation-service.t
 import { PostgresAutomationRepository } from '../../modules/automation/postgres-automation-repository.ts'
 import { defaultAutomationConfig } from '../../modules/automation/automation-types.ts'
 import { LocalObjectStorage } from '../storage/local-object-storage.ts'
-import { PostgresProjectArchiveService } from '../../modules/workbench/application/postgres-project-archive-service.ts'
 import { PostgresProjectService } from '../../modules/workbench/application/postgres-project-service.ts'
 import { PostgresWorkspaceAgentMemberService } from '../../modules/workbench/application/postgres-workspace-agent-member-service.ts'
 import { PostgresWorkspaceMemberService } from '../../modules/workbench/application/postgres-workspace-member-service.ts'
@@ -56,6 +53,8 @@ import { registerWorkspaceUsageRoutes } from '../../http/workbench/workspace-usa
 import { registerSkillSubmissionRoutes } from '../../http/workbench/skill-submission-routes.ts'
 import { registerUserNotificationRoutes } from '../../http/workbench/user-notification-routes.ts'
 import { PostgresUserNotificationService } from '../../modules/workbench/application/postgres-user-notification-service.ts'
+import { registerAppShortcutRoutes } from '../../http/workbench/app-shortcut-routes.ts'
+import { PostgresAppShortcutService } from '../../modules/workbench/application/postgres-app-shortcut-service.ts'
 import { SkillSubmissionService } from '../../modules/skill/skill-submission-service.ts'
 import { SkillArtifactStore } from '../../modules/skill/skill-artifact-store.ts'
 import { PostgresSkillService } from '../../modules/skill/postgres-skill-service.ts'
@@ -94,12 +93,11 @@ export async function personalWorkbenchFixture(prefix: string, options: {
   conversations.setSkillDraftReader(skillSubmissions)
   const automationRepository = new PostgresAutomationRepository(db.client)
   const runtime = options.runtime ?? new UnavailableRuntime('runtime-local-01')
-  const projectArchive = options.projectSpace ? new PostgresProjectArchiveService(db.client) : undefined
   const workspaceAgentMembers = options.projectSpace
     ? new PostgresWorkspaceAgentMemberService(db.client, auth, agents)
     : undefined
-  const projects = projectArchive && workspaceAgentMembers
-    ? new PostgresProjectService(db.client, workspaceAgentMembers, projectArchive)
+  const projects = workspaceAgentMembers
+    ? new PostgresProjectService(db.client, workspaceAgentMembers)
     : undefined
   // 输入预检用真实实现；默认路由固定按外部厂商处理（DLP-01、DLP-02）。
   const inputPolicy = new DataProtectionInputPreflight({
@@ -116,7 +114,6 @@ export async function personalWorkbenchFixture(prefix: string, options: {
       agentMembers: workspaceAgentMembers,
       tasks: new PostgresTaskRepository(db.client),
       projectTasks: projects,
-      projectArchive,
       inputPolicy,
       ...(promptEnhancementService ? { promptEnhancementService } : {}),
     })
@@ -144,8 +141,8 @@ export async function personalWorkbenchFixture(prefix: string, options: {
   registerSkillSubmissionRoutes(router, skillSubmissions)
   // 站内通知（NC-S1/S2）：两种模式的铃铛都会请求，与 main.ts 一致挂上。
   registerUserNotificationRoutes(router, new PostgresUserNotificationService(db.client), auth)
+  registerAppShortcutRoutes(router, new PostgresAppShortcutService(db.client), auth)
   let projectResources: {
-    projectArchive: PostgresProjectArchiveService
     workspaceAgentMembers: PostgresWorkspaceAgentMemberService
     projects: PostgresProjectService
     workspaceMembers: PostgresWorkspaceMemberService
@@ -153,7 +150,7 @@ export async function personalWorkbenchFixture(prefix: string, options: {
     activity: PostgresWorkspaceActivityService
     usage: PostgresWorkspaceUsageService
   } | undefined
-  if (options.projectSpace && projects && projectArchive && workspaceAgentMembers) {
+  if (options.projectSpace && projects && workspaceAgentMembers) {
     const workspaceService = new PostgresWorkspaceService(db.client)
     const workspaceMembers = new PostgresWorkspaceMemberService(db.client, auth)
     const lifecycle = new PostgresWorkspaceLifecycleService(db.client)
@@ -161,18 +158,17 @@ export async function personalWorkbenchFixture(prefix: string, options: {
     const usage = new PostgresWorkspaceUsageService(db.client, workspaceService, auth)
     registerWorkspaceMemberRoutes(router, workspaceMembers, auth)
     registerWorkspaceAgentMemberRoutes(router, workspaceAgentMembers, auth)
-    registerProjectRoutes(router, projects, auth, projectArchive)
+    registerProjectRoutes(router, projects, auth)
     registerWorkspaceLifecycleRoutes(router, lifecycle, auth)
     registerWorkspaceActivityRoutes(router, activity, auth)
     registerWorkspaceUsageRoutes(router, usage, auth)
     registerWorkspaceTimelineRoutes(router, new PostgresWorkspaceTimelineService(db.client, workspaceService), auth)
-    projectResources = { projectArchive, workspaceAgentMembers, projects, workspaceMembers, lifecycle, activity, usage }
+    projectResources = { workspaceAgentMembers, projects, workspaceMembers, lifecycle, activity, usage }
   }
   if (options.browser) {
     registerWorkbenchAgentRoutes(router, agents, auth)
     registerAutomationRoutes(router, automationService)
     // 员工端双模式（S5）：浏览器旅程需要与生产同一组偏好与对话对象接口。
-    registerUserPreferenceRoutes(router, new PostgresUserPreferenceService(db.client))
     registerConversationTargetRoutes(router, new PostgresConversationTargetService(db.client, agents), auth)
     router.get('/api/workbench/v1/session', (_request, context) => {
       const identity = requireRequestIdentity(context, 'workbench')

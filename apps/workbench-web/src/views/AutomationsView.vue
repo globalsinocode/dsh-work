@@ -48,6 +48,7 @@ const kindLabels: Record<string, string> = {
   scheduled: '定时触发',
   manual: '手动触发',
   missed: '停机补记',
+  retry: '重启后自动重试',
 }
 
 const admissionLabels: Record<string, string> = {
@@ -515,7 +516,7 @@ async function admitAction(action: () => Promise<AutomationExecution>, label: st
 async function enable(item: Automation) {
   try {
     await ElMessageBox.confirm(
-      '启用后任务将按规则自动执行：服务停机期间错过的时间点只记录不补跑，执行失败不会自动重试。执行权限以启用时的授权范围为上限。',
+      '启用后任务将按规则自动执行：服务停机期间错过的时间点只记录不补跑；执行失败不会自动重试，只有被服务重启中断、且没有操作过外部系统的那次会自动重试一次。执行权限以启用时的授权范围为上限。',
       `启用定时任务“${item.name}”？`,
       {
         confirmButtonText: '启用',

@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import ModelGovernanceView from './ModelGovernanceView.vue'
 import { adminApi } from '../api/client'
 import { useAuthStore } from '../stores/auth'
-import type { ModelProvider, ModelRoute } from '../types/domain'
+import type { ModelProvider, ModelRoute, SpeechAdminSettings } from '../types/domain'
 
 const wrappers: VueWrapper[] = []
 
@@ -29,14 +29,26 @@ const route: ModelRoute = {
   updatedAt: '2026-10-15T00:00:00.000Z',
 }
 
+const speechSettings: SpeechAdminSettings = {
+  enabled: true, provider: 'dashscope', model: 'paraformer-realtime-v2', models: ['paraformer-realtime-v2', 'fun-asr-realtime'],
+  wsUrl: 'wss://dashscope.aliyuncs.com/api-ws/v1/inference', credentialHint: '9f2a', credentialSource: 'admin', available: true,
+  maxDuration: { value: 60, revision: 0, min: 10, max: 120 },
+}
+
+function mockSpeech(settings: SpeechAdminSettings = speechSettings) {
+  vi.spyOn(adminApi, 'getSpeechSettings').mockResolvedValue(settings)
+  vi.spyOn(adminApi, 'getSpeechUsage').mockResolvedValue({ calls: 12, audioSeconds: 148.6, failures: 1, failureRate: 1 / 12 })
+}
+
 const standbyRoute: ModelRoute = { ...route, id: 'route-standby', key: 'standby', name: '备用模型路由', enabled: false }
 
-async function render(routes: ModelRoute[] = [route], providers: ModelProvider[] = [provider]) {
+async function render(routes: ModelRoute[] = [route], providers: ModelProvider[] = [provider], permissions: string[] = ['admin:write']) {
   const pinia = createPinia()
   setActivePinia(pinia)
-  useAuthStore().$patch({ permissions: ['admin:write'] })
+  useAuthStore().$patch({ permissions })
   vi.spyOn(adminApi, 'getModelProviders').mockResolvedValue(providers)
   vi.spyOn(adminApi, 'getModelRoutes').mockResolvedValue(routes)
+  mockSpeech()
   const wrapper = mount(ModelGovernanceView, {
     attachTo: document.body,
     global: { plugins: [pinia, ElementPlus], stubs: { teleport: true, ElSelect: { template: '<div><slot /></div>' }, ElOption: true } },
@@ -120,6 +132,7 @@ describe('ModelGovernanceView', () => {
     useAuthStore().$patch({ permissions: ['admin:write'] })
     vi.spyOn(adminApi, 'getModelProviders').mockResolvedValue([keyed])
     vi.spyOn(adminApi, 'getModelRoutes').mockResolvedValue([route])
+    mockSpeech()
     const wrapper = mount(ModelGovernanceView, { attachTo: document.body, global: { plugins: [pinia, ElementPlus], stubs: { teleport: true, ElSelect: { template: '<div><slot /></div>' }, ElOption: true } } })
     wrappers.push(wrapper)
     await flushPromises()
@@ -152,6 +165,7 @@ describe('ModelGovernanceView', () => {
     useAuthStore().$patch({ permissions: ['admin:write'] })
     vi.spyOn(adminApi, 'getModelProviders').mockResolvedValue([legacy])
     vi.spyOn(adminApi, 'getModelRoutes').mockResolvedValue([route])
+    mockSpeech()
     const wrapper = mount(ModelGovernanceView, { attachTo: document.body, global: { plugins: [pinia, ElementPlus], stubs: { teleport: true, ElSelect: { template: '<div><slot /></div>' }, ElOption: true } } })
     wrappers.push(wrapper)
     await flushPromises()
@@ -186,6 +200,7 @@ describe('ModelGovernanceView', () => {
       useAuthStore().$patch({ permissions: ['admin:write'] })
       vi.spyOn(adminApi, 'getModelProviders').mockResolvedValue(providers)
       vi.spyOn(adminApi, 'getModelRoutes').mockResolvedValue([route])
+      mockSpeech()
       const wrapper = mount(ModelGovernanceView, { attachTo: document.body, global: { plugins: [pinia, ElementPlus], stubs: { teleport: true, ElSelect: { template: '<div><slot /></div>' }, ElOption: true, ElAutocomplete: AutocompleteStub } } })
       wrappers.push(wrapper)
       await flushPromises()
@@ -256,6 +271,7 @@ describe('ModelGovernanceView', () => {
       useAuthStore().$patch({ permissions: ['admin:write'] })
       vi.spyOn(adminApi, 'getModelProviders').mockResolvedValue(providers)
       vi.spyOn(adminApi, 'getModelRoutes').mockResolvedValue(routes)
+      mockSpeech()
       const wrapper = mount(ModelGovernanceView, { attachTo: document.body, global: { plugins: [pinia, ElementPlus], stubs: { teleport: true, ElSelect: { template: '<div><slot /></div>' }, ElOption: true } } })
       wrappers.push(wrapper)
       await flushPromises()
@@ -377,6 +393,93 @@ describe('ModelGovernanceView', () => {
       await footer.at(-1)!.trigger('click')
       await flushPromises()
       expect(create).toHaveBeenCalledWith(expect.objectContaining({ modelKey: 'qwen-max', capabilities: ['text', 'thinking', 'tool-calling'] }))
+    })
+  })
+
+  describe('speech recognition tab', () => {
+    async function openSpeech(permissions: string[]) {
+      const wrapper = await render([route], [provider], permissions)
+      await wrapper.findAll('.el-tabs__item').find(item => item.text() === '语音识别')!.trigger('click')
+      await flushPromises()
+      return wrapper
+    }
+
+    it('shows status in the overview and hides the create button and pager on the speech tab', async () => {
+      const wrapper = await openSpeech(['admin:write'])
+      expect(wrapper.find('.overview-strip').text()).toContain('已开启')
+      expect(wrapper.findAll('button').some(button => button.text().startsWith('新建'))).toBe(false)
+      expect(wrapper.find('.table-footer--pager').exists()).toBe(false)
+      expect(wrapper.find('.speech-settings__usage').text()).toContain('12')
+      expect(wrapper.find('.speech-settings__usage').text()).toContain('8.3%')
+    })
+
+    it('model administrators cannot edit the upstream address or key', async () => {
+      const wrapper = await openSpeech(['admin:model:write'])
+      expect(wrapper.find('input[aria-label="上游地址"]').attributes('disabled')).toBeDefined()
+      expect(wrapper.find('input[aria-label="单次最长时长"]').attributes('disabled')).toBeDefined()
+      expect(wrapper.findAll('button').some(button => button.text() === '更换')).toBe(false)
+      expect(wrapper.text()).toContain('•••• 9f2a')
+    })
+
+    it('saves only what changed', async () => {
+      const update = vi.spyOn(adminApi, 'updateSpeechSettings').mockResolvedValue({ ...speechSettings, enabled: false })
+      const wrapper = await openSpeech(['admin:write'])
+      await wrapper.find('.speech-settings .el-switch').trigger('click')
+      await buttonByText(wrapper, '保存').trigger('click')
+      await flushPromises()
+      expect(update).toHaveBeenCalledWith({ enabled: false })
+      expect(wrapper.find('.overview-strip').text()).toContain('已关闭')
+    })
+
+    it('platform administrators must re-enter the key when the address changes', async () => {
+      const update = vi.spyOn(adminApi, 'updateSpeechSettings').mockResolvedValue(speechSettings)
+      const wrapper = await openSpeech(['admin:*'])
+      const workspaceUrl = 'wss://ws-abc.cn-beijing.aliyuncs.com/api-ws/v1/inference'
+      await wrapper.find('input[aria-label="上游地址"]').setValue(workspaceUrl)
+      expect(wrapper.text()).toContain('更换地址须重新填写 API Key')
+      await wrapper.find('input[aria-label="API Key"]').setValue('sk-new-key-0000')
+      await buttonByText(wrapper, '保存').trigger('click')
+      await flushPromises()
+      expect(update).toHaveBeenCalledWith({ wsUrl: workspaceUrl, apiKey: 'sk-new-key-0000' })
+    })
+
+    it('shows the error when speech settings fail to load, keeping providers and routes', async () => {
+      const pinia = createPinia()
+      setActivePinia(pinia)
+      useAuthStore().$patch({ permissions: ['admin:write'] })
+      vi.spyOn(adminApi, 'getModelProviders').mockResolvedValue([provider])
+      vi.spyOn(adminApi, 'getModelRoutes').mockResolvedValue([route])
+      vi.spyOn(adminApi, 'getSpeechSettings').mockRejectedValue(new Error('语音识别设置读取失败'))
+      vi.spyOn(adminApi, 'getSpeechUsage').mockResolvedValue({ calls: 0, audioSeconds: 0, failures: 0, failureRate: 0 })
+      const wrapper = mount(ModelGovernanceView, {
+        attachTo: document.body,
+        global: { plugins: [pinia, ElementPlus], stubs: { teleport: true, ElSelect: { template: '<div><slot /></div>' }, ElOption: true } },
+      })
+      wrappers.push(wrapper)
+      await flushPromises()
+      expect(wrapper.text()).toContain('DeepSeek 官方')
+      await wrapper.findAll('.el-tabs__item').find(item => item.text() === '语音识别')!.trigger('click')
+      await flushPromises()
+      expect(wrapper.find('.speech-settings__error').text()).toContain('语音识别设置读取失败')
+    })
+
+    it('a saved address with the wrong path shows as unavailable with the path hint', async () => {
+      mockSpeech({ ...speechSettings, wsUrl: 'wss://ws-abc.cn-beijing.maas.aliyuncs.com/compatible-mode/v1', available: false })
+      const pinia = createPinia()
+      setActivePinia(pinia)
+      useAuthStore().$patch({ permissions: ['admin:*'] })
+      vi.spyOn(adminApi, 'getModelProviders').mockResolvedValue([provider])
+      vi.spyOn(adminApi, 'getModelRoutes').mockResolvedValue([route])
+      const wrapper = mount(ModelGovernanceView, {
+        attachTo: document.body,
+        global: { plugins: [pinia, ElementPlus], stubs: { teleport: true, ElSelect: { template: '<div><slot /></div>' }, ElOption: true } },
+      })
+      wrappers.push(wrapper)
+      await flushPromises()
+      expect(wrapper.find('.overview-strip').text()).toContain('不可用')
+      await wrapper.findAll('.el-tabs__item').find(item => item.text() === '语音识别')!.trigger('click')
+      await flushPromises()
+      expect(wrapper.text()).toContain('路径须为 /api-ws/v1/inference')
     })
   })
 })

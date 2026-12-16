@@ -11,6 +11,7 @@ import { useRunActions } from '@/composables/useRunActions'
 import { useOpenRecommendedAgent } from '@/composables/useOpenRecommendedAgent'
 import { takeRecommendationPrefill } from '@/utils/recommendation-prefill'
 import { workbenchApi } from '@/api/client'
+import { APP_DEVELOPER_AGENT_ID, useAppShortcutsStore } from '@/stores/app-shortcuts'
 import { useAuthStore } from '@/stores/auth'
 import { useCollabConversationStore } from '@/stores/collab-conversations'
 import { useContentStore } from '@/stores/content'
@@ -42,6 +43,7 @@ const taskStore = useTaskStore()
 const authStore = useAuthStore()
 const contentStore = useContentStore()
 const conversations = useCollabConversationStore()
+const appShortcuts = useAppShortcutsStore()
 const openRecommendedAgent = useOpenRecommendedAgent()
 /** 推荐卡片跳转带来的问题：预填进输入框，不自动发送；发送后提示消失。 */
 const recommendationPrefill = ref('')
@@ -143,6 +145,19 @@ const referencedArtifactFileIds = computed(() => referencedArtifacts.value.map(i
 const previewArtifact = ref<Artifact | null>(null)
 const previewDocked = useMediaQuery('(min-width: 1280px)', true)
 const previewKey = computed(() => previewArtifact.value ? `${previewArtifact.value.id}@${previewArtifact.value.version}` : null)
+/** 功能规则 2.5：提问卡片的回答作为最近一段会话的下一条消息，走与输入框相同的发送入口。 */
+const answeringQuestions = ref(false)
+
+async function answerQuestions(prompt: string) {
+  if (answeringQuestions.value) return
+  answeringQuestions.value = true
+  try {
+    await submit({ prompt, files: [], workspaceId: '', mentions: [], confirm: () => undefined })
+  } finally {
+    answeringQuestions.value = false
+  }
+}
+
 watch(() => props.agentId, () => { previewArtifact.value = null })
 
 /** 只有续写目标那一段可以“继续修改”：引用只在同一会话内有效。 */
@@ -181,13 +196,19 @@ function segmentLabel(segment: AgentConversationSegment) {
  */
 const RUN_FETCH_CONCURRENCY = 4
 
-/** 读取分段最近一次执行；已缓存的终态执行不重复请求。 */
+/**
+ * 本页已按详情读过的执行。启动时的最近执行列表也会写入同一缓存，但列表不带推荐、Skill 草稿、
+ * 提问与计划卡片，所以只有按详情读过的终态执行才不再重复请求。
+ */
+const detailedRuns = new Set<string>()
+
+/** 读取分段最近一次执行；本页已按详情读过的终态执行不重复请求。 */
 async function ensureRuns(list: AgentConversationSegment[]) {
   const pending = list.filter((segment) => {
     const runId = segment.latestRun?.id
     if (!runId) return false
     const cached = taskStore.getTask(runId)
-    return !(cached && ['succeeded', 'failed', 'cancelled'].includes(cached.status))
+    return !(detailedRuns.has(runId) && cached && ['succeeded', 'failed', 'cancelled'].includes(cached.status))
   })
   let next = 0
   const worker = async () => {
@@ -199,7 +220,7 @@ async function ensureRuns(list: AgentConversationSegment[]) {
 async function ensureRun(segment: AgentConversationSegment) {
   const runId = segment.latestRun!.id
   try {
-    await taskStore.refreshRun(runId)
+    if (await taskStore.refreshRun(runId)) detailedRuns.add(runId)
     delete segmentErrors.value[segment.sessionId]
   } catch (cause) {
     if (!taskStore.getTask(runId)) {
@@ -376,7 +397,10 @@ watch(() => props.focusSessionId, (sessionId) => {
 watch(() => [latestTask.value?.messages.length, latestTask.value?.status] as const, (next, previous) => {
   if (!previous[1]) return
   if (isNearBottom()) void scrollToBottom()
-  if (next[1] !== previous[1] && ['succeeded', 'failed', 'cancelled'].includes(next[1] ?? '')) void conversations.refresh()
+  if (next[1] !== previous[1] && ['succeeded', 'failed', 'cancelled'].includes(next[1] ?? '')) {
+    void conversations.refresh()
+    if (props.agentId === APP_DEVELOPER_AGENT_ID) void appShortcuts.refresh()
+  }
 })
 // 流式回答在同一条消息上追加文本（条数不变），也要跟随到底部；连续增长用瞬时滚动。
 watch(() => latestTask.value?.messages.at(-1)?.content.length, (length, previous) => {
@@ -437,6 +461,7 @@ watch(() => latestTask.value?.messages.at(-1)?.content.length, (length, previous
                 :task="segmentTask(segment)!"
                 :is-own="isOwn"
                 :can-follow-up="canFollowUp(segment)"
+                :latest="segment === newestSegment"
                 :can-retry="canRetry(segment)"
                 :can-retry-knowledge="canFollowUp(segment) && canOperate && segment === newestSegment"
                 :retrying-knowledge="retryingKnowledge"
@@ -450,6 +475,8 @@ watch(() => latestTask.value?.messages.at(-1)?.content.length, (length, previous
                 @retry="retryRun"
             @retry-knowledge="retryKnowledge"
                 @open-recommended-agent="openRecommendedAgent"
+                :answering-questions="answeringQuestions"
+                @answer-questions="answerQuestions"
               />
               <p v-else-if="segmentErrors[segment.sessionId]" class="collab-segment__empty" role="alert">
                 这段对话暂时无法读取：{{ segmentErrors[segment.sessionId] }}
@@ -472,6 +499,7 @@ watch(() => latestTask.value?.messages.at(-1)?.content.length, (length, previous
             :initial-prompt="recommendationPrefill || skillPrefill"
             :selected-skill-name="selectedSkill?.name"
             :pin-expanded="showKnowledge && selectedKnowledge.length > 0"
+            prompt-enhancement-enabled
             @clear-skill="emit('skill-cleared')"
             @remove-reference="removeReferencedArtifact"
             @submit="submit"

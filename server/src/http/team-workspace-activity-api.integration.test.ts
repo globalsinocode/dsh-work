@@ -29,6 +29,8 @@ import { registerWorkspaceAgentMemberRoutes } from './workbench/workspace-agent-
 import { registerWorkspaceLifecycleRoutes } from './workbench/workspace-lifecycle-routes.ts'
 import { registerWorkspaceMemberRoutes } from './workbench/workspace-member-routes.ts'
 import { LocalObjectStorage } from '../infrastructure/storage/local-object-storage.ts'
+import { fixtureAgentSpec } from '../testing/agent-spec-fixture.ts'
+import { grantRoleVisibility } from '../testing/visibility-fixture.ts'
 
 const tenantId = 'tenant-dsh-work'
 const suffix = randomUUID().replaceAll('-', '').slice(0, 8)
@@ -162,6 +164,9 @@ test('成员添加写入一条 member_added 动态，重复添加不再产生（
   assert.equal(rows[0]?.objectType, 'member')
   assert.equal(rows[0]?.objectId, target)
   assert.deepEqual(rows[0]?.metadata, { userId: target, role: 'member' })
+  const feed = await api('GET', `/api/workbench/v1/workspaces/${ws}/activity`, { as: owner })
+  const [item] = (feed.body.data as { items: Array<{ subjectDisplayName: string | null }> }).items
+  assert.equal(item?.subjectDisplayName, '被添加成员', 'SM2：带出被添加成员的名称')
 
   // 重复提交同一业务动作：业务幂等，动态也必须保持一条。
   const replay = await api('POST', `/api/workbench/v1/workspaces/${ws}/members`, {
@@ -182,7 +187,7 @@ test('成员添加→移除→重新添加产生三条互不相同且有序的�
 
   await api('POST', `/api/workbench/v1/workspaces/${ws}/members`, { as: owner, body: { userId: target, role: 'member' } })
   await api('DELETE', `/api/workbench/v1/workspaces/${ws}/members/${target}`, { as: owner })
-  await api('POST', `/api/workbench/v1/workspaces/${ws}/members`, { as: owner, body: { userId: target, role: 'viewer' } })
+  await api('POST', `/api/workbench/v1/workspaces/${ws}/members`, { as: owner, body: { userId: target, role: 'member' } })
 
   const rows = await activityRows(ws)
   assert.equal(rows.length, 3)
@@ -192,17 +197,17 @@ test('成员添加→移除→重新添加产生三条互不相同且有序的�
 
   const feed = await activity.listActivity({ workspaceId: ws, actorUserId: owner, limit: 20 })
   assert.deepEqual(feed.items.map(item => item.kind), ['member_added', 'member_removed', 'member_added'], '最新优先')
-  assert.equal(feed.items[2]?.safeMetadata['role'], 'member', '最早一条是首次加入（member）')
-  assert.equal(feed.items[0]?.safeMetadata['role'], 'viewer', '最新一条是重新加入（viewer）')
+  assert.equal(feed.items[2]?.safeMetadata['role'], 'member', '最早一条是首次加入')
+  assert.equal(feed.items[0]?.safeMetadata['role'], 'member', '最新一条是重新加入')
   assert.ok(feed.items[0]!.occurredAt >= feed.items[2]!.occurredAt, '时间必须单调')
 })
 
-test('角色变更、负责人转交与主动退出各写入对应动态，重复/无变化不产生（AC-15）', async () => {
+test('创建人转交与主动退出各写入对应动态（AC-15）', async () => {
   const ws = uniqueWorkspace('member-kinds')
   const owner = `${ws}-owner`
   const memberA = `${ws}-a`
   const memberB = `${ws}-b`
-  await seedUser(owner, '动态种类负责人')
+  await seedUser(owner, '动态种类创建人')
   await seedUser(memberA, '动态种类甲')
   await seedUser(memberB, '动态种类乙')
   await seedTeamWorkspace(ws, [
@@ -211,17 +216,6 @@ test('角色变更、负责人转交与主动退出各写入对应动态，重�
     { userId: memberB, role: 'member' },
   ])
 
-  const changed = await api('PATCH', `/api/workbench/v1/workspaces/${ws}/members/${memberA}`, {
-    as: owner,
-    body: { role: 'viewer' },
-  })
-  assert.equal(changed.status, 200)
-  const noop = await api('PATCH', `/api/workbench/v1/workspaces/${ws}/members/${memberA}`, {
-    as: owner,
-    body: { role: 'viewer' },
-  })
-  assert.equal(noop.status, 200, '同角色重复变更保持幂等')
-
   const transfer = await api('POST', `/api/workbench/v1/workspaces/${ws}/owner-transfer`, {
     as: owner,
     body: { toUserId: memberB },
@@ -229,91 +223,21 @@ test('角色变更、负责人转交与主动退出各写入对应动态，重�
   assert.equal(transfer.status, 200)
 
   const exit = await api('POST', `/api/workbench/v1/workspaces/${ws}/exit`, { as: memberA })
-  assert.equal(exit.status, 200, '降级为只读后的成员仍可主动退出')
+  assert.equal(exit.status, 200)
 
   const rows = await activityRows(ws)
-  assert.deepEqual(rows.map(row => row.kind), ['role_changed', 'owner_transferred', 'member_exit'])
-  assert.deepEqual(rows[0]?.metadata, { userId: memberA, from: 'member', to: 'viewer' })
-  assert.deepEqual(rows[1]?.metadata, { fromUserId: owner, toUserId: memberB })
-  assert.equal(rows[1]?.objectId, memberB)
-  assert.deepEqual(rows[2]?.metadata, { userId: memberA })
-  assert.equal((await activityRows(ws)).filter(row => row.kind === 'role_changed').length, 1, '同角色重复变更不得再写动态')
+  assert.deepEqual(rows.map(row => row.kind), ['owner_transferred', 'member_exit'])
+  assert.deepEqual(rows[0]?.metadata, { fromUserId: owner, toUserId: memberB })
+  assert.equal(rows[0]?.objectId, memberB)
+  assert.deepEqual(rows[1]?.metadata, { userId: memberA })
+
+  // SM2：读取接口带出对象名称；主动退出的对象就是操作人，不另返回。
+  const feed = await api('GET', `/api/workbench/v1/workspaces/${ws}/activity`, { as: memberB })
+  assert.equal(feed.status, 200)
+  const items = (feed.body.data as { items: Array<{ kind: string; subjectDisplayName: string | null }> }).items
+  assert.equal(items.find(item => item.kind === 'owner_transferred')?.subjectDisplayName, '动态种类乙')
+  assert.equal(items.find(item => item.kind === 'member_exit')?.subjectDisplayName, null)
 })
-
-test('并发改角色时动态的 from/to 必须构成真实链路，不得写锁外过期快照（评审 F2/D5）', async () => {
-  // 判别设计：两个改角色请求都在**取空间行锁之前**做角色快照，然后串行执行。
-  // 修复前第二条动态的 from 取自过期快照，链路断裂（评审实测两条都写 from=member）。
-  // 只靠 Promise.all 不稳定（第二个请求常常在第一个提交之后才读快照，实测削弱实现
-  // 时该用例仍全绿），因此用外部事务显式持有空间行锁，强制两个请求在锁外读完快照后
-  // 一起排队。
-  const ws = uniqueWorkspace('role-chain')
-  const owner = `${ws}-owner`
-  const member = `${ws}-member`
-  await seedUser(owner, '链路负责人')
-  await seedUser(member, '链路成员')
-  await seedTeamWorkspace(ws, [{ userId: owner, role: 'owner' }, { userId: member, role: 'member' }])
-
-  let releaseLock: () => void = () => undefined
-  let lockHeld: () => void = () => undefined
-  const held = new Promise<void>(resolve => { lockHeld = resolve })
-  const release = new Promise<void>(resolve => { releaseLock = resolve })
-  const holder = database.begin(async transaction => {
-    await transaction`
-      select id from workspaces
-       where tenant_id = ${tenantId} and id = ${ws}
-       for update
-    `
-    lockHeld()
-    await release
-  })
-  await held
-
-  const pending = Promise.all([
-    api('PATCH', `/api/workbench/v1/workspaces/${ws}/members/${member}`, { as: owner, body: { role: 'admin' } }),
-    api('PATCH', `/api/workbench/v1/workspaces/${ws}/members/${member}`, { as: owner, body: { role: 'viewer' } }),
-  ])
-  await new Promise(resolve => setTimeout(resolve, 250))
-  releaseLock()
-  await holder
-  const [first, second] = await pending
-  assert.equal(first.status, 200)
-  assert.equal(second.status, 200)
-
-  const rows = (await activityRows(ws)).filter(row => row.kind === 'role_changed')
-  assert.equal(rows.length, 2, '两次真实角色转换各留一条动态')
-  const transitions = rows.map(row => ({ from: row.metadata['from'], to: row.metadata['to'] }))
-  // 两条动态谁先谁后取决于两个请求谁先拿到锁，因此按「链路」而不是按行序断言：
-  // 恰好一条从初始角色出发，另一条的 from 必须接上它的 to，且终点是数据库里的最终角色。
-  // 削弱实现（from 用锁外快照）时两条都会写 from=member，链无法衔接。
-  const starts = transitions.filter(item => item.from === 'member')
-  assert.equal(starts.length, 1, `恰好一条动态从初始角色出发，实际链路 ${JSON.stringify(transitions)}`)
-  const rest = transitions.filter(item => item !== starts[0])
-  assert.equal(rest.length, 1)
-  assert.equal(rest[0]?.from, starts[0]?.to, `链路必须衔接，实际 ${JSON.stringify(transitions)}`)
-  const [final] = await database<{ role: string }[]>`
-    select member_role as role from workspace_members
-     where tenant_id = ${tenantId} and workspace_id = ${ws} and user_id = ${member}
-  `
-  assert.equal(rest[0]?.to, final?.role, '链路终点必须是数据库里的最终角色')
-  assert.deepEqual(
-    transitions.map(item => item.to).sort(),
-    ['admin', 'viewer'],
-    '两个并发目标角色都必须各自留下一次真实转换',
-  )
-
-  // 撤销事件的 payload 同样不得写过期 from（同一处修复）。
-  const revocation = await database<{ payload: { from?: string } }[]>`
-    select payload from workspace_revocation_events
-     where tenant_id = ${tenantId} and workspace_id = ${ws} and user_id = ${member} and kind = 'role_changed'
-  `
-  const revocationFrom = revocation.map(row => row.payload.from).sort()
-  assert.deepEqual(
-    revocationFrom,
-    ['member', String(starts[0]?.to)].sort(),
-    '撤销事件的 from 也必须来自事务内读取',
-  )
-})
-
 
 test('被拒绝的成员变更不产生动态（业务成功才写动态）', async () => {
   const ws = uniqueWorkspace('member-fail')
@@ -368,6 +292,26 @@ test('Agent 加入与移出各写入一条动态', async () => {
   assert.deepEqual(rows[0]?.metadata, { agentMemberId: memberId, agentId })
   assert.equal(rows[0]?.objectType, 'agent_member')
   assert.equal(rows[0]?.objectId, memberId)
+
+  // SM2：Agent 名称取成员所用版本的名称，移出后与 Agent 改名后都不变；没有成员记录的旧动态用 Agent 当前名称。
+  await database`update agents set name = '动态测试 Agent（已改名）' where tenant_id = ${tenantId} and id = ${agentId}`
+  const legacyId = `wact-agent-legacy-${ws}`
+  await database`
+    insert into workspace_activity_events (
+      id, tenant_id, workspace_id, kind, actor_user_id, object_type, object_id,
+      safe_metadata, dedupe_key, occurred_at
+    ) values (
+      ${legacyId}, ${tenantId}, ${ws}, 'agent_member_added', ${owner}, 'agent_member', 'wam-legacy',
+      ${database.json({ agentId })}, ${`agent_member_added:legacy:${ws}`}, now() - interval '1 day'
+    )
+  `
+  const feed = await api('GET', `/api/workbench/v1/workspaces/${ws}/activity`, { as: owner })
+  const items = (feed.body.data as { items: Array<{ id: string; kind: string; subjectDisplayName: string | null }> }).items
+  for (const kind of ['agent_member_added', 'agent_member_removed']) {
+    const item = items.find(entry => entry.kind === kind && entry.id !== legacyId)
+    assert.equal(item?.subjectDisplayName, '动态测试 Agent', `${kind} 应带成员所用版本的名称`)
+  }
+  assert.equal(items.find(entry => entry.id === legacyId)?.subjectDisplayName, '动态测试 Agent（已改名）')
 })
 
 // ---------------------------------------------------------------------------
@@ -554,7 +498,7 @@ test('动态 feed 按 (occurred_at, id) 最新优先做 keyset 分页，无重�
   for (const target of targets) {
     await api('POST', `/api/workbench/v1/workspaces/${ws}/members`, { as: owner, body: { userId: target, role: 'member' } })
   }
-  await api('PATCH', `/api/workbench/v1/workspaces/${ws}/members/${targets[0]}`, { as: owner, body: { role: 'viewer' } })
+  await api('DELETE', `/api/workbench/v1/workspaces/${ws}/members/${targets[0]}`, { as: owner })
   await api('POST', `/api/workbench/v1/workspaces/${ws}/files`, {
     as: owner,
     raw: Buffer.from('分页正文'),
@@ -817,7 +761,6 @@ test('标记已读不得把 last_read_at 往回拨（并发/时钟回退下的�
   assert.equal((advanced.body.data as { lastReadAt: string }).lastReadAt.startsWith('2000-01-01'), false, '落后于当前时间的已读位置必须被推进')
 })
 
-
 // ---------------------------------------------------------------------------
 // AC-23：个人空间没有动态与通知面
 // ---------------------------------------------------------------------------
@@ -933,14 +876,14 @@ async function seedUser(id: string, displayName: string) {
     ) values (${id}, ${tenantId}, ${`directory:${id}`}, ${displayName}, null, 'active', 'local', true)
   `
   await database`
-    insert into user_roles (tenant_id, user_id, role_id, source_key)
-    values (${tenantId}, ${id}, 'role-employee', 'local') on conflict do nothing
+    insert into user_roles (tenant_id, user_id, role_id)
+    values (${tenantId}, ${id}, 'role-employee') on conflict do nothing
   `
 }
 
 async function seedTeamWorkspace(
   workspaceId: string,
-  members: Array<{ userId: string; role: 'owner' | 'admin' | 'member' | 'viewer' }>,
+  members: Array<{ userId: string; role: 'owner' | 'member' }>,
 ) {
   const ownerId = members[0]?.userId ?? 'U00001'
   await database`
@@ -977,17 +920,12 @@ async function createPublishedAgent(agentId: string) {
   `
   await database`
     insert into agent_versions (
-      id, tenant_id, agent_id, version, name, description, welcome_message,
-      example_prompts, system_prompt, max_output_bytes, max_tool_calls,
-      timeout_seconds, skill_refs, status, created_by, change_summary
+      id, tenant_id, agent_id, version, status, created_by, change_summary, agent_spec
     ) values (
-      ${versionId}, ${tenantId}, ${agentId}, '1.0.0', '动态测试 Agent', '3-T7 Agent 成员动态。',
-      '', ${database.json(['测试'] as string[])}, '你是动态测试 Agent。',
-      65536, 20, 300, ${database.json([] as string[])},
-      'published', 'U00008', '3-T7 测试版本'
+      ${versionId}, ${tenantId}, ${agentId}, '1.0.0', 'published', 'U00008', '3-T7 测试版本', ${database.json(fixtureAgentSpec({ agentId: agentId, version: '1.0.0', name: '动态测试 Agent', description: '3-T7 Agent 成员动态。', welcomeMessage: '', examplePrompts: ['测试'] as string[], systemPrompt: '你是动态测试 Agent。', maxOutputBytes: 65536, maxToolCalls: 20, timeoutSeconds: 300, skills: [] as string[] }))}
     )
   `
-  await database`update agents set visible_role_ids = ${database.json(['role-employee'] as string[])} where tenant_id = ${tenantId} and id = ${agentId}`
+  await grantRoleVisibility(database, 'agent', agentId, ['role-employee'])
   await database`
     update agents set active_version_id = ${versionId}
      where tenant_id = ${tenantId} and id = ${agentId}

@@ -22,7 +22,7 @@ export function canReferenceVersion(
 }
 
 /**
- * 把某个版本转成 `ConversationStarter.useWorkspaceFile` 需要的文件对象。引用必须
+ * 把某个版本转成群聊“引用文件”需要的文件对象。引用必须
  * 固定到该版本的不可变对象 id（TW-07：历史 Run 由此可追溯实际输入版本），因此
  * `id` 取版本的 `fileId`，而不是逻辑文件 id。
  */

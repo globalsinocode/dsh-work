@@ -146,7 +146,7 @@ const runtime = new SyntheticTrialRuntime()
 const authorization = new PostgresAuthorizationService(database.client)
 const mcp = new PostgresMcpConnectorService(database.client, runtime)
 const skills = new PostgresSkillService(database.client)
-const agents = new PostgresAgentService(database.client, undefined, skills, mcp)
+const agents = new PostgresAgentService(database.client, skills, mcp)
 const orchestration = new RunOrchestrationService(
   new PostgresRunRepository(database.client),
   new PostgresConversationRepository(database.client),
@@ -175,7 +175,7 @@ router.get(`${base}/platform-status`, () => envelope('admin', {
 }, 'postgres'))
 router.get(`${base}/identity/roles`, async () => envelope('admin', await database.client`
   select id, code, name, description, status, permissions,
-    '[]'::jsonb as "dataScopes", 0 as "userCount", false as system, now() as "updatedAt"
+    0 as "userCount", false as system, now() as "updatedAt"
     from roles where tenant_id = 'tenant-dsh-work' order by name
 `, 'postgres'))
 registerAgentRoutes(router, agents, new PostgresAgentAccessService(database.client))

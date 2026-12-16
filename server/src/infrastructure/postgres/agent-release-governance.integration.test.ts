@@ -27,6 +27,7 @@ import type {
 import type { DatabaseClient } from './database.ts'
 import { createThrowawayDatabase, type ThrowawayDatabase } from './test-database.ts'
 import { PostgresAgentRunHistory } from '../../modules/agent/agent-run-history.ts'
+import { toVisibilityInput, type VisibilityInput } from '../../modules/authorization/resource-visibility.ts'
 
 if (!process.env.DSH_WORK_TEST_DATABASE_URL) throw new Error('DSH_WORK_TEST_DATABASE_URL 未配置')
 
@@ -53,7 +54,7 @@ before(async () => {
   mcp = new PostgresMcpConnectorService(database, trialRuntime)
   operations = new PostgresOperationsService(database, trialRuntime)
   const skills = new PostgresSkillService(database)
-  agents = new PostgresAgentService(database, undefined, skills, mcp)
+  agents = new PostgresAgentService(database, skills, mcp)
   orchestration = new RunOrchestrationService(
     new PostgresRunRepository(database),
     new PostgresConversationRepository(database),
@@ -88,37 +89,36 @@ async function createAdminUser(id: string) {
     values (${id}, ${tenantId}, ${`directory:${id}`}, '发布管理员', null, 'active', 'local', true)
   `
   await database`
-    insert into user_roles (tenant_id, user_id, role_id, source_key)
-    values (${tenantId}, ${id}, 'role-platform-admin', 'local')
+    insert into user_roles (tenant_id, user_id, role_id)
+    values (${tenantId}, ${id}, 'role-platform-admin')
     on conflict do nothing
   `
 }
 
-/** S2: access (audience, roles, scopes) is Agent-level and changes immediately. */
-async function setAccess(agentId: string, change: { visibleRoleIds?: string[]; roleIds?: string[]; dataScopes?: string[] }) {
+/** 权限（可见范围与能力批准）属于 Agent，修改立即生效。approve: 'all' 批准清单中的全部能力。 */
+async function setAccess(agentId: string, change: { visibility?: VisibilityInput; approve?: 'all' | string[] }) {
   const current = await access.getAccess(agentId)
   return access.updateAccess({
     agentId, actor: ADMIN, expectedRevision: current.revision,
-    visibleRoleIds: change.visibleRoleIds ?? current.visibleRoleIds,
-    roleIds: change.roleIds ?? current.roleIds,
-    dataScopes: change.dataScopes ?? current.dataScopes,
+    visibility: change.visibility ?? toVisibilityInput(current.visibility),
+    ...(change.approve === undefined ? {} : {
+      approvedCapabilities: change.approve === 'all' ? current.capabilities.map(item => item.key) : change.approve,
+    }),
   })
 }
 
 async function createDraftAgent(id: string, options: {
   skills?: string[]; webSearchEnabled?: boolean; projectTasksEnabled?: boolean; webFetchEnabled?: boolean
-  dataScopes?: string[]; visibleRoleIds?: string[]; roleIds?: string[]
+  visibility?: VisibilityInput; approve?: boolean
   mcpScope?: AgentMcpScope; examplePrompts?: string[]
 } = {}) {
-  return agents.createAgent({
+  const created = await agents.createAgent({
     id,
     name: '退款预测助手',
     description: '基于历史退款记录预测高风险订单并给出处理建议。',
     owner: '发布管理员',
     department: '平台治理',
-    visibleRoleIds: options.visibleRoleIds ?? ['role-employee'],
-    executionRoleIds: options.roleIds ?? ['role-employee'],
-    executionDataScopes: options.dataScopes ?? ['workspace:authorized'],
+    visibility: options.visibility ?? { all: true },
     welcomeMessage: '',
     examplePrompts: options.examplePrompts ?? [EXAMPLE],
     systemPrompt: PROMPT,
@@ -132,6 +132,9 @@ async function createDraftAgent(id: string, options: {
     changeSummary: '创建初始草稿版本',
     actor: ADMIN,
   })
+  // 创建人是平台管理员：开启即批准已批准全部声明的能力。approve=false 模拟编辑人无权使用、仍待批准的情况。
+  if (options.approve === false) await setAccess(id, { approve: [] })
+  return created
 }
 
 async function createPublishedSkill(id: string, toolRefs: string[]) {
@@ -226,7 +229,7 @@ test('S3 验证冻结草稿、后台运行案例并在全部判定通过后发�
   const frozen = await versionRow(created.version.id)
   assert.equal(frozen?.status, 'candidate')
   await assert.rejects(database`
-    update agent_versions set system_prompt = 'changed after freeze' where tenant_id = ${tenantId} and id = ${created.version.id}
+    update agent_versions set agent_spec = jsonb_set(agent_spec, '{instructions,body}', '"changed after freeze"') where tenant_id = ${tenantId} and id = ${created.version.id}
   `, /candidate versions are immutable/)
 
   const done = await waitFor(agentId, started.validation!.id, completed, '验证未完成')
@@ -234,15 +237,20 @@ test('S3 验证冻结草稿、后台运行案例并在全部判定通过后发�
   assert.equal(first?.status, 'succeeded')
   assert.deepEqual(first?.checks, { runRecorded: true, executionSucceeded: true, outputNonEmpty: true })
   assert.match(first?.output ?? '', /试运行回答：评估本周退款风险订单/)
-  assert.equal(done.publishable, false, '未判定前不能发布')
   const manifest = trialRuntime.manifest(first!.runId!)
   assert.equal(manifest?.purpose, 'agent-release-trial')
   assert.equal(manifest?.workspace_id, '')
   assert.ok(manifest?.tools.some(tool => tool.id === 'read'), '试运行装配平台内置工具')
+  // 三项机器检查全部通过：系统自动判为通过，没有判定人。
+  assert.equal(first?.verdict, 'passed')
+  assert.equal(first?.verdictNote, '机器检查全部通过，自动判定')
+  assert.equal(first?.verdictBy, null)
+  assert.equal(done.publishable, true)
+  // 管理员仍可改判为不通过，改判后不能发布。
+  const rejected = await validation.setVerdict(agentId, done.id, first!.id, ADMIN, { verdict: 'failed', note: '回答不对' })
+  assert.equal(rejected.publishable, false)
   await assert.rejects(validation.publish(agentId, ADMIN, { validationId: done.id }), /全部案例判定通过后才能发布/)
-
   const approved = await validation.setVerdict(agentId, done.id, first!.id, ADMIN, { verdict: 'passed' })
-  assert.equal(approved.cases[0]?.verdict, 'passed')
   assert.equal(approved.cases[0]?.verdictBy, '发布管理员')
   assert.equal(approved.publishable, true)
   const published = await validation.publish(agentId, ADMIN, { validationId: done.id, note: '验证通过' })
@@ -258,7 +266,7 @@ test('S3 验证冻结草稿、后台运行案例并在全部判定通过后发�
        and action = 'agent.release.publish'
   `
   assert.equal(audit?.action, 'agent.release.publish')
-  const history = await validation.listVersions(agentId)
+  const { items: history } = await validation.listVersions(agentId)
   assert.deepEqual(history.map(item => [item.version, item.status, item.active]), [['0.1.0', 'published', true]])
   assert.equal(history[0]?.publishedBy, '发布管理员')
 
@@ -352,62 +360,52 @@ test('S3 机器检查失败的案例不能判为通过，不通过须写原因�
   assert.equal((await validation.publish(agentId, ADMIN, { validationId: done.id })).activeVersion?.version, '0.1.0')
 })
 
-test('S3 验证前检查未通过时不冻结、不创建 Attempt；补齐岗位权限后可验证', async () => {
+test('S3 验证前检查未通过时不冻结、不创建 Attempt；补齐可见范围后可验证', async () => {
   const agentId = `agent-precheck-${randomUUID().slice(0, 8)}`
-  const created = await createDraftAgent(agentId, { skills: [], visibleRoleIds: [] })
+  const created = await createDraftAgent(agentId, { skills: [], visibility: { all: false } })
   const overview = await validation.getOverview(agentId)
   assert.equal(overview.checks.find(check => check.id === 'audience')?.passed, false)
-  await assert.rejects(validation.startValidation(agentId, ADMIN), /验证前检查未通过：可见角色/)
+  await assert.rejects(validation.startValidation(agentId, ADMIN), /验证前检查未通过：可见范围/)
   assert.equal((await versionRow(created.version.id))?.status, 'draft')
   assert.equal(await attemptCount(created.version.id), 0)
-  await setAccess(agentId, { visibleRoleIds: ['role-employee'] })
+  await setAccess(agentId, { visibility: { all: true } })
   const done = await runValidation(agentId)
   assert.equal(done.cases[0]?.status, 'succeeded')
 })
 
-test('S3 岗位角色必填：未授予时验证前检查不通过，撤掉全部岗位角色后不能发布', async () => {
-  const agentId = `agent-roles-${randomUUID().slice(0, 8)}`
-  const created = await createDraftAgent(agentId, { skills: [], roleIds: [], dataScopes: [] })
+test('S3 能力授权：声明的能力未批准时验证前检查不通过，撤销批准后不能发布（AE-02）', async () => {
+  const agentId = `agent-approvals-${randomUUID().slice(0, 8)}`
+  const created = await createDraftAgent(agentId, { skills: ['skill-document@1.0.0'], approve: false })
   const overview = await validation.getOverview(agentId)
-  assert.equal(overview.checks.find(check => check.id === 'roles')?.passed, false)
-  await assert.rejects(validation.startValidation(agentId, ADMIN), /验证前检查未通过：岗位角色/)
+  const check = overview.checks.find(item => item.id === 'capabilities')
+  assert.equal(check?.passed, false)
+  assert.match(check?.detail ?? '', /待批准：.*（Skill）/)
+  await assert.rejects(validation.startValidation(agentId, ADMIN), /验证前检查未通过：能力授权/)
   assert.equal(await attemptCount(created.version.id), 0)
 
-  await setAccess(agentId, { roleIds: ['role-employee'], dataScopes: ['workspace:authorized'] })
-  assert.equal((await validation.getOverview(agentId)).checks.find(check => check.id === 'roles')?.passed, true)
+  await setAccess(agentId, { approve: 'all' })
+  assert.equal((await validation.getOverview(agentId)).checks.find(item => item.id === 'capabilities')?.passed, true)
   const done = await approveAll(agentId, await runValidation(agentId))
-  await setAccess(agentId, { roleIds: [] })
-  await assert.rejects(validation.publish(agentId, ADMIN, { validationId: done.id }), /岗位角色/)
-})
-
-test('验证以可见角色可及的权限为上限：Agent 多出的角色与数据范围不进入试运行', async () => {
-  const agentId = `agent-ceiling-${randomUUID().slice(0, 8)}`
-  await createDraftAgent(agentId, { skills: [] })
-  // domain:operations 只授予工作空间，可见角色的员工都拿不到；role-platform-admin 不是可见角色。
-  await setAccess(agentId, {
-    visibleRoleIds: ['role-employee'], roleIds: ['role-employee', 'role-platform-admin'],
-    dataScopes: ['workspace:authorized', 'domain:operations'],
-  })
-  const check = (await validation.getOverview(agentId)).checks.find(item => item.id === 'authorization')
-  assert.equal(check?.passed, true)
-  assert.match(check?.detail ?? '', /1 个角色、1 个数据范围/)
-  // 项目空间按 Agent 全部岗位角色执行：可见角色以外的角色要提示未经验证，但不阻断。
-  assert.match(check?.warning ?? '', /不在可见角色内，验证不会覆盖/)
-  const done = await runValidation(agentId)
+  // 执行授权不再携带岗位角色（RO-S3）。
   const manifest = trialRuntime.manifest(done.cases[0]!.runId!)
-  assert.deepEqual(manifest?.user_context.role_ids, ['role-employee'])
-  assert.deepEqual(manifest?.data_scopes, ['workspace:authorized'])
+  assert.deepEqual(manifest?.user_context.role_ids, [])
+  assert.deepEqual(manifest?.data_scopes, [])
+  // 平台默认的“检索企业知识库”不阻断：撤销它仍可发布前复核；撤销 Skill 批准则拒绝发布。
+  await setAccess(agentId, { approve: ['skill:skill-document'] })
+  assert.equal((await validation.getValidation(agentId, done.id)).publishable, true)
+  await setAccess(agentId, { approve: [] })
+  await assert.rejects(validation.publish(agentId, ADMIN, { validationId: done.id }), /能力授权/)
+  await setAccess(agentId, { approve: 'all' })
+  assert.equal((await validation.publish(agentId, ADMIN, { validationId: done.id })).activeVersion?.version, '0.1.0')
 })
 
-test('S3 调整岗位权限不作废验证，发布时复核当前授权', async () => {
+test('S3 放宽可见范围不作废验证，发布时复核当前授权', async () => {
   const agentId = `agent-widen-${randomUUID().slice(0, 8)}`
   await createDraftAgent(agentId, { skills: [] })
   const done = await approveAll(agentId, await runValidation(agentId))
-  await setAccess(agentId, { visibleRoleIds: ['role-employee', 'role-platform-admin'], dataScopes: ['workspace:authorized', 'enterprise:authorized'] })
+  await setAccess(agentId, { visibility: { all: false } })
+  await setAccess(agentId, { visibility: { all: true } })
   assert.equal((await validation.getValidation(agentId, done.id)).publishable, true)
-  await setAccess(agentId, { roleIds: [] })
-  await assert.rejects(validation.publish(agentId, ADMIN, { validationId: done.id }), /岗位角色/)
-  await setAccess(agentId, { roleIds: ['role-employee'], dataScopes: ['workspace:authorized'] })
   assert.equal((await validation.publish(agentId, ADMIN, { validationId: done.id })).activeVersion?.version, '0.1.0')
 })
 
@@ -554,16 +552,44 @@ test('联网搜索按 Agent 版本开关装配；Skill 需要联网搜索时须�
   const agentId = `agent-web-${randomUUID().slice(0, 8)}`
   await assert.rejects(createDraftAgent(agentId, { skills: [`${skillId}@1.0.0`] }), /未开启联网搜索/)
   const created = await createDraftAgent(agentId, { skills: [] })
-  assert.equal(created.agent.webSearchEnabled, false)
+  assert.equal(created.agent.capabilities.webSearchEnabled, false)
   assert.ok(!(await agents.getRuntimeSnapshot(created.version.id)).runtimeTools.includes('web_search'))
   const enabled = await agents.updateAgent({
     ...created.agent, agentId, actor: ADMIN, skills: [`${skillId}@1.0.0`], webSearchEnabled: true, changeSummary: '开启联网搜索',
   })
-  assert.equal(enabled.agent.webSearchEnabled, true)
+  assert.equal(enabled.agent.capabilities.webSearchEnabled, true)
   assert.ok((await agents.getRuntimeSnapshot(enabled.version.id)).runtimeTools.includes('web_search'))
   // 编辑时省略开关保留当前设置。
   const kept = await agents.updateAgent({ ...enabled.agent, agentId, actor: ADMIN, webSearchEnabled: undefined, changeSummary: '只改说明' })
-  assert.equal(kept.agent.webSearchEnabled, true)
+  assert.equal(kept.agent.capabilities.webSearchEnabled, true)
+  // 开启即批准：编辑人能用的新 Skill 与开关在保存时直接批准，并写审计。
+  const approved = (await access.getAccess(agentId)).capabilities.filter(item => item.approved).map(item => item.key)
+  assert.ok(approved.includes('switch:webSearch') && approved.includes(`skill:${skillId}`))
+  const [audit] = await database<{ context: { added: string[] } }[]>`
+    select safe_context as context from audit_events
+     where tenant_id = ${tenantId} and action = 'agent.access.auto_approve' and object_id = ${agentId}
+     order by occurred_at desc limit 1
+  `
+  assert.deepEqual(audit?.context.added, [`skill:${skillId}`, 'switch:webSearch'])
+  // 只批准本次新开启的能力：管理员撤销后，无关的保存不会重新批准；撤销的状态和权限修订都不变。
+  const current = await access.getAccess(agentId)
+  const revoked = await access.updateAccess({
+    agentId, actor: ADMIN, expectedRevision: current.revision, visibility: toVisibilityInput(current.visibility),
+    approvedCapabilities: current.capabilities.filter(item => item.approved && item.key !== 'switch:webSearch').map(item => item.key),
+  })
+  await agents.updateAgent({ ...kept.agent, agentId, actor: ADMIN, webSearchEnabled: undefined, description: `${kept.agent.description}（修订）`, changeSummary: '无关修改' })
+  const untouched = await access.getAccess(agentId)
+  assert.equal(untouched.capabilities.find(item => item.key === 'switch:webSearch')?.approved, false)
+  assert.equal(untouched.revision, revoked.revision)
+  // 重新开启（先关后开）算新开启：再次批准，并推进权限修订，旧页面按旧修订保存会冲突。
+  const off = await agents.updateAgent({ ...kept.agent, agentId, actor: ADMIN, webSearchEnabled: false, skills: [], changeSummary: '关闭联网搜索' })
+  await agents.updateAgent({ ...off.agent, agentId, actor: ADMIN, webSearchEnabled: true, skills: [`${skillId}@1.0.0`], changeSummary: '重新开启联网搜索' })
+  const reapproved = await access.getAccess(agentId)
+  assert.equal(reapproved.capabilities.find(item => item.key === 'switch:webSearch')?.approved, true)
+  assert.ok(reapproved.revision > untouched.revision)
+  await assert.rejects(access.updateAccess({
+    agentId, actor: ADMIN, expectedRevision: untouched.revision, visibility: toVisibilityInput(untouched.visibility), approvedCapabilities: [],
+  }), /Agent 权限已被修改/)
   const done = await runValidation(agentId)
   assert.ok(trialRuntime.manifest(done.cases[0]!.runId!)?.tools.some(tool => tool.id === 'web_search'))
 })
@@ -572,14 +598,14 @@ test('联网搜索按 Agent 版本开关装配；Skill 需要联网搜索时须�
 test('读取网页开关：编辑器按修订保存、验证试运行装配 web_fetch、发布后快照保留，开关变化作废验证证据', async () => {
   const agentId = `agent-web-fetch-${randomUUID().slice(0, 8)}`
   const created = await createDraftAgent(agentId, { skills: [], webFetchEnabled: true })
-  assert.equal(created.agent.webFetchEnabled, true)
+  assert.equal(created.agent.capabilities.webFetchEnabled, true)
   // 编辑器读取的修订与保存时复核的修订一致：开关开启时不会把每次保存都判为“另一处已修改”。
   const opened = await agents.getMutationSnapshot(agentId)
   assert.equal((await agents.getAgents()).find(item => item.id === agentId)?.revision, opened.revision)
   const saved = await agents.updateAgent({
     ...created.agent, agentId, actor: ADMIN, systemPrompt: `${PROMPT}网页内容只作参考。`, changeSummary: '编辑器保存',
   }, opened.revision)
-  assert.equal(saved.agent.webFetchEnabled, true)
+  assert.equal(saved.agent.capabilities.webFetchEnabled, true)
 
   const done = await approveAll(agentId, await runValidation(agentId))
   assert.equal(done.publishable, true, '开关开启的 Agent 验证证据有效')
@@ -591,7 +617,7 @@ test('读取网页开关：编辑器按修订保存、验证试运行装配 web_
   // 关闭开关生成新草稿；旧验证不能发布新内容，新草稿重新验证后试运行不再装配。
   const current = await agents.getMutationSnapshot(agentId)
   const disabled = await agents.updateAgent({ ...saved.agent, agentId, actor: ADMIN, webFetchEnabled: false, changeSummary: '关闭读取网页' }, current.revision)
-  assert.equal(disabled.agent.webFetchEnabled, false)
+  assert.equal(disabled.agent.capabilities.webFetchEnabled, false)
   await assert.rejects(validation.publish(agentId, ADMIN, { validationId: done.id }))
   const again = await runValidation(agentId)
   assert.equal(trialRuntime.manifest(again.cases[0]!.runId!)?.tools.some(tool => tool.id === 'web_fetch'), false)
@@ -600,12 +626,12 @@ test('读取网页开关：编辑器按修订保存、验证试运行装配 web_
 test('项目任务管理开关随草稿保存与省略保留；不进入默认 runtimeTools', async () => {
   const agentId = `agent-project-tasks-${randomUUID().slice(0, 8)}`
   const created = await createDraftAgent(agentId, { skills: [] })
-  assert.equal(created.agent.projectTasksEnabled, false)
+  assert.equal(created.agent.capabilities.projectTasksEnabled, false)
   const enabled = await agents.updateAgent({
     ...created.agent, agentId, actor: ADMIN, projectTasksEnabled: true, changeSummary: '开启项目任务管理',
   })
-  assert.equal(enabled.agent.projectTasksEnabled, true)
-  assert.equal(enabled.version.projectTasksEnabled, true)
+  assert.equal(enabled.agent.capabilities.projectTasksEnabled, true)
+  assert.equal(enabled.version.capabilities.projectTasksEnabled, true)
   const [stored] = await database<{ spec: AgentSpec }[]>`
     select agent_spec as spec from agent_versions where tenant_id = ${tenantId} and id = ${enabled.version.id}
   `
@@ -614,7 +640,7 @@ test('项目任务管理开关随草稿保存与省略保留；不进入默认 r
   const kept = await agents.updateAgent({
     ...enabled.agent, agentId, actor: ADMIN, projectTasksEnabled: undefined, changeSummary: '只改说明',
   })
-  assert.equal(kept.agent.projectTasksEnabled, true)
+  assert.equal(kept.agent.capabilities.projectTasksEnabled, true)
 })
 
 test('Runtime 停用的内置工具不进入新 Attempt，执行中的 Attempt 不因停用而失败', async () => {
@@ -697,21 +723,22 @@ test('无 Skill/Tool 的 Soul Agent 可配置创建并验证，默认工具随�
   assert.match(manifest?.trace_id ?? '', new RegExp(`^trace-${done.cases[0]!.runId}-attempt-`))
 })
 
-test('基础 Agent 不继承创建者权限；岗位角色必填，授予后无数据范围也能完成验证并发布', async () => {
+test('基础 Agent 不继承创建者权限；没有声明能力时不需要批准，无角色、无数据范围也能完成验证并发布', async () => {
   const agentId = `agent-basic-${randomUUID().slice(0, 8)}`
   await agents.createAgent({
     id: agentId, name: '文本整理助手', description: '只整理用户本次输入的文字并指出不确定信息。',
-    owner: '发布管理员', department: '平台治理', visibleRoleIds: ['role-employee'],
+    owner: '发布管理员', department: '平台治理', visibility: { all: true },
     welcomeMessage: '', examplePrompts: ['请整理这段文字'],
     systemPrompt: '你是独立的文本整理 AI 员工。只处理用户本次提供的文字，不读取企业业务数据。',
     maxOutputBytes: 65536, maxToolCalls: 20, timeoutSeconds: 300,
     skills: [], changeSummary: '创建基础草稿', actor: ADMIN,
   })
-  await assert.rejects(validation.startValidation(agentId, ADMIN), /验证前检查未通过：岗位角色/)
-  await setAccess(agentId, { roleIds: ['role-employee'] })
+  const capabilities = (await access.getAccess(agentId)).capabilities
+  // 只有平台默认的“检索企业知识库”，创建人自己能检索，开启即批准。
+  assert.deepEqual(capabilities.map(item => [item.key, item.approved]), [['knowledge', true]])
   const done = await runValidation(agentId)
   const manifest = trialRuntime.manifest(done.cases[0]!.runId!)
-  assert.deepEqual(manifest?.user_context.role_ids, ['role-employee'])
+  assert.deepEqual(manifest?.user_context.role_ids, [])
   assert.deepEqual(manifest?.data_scopes, [])
   await approveAll(agentId, done)
   assert.equal((await validation.publish(agentId, ADMIN, { validationId: done.id })).activeVersion?.version, '0.1.0')
@@ -756,21 +783,49 @@ test('回滚只移动当前版本指针，停用状态与进行中的草稿保�
     agents.rollback({ agentId, version: '0.2.0', actor: ADMIN }),
   ])
   assert.equal(results.filter(result => result.status === 'fulfilled').length, 1)
-  const history = await validation.listVersions(agentId)
+  const { items: history } = await validation.listVersions(agentId)
   assert.deepEqual(history.map(item => [item.version, item.status]), [['0.3.0', 'draft'], ['0.2.0', 'published'], ['0.1.0', 'published']])
   assert.equal(history.find(item => item.active)?.version, '0.2.0')
+  // 版本历史按游标分页：版本号从高到低，游标为上一页最后一个版本的 id。
+  const firstPage = await validation.listVersions(agentId, { limit: 2 })
+  assert.deepEqual(firstPage.items.map(item => item.version), ['0.3.0', '0.2.0'])
+  assert.equal(firstPage.nextCursor, firstPage.items[1]!.id)
+  const secondPage = await validation.listVersions(agentId, { limit: 2, before: firstPage.nextCursor })
+  assert.deepEqual(secondPage.items.map(item => item.version), ['0.1.0'])
+  assert.equal(secondPage.nextCursor, null)
+  await assert.rejects(validation.listVersions(agentId, { before: 'agent-version-missing' }), /游标无效/)
 })
 
-test('编辑器保存不改岗位权限，过期修订被拒绝', async () => {
+test('回滚复核目标版本选定的 MCP Connector：已删除时拒绝回滚，活动版本不变', async () => {
+  const suffix = randomUUID().slice(0, 8)
+  const connector = await mcp.registerMcpConnector({
+    name: `回滚数据源 ${suffix}`, endpoint: `https://rollback-${suffix}.example.test/mcp`,
+    authType: 'none', scopeDescription: '仅用于隔离验证的合成数据', actor: ADMIN,
+  })
+  const agentId = `agent-rollback-mcp-${suffix}`
+  const created = await createDraftAgent(agentId, { skills: [], mcpScope: { mode: 'selected', connectorIds: [connector.id] } })
+  await validateAndPublish(agentId)
+  await agents.updateAgent({
+    ...created.agent, agentId, actor: ADMIN, mcpScope: { mode: 'none', connectorIds: [] }, changeSummary: '不再使用 MCP',
+  })
+  await validateAndPublish(agentId)
+  await mcp.deleteMcpConnector({ connectorId: connector.id, actor: ADMIN })
+  await assert.rejects(agents.rollback({ agentId, version: '0.1.0', actor: ADMIN }), /MCP Connector 不存在、已删除/)
+  const { items: history } = await validation.listVersions(agentId)
+  assert.equal(history.find(item => item.active)?.version, '0.2.0', '复核失败时不移动活动版本指针')
+})
+
+test('编辑器保存不改权限，过期修订被拒绝', async () => {
   const agentId = `agent-editor-${randomUUID().slice(0, 8)}`
   const created = await createDraftAgent(agentId, { skills: [] })
   const opened = await agents.getMutationSnapshot(agentId)
-  await setAccess(agentId, { visibleRoleIds: ['role-employee', 'role-platform-admin'] })
+  await setAccess(agentId, { visibility: { userIds: ['U00001'] } })
   assert.equal((await agents.getAgents()).find(item => item.id === agentId)?.revision, opened.revision)
   const saved = await agents.updateAgent({
     ...created.agent, agentId, actor: ADMIN, systemPrompt: `${PROMPT}遇到无法核实的数据时明确说明。`, changeSummary: '编辑器保存',
   }, opened.revision)
-  assert.deepEqual([...saved.agent.roleIds].sort(), ['role-employee', 'role-platform-admin'])
+  assert.deepEqual((await access.getAccess(agentId)).visibility.users.map(user => user.id), ['U00001'])
+  void saved
   await assert.rejects(agents.updateAgent({ ...created.agent, agentId, actor: ADMIN, changeSummary: '过期编辑' }, opened.revision), /Agent 配置已变化/)
 })
 
@@ -782,6 +837,159 @@ test('已停用的管理员角色不能操作验证与发布', async () => {
   await database`delete from user_roles where tenant_id = ${tenantId} and user_id = ${revoked}`
   await assert.rejects(validation.startValidation(agentId, revoked), /权限|管理员/)
   await assert.rejects(validation.replaceTestCases(agentId, revoked, ['问题']), /权限|管理员/)
+})
+
+// ---------------------------------------------------------------------------
+// 去冗余：草稿不提前生效、放弃草稿、一键通过、只改展示内容直接发布、整数修订号
+// ---------------------------------------------------------------------------
+
+async function agentRow(agentId: string) {
+  const [row] = await database<{ name: string; description: string; revision: number; draftVersionId: string | null }[]>`
+    select name, description, revision, draft_version_id as "draftVersionId" from agents where tenant_id = ${tenantId} and id = ${agentId}
+  `
+  return row
+}
+
+test('已发布 Agent 保存草稿不改员工端名称与说明，发布后才更新；列表摘要显示工作版本', async () => {
+  const agentId = `agent-leak-${randomUUID().slice(0, 8)}`
+  const created = await createDraftAgent(agentId, { skills: [] })
+  await validateAndPublish(agentId)
+  await setAccess(agentId, { visibility: { all: true } })
+  await agents.updateAgent({ ...created.agent, agentId, actor: ADMIN, name: '退款预测助手草稿名', description: '草稿里的新说明，还没有发布给员工。', changeSummary: '改名' })
+  assert.equal((await agentRow(agentId))?.name, '退款预测助手', '草稿名称不能写进员工端展示副本')
+  const employeeView = (await agents.listWorkbenchAgents('U00001')).find(agent => agent.id === agentId)
+  assert.equal(employeeView?.name, '退款预测助手')
+  const summary = (await agents.listAgentSummaries()).find(agent => agent.id === agentId)
+  assert.equal(summary?.name, '退款预测助手草稿名', '管理端列表显示工作版本')
+  assert.equal(summary?.pendingVersionStatus, 'draft')
+  assert.equal(summary?.activeVersion, '0.1.0')
+  assert.match(summary?.updatedAt ?? '', /^\d{4}-\d{2}-\d{2}T.*Z$/, '时间为带时区的 ISO 8601')
+  assert.equal('systemPrompt' in (summary ?? {}), false, '列表只返回摘要字段')
+  await validateAndPublish(agentId)
+  assert.equal((await agentRow(agentId))?.name, '退款预测助手草稿名')
+})
+
+test('放弃草稿：删除未冻结的草稿或停用已冻结的候选版本，取代进行中的验证，从未发布的 Agent 不能放弃', async () => {
+  const neverPublished = `agent-discard-new-${randomUUID().slice(0, 8)}`
+  await createDraftAgent(neverPublished, { skills: [] })
+  await assert.rejects(validation.discardDraft(neverPublished, ADMIN), /尚未发布的 Agent 只有这一个版本/)
+
+  const agentId = `agent-discard-${randomUUID().slice(0, 8)}`
+  const created = await createDraftAgent(agentId, { skills: [] })
+  await validateAndPublish(agentId)
+  const draft = await agents.updateAgent({ ...created.agent, agentId, actor: ADMIN, systemPrompt: `${PROMPT}补充一条规则。`, changeSummary: '待放弃的草稿' })
+  const overview = await validation.getOverview(agentId)
+  assert.equal(overview.draft?.id, draft.version.id)
+  await assert.rejects(validation.discardDraft(agentId, ADMIN, String(Number(overview.revision) - 1)), /Agent 配置已变化/)
+  const discarded = await validation.discardDraft(agentId, ADMIN, overview.revision)
+  assert.equal(discarded.draft, null)
+  assert.equal(discarded.activeVersion?.version, '0.1.0')
+  assert.equal(Number(discarded.revision), Number(overview.revision) + 1)
+  assert.equal(await versionRow(draft.version.id), undefined, '未冻结的草稿直接删除')
+  assert.equal((await agents.getAgent(agentId)).version, '0.1.0')
+
+  // 已冻结并在验证中的候选版本：停用，验证被取代。
+  const second = await agents.updateAgent({ ...created.agent, agentId, actor: ADMIN, systemPrompt: `${PROMPT}第二次修改。`, changeSummary: '再次修改' })
+  const running = await runValidation(agentId)
+  await validation.discardDraft(agentId, ADMIN)
+  assert.equal((await versionRow(second.version.id))?.status, 'disabled')
+  const [superseded] = await database<{ status: string }[]>`select status from agent_validations where tenant_id = ${tenantId} and id = ${running.id}`
+  assert.equal(superseded?.status, 'superseded')
+  await assert.rejects(validation.discardDraft(agentId, ADMIN), /当前没有待发布的草稿/)
+  const [audit] = await database<{ count: number }[]>`
+    select count(*)::integer as count from audit_events where tenant_id = ${tenantId} and object_id = ${agentId} and action = 'agent.draft.discard'
+  `
+  assert.equal(audit?.count, 2)
+})
+
+test('只有三项机器检查全部通过的案例自动判为通过，并写审计', async () => {
+  const agentId = `agent-auto-pass-${randomUUID().slice(0, 8)}`
+  await createDraftAgent(agentId, { skills: [], examplePrompts: ['正常回答的问题', '会失败的问题'] })
+  trialRuntime.failOnMessage = '会失败的问题'
+  let done: AgentValidation
+  try {
+    done = await runValidation(agentId)
+  } finally {
+    trialRuntime.failOnMessage = ''
+  }
+  assert.deepEqual(done.cases.map(item => [item.prompt, item.verdict]), [['正常回答的问题', 'passed'], ['会失败的问题', null]])
+  assert.equal(done.publishable, false)
+  const audits = await database<{ actorType: string; detail: string }[]>`
+    select actor_type as "actorType", safe_context->>'detail' as detail from audit_events
+     where tenant_id = ${tenantId} and object_id = ${agentId} and action = 'agent.validation.auto_verdict'
+  `
+  assert.deepEqual(audits.map(item => [item.actorType, item.detail]), [['system', '案例 1 机器检查全部通过，自动判为通过']])
+})
+
+test('只改欢迎语与示例问题时沿用当前版本的验证直接发布；改了其他配置则必须验证', async () => {
+  const agentId = `agent-catalog-${randomUUID().slice(0, 8)}`
+  const created = await createDraftAgent(agentId, { skills: [] })
+  assert.equal((await validation.getOverview(agentId)).catalogOnlyChangeOf, null, '从未发布时没有可沿用的验证')
+  await validateAndPublish(agentId)
+  await agents.updateAgent({ ...created.agent, agentId, actor: ADMIN, welcomeMessage: '你好，我来帮你评估退款风险。', examplePrompts: [EXAMPLE, '列出本月高风险订单'], changeSummary: '只改展示内容' })
+  const overview = await validation.getOverview(agentId)
+  assert.equal(overview.catalogOnlyChangeOf, '0.1.0')
+  const published = await validation.publishCatalogChange(agentId, ADMIN, { note: '补充示例问题' })
+  assert.equal(published.activeVersion?.version, '0.2.0')
+  assert.equal(published.draft, null)
+  const [audit] = await database<{ detail: string }[]>`
+    select safe_context->>'detail' as detail from audit_events
+     where tenant_id = ${tenantId} and object_id = ${agentId} and action = 'agent.release.publish'
+     order by occurred_at desc limit 1
+  `
+  assert.match(audit?.detail ?? '', /沿用 v0\.1\.0 的验证结果：补充示例问题/)
+
+  await agents.updateAgent({ ...created.agent, agentId, actor: ADMIN, systemPrompt: `${PROMPT}换一种说法。`, changeSummary: '改了行为' })
+  assert.equal((await validation.getOverview(agentId)).catalogOnlyChangeOf, null)
+  await assert.rejects(validation.publishCatalogChange(agentId, ADMIN), /需要验证后发布/)
+})
+
+test('启停与回滚校验 Agent 修订号；权限以外的修改都会把修订号加一', async () => {
+  const agentId = `agent-revision-${randomUUID().slice(0, 8)}`
+  const created = await createDraftAgent(agentId, { skills: [] })
+  await validateAndPublish(agentId)
+  const first = await agents.getMutationSnapshot(agentId)
+  await agents.updateAgent({ ...created.agent, agentId, actor: ADMIN, name: '退款预测助手二版', changeSummary: '二版' }, first.revision)
+  const second = await agents.getMutationSnapshot(agentId)
+  assert.equal(Number(second.revision), Number(first.revision) + 1)
+  await assert.rejects(agents.setStatus({ agentId, status: 'disabled', actor: ADMIN }, first.revision), /Agent 配置已变化/)
+  const disabled = await agents.setStatus({ agentId, status: 'disabled', actor: ADMIN }, second.revision)
+  assert.equal(disabled.agent.status, 'disabled')
+  await assert.rejects(agents.setStatus({ agentId, status: 'published', actor: ADMIN }, second.revision), /Agent 配置已变化/)
+  await validateAndPublish(agentId)
+  const third = await agents.getMutationSnapshot(agentId)
+  await assert.rejects(agents.rollback({ agentId, version: '0.1.0', actor: ADMIN }, second.revision), /Agent 配置已变化/)
+  const rolled = await agents.rollback({ agentId, version: '0.1.0', actor: ADMIN }, third.revision)
+  assert.equal(rolled.agent.activeVersion, '0.1.0')
+  assert.equal(rolled.agent.revision, String(Number(third.revision) + 1))
+})
+
+test('格式错误的 Skill 引用只让“能力依赖”检查不通过，不让整个概览失败', async () => {
+  const agentId = `agent-bad-ref-${randomUUID().slice(0, 8)}`
+  const created = await createDraftAgent(agentId, { skills: [] })
+  await database`
+    update agent_versions set agent_spec = jsonb_set(agent_spec, '{capabilities,skills}', '["skill-without-version"]')
+     where tenant_id = ${tenantId} and id = ${created.version.id}
+  `
+  const overview = await validation.getOverview(agentId)
+  const dependencies = overview.checks.find(check => check.id === 'dependencies')
+  assert.equal(dependencies?.passed, false)
+  assert.match(dependencies?.detail ?? '', /skill-without-version/)
+})
+
+test('被丢下的候选版本在重新验证或发布时停用，不再停在候选状态', async () => {
+  const agentId = `agent-abandoned-${randomUUID().slice(0, 8)}`
+  const created = await createDraftAgent(agentId, { skills: [] })
+  await runValidation(agentId)
+  const second = await agents.updateAgent({ ...created.agent, agentId, actor: ADMIN, systemPrompt: `${PROMPT}第二稿。`, changeSummary: '第二稿' })
+  // 旧验证仍有效（可照常发布旧候选），所以此时旧候选保留。
+  assert.equal((await versionRow(created.version.id))?.status, 'candidate')
+  await runValidation(agentId)
+  assert.equal((await versionRow(created.version.id))?.status, 'disabled', '新验证取代旧验证后旧候选停用')
+  assert.equal((await versionRow(second.version.id))?.status, 'candidate')
+  await assert.rejects(database`
+    update agent_versions set agent_spec = jsonb_set(agent_spec, '{instructions,body}', '"changed"') where tenant_id = ${tenantId} and id = ${created.version.id}
+  `, /disabled versions are immutable/)
 })
 
 // ---------------------------------------------------------------------------

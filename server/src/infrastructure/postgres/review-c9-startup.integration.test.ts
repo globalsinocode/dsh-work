@@ -12,7 +12,6 @@ import { testAttemptManifest } from './test-attempt-manifest.ts'
 import { PostgresContentService } from '../../modules/workbench/application/postgres-content-service.ts'
 import { PostgresAuthorizationService } from '../../modules/authorization/postgres-authorization-service.ts'
 import { PostgresConversationRepository } from '../../modules/workbench/application/postgres-conversation-repository.ts'
-import { IdentityAdministrationService } from '../../modules/identity/administration-service.ts'
 import { loadIdentityConfiguration } from '../../modules/identity/config.ts'
 import { LocalAuthService } from '../../modules/identity/local-auth-service.ts'
 import type { LocalIdentityConfiguration } from '../../modules/identity/types.ts'
@@ -30,7 +29,6 @@ before(async () => {
   const accounts = new LocalAuthService(configuration, db.client)
   const { userId: adminId } = await accounts.bootstrap({ username: 'c9.admin@example.invalid', name: 'C9 管理员', password })
   employeeId = (await accounts.createAccount({ username: 'c9.employee@example.invalid', name: 'C9 员工', password }, adminId)).userId
-  await new IdentityAdministrationService(db.client).grantRole({ userId: employeeId, roleId: 'role-employee', actorId: adminId })
   await db.client`update local_user_credentials set must_change_password = false where user_id = ${employeeId}`
 })
 after(async () => { await db?.dispose() })

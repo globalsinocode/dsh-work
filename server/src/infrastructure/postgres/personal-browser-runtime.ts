@@ -19,6 +19,11 @@ export interface PersonalBrowserRuntimeHooks {
    * （对应真实 DSH 中模型用 bash 写目录后调用 skill_draft_save），随后正常完成回答。
    */
   saveSkillDraft?: (manifest: RuntimeManifest) => Promise<void>
+  /**
+   * `P1-判断完成` 标记 prompt 的完成登记回调（TK-S3）：由启动脚本经项目任务工具处理器调用
+   * project_task_mark_done（对应真实 DSH 中模型调用该工具），随后正常完成回答。
+   */
+  markTaskDone?: (manifest: RuntimeManifest) => Promise<void>
 }
 
 interface PersonalBrowserRuntimeState {
@@ -78,6 +83,14 @@ export class PersonalBrowserRuntime implements AgentRuntimePort {
           if (manifest.input.message.includes('P1-创建Skill')) {
             await this.hooks.saveSkillDraft?.(manifest)
             emit('assistant.completed', '受控测试运行已完成（非真实模型回答）；Skill 草稿见下方，是否提交审核由你决定。')
+            snapshot.status = 'completed'; snapshot.endedAt = new Date().toISOString()
+            emit('run.completed', 'P1 受控运行完成')
+            resolve(structuredClone(snapshot))
+            return
+          }
+          if (manifest.input.message.includes('P1-判断完成')) {
+            await this.hooks.markTaskDone?.(manifest)
+            emit('assistant.completed', '受控测试运行已完成（非真实模型回答）；任务要求的内容已全部交付。')
             snapshot.status = 'completed'; snapshot.endedAt = new Date().toISOString()
             emit('run.completed', 'P1 受控运行完成')
             resolve(structuredClone(snapshot))

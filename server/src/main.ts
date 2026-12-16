@@ -1,3 +1,4 @@
+import { tenantId } from './domain/tenant.ts'
 import { resolvePlatformTimezone } from './domain/execution-time.ts'
 import { readFileSync } from 'node:fs'
 import { createServer } from 'node:http'
@@ -7,6 +8,7 @@ import { resolve } from 'node:path'
 import { registerAgentRoutes } from './http/admin/agent-routes.ts'
 import { PostgresAgentAccessService } from './modules/agent/agent-access-service.ts'
 import { registerSkillRoutes } from './http/admin/skill-routes.ts'
+import { registerMcpOAuthClientRoutes } from './http/admin/mcp-oauth-client-routes.ts'
 import { registerToolRoutes } from './http/admin/tool-routes.ts'
 import { registerModelGovernanceRoutes } from './http/admin/model-routes.ts'
 import { HttpProviderModelCatalog } from './modules/model/provider-model-catalog.ts'
@@ -16,6 +18,9 @@ import { registerDataProtectionRoutes } from './http/admin/data-protection-route
 import { PostgresDataProtectionAdminService } from './modules/admin/application/postgres-data-protection-admin-service.ts'
 import { PostgresModelUsageService } from './modules/admin/application/postgres-model-usage-service.ts'
 import { registerOrganizationRoutes } from './http/admin/organization-routes.ts'
+import { registerVisibilityRoutes } from './http/admin/visibility-routes.ts'
+import { previewVisibilityAudience } from './modules/authorization/visibility-audience.ts'
+import { listVisibilityOptions } from './modules/authorization/visibility-options.ts'
 import { PostgresOrganizationService } from './modules/organization/postgres-organization-service.ts'
 import { registerIdentityAdministrationRoutes } from './http/admin/identity-routes.ts'
 import { Router, envelope, httpResult } from './http/router.ts'
@@ -29,18 +34,29 @@ import { registerWorkspaceMemberRoutes } from './http/workbench/workspace-member
 import { registerWorkspaceAgentMemberRoutes } from './http/workbench/workspace-agent-member-routes.ts'
 import { registerProjectRoutes } from './http/workbench/project-routes.ts'
 import { registerWorkbenchAgentRoutes } from './http/workbench/agent-routes.ts'
-import { registerUserPreferenceRoutes } from './http/workbench/preference-routes.ts'
 import { registerDingTalkBindingRoutes } from './http/workbench/dingtalk-binding-routes.ts'
+import { registerMcpConnectionRoutes } from './http/workbench/mcp-connection-routes.ts'
+import { PostgresMcpUserConnectionService } from './modules/tool/mcp-user-connection-service.ts'
+import { listAgentMcpUsage } from './modules/agent/agent-workbench-directory.ts'
 import { PostgresDingTalkSelfBindingService } from './modules/identity/dingtalk/dingtalk-self-service.ts'
 import { registerConversationTargetRoutes } from './http/workbench/conversation-target-routes.ts'
 import { registerUserNotificationRoutes } from './http/workbench/user-notification-routes.ts'
+import { registerAppShortcutRoutes } from './http/workbench/app-shortcut-routes.ts'
+import { PostgresAppShortcutService } from './modules/workbench/application/postgres-app-shortcut-service.ts'
 import { registerKnowledgeRoutes } from './http/workbench/knowledge-routes.ts'
 import { registerKnowledgeAdminRoutes } from './http/admin/knowledge-admin-routes.ts'
+import { registerSpeechAdminRoutes } from './http/admin/speech-admin-routes.ts'
+import { PostgresSpeechSettings } from './modules/speech/speech-settings.ts'
+import { PostgresSpeechUsageStore } from './modules/speech/postgres-speech-usage-store.ts'
+import { PostgresSpeechAdminService } from './modules/speech/speech-admin-service.ts'
+import { DashScopeAsrProvider } from './modules/speech/dashscope-asr-provider.ts'
+import { SpeechSessionManager } from './modules/speech/speech-session-manager.ts'
 import { registerSpeechRoutes } from './http/workbench/speech-routes.ts'
-import { registerSpeechAdminRoutes } from './http/admin/speech-routes.ts'
+import { attachSpeechStream } from './http/workbench/speech-ws.ts'
 import { registerPromptEnhancementRoutes } from './http/workbench/prompt-enhancement-routes.ts'
 import { registerWorkspaceTimelineRoutes } from './http/workbench/workspace-timeline-routes.ts'
 import { registerLocalAuthRoutes } from './http/local-auth-routes.ts'
+import { registerLocalSetupRoutes } from './http/local-setup-routes.ts'
 import { registerDingTalkAuthRoutes } from './http/dingtalk-auth-routes.ts'
 import { registerDingTalkAdminRoutes } from './http/admin/dingtalk-admin-routes.ts'
 import { DingTalkAdministrationService } from './modules/identity/dingtalk/dingtalk-admin-service.ts'
@@ -77,6 +93,8 @@ import { ExecutionContainerPythonRunner } from './modules/runtime/execution-cont
 import { normalizePythonPackageName } from './modules/skill/skill-installation-plan.ts'
 import { loadBuiltinSkillCatalog } from './modules/skill/builtin-skills.ts'
 import { AgentRecommendationService } from './modules/agent/agent-recommendation-service.ts'
+import { AgentUserQuestionService } from './modules/agent/agent-user-question-service.ts'
+import { AgentPlanService } from './modules/agent/agent-plan-service.ts'
 import { SkillSubmissionService } from './modules/skill/skill-submission-service.ts'
 import { registerSkillSubmissionRoutes } from './http/workbench/skill-submission-routes.ts'
 import { SkillSubmissionReviewService } from './modules/skill/skill-submission-review-service.ts'
@@ -93,11 +111,9 @@ import { ContainerArtifactTextExtractor } from './modules/workbench/application/
 import { PostgresWorkspaceMemberService } from './modules/workbench/application/postgres-workspace-member-service.ts'
 import { PostgresWorkspaceLifecycleService } from './modules/workbench/application/postgres-workspace-lifecycle-service.ts'
 import { PostgresWorkspaceAgentMemberService } from './modules/workbench/application/postgres-workspace-agent-member-service.ts'
-import { PostgresProjectArchiveService } from './modules/workbench/application/postgres-project-archive-service.ts'
 import { PostgresProjectService } from './modules/workbench/application/postgres-project-service.ts'
 import { mapProjectTaskToolError, ProjectTaskTools } from './modules/workbench/application/project-task-tools.ts'
 import { PostgresWorkspaceActivityService } from './modules/workbench/application/postgres-workspace-activity-service.ts'
-import { PostgresUserPreferenceService } from './modules/workbench/application/postgres-user-preference-service.ts'
 import { PostgresConversationTargetService } from './modules/workbench/application/postgres-conversation-target-service.ts'
 import { PostgresUserNotificationService } from './modules/workbench/application/postgres-user-notification-service.ts'
 import { PostgresWorkspaceTimelineService } from './modules/workbench/application/postgres-workspace-timeline-service.ts'
@@ -105,6 +121,7 @@ import { PostgresWorkspaceUsageService } from './modules/workbench/application/p
 import { PostgresWorkspaceService } from './modules/workbench/application/postgres-workspace-service.ts'
 import { PostgresAgentService } from './modules/agent/postgres-agent-service.ts'
 import { PostgresAgentValidationService } from './modules/agent/agent-validation-service.ts'
+import { loadAppDeveloperPreset, seedAppDeveloperDraft } from './modules/agent/app-developer-preset.ts'
 import { loadSkillCreatorPreset, seedSkillCreatorDraft } from './modules/agent/skill-creator-preset.ts'
 import { registerAgentValidationRoutes } from './http/admin/agent-validation-routes.ts'
 import { PostgresAgentRunHistory } from './modules/agent/agent-run-history.ts'
@@ -116,10 +133,12 @@ import { PostgresSkillService } from './modules/skill/postgres-skill-service.ts'
 import { SkillArtifactStore } from './modules/skill/skill-artifact-store.ts'
 import { migrateSkillFilesToFileSystem } from './modules/skill/skill-file-storage-migration.ts'
 import { builtinToolsWithParameters, missingDshBuiltinTools, type BuiltinToolStatus } from './modules/runtime/builtin-tools.ts'
+import { PostgresMcpOAuthAuthorizationService, mcpOAuthCallbackUrl } from './modules/tool/mcp-oauth-authorization-service.ts'
+import { PostgresMcpOAuthClientService } from './modules/tool/mcp-oauth-client-service.ts'
+import { PostgresMcpOAuthService } from './modules/tool/mcp-oauth-service.ts'
+import { isMcpOAuthInternalHttpAllowed } from './modules/tool/mcp-oauth-transport.ts'
 import { PostgresMcpConnectorService } from './modules/tool/postgres-mcp-connector-service.ts'
 import { PostgresEncryptedCredentialStore } from './modules/tool/postgres-encrypted-credential-store.ts'
-import { PostgresSpeechTranscriptionSettings } from './modules/speech/postgres-speech-transcription-settings.ts'
-import { SpeechTranscriptionLimiter } from './modules/speech/speech-transcription-limiter.ts'
 import { PromptEnhancementService } from './modules/prompt-enhancement/postgres-prompt-enhancement-service.ts'
 import { PromptEnhancementPurge } from './modules/prompt-enhancement/prompt-enhancement-purge.ts'
 import { ModelGateway } from './modules/model-gateway/model-gateway.ts'
@@ -152,13 +171,17 @@ import { RequestError, invalidRequest } from './domain/request-errors.ts'
 import { LocalObjectStorage } from './infrastructure/storage/local-object-storage.ts'
 import { validateRequestOrigin } from './modules/identity/request-security.ts'
 import { PostgresErrorRecordsService } from './modules/observability/postgres-error-records-service.ts'
-import { installProcessFailureHandlers, serverFailureRecord } from './modules/observability/server-failure-records.ts'
+import { installProcessFailureHandlers, mcpOAuthFailureRecord, serverFailureRecord, speechFailureRecord } from './modules/observability/server-failure-records.ts'
+import { runtimeFailureRecord } from './modules/observability/runtime-failure-records.ts'
 import { createSourceMapStackResolver } from './modules/observability/source-map-resolver.ts'
 import { registerClientErrorRoutes } from './http/client-error-routes.ts'
 import { registerMobileAppRoutes } from './http/mobile-app-routes.ts'
 import { AndroidReleaseStore, AndroidReleaseSync } from './modules/mobile-app/android-releases.ts'
 import { registerErrorRecordsRoutes } from './http/admin/error-records-routes.ts'
 import { registerPlatformConfigRoutes } from './http/admin/platform-config-routes.ts'
+import { registerEgressAllowlistRoutes } from './http/admin/egress-allowlist-routes.ts'
+import { PostgresEgressAllowlistService } from './modules/egress/postgres-egress-allowlist-service.ts'
+import type { ExecutionEgress } from './modules/runtime/execution-egress-network.ts'
 import { PostgresPlatformSettingsService } from './modules/platform-settings/postgres-platform-settings-service.ts'
 import { diskThresholds } from './domain/platform-settings.ts'
 import { registerUsageAnalyticsRoutes } from './http/admin/usage-analytics-routes.ts'
@@ -173,6 +196,8 @@ const serverVersion = serverPackage.version
 /** 错误记录样本中的服务端版本（与前端构建注入的版本号同源）。 */
 const releaseVersion = serverPackage.releaseVersion ?? null
 const host = process.env.DSH_WORK_SERVER_HOST ?? '127.0.0.1'
+/** 停机时进行中的普通请求的宽限；之后强制断开剩余连接（主要是 SSE 长连接），让收尾得以执行。 */
+const SHUTDOWN_CONNECTION_GRACE_MS = 2_000
 
 async function start() {
   const databaseUrl = process.env.DSH_WORK_DATABASE_URL
@@ -215,7 +240,28 @@ async function start() {
     ...(credentialSecrets ? { credentials: credentialSecrets } : {}),
   })
   await dingtalkSettings.ensureBootstrap()
-  const localAuthentication = new LocalAuthService(identityConfiguration, database, dingtalkSettings, { sessionTtlSeconds: () => platformSettings.sessionTtlSeconds() })
+  // MCP 员工 OAuth（MCP 员工个人授权方案 5.3）：停用员工时也要在提供方撤销令牌，因此先于登录服务构造；
+  // 审计与错误记录在其后装配，只在开始监听之后调用。
+  // UA22：内网 OAuth 允许 HTTP 的部署开关，按启动配置；生产也可开启，开启时给出警告。
+  const mcpOAuthAllowInternalHttp = isMcpOAuthInternalHttpAllowed(process.env)
+  if (mcpOAuthAllowInternalHttp) {
+    console.warn('DSH_WORK_MCP_OAUTH_ALLOW_INTERNAL_HTTP=true：登记地址在内网的员工 OAuth 连接器可用 HTTP，登录信息与令牌在内网明文传输；建议改为 HTTPS 后关闭')
+  }
+  const mcpOAuth = credentialSecrets ? new PostgresMcpOAuthService(database, credentialSecrets, {
+    allowInternalHttp: mcpOAuthAllowInternalHttp,
+    audit: { appendAudit: (...entry) => operations.appendAudit(...entry) },
+    reportFailure: failure => {
+      void errorRecords.record(mcpOAuthFailureRecord(failure, releaseVersion))
+        .catch(error => console.error('error record write failed', error instanceof Error ? error.message : 'unknown'))
+    },
+  }) : undefined
+  const localAuthentication = new LocalAuthService(identityConfiguration, database, dingtalkSettings, {
+    sessionTtlSeconds: () => platformSettings.sessionTtlSeconds(),
+    ...(mcpOAuth ? { collectGrantRevocation: async (transaction, userId, actorId) => {
+      const grants = await mcpOAuth.collectGrants(transaction, { userId })
+      return () => void mcpOAuth.revokeGrants(grants, actorId)
+    } } : {}),
+  })
   const dingtalkAuthentication = new DingTalkAuthService(identityConfiguration, database, dingtalkSettings)
   // 错误记录（错误记录方案 OBS-S1）：服务端 5xx、进程异常与浏览器上报写入同一组表。
   const errorRecords = new PostgresErrorRecordsService(database, {
@@ -237,8 +283,24 @@ async function start() {
     authenticate: portalAuthenticator(localAuthentication),
     validateOrigin: (request, audience) => validateRequestOrigin(request, identityConfiguration.audiences[audience]),
   })
-  registerErrorRecordsRoutes(router, errorRecords)
+  registerErrorRecordsRoutes(router, errorRecords, {
+    // 请求时才读取（执行能力在启动后段才探测完成）。
+    health: async () => ({
+      dsh: dshCapability.status === 'available' && (!executionRuntime || (await executionRuntime.health()).status !== 'offline') ? 'available' : 'unavailable',
+      executionContainer: await executionContainerStatus(),
+      diskLow: await executionDiskLow(),
+    }),
+  })
   registerUsageAnalyticsRoutes(router, usageAnalytics)
+  // 执行容器出站白名单（执行容器出站白名单方案）：修改后立即重写代理读取的白名单文件（EG6）；
+  // 出站模块在执行容器启动检查之后才创建（下方），之前保存的修改在它启动时从数据库读入。
+  let executionEgress: ExecutionEgress | null = null
+  const egressAllowlist = new PostgresEgressAllowlistService(database, {
+    onChanged: targets => executionEgress?.setTargets(targets),
+  })
+  registerEgressAllowlistRoutes(router, egressAllowlist, {
+    availability: () => executionEgress?.availability() ?? { available: false, reason: '执行容器不可用' },
+  })
   registerPlatformConfigRoutes(router, platformSettings, {
     // 请求时才读取（启动完成后 dataRoot 已确定）。
     diskStatus: async () => {
@@ -288,6 +350,10 @@ async function start() {
     new IdentityAdministrationService(database),
   )
   registerOrganizationRoutes(router, new PostgresOrganizationService(database))
+  registerVisibilityRoutes(router, {
+    list: () => listVisibilityOptions(database),
+    audience: (visibility, actor) => previewVisibilityAudience(database, visibility, actor),
+  })
   // 管理端录入的厂商密钥以 DSH_CREDENTIAL_MASTER_KEY 加密保存；未配置主密钥时不能录入，模型网关也无法转发。
   const modelRepository = new PostgresModelGovernanceRepository(database, credentialSecrets)
 
@@ -308,8 +374,9 @@ async function start() {
   const dataRoot = resolve(projectRoot, process.env.DSH_WORK_DATA_ROOT ?? '.runtime')
   // 平台内置 Skill 随代码发布；内容与版本锁不一致属于发布缺陷，服务不启动（功能规则 5.5）。
   const builtinSkills = loadBuiltinSkillCatalog(resolve(projectRoot, 'server/config/builtin-skills'))
-  // Agent 预置定义同样随代码发布，缺失或格式错误属于发布缺陷，服务不启动（功能规则 5.6）。
+  // Agent 预置定义同样随代码发布，缺失或格式错误属于发布缺陷，服务不启动（功能规则 5.6、5.7）。
   const skillCreatorPreset = loadSkillCreatorPreset(resolve(projectRoot, 'server/config/agent-presets'))
+  const appDeveloperPreset = loadAppDeveloperPreset(resolve(projectRoot, 'server/config/agent-presets'))
   // Android 内部分发：安装包放在数据目录下，GitHub 预发布（android-v*）定时同步过来；
   // DSH_WORK_ANDROID_RELEASE_SYNC=false 时只提供手工放入的版本。
   const androidReleases = new AndroidReleaseStore(resolve(dataRoot, 'mobile-app/android'))
@@ -356,12 +423,18 @@ async function start() {
     const probed = await probeExecutionCapability('execution-container', () => startExecutionContainers(baseInstallation, {
       projectRoot, dataRoot, image: process.env.DSH_WORK_EXECUTION_IMAGE, diskThresholds: () => diskThresholds(platformSettings),
       preflightTimeoutMs: dshPreflightTimeoutMs,
+      egress: {
+        store: egressAllowlist,
+        uploadLimitBytes: () => platformSettings.get('egress.max_upload_mb') * 1024 * 1024,
+        hostPorts: [port],
+      },
     }), error => {
       console.warn(`execution container unavailable; Agent runs are refused until it is fixed and the service restarts: ${redactSensitiveText(error instanceof Error ? error.message : String(error)).slice(0, 500)}`)
     }, startupProbeRetry('execution-container'))
     if (probed.value) {
       dshInstallation = probed.value.installation
       attemptContainers = probed.value.containers
+      executionEgress = probed.value.egress
       attemptContainers.startMaintenance()
       console.warn(`execution container toolchain: ${attemptContainers.toolchain.map(tool => tool.version ? `${tool.id} ${tool.version}` : tool.id).join(', ')}`)
     }
@@ -412,8 +485,11 @@ async function start() {
     controlledMemory: PostgresControlledMemoryService
     projectTaskTools: ProjectTaskTools
     agentRecommendations: AgentRecommendationService
+    userQuestions: AgentUserQuestionService
+    plans: AgentPlanService
     knowledge: WeKnoraKnowledgeProvider
     skillSubmissions: SkillSubmissionService
+    appShortcuts: PostgresAppShortcutService
   }>({
     orchestration: '运行授权服务',
     mcp: 'MCP Connector 服务',
@@ -421,8 +497,11 @@ async function start() {
     controlledMemory: '经验迭代服务',
     projectTaskTools: '项目任务工具',
     agentRecommendations: '推荐服务',
+    userQuestions: '提问服务',
+    plans: '计划服务',
     knowledge: '企业知识检索服务',
     skillSubmissions: 'Skill 提交服务',
+    appShortcuts: '个人应用目录服务',
   })
   // 平台模型网关（模型路由方案第 7 节、数据防护方案 DLP-S1）：正式执行的全部模型请求与联网搜索经网关，
   // 用 DSH_CREDENTIAL_MASTER_KEY 加密保存的厂商密钥转发；DSH 只持有 Attempt 短期令牌。只监听本机。
@@ -430,7 +509,7 @@ async function start() {
   const modelGovernanceForPolicy = new ModelGovernanceService(modelRepository)
   const inputPolicy = new DataProtectionInputPreflight({
     store: dataProtectionStore,
-    tenantId: 'tenant-dsh-work',
+    tenantId,
     routeTrustLevel: async () => (await modelGovernanceForPolicy.resolveDefaultRoute()).trustLevel,
     onError: message => { console.warn(message) },
   })
@@ -468,6 +547,16 @@ async function start() {
     launchMode: dshInstallation.launchMode,
     process: dshInstallation.process,
     modelGateway,
+    // 错误记录定位优化 EL8：运行失败的结构化信息与诊断规则命中写入错误记录（只是平台侧记录，不改执行链路与运行状态）。
+    onAttemptFailed: async failure => {
+      const input = runtimeFailureRecord({
+        runId: failure.manifest.run_id,
+        userId: failure.manifest.principal_context?.initiated_by ?? failure.manifest.user_context.user_id,
+        errorCode: failure.errorCode, rpcCode: failure.rpcCode, category: failure.category,
+        exitCode: failure.exitCode, exitSignal: failure.exitSignal, rules: failure.rules,
+      }, releaseVersion)
+      if (input) await errorRecords.record(input)
+    },
     // 读取网页方案 6.2：网址的数据防护检测（只返回类别）。
     detectDataProtectionCategories: (tenantId, texts) => modelGatewayDataProtection.detectCategories(tenantId, texts),
     authorizeExecution: async manifest => {
@@ -479,6 +568,9 @@ async function start() {
     disabledBuiltinTools: async () => (await operations.getRuntimePolicy('runtime-local-01')).disabledTools ?? [],
     disabledBuiltinSkills: async () => (await operations.getRuntimePolicy('runtime-local-01')).disabledBuiltinSkills ?? [],
     resolveMcpConnections: async manifest => runtimePorts.require('mcp').resolveRuntimeConnections(manifest),
+    recordMcpStartupSkips: async (manifest, connectorIds) => {
+      await runtimePorts.require('mcp').recordMcpStartupSkips(manifest, connectorIds)
+    },
     recordMcpInvocation: async (manifest, invocation) => {
       await runtimePorts.require('mcp').recordMcpInvocation(manifest, invocation)
     },
@@ -497,6 +589,7 @@ async function start() {
         if (name === 'project_tasks_list') return await tools.list(input, manifest, signal)
         if (name === 'project_task_get') return await tools.get(input, manifest, signal)
         if (name === 'project_task_create') return await tools.create(input, manifest, signal)
+        if (name === 'project_task_mark_done') return await tools.markDone(input, manifest, signal)
         return await tools.update(input, manifest, signal)
       } catch (error) {
         mapProjectTaskToolError(error)
@@ -508,6 +601,8 @@ async function start() {
         ? recommendations.listColleagues(manifest, signal)
         : recommendations.recommend(manifest, input, signal)
     },
+    proposePlanTool: async (input, manifest, signal) => runtimePorts.require('plans').propose(manifest, input, signal),
+    askUserTool: async (input, manifest, signal) => runtimePorts.require('userQuestions').ask(manifest, input, signal),
     knowledgeSearchTool: async (input, manifest, callNumber, signal) => {
       const provider = runtimePorts.require('knowledge')
       if (!provider.searchForTool) throw new Error('企业知识检索服务尚未就绪')
@@ -526,6 +621,12 @@ async function start() {
       return name === 'list_available_skills'
         ? submissions.listAvailableSkills(manifest, input)
         : submissions.saveDraft(manifest, input, workspaceDirectory)
+    },
+    appShortcutTool: async (name, input, manifest, signal) => {
+      const shortcuts = runtimePorts.require('appShortcuts')
+      return name === 'app_shortcut_save'
+        ? shortcuts.saveFromTool(manifest, input, signal)
+        : shortcuts.removeFromTool(manifest, input, signal)
     },
     prepareSkillInstallation: (manifest, signal) => installationService.prepare(manifest, signal),
     inspectAdminState: (input, manifest, signal) => assistantService.inspectState(input, manifest, signal),
@@ -565,6 +666,7 @@ async function start() {
     ...(containerPythonRunner ? { executePython: (input, manifest, workspace, signal) => containerPythonRunner.execute(input, manifest, workspace, signal) } : {}),
     ...(attemptContainers ? {
       remoteExecution: attemptContainers,
+      ...(executionEgress ? { egress: executionEgress } : {}),
       recordContainerCommand: async (manifest, audit) => {
         await operations.appendAudit(
           'system',
@@ -592,7 +694,14 @@ async function start() {
   )
   const runtimePolicy = await operations.getRuntimePolicy('runtime-local-01')
   await runtime.configureScheduling(runtimePolicy.schedulingStatus)
-  const mcpService = runtimePorts.provide('mcp', new PostgresMcpConnectorService(database, runtime, operations, credentialSecrets))
+  const mcpOAuthCallback = mcpOAuthCallbackUrl(identityConfiguration.audiences.workbench.defaultOrigin)
+  const mcpService = runtimePorts.provide('mcp', new PostgresMcpConnectorService(
+    database, runtime, operations, credentialSecrets, {}, mcpOAuth, mcpOAuthCallback, mcpOAuthAllowInternalHttp,
+  ))
+  const mcpOAuthClients = new PostgresMcpOAuthClientService(database, mcpService, {
+    callbackUrl: mcpOAuthCallback, audit: operations, allowInternalHttp: mcpOAuthAllowInternalHttp,
+    ...(credentialSecrets ? { credentialSecrets } : {}), ...(mcpOAuth ? { oauth: mcpOAuth } : {}),
+  })
   // 内置工具由代码注册表管理；启动时尽力比对 DSH 当前工具目录，结果只用于 Runtime 详情展示，
   // 执行能力不可用不阻止核心 API 启动。
   let builtinCatalog: BuiltinToolStatus['catalog'] = null
@@ -632,7 +741,7 @@ async function start() {
     }
   }
   skills.setPublicationAvailabilityChecker(checkInstallationRuntime)
-  const agents = new PostgresAgentService(database, operations, skills, mcpService)
+  const agents = new PostgresAgentService(database, skills, mcpService)
   // 企业知识库（功能规则第 11 节）：连接由管理端配置（WK-S3），API Key 加密保存；部署配置 WEKNORA_*
   // 只在管理员保存 API Key 之前提供初始连接。执行前检索、员工端与管理端共用同一连接，保存后立即生效。
   const knowledgeConnection = new PostgresKnowledgeConnection(database, {
@@ -655,19 +764,6 @@ async function start() {
   )
   const knowledgeBases = new PostgresKnowledgeBaseService(database, operations, knowledgeConnection, credentialSecrets)
   const knowledgeAdmin = new PostgresKnowledgeAdminService(database, operations, knowledgeConnection, credentialSecrets)
-  const speechLimiter = new SpeechTranscriptionLimiter(database)
-  const speechTranscription = new PostgresSpeechTranscriptionSettings(database, credentialSecrets, speechLimiter)
-  let speechRetentionRun: Promise<void> | null = null
-  const purgeSpeechTranscriptions = () => {
-    if (speechRetentionRun) return
-    speechRetentionRun = speechLimiter.purgeExpired()
-      .then(result => { if (result.attempts > 0 || result.slots > 0) console.warn('speech transcription retention sweep completed', result) })
-      .catch(error => console.error('speech transcription retention sweep failed', error instanceof Error ? error.message : 'unknown'))
-      .finally(() => { speechRetentionRun = null })
-  }
-  purgeSpeechTranscriptions()
-  const speechRetentionSweep = setInterval(purgeSpeechTranscriptions, 24 * 60 * 60 * 1000)
-  speechRetentionSweep.unref()
   const promptEnhancements = process.env.DSH_PROMPT_ENHANCEMENT_HMAC_KEY
     ? new PromptEnhancementService(database, process.env.DSH_PROMPT_ENHANCEMENT_HMAC_KEY)
     : undefined
@@ -684,10 +780,18 @@ async function start() {
   memoryProposalSweep.unref()
   const workspaceAgentMembers = new PostgresWorkspaceAgentMemberService(database, authorization, agents)
   // 项目空间 S1：任务线程端口供编排使用，编排构造后再接回启动执行能力。
-  const projectArchive = new PostgresProjectArchiveService(database)
-  const projects = new PostgresProjectService(database, workspaceAgentMembers, projectArchive)
+  const projects = new PostgresProjectService(database, workspaceAgentMembers)
   runtimePorts.provide('projectTaskTools', new ProjectTaskTools(projects, database))
   conversations.setRecommendationReader(runtimePorts.provide('agentRecommendations', new AgentRecommendationService(database, agents, authorization)))
+  conversations.setUserQuestionReader(runtimePorts.provide('userQuestions', new AgentUserQuestionService(database)))
+  conversations.setPlanReader(runtimePorts.provide('plans', new AgentPlanService(database)))
+  // MCP 员工个人授权：用户中心“已连接的应用”与回答下方的跳过列表。
+  const mcpUserConnections = new PostgresMcpUserConnectionService(database, userId => listAgentMcpUsage(database, userId), credentialSecrets, operations, {}, mcpOAuth)
+  const mcpAuthorizations = new PostgresMcpOAuthAuthorizationService(database, mcpUserConnections, {
+    workbenchOrigin: identityConfiguration.audiences.workbench.defaultOrigin, operations, allowInternalHttp: mcpOAuthAllowInternalHttp,
+    ...(credentialSecrets ? { credentialSecrets } : {}), ...(mcpOAuth ? { oauth: mcpOAuth } : {}),
+  })
+  conversations.setMcpSkipReader(mcpUserConnections)
   // AG-03：仓库先建，orchestration 的执行前复核用它反查任务状态（暂停/停用兜底）。
   const automationRepository = new PostgresAutomationRepository(database)
   const orchestration = runtimePorts.provide('orchestration', new RunOrchestrationService(
@@ -712,7 +816,6 @@ async function start() {
       tasks,
       memory: controlledMemory,
       projectTasks: projects,
-      projectArchive,
       timezone: resolvePlatformTimezone(process.env.DSH_WORK_TIMEZONE),
       builtinSkills,
       // MR-S3：运行结束时按模型网关的逐次请求记录写入用量（实际模型、请求次数、缓存读写）。
@@ -755,16 +858,6 @@ async function start() {
   registerSkillInstallationRoutes(router, installationService)
   const restartRecovery = await orchestration.recoverAfterServiceRestart()
   await persistentWait.reconcileOrphans()
-  // 项目空间 S2：清扫重启中断的档案整理批次，避免空间长期停在“整理中”。
-  // 与下面的成果解析补写一样，恢复失败只记录日志，不阻断服务启动。
-  const archiveRecovery = await projectArchive.recoverInterruptedUpdates()
-    .catch(error => {
-      console.error('project archive recovery failed', error)
-      return { finished: 0, abandoned: 0 }
-    })
-  if (archiveRecovery.finished > 0 || archiveRecovery.abandoned > 0) {
-    console.warn('project archive recovery completed', archiveRecovery)
-  }
   // EX-02：为旧成果补写原文解析，使其可在后续对话中“继续修改”；失败只记录，不阻断启动。
   await content.backfillArtifactExtractions()
     .then(result => { if (result.extracted > 0) console.warn('artifact extraction backfill completed', result) })
@@ -829,15 +922,41 @@ async function start() {
   registerWorkspaceMemberRoutes(router, workspaceMembers, authorization)
   registerWorkspaceLifecycleRoutes(router, workspaceLifecycle, authorization)
   registerWorkspaceActivityRoutes(router, workspaceActivity, authorization)
-  registerUserPreferenceRoutes(router, new PostgresUserPreferenceService(database))
   registerDingTalkBindingRoutes(router, new PostgresDingTalkSelfBindingService(database, dingtalkSettings))
+  registerMcpConnectionRoutes(router, mcpUserConnections, mcpAuthorizations)
   registerConversationTargetRoutes(router, new PostgresConversationTargetService(database, agents), authorization)
   const userNotifications = new PostgresUserNotificationService(database, { settings: platformSettings })
   registerUserNotificationRoutes(router, userNotifications, authorization)
+  const appShortcuts = runtimePorts.provide('appShortcuts', new PostgresAppShortcutService(database))
+  registerAppShortcutRoutes(router, appShortcuts, authorization)
   registerKnowledgeRoutes(router, knowledgeBases, authorization)
   registerKnowledgeAdminRoutes(router, knowledgeAdmin)
-  registerSpeechRoutes(router, speechTranscription, authorization)
-  registerSpeechAdminRoutes(router, speechTranscription)
+  // 员工端语音输入（语音输入方案 4.2）：连接设置在「模型治理 → 语音识别」，API Key 以 DSH_CREDENTIAL_MASTER_KEY 加密入库；
+  // DSH_WORK_SPEECH_* 只在管理员保存 API Key 之前提供初始连接（总开关默认开启，填了 Key 即生效）。
+  const speechSettings = new PostgresSpeechSettings(database, {
+    credentials: credentialSecrets,
+    bootstrap: process.env.DSH_WORK_SPEECH_API_KEY
+      ? {
+          apiKey: process.env.DSH_WORK_SPEECH_API_KEY,
+          model: process.env.DSH_WORK_SPEECH_MODEL || undefined,
+          wsUrl: process.env.DSH_WORK_SPEECH_WS_URL || undefined,
+        }
+      : undefined,
+  })
+  await speechSettings.ensureBootstrap()
+  const speechUsage = new PostgresSpeechUsageStore(database)
+  registerSpeechAdminRoutes(router, new PostgresSpeechAdminService(database, operations, speechSettings, speechUsage, platformSettings, credentialSecrets))
+  // 员工端流式语音（语音输入方案 3、4.1）：识别文字只回员工端填入输入框，再经既有发送链路提交，不另建模型调用。
+  const speechSessions = new SpeechSessionManager({
+    provider: new DashScopeAsrProvider(),
+    maxDurationSeconds: () => platformSettings.get('speech.max_duration_seconds'),
+    recordUsage: input => speechUsage.record(input),
+    recordError: input => errorRecords.record(speechFailureRecord(input, releaseVersion)),
+  })
+  registerSpeechRoutes(router, {
+    available: async () => Boolean(await speechSettings.upstream()),
+    maxDurationSeconds: () => platformSettings.get('speech.max_duration_seconds'),
+  }, authorization)
   registerPromptEnhancementRoutes(router, promptEnhancements, orchestration?.promptEnhancements, authorization,
     orchestration ? (runId, userId) => orchestration!.cancel(runId, userId) : undefined)
   // 站内通知 NC-S4：启动后与每天按运行参数的保留天数（默认 90 天）清扫一次更早的通知，不阻塞启动；清扫可重复执行。
@@ -855,7 +974,7 @@ async function start() {
   registerWorkspaceTimelineRoutes(router, new PostgresWorkspaceTimelineService(database, new PostgresWorkspaceService(database)), authorization)
   registerWorkspaceUsageRoutes(router, workspaceUsage, authorization)
   registerWorkspaceAgentMemberRoutes(router, workspaceAgentMembers, authorization)
-  registerProjectRoutes(router, projects, authorization, projectArchive)
+  registerProjectRoutes(router, projects, authorization)
   registerOperationsRoutes(router, operations, new PostgresGrantReconciliationService(database, operations))
   registerDataProtectionRoutes(router, new PostgresDataProtectionAdminService(database, resolvePlatformTimezone(process.env.DSH_WORK_TIMEZONE)), 'postgres', authorization)
   registerModelUsageRoutes(router, new PostgresModelUsageService(database, resolvePlatformTimezone(process.env.DSH_WORK_TIMEZONE)))
@@ -873,9 +992,18 @@ async function start() {
   } catch (error) {
     console.warn('skill creator preset skipped:', error instanceof Error ? error.message : error)
   }
+  // 功能规则 5.7（APD-01）：默认预置应用开发专家的未发布草稿；写库失败只记录，不阻止启动。
+  try {
+    const seeded = await seedAppDeveloperDraft(database, agents, agentValidation, appDeveloperPreset)
+    if (seeded.status !== 'skipped') console.info('app developer preset', seeded)
+    else if (seeded.reason === 'no_admin') console.warn('app developer preset skipped: 没有可用的本地平台管理员，下次启动重试')
+  } catch (error) {
+    console.warn('app developer preset skipped:', error instanceof Error ? error.message : error)
+  }
   registerAgentValidationRoutes(router, agents, agentValidation, new PostgresAgentRunHistory(database))
   registerSkillRoutes(router, skills, async () => builtinSkills.status((await operations.getRuntimePolicy('runtime-local-01')).disabledBuiltinSkills))
   registerToolRoutes(router, mcpService, builtinToolStatus)
+  registerMcpOAuthClientRoutes(router, mcpOAuthClients)
   registerWorkbenchAgentRoutes(router, agents, authorization)
   // 添加模型时的厂商模型下拉：用平台加密保存的密钥请求厂商 /models，密钥不出后端；未配置主密钥时接口明确拒绝。
   const providerModelCatalog = credentialSecrets
@@ -900,6 +1028,20 @@ async function start() {
     }
   })
 
+  // 浏览器初始化向导第一步（见 docs/release/local-authentication.md）：只返回状态与锁定版本，不含路径。
+  registerLocalSetupRoutes(router, localAuthentication, async () => {
+    const databaseInfo = await checkDatabase(database).catch(() => null)
+    const disk = await freeSpace(dataRoot, diskThresholds(platformSettings)).catch(() => null)
+    return {
+      database: databaseInfo ? { status: 'available', version: databaseInfo.serverVersion } : { status: 'unavailable' },
+      dsh: dsh.value && dshCapability.status === 'available'
+        ? { status: 'available', version: dsh.value.version, commit: dsh.value.commit }
+        : { status: dshCapability.status === 'available' ? 'unavailable' : dshCapability.status },
+      executionContainer: { status: (await currentExecutionContainerCapability()).status },
+      disk: disk ? { status: disk.low ? 'low' : 'available', freeBytes: disk.freeBytes } : { status: 'unavailable' },
+      credentialKey: { status: credentialSecrets ? 'configured' : 'missing' },
+    }
+  })
   // Public and unauthenticated (nginx exposes it for release checks): statuses only.
   // Runtime versions, commits, paths and run counts stay behind the admin health API.
   router.get('/health', async () =>
@@ -921,20 +1063,28 @@ async function start() {
   runtimePorts.assertComplete()
   knowledgeRetrievalMonitor.start()
   const server = createServer((request, response) => void router.handle(request, response))
+  const speechStream = attachSpeechStream(server, {
+    sessions: speechSessions,
+    audience: identityConfiguration.audiences.workbench,
+    authenticate: portalAuthenticator(localAuthentication),
+    authorizeWorkbench: input => authorization.authorizeWorkbench(input),
+    upstream: () => speechSettings.upstream(),
+  })
   server.listen(port, host, () => {
     console.log(`dsh-work server listening on http://${host}:${port}`)
   })
 
-  const shutdown = () => {
+  const shutdown = async () => {
+    // 已升级的 WebSocket 不会被 closeAllConnections() 断开，也会让 server.close() 的回调一直等：先关语音会话（最多 1 秒）。
+    await Promise.race([speechStream.closeAll(), new Promise(resolve => setTimeout(resolve, 1_000).unref())])
+      .catch(error => console.error('speech shutdown failed', error instanceof Error ? error.message : 'unknown'))
     server.close(() => {
       void (async () => {
         if (dingtalkDepartureTimer) clearInterval(dingtalkDepartureTimer)
         if (memoryProposalSweep) clearInterval(memoryProposalSweep)
         if (notificationRetentionSweep) clearInterval(notificationRetentionSweep)
-        clearInterval(speechRetentionSweep)
         await promptEnhancementMaintenance?.close()
         await notificationRetentionRun
-        await speechRetentionRun
         await knowledgeRetrievalMonitor.close()
         clearInterval(errorRetentionSweep)
         if (androidReleaseSync) clearInterval(androidReleaseSync)
@@ -951,9 +1101,13 @@ async function start() {
         process.exit(0)
       })()
     })
+    // server.close() 只在所有连接结束后回调，而实时推送（SSE）长连接不会自己结束：只要有人开着页面，
+    // 上面的收尾就不会执行，直到 launchd 超时强杀。空闲连接立即关闭，给进行中的普通请求留宽限后强制断开。
+    server.closeIdleConnections()
+    setTimeout(() => server.closeAllConnections(), SHUTDOWN_CONNECTION_GRACE_MS).unref()
   }
-  process.once('SIGINT', shutdown)
-  process.once('SIGTERM', shutdown)
+  process.once('SIGINT', () => void shutdown())
+  process.once('SIGTERM', () => void shutdown())
 }
 
 // 先安装单行时间戳：此后所有非结构化 console 调用（含迁移/启动失败）都是一个带 ISO 时间的物理行。

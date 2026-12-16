@@ -10,6 +10,7 @@ const router = createRouter({
   routes: [
     { path: '/login', name: 'local-login', component: () => import('@/views/LocalLoginView.vue'), meta: { title: '登录', public: true } },
     { path: '/change-password', name: 'change-password', component: () => import('@/views/LocalLoginView.vue'), meta: { title: '修改密码', public: true } },
+    { path: '/setup', name: 'setup', component: () => import('@/views/SetupView.vue'), meta: { title: '平台初始化', public: true } },
     { path: '/', redirect: '/overview' },
     { path: '/admin', redirect: '/overview' },
     { path: '/admin/overview', redirect: '/overview' },
@@ -69,31 +70,20 @@ const router = createRouter({
       meta: { title: 'Agent 管理', requiresAdmin: true, module: 'agent' },
     },
     {
+      // 新建与管理同一个页面：/agents/new 是新建的第一步，创建后换成 Agent 的地址。
       path: '/agents/:agentId',
       name: 'agent-detail',
-      component: () => import('@/views/AgentDetailView.vue'),
-      meta: { title: 'Agent 详情', requiresAdmin: true, module: 'agent' },
-      // 编辑类分区已移到草稿编辑流程：旧的验证与发布地址进入流程最后一步，旧的定义分区落到只读概览。
-      beforeEnter: to => {
-        const section = String(to.query.section ?? '')
-        if (section === 'release') {
-          return { name: 'agent-draft', params: to.params, query: { step: 'release' } }
-        }
-        if (section === 'profile' || section === 'capabilities') {
-          return { name: 'agent-detail', params: to.params, query: { ...to.query, section: 'overview' } }
-        }
-        return true
-      },
+      component: () => import('@/views/AgentEditorView.vue'),
+      meta: { title: 'Agent 配置', requiresAdmin: true, module: 'agent' },
     },
     {
+      // 旧的草稿流程地址：?step= 的步骤名由页面映射到新分区（profile → 基本信息，audience → 谁能用）。
       path: '/agents/:agentId/draft',
-      name: 'agent-draft',
-      component: () => import('@/views/AgentDraftView.vue'),
-      meta: { title: '编辑 Agent', requiresAdmin: true, module: 'agent' },
+      redirect: to => ({ name: 'agent-detail', params: { agentId: to.params.agentId }, query: { section: String(to.query.step ?? 'basic') } }),
     },
     {
       path: '/agents/:agentId/release/:step(definition|checks|trial|review)?',
-      redirect: to => ({ name: 'agent-draft', params: { agentId: to.params.agentId }, query: { step: 'release' } }),
+      redirect: to => ({ name: 'agent-detail', params: { agentId: to.params.agentId }, query: { section: 'release' } }),
     },
     {
       path: '/capabilities',
@@ -243,7 +233,13 @@ const router = createRouter({
       path: '/error-records',
       name: 'error-records',
       component: () => import('@/views/ErrorRecordsView.vue'),
-      meta: { title: '错误记录', subtitle: '员工端、管理端与服务端的错误按问题归并，可按链路编号查到关联运行', requiresAdmin: true, module: 'ops' },
+      meta: { title: '错误记录', subtitle: '员工端、管理端与服务端的每次失败逐条列出，可按链路编号或运行编号查找', requiresAdmin: true, module: 'ops' },
+    },
+    {
+      path: '/egress-allowlist',
+      name: 'egress-allowlist',
+      component: () => import('@/views/EgressAllowlistView.vue'),
+      meta: { title: '出站白名单', requiresAdmin: true, module: 'config' },
     },
     { path: '/runtime-parameters', redirect: '/platform-config' },
     {

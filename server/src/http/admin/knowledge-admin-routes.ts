@@ -9,7 +9,7 @@ const basePath = '/api/admin/v1/knowledge'
 type KnowledgeAdminStore = Pick<
   PostgresKnowledgeAdminService,
   'overview' | 'updateConnection' | 'testConnection' | 'verifyEmbeddingModel' | 'listBases' | 'departments'
-  | 'createBase' | 'updateOwner' | 'addGrant' | 'revokeGrant' | 'deleteBase' | 'restoreBase'
+  | 'createBase' | 'updateOwner' | 'addGrant' | 'setAudience' | 'setMaintainers' | 'revokeGrant' | 'deleteBase' | 'restoreBase'
 > & Partial<Pick<PostgresKnowledgeAdminService, 'moveBase' | 'reconcileBase' | 'listDeletingBases'>>
 
 /** 原型内存实现可能还没有树/对账能力：路由显式拒绝，而不是静默走错分支。 */
@@ -159,6 +159,23 @@ export function registerKnowledgeAdminRoutes(
       departmentId: body.departmentId,
       ...(typeof body.includeDescendants === 'boolean' ? { includeDescendants: body.includeDescendants } : {}),
     }))
+  })
+
+  // RO-S2（VIS-03）：全体员工与指定人员；部门授权仍走上面的 grants。
+  router.put(`${basePath}/bases/:knowledgeBaseId/audience`, async (request, context) => {
+    const body = await readJsonBody<Record<string, unknown>>(request)
+    if (typeof body.allEmployees !== 'boolean') throw routeValidationFailed('allEmployees 必须为布尔值')
+    if (!Array.isArray(body.userIds) || body.userIds.some(id => typeof id !== 'string')) throw routeValidationFailed('userIds 必须为字符串数组')
+    return ok(await knowledge.setAudience(actor(context), context.params['knowledgeBaseId'] ?? '', {
+      allEmployees: body.allEmployees, userIds: body.userIds as string[],
+    }))
+  })
+
+  // RO-S5b（RO8）：维护人在员工端管理该知识库的文档，整体替换。
+  router.put(`${basePath}/bases/:knowledgeBaseId/maintainers`, async (request, context) => {
+    const body = await readJsonBody<Record<string, unknown>>(request)
+    if (!Array.isArray(body.userIds) || body.userIds.some(id => typeof id !== 'string')) throw routeValidationFailed('userIds 必须为字符串数组')
+    return ok(await knowledge.setMaintainers(actor(context), context.params['knowledgeBaseId'] ?? '', body.userIds as string[]))
   })
 
   router.delete(`${basePath}/bases/:knowledgeBaseId/grants/:grantId`, async (_request, context) =>

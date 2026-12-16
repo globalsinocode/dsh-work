@@ -30,7 +30,7 @@ function fixture(t) {
     'apps/admin-web/src/views/AdminAssistantView.vue', 'apps/admin-web/src/stores/admin-assistant.ts',
     'apps/admin-web/src/components/SkillInstallationPanel.vue', 'apps/admin-web/src/components/SkillPackagePreview.vue',
     'apps/admin-web/src/types/domain.ts',
-    'apps/workbench-web/src/views/WorkspacesView.vue', 'apps/workbench-web/src/views/WorkspaceDetailView.vue',
+    'apps/workbench-web/src/views/WorkspaceDetailView.vue',
     'apps/workbench-web/src/views/ConversationView.vue',
     'apps/workbench-web/src/components/WorkspaceInfoPanel.vue', 'packages/ui-core/src/styles/tokens.css',
     // 架构与性能审核报告链接的前端、共享包与检查脚本。

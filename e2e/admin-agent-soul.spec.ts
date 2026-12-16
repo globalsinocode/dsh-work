@@ -7,34 +7,41 @@ test.beforeEach(async ({ page }) => {
 
 const adminUrl = `http://localhost:${process.env.DSH_WORK_ADMIN_PORT ?? 4180}`
 
-test('administrator can create a Soul-only Agent draft with default platform capabilities', async ({ page }) => {
+test('administrator creates an Agent from the first step without a dialog, then refines the generated SOUL.md', async ({ page }) => {
   const name = `Soul 文本助手 ${Date.now()}`
   await page.goto(`${adminUrl}/agents`)
   await page.getByRole('button', { name: '创建 Agent' }).click()
 
-  const dialog = page.getByRole('dialog', { name: '创建 Agent' })
-  await dialog.getByRole('textbox', { name: 'Agent 名称' }).fill(name)
-  await dialog.getByRole('textbox', { name: 'Agent 说明' }).fill('根据用户直接提供的文本整理摘要和待确认信息。')
-  await dialog.getByRole('textbox', { name: /SOUL\.md/ }).fill(
-    '你是独立的文本整理 AI 员工。只处理用户当前提供的文字，明确列出摘要、依据和待确认事项；不猜测缺失信息。',
-  )
-  // 创建只要求基础定义；可见角色、数据范围、Skill 与 MCP 在草稿编辑流程中按步骤配置。
-  await expect(dialog.getByRole('combobox')).toHaveCount(0)
-  await expect(dialog.getByRole('radiogroup')).toHaveCount(0)
-  await dialog.getByRole('button', { name: '创建并继续配置' }).click()
+  // 没有创建弹窗：直接进入同一个配置页的第一步，五步横排。
+  await expect(page).toHaveURL(/\/agents\/new$/)
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  const steps = page.getByRole('navigation', { name: '配置步骤' })
+  await expect(steps.getByRole('button')).toHaveText([/基本信息/, /人格与规程/, /能力/, /谁能用/, /发布/])
+  await expect(steps.getByRole('button', { name: /基本信息/ })).toHaveAttribute('aria-current', 'step')
 
-  await expect(page).toHaveURL(/\/agents\/agent-[0-9a-f]+\/draft\?step=profile$/)
+  // 名称和说明没填时不能前进。
+  await page.getByRole('button', { name: '下一步：人格与规程' }).click()
+  await expect(page).toHaveURL(/\/agents\/new$/)
+
+  await page.getByRole('textbox', { name: '名称' }).fill(name)
+  await page.getByRole('textbox', { name: '说明' }).fill('根据用户直接提供的文本整理摘要和待确认信息。')
+  await expect(page.getByTestId('agent-employee-preview')).toContainText(name)
+  await page.getByRole('button', { name: '下一步：人格与规程' }).click()
+
+  // 创建后换成 Agent 的地址；SOUL.md 已按名称与说明起草。
+  await expect(page).toHaveURL(/\/agents\/agent-[0-9a-f]+\?section=soul$/)
   await expect(page.getByRole('heading', { name })).toBeVisible()
-  const steps = page.getByRole('navigation', { name: '编辑步骤' })
-  await expect(steps.getByRole('button')).toHaveText([/职责与人格/, /能力/, /角色与权限/, /验证与发布/])
-  await expect(steps.getByRole('button', { name: /职责与人格/ })).toHaveAttribute('aria-current', 'step')
-  await expect(steps.getByRole('button', { name: /角色与权限/ })).toHaveAccessibleName('3. 角色与权限，待设置')
-  await expect(page.getByTestId('draft-save-status')).toHaveText('草稿与服务端一致')
+  const soul = page.getByRole('textbox', { name: 'SOUL.md' })
+  await expect(soul).toHaveValue(new RegExp(`^# ${name}\\n\\n根据用户直接提供的文本整理摘要和待确认信息。`))
+  await soul.fill('你是独立的文本整理 AI 员工。只处理用户当前提供的文字，明确列出摘要、依据和待确认事项；不猜测缺失信息。')
+  await expect(page.getByTestId('draft-save-status')).toHaveText('已保存')
 
   await page.getByRole('button', { name: '下一步：能力' }).click()
-  await expect(page).toHaveURL(/step=capabilities$/)
+  await expect(page).toHaveURL(/section=capabilities$/)
   const capabilities = page.getByRole('region', { name: '能力' })
-  await expect(capabilities.getByRole('combobox', { name: '引用 Skill（选填）' })).toBeVisible()
-  await expect(capabilities.getByRole('radio', { name: '不使用 MCP（默认）' })).toBeChecked()
-  await expect(capabilities.getByText('工具允许列表（选填）')).toHaveCount(0)
+  await expect(capabilities.getByRole('tab')).toHaveText([/Skill\s*0/, /MCP 连接\s*0/, /高级配置/])
+  // 新建 Agent 的能力开关默认全部开启。
+  await capabilities.getByRole('tab', { name: /高级配置/ }).click()
+  for (const toggle of await capabilities.getByRole('switch').all()) await expect(toggle).toBeChecked()
+  await expect(capabilities.getByTestId('advanced-summary')).toContainText('能力全部开启')
 })

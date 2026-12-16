@@ -1,4 +1,5 @@
 import { invalidRequest, stateConflict } from '../../domain/request-errors.ts'
+import { specCapabilitySwitches, type AgentCapabilityFlags, type AgentSpecCapabilitySwitches } from '../../domain/agent-capabilities.ts'
 /**
  * 规范化 Agent 定义（AgentSpec）：管理端配置与 ZIP 发布包共用的唯一语义契约。
  *
@@ -28,7 +29,7 @@ export interface AgentSpec {
   /** 可选的包根目录工作规程；由平台显式装配，不扫描宿主目录。 */
   workProcedures?: { path: 'AGENTS.md'; body: string } | null
   /** 能力依赖：Skill 为规范化 `id@x.y.z` 精确引用；内置工具由平台装配，联网搜索与项目任务管理需显式开启。 */
-  capabilities: { skills: string[]; webSearch: boolean; projectTasks: boolean; agentRecommendation?: boolean; skillCreation?: boolean; webFetch?: boolean }
+  capabilities: { skills: string[] } & AgentSpecCapabilitySwitches
   input: { type: 'text' }
   output: { type: 'text' }
   context: { conversationHistory: 'recent' }
@@ -117,7 +118,7 @@ export function assertAgentSpecLimits(limits: AgentSpecLimits) {
 }
 
 /** 配置入口输入：仅定义字段；roleIds/dataScopes 等平台字段不在此结构内。 */
-export interface AgentSpecConfiguration {
+export interface AgentSpecConfiguration extends Partial<AgentCapabilityFlags> {
   id: string
   name: string
   description: string
@@ -126,11 +127,6 @@ export interface AgentSpecConfiguration {
   welcomeMessage: string
   examplePrompts: string[]
   skills: string[]
-  webSearchEnabled: boolean
-  projectTasksEnabled: boolean
-  agentRecommendationEnabled: boolean
-  skillCreationEnabled?: boolean
-  webFetchEnabled?: boolean
   timeoutSeconds: number
   maxToolCalls: number
   maxOutputBytes: number
@@ -146,15 +142,8 @@ export function agentSpecFromConfiguration(input: AgentSpecConfiguration, versio
       ? { path: AGENT_SPEC_WORK_PROCEDURES_PATH,
         body: (input.workInstructions === undefined ? existing?.workProcedures?.body : input.workInstructions)!.trim() }
       : null,
-    capabilities: {
-      skills: [...input.skills],
-      webSearch: input.webSearchEnabled,
-      projectTasks: input.projectTasksEnabled,
-      // 推荐开关晚于既有定义加入：只在开启时写入，关闭时定义保持原形状。
-      ...(input.agentRecommendationEnabled ? { agentRecommendation: true } : {}),
-      ...(input.skillCreationEnabled ? { skillCreation: true } : {}),
-      ...(input.webFetchEnabled ? { webFetch: true } : {}),
-    },
+    // 开关按注册表写入：晚加入的开关只在开启时写入，关闭时定义保持原形状。
+    capabilities: { skills: [...input.skills], ...specCapabilitySwitches(input) },
     input: existing ? { ...existing.input } : { type: 'text' },
     output: existing ? { ...existing.output } : { type: 'text' },
     context: existing ? { ...existing.context } : { conversationHistory: 'recent' },

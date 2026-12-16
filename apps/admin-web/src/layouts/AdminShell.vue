@@ -26,6 +26,7 @@ import {
   UserFilled,
   Lock,
   Checked,
+  Promotion,
 } from '@element-plus/icons-vue'
 
 import { AppLogo } from '@dsh-work/ui-core'
@@ -123,6 +124,7 @@ const navigationGroups: Array<{ label: string; items: NavigationItem[] }> = [
       { label: 'Runtimes', path: '/runtimes', icon: Cpu, permission: 'connector' },
       { label: '动作审批', path: '/approvals', icon: CircleCheck, permission: 'agent' },
       { label: '数据防护', path: '/data-protection', icon: Lock, permission: 'dlp' },
+      { label: '出站白名单', path: '/egress-allowlist', icon: Promotion, permission: 'config' },
       { label: '审计记录', path: '/audit', icon: Tickets, permission: 'audit' },
       { label: '系统健康', path: '/health', icon: Monitor, permission: 'ops' },
       { label: '错误记录', path: '/error-records', icon: Warning, permission: 'ops' },

@@ -4,15 +4,18 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { Connection, Plus, Refresh, SetUp } from '@element-plus/icons-vue'
 
 import { adminApi } from '@/api/client'
-import SpeechTranscriptionPanel from '@/components/SpeechTranscriptionPanel.vue'
+import SpeechSettingsPanel from '@/components/SpeechSettingsPanel.vue'
 import { useListPagination } from '@/composables/use-list-pagination'
 import { useAuthStore } from '@/stores/auth'
-import type { ModelProvider, ModelRoute, ProviderModel, ProviderTrustLevel, ProviderType } from '@/types/domain'
+import type { ModelProvider, ModelRoute, ProviderModel, ProviderTrustLevel, ProviderType, SpeechAdminSettings, SpeechUsageSummary } from '@/types/domain'
 
 const authStore = useAuthStore()
 const providers = ref<ModelProvider[]>([])
 const routes = ref<ModelRoute[]>([])
 const activeTab = ref<'providers' | 'routes' | 'speech'>('providers')
+const speechSettings = ref<SpeechAdminSettings | null>(null)
+const speechUsage = ref<SpeechUsageSummary | null>(null)
+const speechError = ref('')
 const loading = ref(false)
 const error = ref('')
 const providerDialogOpen = ref(false)
@@ -78,6 +81,12 @@ const defaultRouteIssue = computed(() => {
   const issue = routeIssues.value.get(enabledRoute.value.id)
   return issue ? `默认路由“${enabledRoute.value.name}”：${issue}` : null
 })
+const speechStatus = computed(() => {
+  if (!speechSettings.value) return '—'
+  if (!speechSettings.value.enabled) return '已关闭'
+  if (speechSettings.value.available) return '已开启'
+  return speechSettings.value.credentialSource ? '不可用' : '未配置密钥'
+})
 const { currentPage: providerPage, pagedItems: pagedProviders } = useListPagination(providers)
 const { currentPage: routePage, pagedItems: pagedRoutes } = useListPagination(routes)
 
@@ -85,10 +94,17 @@ async function load() {
   loading.value = true
   error.value = ''
   try {
+    // 语音识别单独加载：失败时只影响“语音识别”标签页，不影响 Provider 与路由。
+    speechError.value = ''
+    const speech = Promise.all([adminApi.getSpeechSettings(), adminApi.getSpeechUsage()]).catch((cause: unknown) => {
+      speechError.value = cause instanceof Error ? cause.message : '语音识别设置加载失败'
+      return null
+    })
     ;[providers.value, routes.value] = await Promise.all([
       adminApi.getModelProviders(),
       adminApi.getModelRoutes(),
     ])
+    ;[speechSettings.value, speechUsage.value] = (await speech) ?? [null, null]
     loaded.value = true
   } catch (cause) {
     loaded.value = false
@@ -408,12 +424,13 @@ onMounted(() => void load())
         <div class="overview-stat"><dt>可治理模型</dt><dd><strong class="overview-stat__value">{{ modelCount }}</strong><small>按 Provider 注册</small></dd></div>
         <div class="overview-stat"><dt>凭据已配置</dt><dd><strong class="overview-stat__value">{{ configuredCredentialCount }}</strong><small>已录入厂商密钥的 Provider</small></dd></div>
         <div class="overview-stat"><dt>默认路由</dt><dd><strong class="overview-stat__value overview-stat__value--text">{{ enabledRoute?.name ?? '未启用' }}</strong><small>新运行使用的模型</small></dd></div>
+        <div class="overview-stat"><dt>语音识别</dt><dd><strong class="overview-stat__value overview-stat__value--text">{{ speechStatus }}</strong><small>{{ speechUsage?.calls ?? 0 }} 次 · {{ ((speechUsage?.audioSeconds ?? 0) / 60).toFixed(1) }} 分钟</small></dd></div>
       </dl>
     </section>
 
     <section class="content-panel content-panel--flush">
       <div class="governance-toolbar">
-        <el-tabs v-model="activeTab" class="governance-tabs"><el-tab-pane label="Provider 与模型" name="providers" /><el-tab-pane label="模型路由" name="routes" /><el-tab-pane label="语音转写" name="speech" /></el-tabs>
+        <el-tabs v-model="activeTab" class="governance-tabs"><el-tab-pane label="Provider 与模型" name="providers" /><el-tab-pane label="模型路由" name="routes" /><el-tab-pane label="语音识别" name="speech" /></el-tabs>
         <el-button v-if="authStore.canWrite('model') && activeTab !== 'speech'" type="primary" :icon="Plus" @click="activeTab === 'providers' ? openProviderDialog() : openRouteDialog()">{{ activeTab === 'providers' ? '新建 Provider' : '新建路由' }}</el-button>
       </div>
 
@@ -427,15 +444,14 @@ onMounted(() => void load())
         <el-table-column type="expand" width="48"><template #default="scope"><div class="model-expansion"><h3>已注册模型</h3><el-empty v-if="scope.row.models.length === 0" description="尚未添加模型" :image-size="54" /><div v-else class="model-card-grid"><article v-for="model in scope.row.models" :key="model.id"><div><strong>{{ model.displayName }}</strong><span>{{ model.modelKey }}</span></div><el-tag :type="model.status === 'active' ? 'success' : 'info'" effect="plain">{{ model.status === 'active' ? '启用' : '停用' }}</el-tag><p>{{ model.capabilities.join(' · ') || '未声明能力' }}</p><div v-if="authStore.canWrite('model')" class="model-card__actions"><el-button class="model-card__action" link :type="model.status === 'active' ? 'danger' : 'primary'" @click="toggleModel(model)">{{ model.status === 'active' ? '停用模型' : '启用模型' }}</el-button><el-button class="model-card__action" link type="primary" :aria-label="`编辑模型能力 ${model.displayName}`" @click="openCapabilityDialog(model)">编辑能力</el-button><el-button class="model-card__action" link type="danger" :aria-label="`删除模型 ${model.displayName}`" @click="deleteModel(model)">删除</el-button></div></article></div></div></template></el-table-column>
       </el-table>
 
-      <SpeechTranscriptionPanel v-else-if="activeTab === 'speech'" />
-
-      <el-table v-else v-loading="loading" class="data-table" :data="pagedRoutes" empty-text="暂无模型路由">
+      <el-table v-else-if="activeTab === 'routes'" v-loading="loading" class="data-table" :data="pagedRoutes" empty-text="暂无模型路由">
         <el-table-column label="路由" min-width="230"><template #default="scope"><div class="stack-cell"><strong>{{ scope.row.name }}</strong><span>{{ scope.row.key }}</span></div></template></el-table-column>
         <el-table-column label="路由目标" min-width="280"><template #default="scope"><div class="stack-cell"><strong>{{ scope.row.modelName }}</strong><span>{{ scope.row.providerName }} / {{ scope.row.modelKey }}</span></div></template></el-table-column>
         <el-table-column label="状态" min-width="200"><template #default="scope"><div class="stack-cell"><el-tag :type="scope.row.enabled ? (routeIssues.get(scope.row.id) ? 'danger' : 'success') : 'info'" effect="plain">{{ scope.row.enabled ? (routeIssues.get(scope.row.id) ? '当前默认 · 不可用' : '当前默认') : '停用' }}</el-tag><span v-if="routeIssues.get(scope.row.id)" :class="scope.row.enabled ? 'route-issue-text' : 'route-issue-text route-issue-text--muted'">{{ scope.row.enabled ? routeIssues.get(scope.row.id) : `设为默认前需处理：${routeIssues.get(scope.row.id)}` }}</span></div></template></el-table-column>
         <el-table-column label="更新于" min-width="180"><template #default="scope">{{ new Date(scope.row.updatedAt).toLocaleString('zh-CN') }}</template></el-table-column>
         <el-table-column v-if="authStore.canWrite('model')" label="操作" width="180" fixed="right"><template #default="scope"><el-button link type="primary" @click="openRouteDialog(scope.row)">编辑</el-button><el-button link :type="scope.row.enabled ? 'danger' : 'primary'" @click="toggleRoute(scope.row)">{{ scope.row.enabled ? '停用' : '设为默认' }}</el-button></template></el-table-column>
       </el-table>
+      <SpeechSettingsPanel v-else v-loading="loading" :settings="speechSettings" :usage="speechUsage" :error="speechError" @saved="speechSettings = $event" />
       <div v-if="activeTab !== 'speech'" class="table-footer table-footer--pager"><el-pagination v-if="activeTab === 'providers'" v-model:current-page="providerPage" background layout="prev, pager, next" :total="providers.length" :page-size="10" /><el-pagination v-else v-model:current-page="routePage" background layout="prev, pager, next" :total="routes.length" :page-size="10" /></div>
     </section>
 

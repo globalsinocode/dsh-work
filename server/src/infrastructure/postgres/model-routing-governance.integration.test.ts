@@ -125,7 +125,7 @@ test('migration keeps the route a tenant was actually using when it had no defau
     assert.equal(error.status, 503)
     assert.equal(error.code, 'MODEL_ROUTE_NOT_READY')
     assert.match(error.message, /Provider 凭据未配置：默认路由所用的 Provider“.+”尚未录入 API Key/, 'the route resolves; only its credential is missing')
-    assert.match(error.suggestion ?? '', /模型配置 → Provider/)
+    assert.match(error.suggestion ?? '', /模型治理 → Provider 与模型/)
     return true
   })
 })
@@ -168,7 +168,7 @@ test('disabling a model makes its route unavailable and provider edits keep the 
   await assert.rejects(service.resolveDefaultRoute(), (error: { code?: string; message: string; suggestion?: string }) => {
     assert.equal(error.code, 'MODEL_ROUTE_NOT_READY')
     assert.match(error.message, new RegExp(`模型路由目标已停用：默认路由“平台默认模型路由”指向的模型“.+”（${model.modelKey}）已停用`))
-    assert.match(error.suggestion ?? '', /模型配置 → 模型路由/)
+    assert.match(error.suggestion ?? '', /模型治理 → 模型路由/)
     return true
   })
   await service.setProviderModelStatus({ modelId: model.id, status: 'active', actor })

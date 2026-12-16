@@ -1,19 +1,28 @@
+import { tenantId } from '../../../domain/tenant.ts'
 import type { DatabaseClient } from '../../../infrastructure/postgres/database.ts'
 import { authorizationDenied, requestInvalid } from '../../../domain/authorization-errors.ts'
 import type { PostgresWorkspaceService } from './postgres-workspace-service.ts'
 import type { WorkspaceActivityKind, WorkspaceActivityObjectType } from './workspace-activity-writer.ts'
+import { activitySubjectNameSql } from './workspace-activity-subject.ts'
 
-const tenantId = 'tenant-dsh-work'
 
 export interface WorkspaceActivityItem {
   id: string
   kind: WorkspaceActivityKind
   actorUserId: string
   actorDisplayName: string
+  /** 动态指向的成员或 Agent 的当前名称（docs/development/feature-rules.md 3.7，SM2）；其他种类或取不到时为 null。 */
+  subjectDisplayName: string | null
   objectType: WorkspaceActivityObjectType
   objectId: string
   /** Minimal member-visible extras copied from the `safe_metadata` column. */
   safeMetadata: Record<string, unknown>
+  /**
+   * Current title of the project task the activity is about, re-resolved on
+   * every read (every member may read every task of the workspace). Null for
+   * other object types and for removed tasks.
+   */
+  taskTitle: string | null
   occurredAt: string
 }
 
@@ -43,9 +52,11 @@ interface ActivityRow {
   kind: WorkspaceActivityKind
   actorUserId: string
   actorDisplayName: string
+  subjectDisplayName: string | null
   objectType: WorkspaceActivityObjectType
   objectId: string
   metadata: Record<string, unknown> | null
+  taskTitle: string | null
   occurredAt: Date
   /**
    * Full-precision (microsecond) transaction time. `occurred_at` comes back as
@@ -116,11 +127,14 @@ export class PostgresWorkspaceActivityService {
     const workspaceId = await this.assertReadableTeamWorkspace(input.workspaceId, input.actorUserId)
     const [row] = await this.database<ActivityRow[]>`
       select e.id, e.kind, e.actor_user_id as "actorUserId", u.display_name as "actorDisplayName",
+             ${activitySubjectNameSql(this.database, 'e')} as "subjectDisplayName",
              e.object_type as "objectType", e.object_id as "objectId",
-             e.safe_metadata as metadata, e.occurred_at as "occurredAt",
+             e.safe_metadata as metadata, t.title as "taskTitle", e.occurred_at as "occurredAt",
              e.occurred_at::text as "occurredAtToken"
         from workspace_activity_events e
         join users u on u.tenant_id = e.tenant_id and u.id = e.actor_user_id
+        left join project_tasks t on e.object_type = 'project_task' and t.tenant_id = e.tenant_id
+          and t.id = e.object_id and t.workspace_id = e.workspace_id and t.removed_at is null
        where e.tenant_id = ${tenantId} and e.workspace_id = ${workspaceId}
          and e.id = ${input.activityId}
     `
@@ -251,11 +265,14 @@ export class PostgresWorkspaceActivityService {
   }): Promise<ActivityRow[]> {
     return this.runCursorQuery(() => this.database<ActivityRow[]>`
       select e.id, e.kind, e.actor_user_id as "actorUserId", u.display_name as "actorDisplayName",
+             ${activitySubjectNameSql(this.database, 'e')} as "subjectDisplayName",
              e.object_type as "objectType", e.object_id as "objectId",
-             e.safe_metadata as metadata, e.occurred_at as "occurredAt",
+             e.safe_metadata as metadata, t.title as "taskTitle", e.occurred_at as "occurredAt",
              e.occurred_at::text as "occurredAtToken"
         from workspace_activity_events e
         join users u on u.tenant_id = e.tenant_id and u.id = e.actor_user_id
+        left join project_tasks t on e.object_type = 'project_task' and t.tenant_id = e.tenant_id
+          and t.id = e.object_id and t.workspace_id = e.workspace_id and t.removed_at is null
        where e.tenant_id = ${tenantId} and e.workspace_id = ${input.workspaceId}
          and ${input.afterToken === null
            ? this.database`true`
@@ -345,11 +362,13 @@ function toItem(row: ActivityRow): WorkspaceActivityItem {
     kind: row.kind,
     actorUserId: row.actorUserId,
     actorDisplayName: row.actorDisplayName,
+    subjectDisplayName: row.subjectDisplayName ?? null,
     objectType: row.objectType,
     objectId: row.objectId,
     // safe_metadata is written by our own emitters; never spread an unknown row
     // shape into the response.
     safeMetadata: row.metadata && typeof row.metadata === 'object' ? row.metadata : {},
+    taskTitle: row.taskTitle ?? null,
     occurredAt: row.occurredAt.toISOString(),
   }
 }

@@ -13,7 +13,7 @@ describe('admin auth store', () => {
       permissions: ['admin:*', 'admin:read', 'admin:write', 'audit:read'],
       user: {
         id: 'U00008', name: '平台管理员', title: '管理员', department: '数字化中心',
-        avatarText: '管', role: 'platform_admin', dataScopes: ['平台配置'],
+        avatarText: '管', role: 'platform_admin',
       },
     })
   })
@@ -31,14 +31,14 @@ describe('admin auth store', () => {
 
   })
 
-  it('keeps an auditor session read-only', async () => {
+  it('keeps a read-only administrator session read-only', async () => {
     api.getSession.mockResolvedValueOnce({
       identityProvider: 'prototype-sso',
       apiAudience: 'admin',
       permissions: ['audit:read'],
       user: {
-        id: 'U00019', name: '安全审计员', title: '审计员', department: '信息安全部',
-        avatarText: '审', role: 'auditor', dataScopes: ['审计记录'],
+        id: 'U00019', name: '只读管理员', title: '只读管理员', department: '信息安全部',
+        avatarText: '审', role: 'business_admin',
       },
     })
     const { useAuthStore } = await import('./auth')
@@ -58,7 +58,7 @@ describe('admin auth store', () => {
       permissions: ['admin:read', 'admin:write'],
       user: {
         id: 'user-writer', name: '业务管理员', title: '管理员', department: '业务部',
-        avatarText: '业', role: 'business_admin', dataScopes: [],
+        avatarText: '业', role: 'business_admin',
       },
     })
     const { useAuthStore } = await import('./auth')
@@ -78,7 +78,7 @@ describe('admin auth store', () => {
       permissions: ['admin:*', 'admin:read', 'admin:write', 'audit:read'],
       user: {
         id: 'local-admin', name: '本地管理员', title: '管理员', department: '',
-        avatarText: '本', role: 'platform_admin', dataScopes: [],
+        avatarText: '本', role: 'platform_admin',
       },
     })
     const { useAuthStore } = await import('./auth')
@@ -91,7 +91,7 @@ describe('admin auth store', () => {
   it('lands a platform config administrator on the platform config page (PR #180 I3)', async () => {
     api.getSession.mockResolvedValueOnce({
       identityProvider: 'local-password', apiAudience: 'admin', permissions: ['admin:config:write'],
-      user: { id: 'user-config', name: '运维管理员', title: '运维', department: '信息部', avatarText: '运', role: 'business_admin', dataScopes: [] },
+      user: { id: 'user-config', name: '运维管理员', title: '运维', department: '信息部', avatarText: '运', role: 'business_admin' },
     })
     const { useAuthStore } = await import('./auth')
     const store = useAuthStore()
@@ -104,7 +104,7 @@ describe('admin auth store', () => {
     api.getSession.mockResolvedValueOnce({
       identityProvider: 'local-password', apiAudience: 'admin',
       permissions: [...modules.map(module => `admin:${module}:write`), 'admin:ops:read'],
-      user: { id: 'user-all-modules', name: '业务管理员', title: '管理员', department: '业务部', avatarText: '业', role: 'business_admin', dataScopes: [] },
+      user: { id: 'user-all-modules', name: '业务管理员', title: '管理员', department: '业务部', avatarText: '业', role: 'business_admin' },
     })
     const { useAuthStore } = await import('./auth')
     const store = useAuthStore()

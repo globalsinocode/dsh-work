@@ -4,9 +4,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { workbenchApi } from '@/api/client'
-import { useUiModeStore } from '@/stores/ui-mode'
 import type { WorkbenchAgent, WorkbenchSkill } from '@/types/domain'
-import AgentPlazaView from './AgentPlazaView.vue'
 import SkillPlazaView from './SkillPlazaView.vue'
 
 const router = vi.hoisted(() => ({ push: vi.fn() }))
@@ -69,12 +67,12 @@ describe('员工能力目录', () => {
 
     await wrapper.get('button[aria-label="使用 Skill：表格分析"]').trigger('click')
     expect(wrapper.get('button[aria-label="使用 Skill：表格分析"]').text()).toContain('去对话')
-    expect(router.push).toHaveBeenCalledWith({ path: '/workbench', query: { skill: 'skill-sheet@1.1.0' } })
+    expect(router.push).toHaveBeenCalledWith({ name: 'collab-chats', query: { skill: 'skill-sheet' } })
     // 员工没有可用的 Skill 创建专家时不显示“创建 Skill”。
     expect(wrapper.find('[data-testid="skill-plaza-create"]').exists()).toBe(false)
   })
 
-  it('“创建 Skill”进入开启“可创建 Skill”的 AI 同事的新对话，不预填；B 模式进入单聊', async () => {
+  it('“创建 Skill”进入开启“可创建 Skill”的 AI 同事的新对话，不预填，进入单聊', async () => {
     vi.spyOn(workbenchApi, 'getSkills').mockResolvedValue(skills)
     vi.spyOn(workbenchApi, 'getAgents').mockResolvedValue([
       ...agents,
@@ -83,10 +81,6 @@ describe('员工能力目录', () => {
     const wrapper = mount(SkillPlazaView, { global: { plugins: [ElementPlus] } })
     await flushPromises()
 
-    await wrapper.get('[data-testid="skill-plaza-create"]').trigger('click')
-    expect(router.push).toHaveBeenCalledWith({ path: '/workbench', query: { agent: 'agent-skill-creator' }, state: { agentRecommendationPrefill: '' } })
-
-    useUiModeStore().mode = 'collab'
     await wrapper.get('[data-testid="skill-plaza-create"]').trigger('click')
     expect(router.push).toHaveBeenLastCalledWith({ name: 'collab-agent-chat', params: { agentId: 'agent-skill-creator' }, state: { agentRecommendationPrefill: '' } })
   })
@@ -98,16 +92,5 @@ describe('员工能力目录', () => {
     await flushPromises()
     expect(wrapper.get('[aria-label="Skill 列表"]').text()).toContain('企业知识问答')
     expect(wrapper.find('[data-testid="skill-plaza-create"]').exists()).toBe(false)
-  })
-
-  it('只展示员工接口返回的 AI 同事，并从加号预选 Agent', async () => {
-    vi.spyOn(workbenchApi, 'getAgents').mockResolvedValue(agents)
-    const wrapper = mount(AgentPlazaView, { global: { plugins: [ElementPlus] } })
-    await flushPromises()
-
-    expect(wrapper.get('[aria-label="AI 同事列表"]').text()).toContain('经营分析同事')
-    await wrapper.get('button[aria-label="与 AI 同事开始对话：经营分析同事"]').trigger('click')
-    expect(wrapper.get('button[aria-label="与 AI 同事开始对话：经营分析同事"]').text()).toContain('去对话')
-    expect(router.push).toHaveBeenCalledWith({ path: '/workbench', query: { agent: 'agent-assistant' } })
   })
 })

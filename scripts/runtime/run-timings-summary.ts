@@ -18,6 +18,7 @@ export const stageOrder = [
   ['worker_spawn_ms', 'Worker 进程启动'],
   ['worker_init_ms', 'ACP 初始化'],
   ['session_ready_ms', 'Session 就绪'],
+  ['mcp_ready_ms', '等 MCP 服务连上'],
   ['first_output_ms', '首次输出'],
   ['execution_ms', '执行（prompt → 结束）'],
   ['artifact_collect_ms', '成果收集'],

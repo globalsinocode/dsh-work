@@ -34,7 +34,6 @@ function mountPanel(props: Record<string, unknown> = {}) {
   return mount(WorkspaceInfoPanel, {
     props: {
       workspace: teamWorkspace,
-      dataScopes: ['订单数据'],
       currentUserRole: 'owner',
       canViewUsage: true,
       ...props,

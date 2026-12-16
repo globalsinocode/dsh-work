@@ -1,7 +1,15 @@
 /** Prototype server domain model. Frontend applications own their API DTOs independently. */
+import type { AgentCapabilityFlags } from './agent-capabilities.ts'
 import type { TaskResult } from './task-result.ts'
 
-export type UserRole = 'employee' | 'department_manager' | 'business_admin' | 'platform_admin' | 'auditor'
+/** 可见范围（RO-S2）：全体员工，或部门（含下级与否）与指定人员。已删除的部门、停用的人员标为 active=false。 */
+export interface ResourceVisibility {
+  all: boolean
+  departments: Array<{ id: string; name: string; includeDescendants: boolean; active: boolean }>
+  users: Array<{ id: string; name: string; active: boolean }>
+}
+
+export type UserRole = 'employee' | 'department_manager' | 'business_admin' | 'platform_admin'
 
 /** Versioned Agent policy; Connector administration and credentials stay tenant-owned. */
 export type AgentMcpScope =
@@ -15,7 +23,6 @@ export interface UserProfile {
   department: string
   avatarText: string
   role: UserRole
-  dataScopes: string[]
 }
 
 export type RunStatus =
@@ -45,6 +52,59 @@ export interface RunStep {
   startedAt?: string
 }
 
+/** 启动时没有加载个人授权 Connector 的原因。 */
+export type McpSkipReason = 'not_authorized' | 'needs_reauth' | 'unavailable'
+
+/** 一次运行没有加载的个人授权 Connector。 */
+export interface McpSkipView {
+  runId: string
+  connectorId: string
+  name: string
+  authType: 'user_token' | 'user_oauth'
+  reason: McpSkipReason
+  /** 本次读取授权的时间；此后的授权下次可用。 */
+  skippedAt: string
+  /** 查看者在这次跳过之后是否已授权：已授权则改为“下次提问时使用”。 */
+  authorized: boolean
+  /** Connector 仍启用，可以授权。 */
+  authorizable: boolean
+  /** 定时任务的运行：写“下次执行时使用”。 */
+  scheduled: boolean
+}
+
+/** 用户中心 › 已连接的应用：员工对一个个人授权 Connector 的授权情况，不含凭据。 */
+export interface McpUserConnection {
+  connectorId: string
+  name: string
+  authType: 'user_token' | 'user_oauth'
+  /** 用到它的 Agent 名称；为空时只能断开。 */
+  agents: string[]
+  status: 'not_authorized' | 'active' | 'needs_reauth'
+  /** 管理员是否启用。 */
+  enabled: boolean
+  authorizedAt: string | null
+  lastUsedAt: string | null
+  tokenInstructions: string
+  /** OAuth 提供方有撤销端点，断开时平台会通知它；个人 Token 为 false。不检查令牌能否解开，解不开时不会通知。 */
+  revocable: boolean
+}
+
+/** 一次员工 OAuth 授权没有完成的原因；过期没有完成的为 `expired`。 */
+export type McpAuthorizationFailure =
+  | 'denied' | 'wrong_account' | 'rejected' | 'insufficient_scope' | 'unreachable'
+  | 'client_rejected' | 'token_too_large' | 'connector_changed'
+
+/** 原页面轮询的授权进度（MCP 员工个人授权方案 5.3“原页面更新”）。 */
+export type McpAuthorizationStatus = 'pending' | 'authorized' | 'expired' | McpAuthorizationFailure
+
+/** 新标签页中的发起与回调结果；`invalid`：链接已用过或不存在。另一个账号打开时不给出应用名称。 */
+export interface McpAuthorizationOutcome {
+  status: Exclude<McpAuthorizationStatus, 'pending'> | 'invalid' | 'redirect'
+  name: string | null
+  /** `redirect`：提供方的授权页。 */
+  url?: string
+}
+
 export interface TaskSource {
   id: string
   type: 'knowledge' | 'erp' | 'mes' | 'file'
@@ -52,7 +112,6 @@ export interface TaskSource {
   description: string
   version?: string
   effectiveAt?: string
-  dataScope?: string
   /** 企业知识引用快照：原文件名与所属知识库名称。 */
   fileName?: string
   knowledgeBaseName?: string
@@ -147,7 +206,7 @@ export interface TaskRun {
   /** 已停止的 Run：请求停止的员工姓名（项目空间方案第 5 节，线程中标注由谁停止）。 */
   stoppedBy?: string | null
   /** 调用者在 Run 所属空间的当前角色（TW-10 读轨）；个人/独立空间为 null。 */
-  currentUserRole?: 'owner' | 'admin' | 'member' | 'viewer' | null
+  currentUserRole?: 'owner' | 'member' | null
   messages: ChatMessage[]
   steps: RunStep[]
   /**
@@ -165,6 +224,12 @@ export interface TaskRun {
   recommendations?: AgentRecommendationView[]
   /** 功能规则 5.6：各 Run 当前 Attempt 保存的 Skill 草稿，只给提交人本人看。 */
   skillDrafts?: SkillDraftView[]
+  /** 功能规则 2.5：各 Run 当前 Attempt 向员工提出的问题，只给被提问的员工本人看。 */
+  userQuestions?: AgentUserQuestionView[]
+  /** 功能规则 2.6：各 Run 当前 Attempt 提出的执行计划，只给发起员工本人看。 */
+  plans?: AgentPlanView[]
+  /** MCP 员工个人授权方案 5.2：各 Run 当前 Attempt 没有加载的个人授权 Connector，只给发起员工本人看。 */
+  mcpSkips?: McpSkipView[]
   attachments: string[]
   skill?: {
     id: string
@@ -182,7 +247,6 @@ export interface TaskRun {
     reason: string
     nextStep: string
     toolName: string
-    dataScope: string
   }
 }
 
@@ -300,22 +364,28 @@ export type PublishStatus = 'draft' | 'published' | 'disabled'
 /** S3：验证时草稿冻结为 candidate（不可变），通过验证后发布为 published。 */
 export type AgentVersionStatus = PublishStatus | 'candidate'
 
+/** 能力开关字段见 agent-capabilities.ts 注册表。 */
+/** 管理端 Agent 列表行：不带 SOUL.md、AGENTS.md 等正文；详情与编辑读取 GET /agents/:agentId。 */
+export type AgentSummary = Pick<AgentDefinition,
+  | 'id' | 'name' | 'description' | 'owner' | 'department' | 'visibility' | 'allowWorkspaceJoin'
+  | 'status' | 'version' | 'activeVersion' | 'pendingVersionStatus' | 'updatedAt' | 'revision'>
+
 export interface AgentDefinition {
   id: string
   name: string
   description: string
   owner: string
   department: string
-  /** 员工可见范围的摘要文字，由 roleIds 派生。 */
+  /** 员工可见范围的摘要文字（RO-S2）。 */
   visibility: string
-  /** Agent 级可见角色：哪些角色可以向它请求工作；随时可改、立即生效，不属于版本。 */
-  roleIds: string[]
   /** 平台治理开关：关闭后不再出现在团队空间「添加 Agent」候选，也不能被加入（convergence §1）。 */
   allowWorkspaceJoin: boolean
   status: PublishStatus
   version: string
   /** 当前版本指针指向的已发布版本；从未发布时为 null。`version` 是工作版本（有草稿时为草稿）。 */
   activeVersion?: string | null
+  /** 工作版本指针上尚未发布的版本状态：可编辑草稿为 draft，验证时冻结为 candidate；没有待发布版本时为 null。 */
+  pendingVersionStatus?: 'draft' | 'candidate' | null
   welcomeMessage: string
   examplePrompts: string[]
   systemPrompt: string
@@ -324,23 +394,17 @@ export interface AgentDefinition {
   maxToolCalls: number
   timeoutSeconds: number
   skills: string[]
-  /** 是否允许联网搜索（web_search）；其他内置工具由平台统一装配。 */
-  webSearchEnabled: boolean
-  /** 是否允许项目任务管理（project_task_*）；仅团队空间运行装配，见项目空间方案 S6。 */
-  projectTasksEnabled: boolean
-  /** 是否可推荐其他 AI 同事；仅个人对话的员工交互运行装配（功能规则 2.4）。 */
-  agentRecommendationEnabled: boolean
-  /** 是否可创建 Skill（功能规则 5.6）；仅个人对话的员工交互运行装配。 */
-  skillCreationEnabled: boolean
-  /** 是否可读取网页（web_fetch，读取网页方案 WF3）；只能打开员工消息与联网搜索结果中的公网网址。 */
-  webFetchEnabled: boolean
   mcpScope?: AgentMcpScope
+  /** 全部能力开关（API 字段名 → 是否开启）；管理端能力页按注册表遍历它。 */
+  capabilities: AgentCapabilityFlags
+  /** ISO 8601（UTC）。 */
   updatedAt: string
-  /** 草稿编辑的乐观并发修订：保存时原样回传为 expectedRevision（F-05）。原型模式不提供。 */
+  /** Agent 修改的乐观并发修订号（agents.revision）：启停、回滚、保存草稿时原样回传为 expectedRevision。 */
   revision?: string
 }
 
-export interface AgentDraftConfiguration {
+/** 能力开关（见 agent-capabilities.ts）：编辑时省略则保留当前设置，新建时默认关闭。 */
+export interface AgentDraftConfiguration extends Partial<AgentCapabilityFlags> {
   id: string
   name: string
   description: string
@@ -354,24 +418,14 @@ export interface AgentDraftConfiguration {
   maxToolCalls: number
   timeoutSeconds: number
   skills: string[]
-  /** 是否允许联网搜索（web_search）；编辑时省略则保留当前设置，新建时默认关闭。 */
-  webSearchEnabled?: boolean
-  /** 是否允许项目任务管理；编辑时省略则保留当前设置，新建时默认关闭。 */
-  projectTasksEnabled?: boolean
-  /** 是否可推荐其他 AI 同事；编辑时省略则保留当前设置，新建时默认关闭。 */
-  agentRecommendationEnabled?: boolean
-  /** 是否可创建 Skill；编辑时省略则保留当前设置，新建时默认关闭。 */
-  skillCreationEnabled?: boolean
-  /** 是否可读取网页；编辑时省略则保留当前设置，新建时默认关闭。 */
-  webFetchEnabled?: boolean
   mcpScope?: AgentMcpScope
   changeSummary: string
 }
 
 export interface CreateAgentDraftInput extends AgentDraftConfiguration {
   actor: string
-  /** 初始访问授权（选填）；之后通过 Agent 访问授权接口调整。 */
-  visibleRoleIds?: string[]
+  /** 初始可见范围（选填，RO-S2）；之后通过 Agent 访问授权接口调整。 */
+  visibility?: unknown
   executionRoleIds?: string[]
   executionDataScopes?: string[]
 }
@@ -388,12 +442,15 @@ export interface AgentVersionRecord {
   agentId: string
   version: string
   status: AgentVersionStatus
+  /** ISO 8601（UTC）。 */
   createdAt: string
   createdBy: string
   publishedAt?: string
   publishedBy?: string
   sourceVersion?: string
   summary: string
+  name: string
+  description: string
   welcomeMessage: string
   examplePrompts: string[]
   systemPrompt: string
@@ -402,16 +459,7 @@ export interface AgentVersionRecord {
   maxToolCalls: number
   timeoutSeconds: number
   skills: string[]
-  /** 是否允许联网搜索（web_search）；其他内置工具由平台统一装配。 */
-  webSearchEnabled: boolean
-  /** 是否允许项目任务管理（project_task_*）。 */
-  projectTasksEnabled: boolean
-  /** 是否可推荐其他 AI 同事。 */
-  agentRecommendationEnabled: boolean
-  /** 是否可创建 Skill。 */
-  skillCreationEnabled: boolean
-  /** 是否可读取网页。 */
-  webFetchEnabled: boolean
+  capabilities: AgentCapabilityFlags
   mcpScope?: AgentMcpScope
 }
 
@@ -432,8 +480,8 @@ export interface SkillDefinition {
   testPrompt: string
   /** 管理员设置的“覆盖内置场景”：运行中有该 Skill 时去掉对应场景的平台内置 Skill。 */
   coveredBuiltinScenarios: string[]
-  /** Skill 可见范围：null 为全员；否则只有这些角色的员工能在 Skill 广场选用（Agent 固定引用不受限）。 */
-  visibleRoleIds: string[] | null
+  /** Skill 可见范围（RO-S2）：只有范围内的员工能在 Skill 广场选用（Agent 固定引用不受限）。 */
+  visibility: ResourceVisibility
   /** 待发布版本来自员工提交：只能在“待审核”中审核发布，详情页不提供发布。 */
   submissionDraft?: boolean
   /** 当前执行镜像缺少的、活动版本需要的 Python 依赖（包名或“模块 X”）；为空时不返回。 */
@@ -456,9 +504,9 @@ export interface SkillSubmissionReviewItem {
   versionId: string
   versionNumber: number
   scriptCount: number
-  /** 通过后的修订：已发布 Skill 的 ID 与当前可见范围（null 为全员），审核时默认沿用。 */
+  /** 通过后的修订：已发布 Skill 的 ID 与当前可见范围，审核时默认沿用。 */
   publishedSkillId?: string
-  publishedVisibleRoleIds?: string[] | null
+  publishedVisibility?: ResourceVisibility
   trial: { status: SkillSubmissionTrialStatus; runId?: string; testedAt?: string }
   submittedAt: string
 }
@@ -504,6 +552,36 @@ export interface AgentRecommendationView {
   suggestedPrompt?: string
   /** 查看时该同事是否仍对查看者可用。 */
   available: boolean
+}
+
+/** Agent 向员工提出的一个问题（功能规则 2.5）：给出选项时员工可点选，也可另外补充说明。 */
+export interface AgentUserQuestionItem {
+  id: string
+  question: string
+  header?: string
+  options?: Array<{ label: string; description?: string }>
+  multiSelect?: boolean
+}
+
+/** 会话详情中的一张提问卡片：挂在该 Run 最后一条回复下，员工作答后作为下一条消息发出。 */
+export interface AgentUserQuestionView {
+  id: string
+  runId: string
+  questions: AgentUserQuestionItem[]
+}
+
+/** 执行计划中的一步（功能规则 2.6）。 */
+export interface AgentPlanStep {
+  title: string
+  detail?: string
+}
+
+/** 会话详情中的一张计划卡片：挂在该 Run 最后一条回复下，员工确认或提出修改意见后作为下一条消息发出。 */
+export interface AgentPlanView {
+  id: string
+  runId: string
+  summary: string
+  steps: AgentPlanStep[]
 }
 
 export interface SkillDependencySummary {
@@ -584,14 +662,24 @@ export interface ConnectorDefinition {
     discoveredAt: string | null
     reviewedAt: string | null
     reviewedBy: string | null
-    /**
-     * 外部业务应用接入方案 EA-S1：“发送员工身份”开关。`available` 为 false 时不能开启（无认证或凭据与其他
-     * Connector 共用），`unavailableReason` 说明原因；已开启但当前不满足条件时运行中不发送员工身份。
-     */
-    employeeIdentity: {
-      enabled: boolean
-      available: boolean
-      unavailableReason?: string
+    /** 员工个人授权的 Connector（UA12）：已授权的员工人数，含需要重新授权的。 */
+    authorizedUserCount?: number
+    /** 员工个人 Token 的 Connector（UA10）：员工获取 Token 的方法。 */
+    tokenInstructions?: string
+    /** 员工 OAuth 的 Connector（方案 5.5）：登记的客户端，不含密钥。 */
+    oauth?: {
+      registration: 'dynamic' | 'manual'
+      clientId: string
+      /** 向员工请求的权限（UA15）；空表示服务没有列出。 */
+      scopes: string[]
+      redirectUri: string
+      /** 平台的回调地址已改变：更新之前员工不能授权。 */
+      nextRedirectUri?: string
+      /**
+       * 保存的 OAuth 地址（issuer、授权、令牌、注册、撤销）含非回环 HTTP 时才有（UA22）：`allowed` 内网 HTTP 开关已开启；
+       * `blocked` 开关未开启，员工暂时不能授权与使用。
+       */
+      httpAuthorization?: 'allowed' | 'blocked'
     }
   }
 }
@@ -610,9 +698,32 @@ export interface ConnectorConfiguration {
 export interface RegisterMcpConnectorInput {
   name: string
   endpoint: string
-  authType: 'none' | 'bearer'
+  /** `user_token`：员工个人 Token（MCP 员工个人授权方案 5.5），登记时不连接服务、不发现工具。 */
+  authType: 'none' | 'bearer' | 'user_token'
   bearerToken?: string
+  /** 员工获取 Token 的方法（UA10，选填），只对 `user_token` 有意义。 */
+  tokenInstructions?: string
   scopeDescription: string
+  actor: string
+}
+
+/** 员工 OAuth 的检查结果（方案 5.5）；不注册客户端，也不保存。 */
+export interface McpOAuthInspection {
+  /** `dynamic`：登记时平台自动注册客户端；`manual`：管理员填写 Client ID 与 Client Secret（UA6）。 */
+  registration: 'dynamic' | 'manual'
+  scopes: string[]
+  callbackUrl: string
+}
+
+export interface RegisterMcpOAuthConnectorInput {
+  name: string
+  endpoint: string
+  scopeDescription: string
+  /** 检查时看到的方式，登记时已改变的须重新检查；自动注册被拒后可改为 `manual`。 */
+  registration: 'dynamic' | 'manual'
+  scopes: string[]
+  clientId?: string
+  clientSecret?: string
   actor: string
 }
 
@@ -647,7 +758,7 @@ export interface McpInvocationAudit {
   capabilityName: string
   parameterDigest: string
   result: 'success' | 'failed' | 'unknown'
-  /** EA-S1：该次调用携带的调用上下文；null 表示没有发送。 */
+  /** 已取消的“发送员工身份”（UA-S0）留下的历史记录：当时该次调用携带的调用上下文；此后的调用都为 null。 */
   callContext?: 'personal' | 'shared' | null
   occurredAt: Date
   resolvedResult: 'success' | 'failed' | null
@@ -726,6 +837,10 @@ export interface SessionListQuery extends ListPageQuery {
   workspace?: string
   /** 员工 ID：只列该员工创建或发起过运行的会话（运营概览改版方案 6.5）。 */
   user?: string
+  /** 运行编号：只列该运行所在的会话（错误记录定位优化 EL3）。 */
+  runId?: string
+  /** 会话编号：只列该会话。 */
+  sessionId?: string
 }
 
 export interface SessionListPage extends ListPage<SessionDefinition> {
@@ -740,6 +855,8 @@ export interface SessionListPage extends ListPage<SessionDefinition> {
   }
   /** 按员工筛选时的员工姓名，供页面显示筛选标签；员工不存在时为 null。 */
   filterUser?: { id: string; name: string } | null
+  /** 按运行编号或会话编号定位时的结果；找不到时为 null。 */
+  located?: { runId: string | null; sessionId: string } | null
 }
 
 export interface AuditEventListQuery extends ListPageQuery {

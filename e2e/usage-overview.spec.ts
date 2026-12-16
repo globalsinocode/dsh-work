@@ -114,11 +114,11 @@ test('workbench records page views by route name only', async ({ page }) => {
     bodies.push(route.request().postDataBuffer()?.toString('utf8') ?? '')
     await route.continue()
   })
-  await page.goto(`${workbenchUrl}/workbench`)
+  await page.goto(`${workbenchUrl}/c/chats`)
   await expect(page.getByRole('navigation').first()).toBeVisible()
   await expect.poll(() => bodies.length, { timeout: 15_000 }).toBeGreaterThan(0)
   const body = JSON.parse(bodies[0]!) as { app: string; views: Array<{ page: string; inDingtalk: boolean }> }
   expect(body.app).toBe('workbench')
-  expect(body.views).toContainEqual({ page: 'workbench', inDingtalk: false })
+  expect(body.views).toContainEqual({ page: 'collab-chats', inDingtalk: false })
   expect(bodies[0]).not.toContain('http')
 })

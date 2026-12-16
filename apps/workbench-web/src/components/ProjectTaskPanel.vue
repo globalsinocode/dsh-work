@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { computed, provide, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, provide, ref, watch } from 'vue'
 import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'
-import { spaceView, useSpaceRoutes } from '@/composables/space-routes'
+import { spaceRoutes, spaceView } from '@/composables/space-routes'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Cpu, MoreFilled, Plus } from '@element-plus/icons-vue'
+import { Cpu, MoreFilled } from '@element-plus/icons-vue'
 
 import { WorkbenchApiError, workbenchApi } from '@/api/client'
 import { projectTaskDetailKey } from '@/composables/project-task-detail'
@@ -19,52 +19,49 @@ import type {
   WorkspaceMember,
 } from '@/types/domain'
 import { notifyActionFailure } from '@/utils/feedback'
+import { formatRunMoment, scheduleLabel, scheduleReasonLabel } from '@/utils/project-task-schedule'
 import {
-  formatRunMoment,
-  isActiveRunStatus,
-  runOutcomeLabel,
-  runOutcomeTone,
-  scheduleLabel,
-  scheduleReasonLabel,
-} from '@/utils/project-task-schedule'
+  assignedTo,
+  daysUntil,
+  formatTaskDate,
+  groupTasks,
+  hasRecurringSchedule,
+  isRunning,
+  lastRunFailed,
+  scheduleHalted,
+  taskSecondary,
+  taskStatusLabels,
+  taskTimePhrase,
+  type TaskTone,
+} from '@/utils/project-task-display'
 
 /**
- * 项目空间 S1：任务页签（docs/design/project-space-plan.md 第 5 节）。
- * S4（第 11 节）：两类任务都由人推进状态、标记完成；Agent 任务另有执行规则（手动 / 每天 / 工作日 / 每周），
- * 单次执行的结果只作为“最近执行”展示，不改任务状态。
+ * 项目空间任务页签（docs/design/project-space-plan.md 第 5、11 节）。
+ * TK-S1（docs/development/feature-rules.md 3.9）：列表按 进行中 / 未开始 / 已完成 分组，
+ * 每行一条副信息与一个时间短语，一个情境主操作，其余收进 ⋯；人只决定“完成”，未开始 → 进行中由平台自动推进。
  * 写入口按服务端返回的 allowedActions 渲染，服务端仍是最终裁决。
  *
- * 传入 detailTaskId 时展示任务详情（/workspaces/:id/tasks/:taskId，S3 设计稿）：主区是任务标题与
- * 任务对话（子路由 .../thread/:conversationId，两类任务都有），任务信息卡片传送到右栏顶部
- * （右栏不可见时就地显示）。任务对话经 projectTaskDetailKey 读取任务、事件并请求写动作。
+ * 传入 detailTaskId 时展示任务详情（/workspaces/:id/tasks/:taskId）：主区是标题、状态、任务说明与
+ * 任务对话（子路由 .../thread/:conversationId），任务信息传送到右栏顶部（右栏不可见时就地显示）。
  */
 const props = defineProps<{
   workspaceId: string
   workspaceName: string
-  /** 非只读成员且空间未归档。 */
+  /** 空间成员且空间未归档。 */
   canWrite: boolean
   members: WorkspaceMember[]
   agentMembers: WorkspaceAgentMember[]
   files: WorkspaceFile[]
-  /** 任务详情模式：当前查看的任务；为空时展示任务表格。 */
+  /** 当前用户（“我负责的”筛选）。 */
+  currentUserId?: string | null
+  /** 任务详情模式：当前查看的任务；为空时展示任务列表。 */
   detailTaskId?: string | null
-  /** 任务信息卡片的传送目标（右栏中已挂载的元素）；为空时卡片在主区就地显示。 */
+  /** 任务信息的传送目标（右栏中已挂载的元素）；为空时在主区就地显示。 */
   taskInfoTarget?: HTMLElement | null
-  /**
-   * 协作模式（D37）：编辑、标记完成、移除收进标题行的操作菜单；没有右栏时显示一行任务摘要，
-   * 任务信息另含任务说明。
-   */
-  collab?: boolean
-  /** 协作模式：宿主能打开信息栏（宽屏）时，摘要的“显示任务信息”请宿主打开，否则就地展开。 */
-  canOpenInfo?: boolean
 }>()
 
 const emit = defineEmits<{
-  /** 协作模式：请宿主打开信息栏并切到任务信息。 */
-  'open-info': []
   count: [value: number]
-  /** 任务详情的标题（面包屑使用）；离开详情或读取失败时为空。 */
-  'detail-title': [value: string]
   /** 写入被拒绝（如空间已在别处归档、角色变化）：宿主据此刷新空间状态与角色。 */
   stale: []
 }>()
@@ -72,19 +69,15 @@ const emit = defineEmits<{
 const route = useRoute()
 const router = useRouter()
 const tasks = ref<ProjectTask[]>([])
-const nextCursor = ref<string | null>(null)
 const loading = ref(false)
-const loadingMore = ref(false)
 const loadError = ref(false)
 const busyTaskId = ref('')
 let requestSeq = 0
 
-const statusLabels: Record<ProjectTaskStatus, string> = {
-  todo: '待办',
-  in_progress: '进行中',
-  done: '已完成',
-}
+/** 单页上限（服务端 limit 最大 100）。 */
+const PAGE_SIZE = 100
 
+/** TK4：按游标连续翻页取完全部任务，再在前端分组与筛选；任何一页失败都保留上一次的列表。 */
 async function load() {
   const workspaceId = props.workspaceId
   if (!workspaceId) return
@@ -92,10 +85,15 @@ async function load() {
   loading.value = true
   loadError.value = false
   try {
-    const page = await workbenchApi.listProjectTasks(workspaceId)
+    let page = await workbenchApi.listProjectTasks(workspaceId, { limit: PAGE_SIZE })
+    const items = [...page.items]
+    while (page.nextCursor) {
+      page = await workbenchApi.listProjectTasks(workspaceId, { limit: PAGE_SIZE, cursor: page.nextCursor })
+      if (seq !== requestSeq) return
+      items.push(...page.items)
+    }
     if (seq !== requestSeq) return
-    tasks.value = page.items
-    nextCursor.value = page.nextCursor
+    tasks.value = items
     emit('count', page.total)
   } catch {
     if (seq !== requestSeq) return
@@ -105,35 +103,52 @@ async function load() {
   }
 }
 
-/** 加载下一页；游标由服务端给出，失败保留已加载内容并允许重试。 */
-async function loadMore() {
-  const workspaceId = props.workspaceId
-  const cursor = nextCursor.value
-  if (!workspaceId || !cursor || loadingMore.value) return
-  const seq = requestSeq
-  loadingMore.value = true
-  try {
-    const page = await workbenchApi.listProjectTasks(workspaceId, { cursor })
-    // 加载期间切换了空间或列表已重新加载：丢弃这一页，避免把旧列表的任务追加进来。
-    if (seq !== requestSeq) return
-    tasks.value = [...tasks.value, ...page.items]
-    nextCursor.value = page.nextCursor
-  } catch {
-    if (seq !== requestSeq) return
-    ElMessage.error('加载更多任务失败，请重试')
-  } finally {
-    loadingMore.value = false
-  }
+/** 宿主触发的刷新（如别处新建了任务）：合并 2 秒内的多次请求，避免每次都重新取完所有页。 */
+const RELOAD_COALESCE_MS = 2000
+let reloadTimer: ReturnType<typeof setTimeout> | null = null
+let lastReloadAt = 0
+function scheduleReload() {
+  if (reloadTimer) return
+  const wait = Math.max(0, lastReloadAt + RELOAD_COALESCE_MS - Date.now())
+  reloadTimer = setTimeout(() => {
+    reloadTimer = null
+    lastReloadAt = Date.now()
+    void load()
+  }, wait)
 }
+onBeforeUnmount(() => {
+  if (reloadTimer) clearTimeout(reloadTimer)
+})
 
 /**
- * 写入失败后的收敛：页面不实时推送空间状态，停留在旧页面时（如空间已被负责人归档）
+ * 写入失败后的收敛：页面不实时推送空间状态，停留在旧页面时（如空间已被创建人归档）
  * 写入会被服务端拒绝；此时重新拉取列表并通知宿主刷新空间，写入口随之隐藏（人工验收 7.2）。
  */
 function onWriteFailed(error: unknown) {
   if (!(error instanceof WorkbenchApiError) || (error.status !== 403 && error.status !== 409)) return
   void refresh()
   emit('stale')
+}
+
+// ---------------------------------------------------------------------------
+// 列表：分组、筛选与折叠
+// ---------------------------------------------------------------------------
+
+/** 执行时长等相对时间每 30 秒刷新一次。 */
+const now = ref(new Date())
+const nowTimer = setInterval(() => { now.value = new Date() }, 30_000)
+onBeforeUnmount(() => clearInterval(nowTimer))
+
+type TaskFilter = 'all' | 'mine'
+const filter = ref<TaskFilter>('all')
+const collapsed = ref<Record<ProjectTaskStatus, boolean>>({ in_progress: false, todo: false, done: true })
+
+const visibleTasks = computed(() =>
+  filter.value === 'mine' ? tasks.value.filter(task => assignedTo(task, props.currentUserId)) : tasks.value)
+const groups = computed(() => groupTasks(visibleTasks.value, now.value))
+
+function toggleGroup(status: ProjectTaskStatus) {
+  collapsed.value = { ...collapsed.value, [status]: !collapsed.value[status] }
 }
 
 // ---------------------------------------------------------------------------
@@ -147,7 +162,6 @@ const detailError = ref('')
 const stopping = ref(false)
 let detailSeq = 0
 
-const spaceRoutes = useSpaceRoutes()
 const listPath = computed(() => spaceRoutes.tasks(props.workspaceId))
 
 function taskPath(taskId: string) {
@@ -163,9 +177,8 @@ function threadPath(task: ProjectTask) {
 }
 
 /**
- * 读取详情；停在详情根路径的 Agent 任务若已有线程，直接替换到线程子路由，
- * 使“打开任务”即看到线程（不依赖是哪一次读取：角色加载后的刷新会取代首次读取）。
- * 已在线程子路由上时只刷新任务信息。
+ * 读取详情；停在详情根路径的任务若已有任务对话，直接替换到对话子路由，
+ * 使“打开任务”即看到对话。已在对话子路由上时只刷新任务信息。
  */
 async function loadDetail() {
   const taskId = props.detailTaskId
@@ -181,14 +194,12 @@ async function loadDetail() {
     if (seq !== detailSeq) return
     detailTask.value = task
     detailEvents.value = events
-    emit('detail-title', task.title)
     const path = threadPath(task)
     if (path && spaceView(route) === 'task' && props.detailTaskId === task.id) await router.replace(path)
   } catch (error) {
     if (seq !== detailSeq) return
     detailTask.value = null
     detailEvents.value = []
-    emit('detail-title', '')
     // 只有服务端明确判定任务不存在时才这样提示；其他失败（含接口缺失）一律按加载失败处理。
     detailError.value = error instanceof WorkbenchApiError && error.code === 'project_task_not_found'
       ? '任务不存在或已被移除'
@@ -207,44 +218,8 @@ watch(() => props.detailTaskId, (taskId) => {
   detailTask.value = null
   detailEvents.value = []
   detailError.value = ''
-  emit('detail-title', '')
   if (taskId) void loadDetail()
 }, { immediate: true })
-
-/** 当前任务对话里是否有执行中的 Agent 执行（停止入口）。 */
-const detailRunning = computed(() =>
-  detailTask.value?.assignee.type === 'agent' && isActiveRunStatus(detailTask.value.latestRunStatus))
-
-/** “最近执行”进入该次执行详情：步骤、工具调用与成果核验。 */
-function latestRunPath(task: ProjectTask) {
-  return spaceRoutes.taskThread(props.workspaceId, task.id, task.latestRunId ?? '')
-}
-
-/** 协作模式没有右栏时，摘要下就地展开的完整任务信息；换任务时收起。 */
-const inlineInfoOpen = ref(false)
-watch(() => props.detailTaskId, () => { inlineInfoOpen.value = false })
-
-type DetailCommand = 'edit' | 'complete' | 'reopen' | 'remove'
-/** 协作模式的操作菜单：按权限列出，与工作模式卡片按钮和对话中的“标记完成”同一套写动作。 */
-const detailMenuItems = computed(() => {
-  const task = detailTask.value
-  if (!task) return []
-  const items: Array<{ command: DetailCommand; label: string }> = []
-  if (can(task, 'edit')) items.push({ command: 'edit', label: '编辑任务' })
-  if (can(task, 'complete') && task.status !== 'done') items.push({ command: 'complete', label: '标记完成' })
-  if (can(task, 'set_status') && task.status === 'done') items.push({ command: 'reopen', label: '重新打开' })
-  if (can(task, 'remove')) items.push({ command: 'remove', label: '移除任务' })
-  return items
-})
-
-function onDetailCommand(command: DetailCommand) {
-  const task = detailTask.value
-  if (!task) return
-  if (command === 'edit') openEdit(task)
-  else if (command === 'complete') openComplete(task)
-  else if (command === 'reopen') void setStatus(task, 'in_progress')
-  else void removeTask(task)
-}
 
 async function stopRun() {
   const task = detailTask.value
@@ -256,6 +231,7 @@ async function stopRun() {
     await refresh()
   } catch (error) {
     notifyActionFailure('停止执行', `任务“${task.title}”`, error, '稍后重试。')
+    onWriteFailed(error)
   } finally {
     stopping.value = false
   }
@@ -270,21 +246,17 @@ provide(projectTaskDetailKey, {
     if (!task) return false
     return startTask(task, prompt)
   },
-  openComplete: () => {
-    if (detailTask.value) openComplete(detailTask.value)
-  },
   refresh: () => refresh(),
-  // getter：切换工作/协作模式而面板不重挂载时，对话里的“标记完成”随之出现或收起。
-  get completeInMenu() { return Boolean(props.collab) },
 })
 
-// 任务线程里续接、重试会切换到新的 Run：任务状态随之变化，重新读取。
+// 任务对话里续接、重试会切换到新的 Run：任务状态随之变化，重新读取。
 watch(() => route.params.conversationId, (next, previous) => {
   if (props.detailTaskId && next && previous && next !== previous) void loadDetail()
 }, { flush: 'post' })
 
 watch(() => props.workspaceId, () => {
   tasks.value = []
+  filter.value = 'all'
   void load()
 }, { immediate: true })
 
@@ -308,7 +280,6 @@ function can(task: ProjectTask, action: ProjectTaskAction) {
 
 const editorDialog = ref<InstanceType<typeof ProjectTaskEditorDialog>>()
 const completeDialog = ref<InstanceType<typeof ProjectTaskCompleteDialog>>()
-const openCreate = () => editorDialog.value?.openCreate()
 const openEdit = (task: ProjectTask) => editorDialog.value?.openEdit(task)
 const openComplete = (task: ProjectTask) => completeDialog.value?.open(task)
 
@@ -344,7 +315,7 @@ async function startTask(task: ProjectTask, prompt?: string): Promise<boolean> {
   }
 }
 
-/** 在任务详情内打开任务线程（不跳到“对话”页签）。 */
+/** 在任务详情内打开任务对话（不跳到“对话”页签）。 */
 function openThread(task: ProjectTask) {
   const path = threadPath(task)
   if (!path) return
@@ -352,7 +323,7 @@ function openThread(task: ProjectTask) {
   else void router.push(path)
 }
 
-/** S4：恢复因连续失败或规则设置人失效而暂停的定时执行。 */
+/** 恢复因连续失败或规则设置人失效而暂停的定时执行。 */
 async function resumeSchedule(task: ProjectTask) {
   if (busyTaskId.value) return
   busyTaskId.value = task.id
@@ -368,21 +339,15 @@ async function resumeSchedule(task: ProjectTask) {
   }
 }
 
-/** 执行列 / 任务信息：规则状态（暂停、停止）与原因。 */
-function scheduleStateText(task: ProjectTask): string {
-  if (task.scheduleState === 'paused') return '已暂停'
-  if (task.scheduleState === 'stopped' && task.schedule?.kind !== 'manual') return task.scheduleReason === 'completed' ? '已结束' : '已停止'
-  return ''
-}
-
-async function setStatus(task: ProjectTask, status: 'todo' | 'in_progress') {
+/** 重新打开已完成的任务（回到进行中）；未开始 / 进行中之间不再手动切换（TK2）。 */
+async function reopen(task: ProjectTask) {
   if (busyTaskId.value) return
   busyTaskId.value = task.id
   try {
-    await workbenchApi.setProjectTaskStatus(props.workspaceId, task.id, { status })
+    await workbenchApi.setProjectTaskStatus(props.workspaceId, task.id, { status: 'in_progress' })
     await refresh()
   } catch (error) {
-    notifyActionFailure('更新任务状态', `任务“${task.title}”`, error, '刷新后重试。')
+    notifyActionFailure('重新打开任务', `任务“${task.title}”`, error, '刷新后重试。')
     onWriteFailed(error)
   } finally {
     busyTaskId.value = ''
@@ -392,7 +357,7 @@ async function setStatus(task: ProjectTask, status: 'todo' | 'in_progress') {
 async function removeTask(task: ProjectTask) {
   try {
     await ElMessageBox.confirm(
-      '移除后任务不再出现在列表中；已有的任务线程与成果保留，可在历史对话与成果中查看。',
+      '移除后任务不再出现在列表中；已有的任务对话与成果保留，可在历史对话与成果中查看。',
       `移除任务“${task.title}”？`,
       { confirmButtonText: '移除任务', cancelButtonText: '取消', type: 'warning', confirmButtonClass: 'el-button--danger' },
     )
@@ -410,15 +375,222 @@ async function removeTask(task: ProjectTask) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// 操作收敛：一个情境主操作，其余收进 ⋯
+// ---------------------------------------------------------------------------
+
+type Primary = { kind: 'resume' | 'start' | 'stop' | 'complete'; label: string }
+
+/** 情境主操作。行内不放“停止”与“标记完成”（状态圈即完成），详情里才有。 */
+function primaryFor(task: ProjectTask, inDetail: boolean): Primary | null {
+  if (task.status === 'done') return null
+  if (inDetail && isRunning(task) && can(task, 'start')) return { kind: 'stop', label: '停止' }
+  if (scheduleHalted(task) && can(task, 'resume')) return { kind: 'resume', label: '恢复定时' }
+  if (task.assignee.type === 'agent' && can(task, 'start') && !isRunning(task)) {
+    return { kind: 'start', label: lastRunFailed(task) ? '重试' : '立即执行' }
+  }
+  if (inDetail && task.assignee.type === 'employee' && can(task, 'complete')) return { kind: 'complete', label: '标记完成' }
+  return null
+}
+
+function runPrimary(task: ProjectTask, primary: Primary) {
+  if (primary.kind === 'resume') void resumeSchedule(task)
+  else if (primary.kind === 'start') void startTask(task)
+  else if (primary.kind === 'stop') void stopRun()
+  else openComplete(task)
+}
+
+type MenuCommand = 'primary' | 'run' | 'edit' | 'complete' | 'reopen' | 'remove'
+
+/** 手机宽度下行内不放主操作按钮，主操作作为 ⋯ 菜单的第一项。 */
+const narrowQuery = typeof window !== 'undefined' && window.matchMedia ? window.matchMedia('(max-width: 720px)') : null
+const narrow = ref(narrowQuery?.matches ?? false)
+const onNarrowChange = (event: MediaQueryListEvent) => { narrow.value = event.matches }
+narrowQuery?.addEventListener?.('change', onNarrowChange)
+onBeforeUnmount(() => narrowQuery?.removeEventListener?.('change', onNarrowChange))
+
+function menuFor(task: ProjectTask, inDetail: boolean) {
+  const items: Array<{ command: MenuCommand; label: string }> = []
+  const primary = !inDetail && narrow.value ? primaryFor(task, false) : null
+  if (primary) items.push({ command: 'primary', label: primary.label })
+  // 定时暂停 / 停止时主操作是“恢复定时”，执行入口留在菜单里（连续失败暂停后正需要重试）。
+  if (scheduleHalted(task) && primary?.kind !== 'start' && task.status !== 'done'
+    && task.assignee.type === 'agent' && can(task, 'start') && !isRunning(task)) {
+    items.push({ command: 'run', label: lastRunFailed(task) ? '重试' : '立即执行' })
+  }
+  if (can(task, 'edit')) items.push({ command: 'edit', label: '编辑任务' })
+  if (task.status === 'done') {
+    if (can(task, 'set_status')) items.push({ command: 'reopen', label: '重新打开' })
+  } else if (can(task, 'complete') && !(inDetail && task.assignee.type === 'employee')) {
+    items.push({ command: 'complete', label: '标记完成' })
+  }
+  if (can(task, 'remove')) items.push({ command: 'remove', label: '移除任务' })
+  return items
+}
+
+function onMenuCommand(task: ProjectTask, command: MenuCommand) {
+  const primary = command === 'primary' ? primaryFor(task, false) : null
+  if (primary) runPrimary(task, primary)
+  else if (command === 'run') void startTask(task)
+  else if (command === 'edit') openEdit(task)
+  else if (command === 'complete') openComplete(task)
+  else if (command === 'reopen') void reopen(task)
+  else if (command === 'remove') void removeTask(task)
+}
+
+/** 状态圈：未完成时点一下 = 标记完成，已完成时 = 重新打开；没有权限时只是标记。 */
+function markAction(task: ProjectTask): { label: string; run: () => void } | null {
+  if (task.status === 'done') return can(task, 'set_status') ? { label: '重新打开', run: () => void reopen(task) } : null
+  return can(task, 'complete') ? { label: '标记完成', run: () => openComplete(task) } : null
+}
+
+function markKind(task: ProjectTask): 'todo' | 'progress' | 'running' | 'done' {
+  if (task.status === 'done') return 'done'
+  if (isRunning(task)) return 'running'
+  return task.status === 'in_progress' ? 'progress' : 'todo'
+}
+
 function assigneeInitial(task: ProjectTask) {
   return task.assignee.type === 'agent' ? '' : (task.assignee.displayName.trim().charAt(0) || '?').toUpperCase()
 }
 
-function assigneeLabel(task: ProjectTask) {
-  return task.assignee.type === 'agent' ? `Agent · ${task.assignee.name}` : task.assignee.displayName
+function assigneeName(task: ProjectTask) {
+  return task.assignee.type === 'agent' ? task.assignee.name : task.assignee.displayName
 }
 
-defineExpose({ reload: load })
+// ---------------------------------------------------------------------------
+// 详情：主操作、状态与任务信息
+// ---------------------------------------------------------------------------
+
+const detailPrimary = computed(() => (detailTask.value ? primaryFor(detailTask.value, true) : null))
+const detailMenu = computed(() => (detailTask.value ? menuFor(detailTask.value, true) : []))
+const detailSecondary = computed(() =>
+  detailTask.value && detailTask.value.status !== 'done' ? taskSecondary(detailTask.value, now.value) : null)
+
+const ICONS = {
+  person: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 20c0-3.3 3.6-6 8-6s8 2.7 8 6',
+  repeat: 'M17 2l4 4-4 4M3 11v-1a4 4 0 0 1 4-4h14M7 22l-4-4 4-4M21 13v1a4 4 0 0 1-4 4H3',
+  clock: 'M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zM12 6v6l4 2',
+  calendar: 'M8 2v4M16 2v4M3 10h18M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z',
+  check: 'M20 6L9 17l-5-5',
+  pause: 'M10 4H6v16h4zM18 4h-4v16h4z',
+  pen: 'M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z',
+  eye: 'M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z',
+} as const
+
+interface Fact {
+  key: string
+  icon: keyof typeof ICONS
+  text: string
+  tone: TaskTone
+  action?: { label: string; run: () => void; testid: string }
+}
+
+/** 任务信息：每行图标 + 自述短语（4.5），不用“字段：值”。 */
+const detailFacts = computed<Fact[]>(() => {
+  const task = detailTask.value
+  if (!task) return []
+  const facts: Fact[] = [{ key: 'assignee', icon: 'person', text: `${assigneeName(task)} 负责`, tone: 'muted' }]
+  if (task.status === 'done' && task.completedAt) {
+    facts.push({ key: 'done', icon: 'check', text: `${formatTaskDate(task.completedAt)} 完成`, tone: 'success' })
+  }
+  if (task.assignee.type === 'agent') {
+    const recurring = hasRecurringSchedule(task)
+    facts.push({
+      key: 'schedule',
+      icon: 'repeat',
+      text: recurring ? `${scheduleLabel(task.schedule)} 执行` : '手动执行',
+      tone: 'muted',
+      action: can(task, 'edit') ? { label: '修改', run: () => openEdit(task), testid: 'project-task-schedule-edit' } : undefined,
+    })
+    if (scheduleHalted(task)) {
+      const state = task.scheduleState === 'paused' ? '定时已暂停' : '定时已停止'
+      const reason = scheduleReasonLabel(task.scheduleReason)
+      facts.push({
+        key: 'halted',
+        icon: 'pause',
+        text: reason ? `${state}：${reason}` : state,
+        tone: 'danger',
+        action: can(task, 'resume') ? { label: '恢复', run: () => void resumeSchedule(task), testid: 'project-task-schedule-resume' } : undefined,
+      })
+    } else if (recurring && task.status !== 'done' && task.nextRunAt) {
+      facts.push({ key: 'next', icon: 'clock', text: `${formatRunMoment(task.nextRunAt)} 下次执行`, tone: 'muted' })
+    }
+  }
+  if (task.dueDate) {
+    const days = task.status === 'done' ? null : daysUntil(task.dueDate)
+    const overdue = days !== null && days < 0
+    facts.push({
+      key: 'due',
+      icon: 'calendar',
+      text: `${formatTaskDate(task.dueDate)} 截止${overdue ? ` · 逾期 ${-days} 天` : ''}`,
+      tone: overdue ? 'danger' : 'muted',
+    })
+  }
+  facts.push({
+    key: 'follower',
+    icon: 'eye',
+    text: task.follower ? `${task.follower.displayName} 跟进` : '未设置跟进人',
+    tone: 'muted',
+    action: can(task, 'edit')
+      ? { label: task.follower ? '更改' : '设置', run: () => { followerDialogOpen.value = true }, testid: 'project-task-follower-change' }
+      : undefined,
+  })
+  facts.push({ key: 'created', icon: 'pen', text: `${formatTaskDate(task.createdAt)} 由 ${task.createdBy.displayName} 创建`, tone: 'muted' })
+  return facts
+})
+
+const detailFileGroups = computed(() => {
+  const task = detailTask.value
+  if (!task) return []
+  return [
+    { key: 'input', label: '引用文件', files: task.inputFiles.map(file => `${file.name}（V${file.versionNo}）`) },
+    { key: 'deliverable', label: '交付文件', files: task.deliverableFiles.map(file => file.name) },
+  ].filter(group => group.files.length)
+})
+
+// ---------------------------------------------------------------------------
+// 跟进人（TK-S2）：默认创建人，任一成员可更改为本空间的员工成员
+// ---------------------------------------------------------------------------
+
+const followerDialogOpen = ref(false)
+const followerSaving = ref(false)
+const canChangeFollower = computed(() => Boolean(detailTask.value && can(detailTask.value, 'edit')))
+watch(() => props.detailTaskId, () => { followerDialogOpen.value = false })
+// 打开期间空间归档或变为只读：收起选择器。
+watch(canChangeFollower, (allowed) => { if (!allowed) followerDialogOpen.value = false })
+
+async function chooseFollower(userId: string) {
+  const task = detailTask.value
+  if (!task || followerSaving.value || !canChangeFollower.value) return
+  if (task.follower?.userId === userId) {
+    followerDialogOpen.value = false
+    return
+  }
+  followerSaving.value = true
+  try {
+    await workbenchApi.setProjectTaskFollower(props.workspaceId, task.id, userId)
+    followerDialogOpen.value = false
+    await refresh()
+  } catch (error) {
+    notifyActionFailure('更改跟进人', `任务“${task.title}”`, error, '刷新后重试。')
+    // 被拒绝（成员已离开或停用、权限变化、冲突）：关闭选择器，刷新任务并请宿主刷新成员名册，
+    // 不让人继续点已不可选的成员。
+    followerDialogOpen.value = false
+    if (error instanceof WorkbenchApiError && error.status >= 400 && error.status < 500) {
+      void refresh()
+      emit('stale')
+    }
+  } finally {
+    followerSaving.value = false
+  }
+}
+
+function memberInitial(name: string) {
+  return (name.trim().charAt(0) || '?').toUpperCase()
+}
+
+defineExpose({ reload: scheduleReload })
 </script>
 
 <template>
@@ -430,147 +602,163 @@ defineExpose({ reload: load })
     aria-labelledby="workspace-tab-tasks"
   >
     <template v-if="!detailTaskId">
-    <!-- 列表为空时由空状态提供“新建任务”，工具栏只在有任务时出现，不重复创建入口。 -->
-    <header v-if="canWrite && tasks.length" class="project-tasks__toolbar">
-      <el-button data-testid="project-task-create" :icon="Plus" @click="openCreate">
-        新建任务
-      </el-button>
-    </header>
+      <p v-if="loading && !tasks.length" class="project-tasks__muted">正在加载任务…</p>
+      <el-alert v-else-if="loadError && !tasks.length" type="error" :closable="false" show-icon title="任务加载失败">
+        <el-button size="small" @click="load">重试</el-button>
+      </el-alert>
+      <template v-else-if="tasks.length">
+        <div v-if="currentUserId" class="project-tasks__filters" role="group" aria-label="筛选任务">
+          <button
+            v-for="option in ([['all', '全部'], ['mine', '我负责的']] as const)"
+            :key="option[0]"
+            type="button"
+            class="project-tasks__filter"
+            :class="{ 'is-active': filter === option[0] }"
+            :aria-pressed="filter === option[0]"
+            :data-testid="`project-task-filter-${option[0]}`"
+            @click="filter = option[0]"
+          >
+            {{ option[1] }}
+          </button>
+        </div>
 
-    <p v-if="loading && !tasks.length" class="project-tasks__muted">正在加载任务…</p>
-    <el-alert v-else-if="loadError" type="error" :closable="false" show-icon title="任务加载失败">
-      <el-button size="small" @click="load">重试</el-button>
-    </el-alert>
-    <template v-else-if="tasks.length">
-      <div class="project-tasks__table-wrap">
-        <table class="project-tasks__table" aria-label="项目任务">
-          <thead>
-            <tr>
-              <th class="project-tasks__col-index" scope="col"><span class="visually-hidden">序号</span></th>
-              <th scope="col">标题</th>
-              <th class="project-tasks__col-status" scope="col">状态</th>
-              <th class="project-tasks__col-assignee" scope="col">负责人</th>
-              <th class="project-tasks__col-schedule" scope="col">执行</th>
-              <th class="project-tasks__col-creator" scope="col">创建人</th>
-              <th class="project-tasks__col-due" scope="col">截止</th>
-              <th class="project-tasks__col-actions" scope="col">操作</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="(task, index) in tasks" :key="task.id" class="project-task" data-testid="project-task-row">
-              <td class="project-tasks__col-index">{{ index + 1 }}</td>
-              <td class="project-task__main">
-                <RouterLink class="project-task__title" data-testid="project-task-open" :to="taskPath(task.id)">{{ task.title }}</RouterLink>
-                <p v-if="task.description" class="project-task__description">{{ task.description }}</p>
-                <p v-if="task.inputFiles.length" class="project-task__meta">
-                  引用文件：{{ task.inputFiles.map(file => `${file.name}（V${file.versionNo}）`).join('、') }}
-                </p>
-                <p v-if="task.completionNote" class="project-task__note" data-testid="project-task-note">完成说明：{{ task.completionNote }}</p>
-                <p v-if="task.deliverableFiles.length" class="project-task__meta">
-                  交付文件：{{ task.deliverableFiles.map(file => file.name).join('、') }}
-                </p>
-              </td>
-              <td class="project-tasks__col-status">
-                <span class="project-task__status" :class="`project-task__status--${task.status}`" data-testid="project-task-status">
-                  {{ statusLabels[task.status] }}
-                </span>
-              </td>
-              <td class="project-tasks__col-assignee">
-                <span class="project-task__person" data-testid="project-task-assignee-cell">
-                  <span class="project-task__avatar" :class="{ 'project-task__avatar--agent': task.assignee.type === 'agent' }" aria-hidden="true">
-                    <el-icon v-if="task.assignee.type === 'agent'"><Cpu /></el-icon>
-                    <template v-else>{{ assigneeInitial(task) }}</template>
-                  </span>
-                  <span class="project-task__person-name">{{ assigneeLabel(task) }}</span>
-                </span>
-              </td>
-              <td class="project-tasks__col-schedule" data-testid="project-task-schedule-cell">
-                <template v-if="task.assignee.type === 'agent'">
-                  <span class="project-task__schedule">
-                    <span v-if="scheduleStateText(task)" class="project-task__schedule-state" :class="`project-task__schedule-state--${task.scheduleState}`">{{ scheduleStateText(task) }}</span>
-                    {{ scheduleLabel(task.schedule) }}
-                  </span>
-                  <span v-if="task.scheduleState === 'paused' || (task.scheduleState === 'stopped' && task.scheduleReason !== 'completed' && task.schedule?.kind !== 'manual')" class="project-task__schedule-sub project-task__schedule-sub--danger">
-                    {{ scheduleReasonLabel(task.scheduleReason) }}
-                  </span>
-                  <span v-else-if="task.latestRunStatus" class="project-task__schedule-sub" :class="`project-task__schedule-sub--${runOutcomeTone(task.latestRunStatus)}`">
-                    上次{{ runOutcomeLabel(task.latestRunStatus) }} · {{ formatRunMoment(task.latestRunAt) }}
-                  </span>
-                  <span v-else class="project-task__schedule-sub">尚未执行</span>
-                </template>
-                <span v-else class="project-task__muted">—</span>
-              </td>
-              <td class="project-tasks__col-creator project-task__muted">{{ task.createdBy.displayName }}</td>
-              <td class="project-tasks__col-due project-task__muted">{{ task.dueDate || '—' }}</td>
-              <td class="project-tasks__col-actions">
-                <div class="project-task__actions">
-                  <el-button
-                    v-if="can(task, 'resume')"
-                    size="small"
-                    :loading="busyTaskId === task.id"
-                    @click="resumeSchedule(task)"
-                  >
-                    恢复
-                  </el-button>
-                  <el-button
-                    v-if="can(task, 'start') && !isActiveRunStatus(task.latestRunStatus)"
-                    size="small"
-                    :loading="busyTaskId === task.id"
-                    @click="startTask(task)"
-                  >
-                    立即执行
-                  </el-button>
-                  <template v-if="can(task, 'set_status')">
-                    <el-button
-                      v-if="task.status === 'todo' && task.assignee.type === 'employee'"
-                      size="small"
-                      :loading="busyTaskId === task.id"
-                      @click="setStatus(task, 'in_progress')"
-                    >
-                      开始处理
-                    </el-button>
-                    <el-button
-                      v-if="task.status === 'done'"
-                      size="small"
-                      :loading="busyTaskId === task.id"
-                      @click="setStatus(task, 'in_progress')"
-                    >
-                      重新打开
-                    </el-button>
+        <section
+          v-for="group in groups"
+          :key="group.status"
+          class="project-task-group"
+          data-testid="project-task-group"
+          :data-status="group.status"
+        >
+          <h2 class="project-task-group__head">
+            <button
+              type="button"
+              class="project-task-group__toggle"
+              :aria-expanded="!collapsed[group.status]"
+              data-testid="project-task-group-toggle"
+              @click="toggleGroup(group.status)"
+            >
+              <svg class="project-task-group__chevron" :class="{ 'is-collapsed': collapsed[group.status] }" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6" /></svg>
+              {{ group.label }}
+              <span class="project-task-group__count">{{ group.tasks.length }}</span>
+            </button>
+          </h2>
+          <ul v-if="!collapsed[group.status]" class="project-task-group__list">
+            <li
+              v-for="task in group.tasks"
+              :key="task.id"
+              class="project-task"
+              :class="{ 'project-task--done': task.status === 'done' }"
+              data-testid="project-task-row"
+            >
+              <component
+                :is="markAction(task) ? 'button' : 'span'"
+                class="project-task__mark"
+                :class="`project-task__mark--${markKind(task)}`"
+                :type="markAction(task) ? 'button' : undefined"
+                :aria-label="markAction(task)?.label ?? taskStatusLabels[task.status]"
+                :title="markAction(task)?.label"
+                data-testid="project-task-mark"
+                @click="markAction(task)?.run()"
+              >
+                <svg aria-hidden="true" width="18" height="18" viewBox="0 0 20 20">
+                  <circle v-if="markKind(task) !== 'done'" cx="10" cy="10" r="7.5" fill="none" stroke="currentColor" stroke-width="1.6" />
+                  <path v-if="markKind(task) === 'progress'" d="M10 2.5a7.5 7.5 0 0 1 0 15z" fill="currentColor" />
+                  <path v-if="markKind(task) === 'running'" class="project-task__spin" d="M10 2.5a7.5 7.5 0 0 1 7.5 7.5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" />
+                  <template v-if="markKind(task) === 'done'">
+                    <circle cx="10" cy="10" r="8.5" fill="currentColor" />
+                    <path d="M6.2 10.3l2.6 2.6 5-5.2" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
                   </template>
+                </svg>
+              </component>
+
+              <div class="project-task__main">
+                <RouterLink class="project-task__title" data-testid="project-task-open" :to="taskPath(task.id)">{{ task.title }}</RouterLink>
+                <p
+                  v-if="taskSecondary(task, now)"
+                  class="project-task__sub"
+                  :class="`is-${taskSecondary(task, now)!.tone}`"
+                  data-testid="project-task-secondary"
+                >
+                  {{ taskSecondary(task, now)!.text }}
+                </p>
+              </div>
+
+              <span
+                v-if="taskTimePhrase(task, now)"
+                class="project-task__time"
+                :class="`is-${taskTimePhrase(task, now)!.tone}`"
+                data-testid="project-task-time"
+              >
+                <svg
+                  aria-hidden="true"
+                  class="project-task__time-icon"
+                  :class="{ 'is-dimmed': taskTimePhrase(task, now)!.dimmed }"
+                  width="14"
+                  height="14"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.9"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  data-testid="project-task-time-icon"
+                >
+                  <path :d="ICONS[taskTimePhrase(task, now)!.icon]" />
+                </svg>
+                {{ taskTimePhrase(task, now)!.text }}
+              </span>
+              <span v-else class="project-task__time" aria-hidden="true"></span>
+
+              <span class="project-task__person" data-testid="project-task-assignee-cell">
+                <span class="project-task__avatar" :class="{ 'project-task__avatar--agent': task.assignee.type === 'agent' }" aria-hidden="true">
+                  <el-icon v-if="task.assignee.type === 'agent'"><Cpu /></el-icon>
+                  <template v-else>{{ assigneeInitial(task) }}</template>
+                </span>
+                <span class="project-task__person-name">{{ assigneeName(task) }}</span>
+              </span>
+
+              <div class="project-task__actions">
+                <el-button
+                  v-if="primaryFor(task, false)"
+                  class="project-task__primary"
+                  :class="{ 'is-sticky': primaryFor(task, false)!.kind === 'resume' }"
+                  size="small"
+                  :type="primaryFor(task, false)!.kind === 'resume' ? 'warning' : 'primary'"
+                  plain
+                  :loading="busyTaskId === task.id"
+                  data-testid="project-task-primary"
+                  @click="runPrimary(task, primaryFor(task, false)!)"
+                >
+                  {{ primaryFor(task, false)!.label }}
+                </el-button>
+                <el-dropdown v-if="menuFor(task, false).length" trigger="click" @command="(command: MenuCommand) => onMenuCommand(task, command)">
                   <el-button
-                    v-if="can(task, 'complete') && task.status !== 'done'"
-                    size="small"
-                    type="success"
-                    plain
-                    @click="openComplete(task)"
-                  >
-                    完成
-                  </el-button>
-                  <el-button v-if="can(task, 'edit')" size="small" text @click="openEdit(task)">编辑</el-button>
-                  <el-button v-if="can(task, 'remove')" size="small" text type="danger" @click="removeTask(task)">移除</el-button>
-                </div>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-      <el-button
-        v-if="nextCursor"
-        class="project-tasks__more"
-        :loading="loadingMore"
-        data-testid="project-task-more"
-        @click="loadMore"
-      >
-        加载更多任务
-      </el-button>
-    </template>
-    <el-empty v-else description="还没有任务">
-      <template v-if="canWrite">
-        <p class="project-tasks__muted">从简报出发拆出第一项任务，交给同事或 Agent。</p>
-        <el-button data-testid="project-task-create" type="primary" :icon="Plus" @click="openCreate">新建任务</el-button>
+                    class="project-task__more"
+                    text
+                    :icon="MoreFilled"
+                    aria-label="更多任务操作"
+                    data-testid="project-task-row-more"
+                  />
+                  <template #dropdown>
+                    <el-dropdown-menu>
+                      <el-dropdown-item
+                        v-for="item in menuFor(task, false)"
+                        :key="item.command"
+                        :command="item.command"
+                        :class="{ 'project-task-menu__danger': item.command === 'remove' }"
+                      >
+                        {{ item.label }}
+                      </el-dropdown-item>
+                    </el-dropdown-menu>
+                  </template>
+                </el-dropdown>
+              </div>
+            </li>
+          </ul>
+        </section>
+        <el-empty v-if="!groups.length" :image-size="72" description="没有你负责的任务" />
       </template>
-    </el-empty>
+      <el-empty v-else description="还没有任务" />
     </template>
 
     <template v-else>
@@ -582,176 +770,93 @@ defineExpose({ reload: load })
       </div>
 
       <template v-else-if="detailTask">
-        <header class="project-task-detail" :class="{ 'project-task-detail--collab': collab }" data-testid="project-task-detail">
-          <h1 class="project-task-detail__title">{{ detailTask.title }}</h1>
-          <div class="project-task-detail__header-actions">
-            <el-button
-              v-if="can(detailTask, 'start') && !detailRunning"
-              data-testid="project-task-run-now"
-              type="primary"
-              :loading="busyTaskId === detailTask.id"
-              @click="startTask(detailTask)"
-            >
-              立即执行
-            </el-button>
-            <el-button
-              v-if="detailRunning && canWrite"
-              data-testid="project-task-stop"
-              type="danger"
-              plain
-              :loading="stopping"
-              @click="stopRun"
-            >
-              停止
-            </el-button>
-            <!-- 协作模式（D37）：编辑、标记完成 / 重新打开、移除收进一个菜单，任务信息只做展示。 -->
-            <el-dropdown v-if="collab && detailMenuItems.length" trigger="click" @command="onDetailCommand">
+        <header class="project-task-detail" data-testid="project-task-detail">
+          <RouterLink class="project-task-detail__back" :to="listPath" data-testid="project-task-back">
+            <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6" /></svg>
+            任务
+          </RouterLink>
+          <div class="project-task-detail__head">
+            <h1 class="project-task-detail__title">{{ detailTask.title }}</h1>
+            <div class="project-task-detail__header-actions">
               <el-button
-                data-testid="project-task-more"
-                aria-label="更多任务操作"
-                :icon="MoreFilled"
-                :loading="busyTaskId === detailTask.id"
-              />
-              <template #dropdown>
-                <el-dropdown-menu>
-                  <el-dropdown-item
-                    v-for="item in detailMenuItems"
-                    :key="item.command"
-                    :command="item.command"
-                    :class="{ 'project-task-menu__danger': item.command === 'remove' }"
-                  >
-                    {{ item.label }}
-                  </el-dropdown-item>
-                </el-dropdown-menu>
-              </template>
-            </el-dropdown>
+                v-if="detailPrimary"
+                :data-testid="`project-task-primary-${detailPrimary.kind}`"
+                :type="detailPrimary.kind === 'stop' ? 'danger' : detailPrimary.kind === 'resume' ? 'warning' : detailPrimary.kind === 'complete' ? 'success' : 'primary'"
+                :plain="detailPrimary.kind === 'stop'"
+                :loading="detailPrimary.kind === 'stop' ? stopping : busyTaskId === detailTask.id"
+                @click="runPrimary(detailTask, detailPrimary)"
+              >
+                {{ detailPrimary.label }}
+              </el-button>
+              <el-dropdown v-if="detailMenu.length" trigger="click" @command="(command: MenuCommand) => onMenuCommand(detailTask!, command)">
+                <el-button
+                  data-testid="project-task-more"
+                  aria-label="更多任务操作"
+                  :icon="MoreFilled"
+                  :loading="busyTaskId === detailTask.id && !detailPrimary"
+                />
+                <template #dropdown>
+                  <el-dropdown-menu>
+                    <el-dropdown-item
+                      v-for="item in detailMenu"
+                      :key="item.command"
+                      :command="item.command"
+                      :class="{ 'project-task-menu__danger': item.command === 'remove' }"
+                    >
+                      {{ item.label }}
+                    </el-dropdown-item>
+                  </el-dropdown-menu>
+                </template>
+              </el-dropdown>
+            </div>
           </div>
+          <div class="project-task-detail__status">
+            <span class="project-task__chip" :class="`project-task__chip--${detailTask.status}`" data-testid="project-task-detail-status">
+              {{ taskStatusLabels[detailTask.status] }}
+            </span>
+            <span
+              v-if="detailSecondary"
+              class="project-task-detail__sub"
+              :class="`is-${detailSecondary.tone}`"
+              data-testid="project-task-detail-secondary"
+            >
+              {{ detailSecondary.text }}
+            </span>
+          </div>
+          <p v-if="detailTask.description" class="project-task-detail__description" data-testid="project-task-description">{{ detailTask.description }}</p>
         </header>
 
-        <!-- 协作模式没有右栏（收起或窄屏）时：一行任务摘要，可展开完整任务信息或请宿主打开信息栏。 -->
-        <div v-if="collab && !taskInfoTarget" class="project-task-summary" data-testid="project-task-summary">
-          <span class="project-task__status" :class="`project-task__status--${detailTask.status}`">{{ statusLabels[detailTask.status] }}</span>
-          <span>{{ assigneeLabel(detailTask) }}</span>
-          <template v-if="detailTask.assignee.type === 'agent'">
-            <span class="project-task-summary__sep" aria-hidden="true">|</span>
-            <span>{{ scheduleLabel(detailTask.schedule) }}</span>
-            <template v-if="detailTask.latestRunStatus && detailTask.latestRunId">
-              <span class="project-task-summary__sep" aria-hidden="true">|</span>
-              <RouterLink class="project-task-summary__run" :to="latestRunPath(detailTask)" title="查看这次执行的详情">
-                <span class="project-task__run-dot" :class="`project-task__run-dot--${runOutcomeTone(detailTask.latestRunStatus)}`" aria-hidden="true"></span>
-                最近{{ runOutcomeLabel(detailTask.latestRunStatus) }} · {{ formatRunMoment(detailTask.latestRunAt) }}
-              </RouterLink>
-            </template>
-          </template>
-          <template v-else-if="detailTask.dueDate">
-            <span class="project-task-summary__sep" aria-hidden="true">|</span>
-            <span>截止 {{ detailTask.dueDate }}</span>
-          </template>
-          <el-button
-            class="project-task-summary__toggle"
-            link
-            type="primary"
-            data-testid="project-task-summary-toggle"
-            :aria-expanded="canOpenInfo ? undefined : inlineInfoOpen"
-            @click="canOpenInfo ? emit('open-info') : (inlineInfoOpen = !inlineInfoOpen)"
-          >
-            {{ canOpenInfo ? '显示任务信息' : inlineInfoOpen ? '收起任务信息' : '全部任务信息' }}
-          </el-button>
-        </div>
-
-        <!-- 任务信息卡片：右栏可见时传送到右栏顶部，否则就地显示在标题下方（协作模式就地时按摘要展开）。 -->
+        <!-- 任务信息：右栏可见时传送到右栏顶部，否则就地显示在任务说明下方。 -->
         <Teleport defer :to="taskInfoTarget || 'body'" :disabled="!taskInfoTarget">
           <section
-            v-if="taskInfoTarget || !collab || inlineInfoOpen"
             class="project-task-info"
             :class="{ 'project-task-info--inline': !taskInfoTarget }"
-            aria-label="任务属性"
+            aria-label="任务信息"
             data-testid="project-task-info"
           >
-            <dl class="project-task-info__facts">
-              <dt>状态</dt>
-              <dd>
-                <span class="project-task__status" :class="`project-task__status--${detailTask.status}`" data-testid="project-task-detail-status">
-                  {{ statusLabels[detailTask.status] }}
-                </span>
-              </dd>
-              <dt>负责人</dt>
-              <dd>
-                <span class="project-task__person">
-                  <span class="project-task__avatar" :class="{ 'project-task__avatar--agent': detailTask.assignee.type === 'agent' }" aria-hidden="true">
-                    <el-icon v-if="detailTask.assignee.type === 'agent'"><Cpu /></el-icon>
-                    <template v-else>{{ assigneeInitial(detailTask) }}</template>
-                  </span>
-                  <span class="project-task__person-name">{{ assigneeLabel(detailTask) }}</span>
-                </span>
-              </dd>
-              <template v-if="detailTask.assignee.type === 'agent'">
-                <dt>执行规则</dt>
-                <dd class="project-task-info__schedule" data-testid="project-task-schedule">
-                  <span>
-                    <span v-if="scheduleStateText(detailTask)" class="project-task__schedule-state" :class="`project-task__schedule-state--${detailTask.scheduleState}`">{{ scheduleStateText(detailTask) }}</span>
-                    {{ scheduleLabel(detailTask.schedule) }}
-                  </span>
-                  <el-button v-if="can(detailTask, 'edit')" link type="primary" size="small" data-testid="project-task-schedule-edit" @click="openEdit(detailTask)">修改</el-button>
-                </dd>
-                <template v-if="detailTask.scheduleState === 'paused' || (detailTask.scheduleState === 'stopped' && detailTask.schedule?.kind !== 'manual' && detailTask.scheduleReason !== 'completed')">
-                  <dt>定时</dt>
-                  <dd class="project-task-info__schedule" data-testid="project-task-schedule-reason">
-                    <span class="project-task__schedule-sub--danger">{{ scheduleReasonLabel(detailTask.scheduleReason) }}</span>
-                    <el-button v-if="can(detailTask, 'resume')" link type="primary" size="small" data-testid="project-task-schedule-resume" :loading="busyTaskId === detailTask.id" @click="resumeSchedule(detailTask)">恢复</el-button>
-                  </dd>
-                </template>
-                <template v-else-if="detailTask.schedule?.kind !== 'manual' && detailTask.nextRunAt">
-                  <dt>下次执行</dt>
-                  <dd data-testid="project-task-next-run">{{ formatRunMoment(detailTask.nextRunAt) }}</dd>
-                </template>
-                <dt>最近执行</dt>
-                <dd :class="{ 'project-task-info__empty': !detailTask.latestRunStatus }" data-testid="project-task-latest-run">
-                  <!-- “最近执行”进入该次执行详情（取代标题栏的“执行详情”按钮，D37）。 -->
-                  <component
-                    :is="detailTask.latestRunId ? RouterLink : 'span'"
-                    v-if="detailTask.latestRunStatus"
-                    v-bind="detailTask.latestRunId ? {
-                      class: 'project-task-info__run-link',
-                      'data-testid': 'project-task-latest-run-link',
-                      to: latestRunPath(detailTask),
-                      title: '查看这次执行的详情',
-                    } : {}"
+            <ul class="project-task-info__facts">
+              <li v-for="fact in detailFacts" :key="fact.key" class="project-task-info__fact" :class="`is-${fact.tone}`" :data-testid="`project-task-fact-${fact.key}`">
+                <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path :d="ICONS[fact.icon]" /></svg>
+                <span class="project-task-info__text">{{ fact.text }}</span>
+                <template v-if="fact.action">
+                  <span class="project-task-info__dot" aria-hidden="true">·</span>
+                  <button
+                    type="button"
+                    class="project-task-info__action"
+                    :data-testid="fact.action.testid"
+                    :disabled="busyTaskId === detailTask.id"
+                    @click="fact.action.run()"
                   >
-                    <span class="project-task__run-dot" :class="`project-task__run-dot--${runOutcomeTone(detailTask.latestRunStatus)}`" aria-hidden="true"></span>
-                    {{ runOutcomeLabel(detailTask.latestRunStatus) }} · {{ formatRunMoment(detailTask.latestRunAt) }}
-                  </component>
-                  <template v-else>尚未执行</template>
-                </dd>
-              </template>
-              <dt>创建人</dt>
-              <dd>{{ detailTask.createdBy.displayName }}</dd>
-              <dt>截止</dt>
-              <dd :class="{ 'project-task-info__empty': !detailTask.dueDate }">{{ detailTask.dueDate || '未设置' }}</dd>
-              <template v-if="detailTask.assignee.type === 'agent'">
-                <dt>引用文件</dt>
-                <dd :class="{ 'project-task-info__empty': !detailTask.inputFiles.length }">
-                  {{ detailTask.inputFiles.length ? detailTask.inputFiles.map(file => `${file.name}（V${file.versionNo}）`).join('、') : '无' }}
-                </dd>
-              </template>
-              <template v-else>
-                <dt>交付文件</dt>
-                <dd :class="{ 'project-task-info__empty': !detailTask.deliverableFiles.length }">
-                  {{ detailTask.deliverableFiles.length ? detailTask.deliverableFiles.map(file => file.name).join('、') : detailTask.status === 'done' ? '无' : '完成时附上' }}
-                </dd>
-              </template>
-            </dl>
-            <div v-if="collab && detailTask.description" class="project-task-info__description" data-testid="project-task-description">
-              <h2>任务说明</h2>
-              <p>{{ detailTask.description }}</p>
-            </div>
-            <div
-              v-if="!collab && (can(detailTask, 'edit') || can(detailTask, 'remove') || (can(detailTask, 'set_status') && detailTask.status === 'done'))"
-              class="project-task-info__actions"
-            >
-              <el-button v-if="can(detailTask, 'set_status') && detailTask.status === 'done'" :loading="busyTaskId === detailTask.id" @click="setStatus(detailTask, 'in_progress')">重新打开</el-button>
-              <el-button v-if="can(detailTask, 'edit')" @click="openEdit(detailTask)">编辑</el-button>
-              <el-button v-if="can(detailTask, 'remove')" class="project-task-info__remove" @click="removeTask(detailTask)">移除</el-button>
+                    {{ fact.action.label }}
+                  </button>
+                </template>
+              </li>
+            </ul>
+            <div v-for="group in detailFileGroups" :key="group.key" class="project-task-info__files" :data-testid="`project-task-files-${group.key}`">
+              <h2>{{ group.label }}</h2>
+              <ul>
+                <li v-for="file in group.files" :key="file">{{ file }}</li>
+              </ul>
             </div>
           </section>
         </Teleport>
@@ -765,6 +870,32 @@ defineExpose({ reload: load })
       </template>
     </template>
 
+    <el-dialog
+      v-model="followerDialogOpen"
+      title="跟进人"
+      width="360px"
+      class="project-task-follower-dialog"
+      append-to-body
+      data-testid="project-task-follower-dialog"
+    >
+      <ul class="project-task-follower__list" aria-label="选择跟进人">
+        <li v-for="member in members" :key="member.userId">
+          <button
+            type="button"
+            class="project-task-follower__option"
+            :class="{ 'is-current': detailTask?.follower?.userId === member.userId }"
+            :aria-pressed="detailTask?.follower?.userId === member.userId"
+            :disabled="followerSaving || !canChangeFollower"
+            data-testid="project-task-follower-option"
+            @click="chooseFollower(member.userId)"
+          >
+            <span class="project-task__avatar" aria-hidden="true">{{ memberInitial(member.displayName) }}</span>
+            <span class="project-task-follower__name">{{ member.displayName }}</span>
+            <svg v-if="detailTask?.follower?.userId === member.userId" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>
+          </button>
+        </li>
+      </ul>
+    </el-dialog>
     <ProjectTaskEditorDialog
       ref="editorDialog"
       :workspace-id="workspaceId"
@@ -796,427 +927,226 @@ defineExpose({ reload: load })
   background: #fff;
 }
 
-.visually-hidden {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip: rect(0 0 0 0);
-  white-space: nowrap;
-}
-
-/* 工具栏：右侧创建入口。 */
-.project-tasks__toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 16px;
-  margin-bottom: 14px;
-}
-
 .project-tasks__muted {
   color: var(--dsh-color-muted);
   font-size: var(--dsh-font-size-caption);
 }
 
-.project-tasks__more {
-  align-self: center;
-  margin-top: 14px;
+/* 筛选 */
+.project-tasks__filters {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 8px;
 }
 
-.project-tasks__table-wrap {
-  overflow-x: auto;
-  border: 1px solid #e6e7e9;
-  border-radius: 10px;
+.project-tasks__filter {
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--dsh-color-border);
+  border-radius: 14px;
+  color: var(--dsh-color-text);
+  background: #fff;
+  font: inherit;
+  font-size: var(--dsh-font-size-caption);
+  cursor: pointer;
 }
 
-/* 列宽按内容分配：除标题外各列不换行，标题列保底宽度；放不下时整表横向滚动。 */
-.project-tasks__table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: var(--dsh-font-size-body);
+.project-tasks__filter.is-active {
+  border-color: var(--dsh-color-ink);
+  color: #fff;
+  background: var(--dsh-color-ink);
 }
 
-.project-tasks__table th,
-.project-tasks__table td {
-  padding: 12px 14px;
-  border-bottom: 1px solid #ececee;
-  text-align: left;
-  vertical-align: middle;
+/* 分组 */
+.project-task-group + .project-task-group {
+  margin-top: 8px;
 }
 
-.project-tasks__table th + th,
-.project-tasks__table td + td {
-  border-left: 1px solid #ececee;
+.project-task-group__head {
+  margin: 0;
+  font-size: inherit;
 }
 
-.project-tasks__table th {
-  color: #3a3d3b;
-  background: #fafafb;
+.project-task-group__toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 4px;
+  border: 0;
+  color: var(--dsh-color-ink);
+  background: none;
+  font: inherit;
+  font-size: var(--dsh-font-size-caption);
   font-weight: 600;
+  cursor: pointer;
 }
 
-.project-tasks__table tbody tr:last-child td {
-  border-bottom: 0;
+.project-task-group__chevron {
+  color: var(--dsh-color-subtle);
+  transition: transform 0.15s;
 }
 
-.project-tasks__table tbody tr:hover td {
+.project-task-group__chevron.is-collapsed {
+  transform: rotate(-90deg);
+}
+
+.project-task-group__count {
+  color: var(--dsh-color-subtle);
+  font-weight: 400;
+}
+
+.project-task-group__list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--dsh-color-border);
+}
+
+/* 一行一任务：状态圈 | 标题 + 副信息 | 时间 | 负责人 | 操作 */
+.project-task {
+  position: relative;
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr) 164px 132px 120px;
+  gap: 12px;
+  align-items: center;
+  min-height: 56px;
+  padding: 8px 4px;
+  border-bottom: 1px solid var(--dsh-color-border);
+}
+
+.project-task:hover,
+.project-task:focus-within {
   background: #fafbfc;
 }
 
-.project-tasks__table th:not(.project-task__main):not(:nth-child(2)),
-.project-tasks__table td:not(.project-task__main) {
-  white-space: nowrap;
+.project-task__mark {
+  position: relative;
+  z-index: 2;
+  display: grid;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  place-items: center;
+  color: var(--dsh-color-subtle);
+  background: none;
 }
 
-.project-tasks__col-index {
-  width: 44px;
-  color: #8a8e8b;
-  text-align: center !important;
+button.project-task__mark {
+  cursor: pointer;
 }
 
-.project-tasks__table th:nth-child(2),
+button.project-task__mark:hover {
+  color: var(--dsh-color-success);
+}
+
+.project-task__mark--progress,
+.project-task__mark--running {
+  color: var(--dsh-color-brand);
+}
+
+.project-task__mark--done {
+  color: var(--dsh-color-success);
+}
+
+.project-task__spin {
+  transform-origin: 10px 10px;
+  animation: project-task-spin 1s linear infinite;
+}
+
+@keyframes project-task-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 .project-task__main {
-  min-width: 160px;
+  min-width: 0;
 }
 
 .project-task__title {
   display: block;
+  overflow: hidden;
   color: var(--dsh-color-ink);
+  font-size: var(--dsh-font-size-body);
   font-weight: 500;
-  overflow-wrap: anywhere;
+  line-height: 20px;
   text-decoration: none;
-}
-
-.project-task__title:hover {
-  color: #2f6bdc;
-  text-decoration: underline;
-}
-
-.project-task__title:focus-visible {
-  outline: 2px solid #7bb8a6;
-  outline-offset: 2px;
-  border-radius: 4px;
-}
-
-/* 任务详情（S3 设计稿）：主区只有任务标题与任务对话；任务信息卡片在右栏顶部。 */
-.project-tasks--detail {
-  padding: 0;
-  overflow: hidden;
-}
-
-.project-task-detail {
-  display: flex;
-  flex: 0 0 auto;
-  align-items: center;
-  gap: 12px;
-  padding: 18px 32px 12px;
-}
-
-.project-task-detail__title {
-  min-width: 0;
-  flex: 1 1 auto;
-  margin: 0;
-  color: var(--dsh-color-ink);
-  font-size: var(--dsh-font-size-heading);
-  font-weight: 650;
-  overflow-wrap: anywhere;
-}
-
-.project-task-detail__header-actions {
-  display: flex;
-  flex: 0 0 auto;
-  gap: 8px;
-}
-
-.project-task-detail__header-actions .el-button + .el-button {
-  margin-left: 0;
-}
-
-.project-task-detail__state {
-  padding: 24px 32px;
-}
-
-.project-task-detail__thread {
-  position: relative;
-  min-height: 0;
-  flex: 1 1 auto;
-  overflow: hidden;
-}
-
-.project-task-detail__placeholder {
-  margin: 0;
-  padding: 32px;
-}
-
-.project-task-info {
-  padding: 6px 16px 14px;
-  border: 1px solid #ebecee;
-  border-radius: 14px;
-  background: #fff;
-}
-
-.project-task-info--inline {
-  margin: 0 32px 12px;
-}
-
-/* 协作模式（D37）：标题行在群组页签之下，与任务对话之间以细线分隔。 */
-.project-task-detail--collab {
-  padding: 12px 20px;
-  border-bottom: 1px solid #f0f1f3;
-}
-
-.project-task-detail--collab .project-task-detail__title {
-  font-size: var(--dsh-font-size-section);
-}
-
-.project-task-summary {
-  display: flex;
-  flex: 0 0 auto;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 12px;
-  margin: 12px 20px 0;
-  padding: 8px 14px;
-  border: 1px solid #ebecee;
-  border-radius: 12px;
-  background: #fafbfc;
-  color: #3d403e;
-  font-size: var(--dsh-font-size-caption);
-}
-
-.project-task-summary__sep {
-  color: #d0d5dd;
-}
-
-.project-task-summary__run,
-.project-task-info__run-link {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  color: inherit;
-  text-decoration: underline;
-  text-decoration-color: #d0d5dd;
-  text-underline-offset: 3px;
-}
-
-.project-task-summary__run:hover,
-.project-task-info__run-link:hover {
-  color: var(--dsh-color-brand);
-  text-decoration-color: currentColor;
-}
-
-.project-task-summary__toggle {
-  margin-left: auto;
-}
-
-.project-task-info__description {
-  margin-top: 10px;
-  padding-top: 10px;
-  border-top: 1px solid #f0f1f3;
-}
-
-.project-task-info__description h2 {
-  margin: 0 0 6px;
-  color: var(--dsh-color-ink);
-  font-size: var(--dsh-font-size-caption);
-  font-weight: 650;
-}
-
-.project-task-info__description p {
-  margin: 0;
-  color: #5f6461;
-  font-size: var(--dsh-font-size-caption);
-  line-height: 1.6;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-:global(.project-task-menu__danger) {
-  color: var(--dsh-color-danger) !important;
-}
-
-.project-task-summary + .project-task-info--inline {
-  margin: 8px 20px 0;
-}
-
-.project-task-info__facts {
-  display: grid;
-  grid-template-columns: 72px minmax(0, 1fr);
-  margin: 0;
-  font-size: var(--dsh-font-size-caption);
-}
-
-.project-task-info__facts dt,
-.project-task-info__facts dd {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  min-height: 40px;
-  margin: 0;
-  border-top: 1px solid #f1f2f3;
-  overflow-wrap: anywhere;
-}
-
-.project-task-info__facts dt {
-  color: #8a8e8b;
-}
-
-.project-task-info__facts dd {
-  color: #2c2f2d;
-  line-height: 1.5;
-}
-
-.project-task-info__facts dt:first-of-type,
-.project-task-info__facts dd:first-of-type {
-  border-top: 0;
-}
-
-.project-task-info__empty {
-  color: #8a8e8b !important;
-}
-
-.project-task-info__actions {
-  display: flex;
-  gap: 8px;
-  margin-top: 10px;
-}
-
-.project-task-info__actions .el-button {
-  flex: 1 1 0;
-  margin-left: 0;
-}
-
-.project-task-info__remove {
-  color: var(--dsh-color-danger);
-}
-
-.project-task__muted {
-  color: #5f6360;
-}
-
-.project-task__status {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 3px 10px 3px 8px;
-  border-radius: 8px;
-  background: #f1f2f3;
-  color: #4b4f4c;
-  font-size: var(--dsh-font-size-caption);
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.project-task__status::before {
-  width: 8px;
-  height: 8px;
-  flex: 0 0 auto;
-  border: 2px solid currentcolor;
-  border-radius: 50%;
+/* 整行可点：标题链接铺满整行，状态圈与操作浮在上面。 */
+.project-task__title::after {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
   content: '';
 }
 
-.project-task__status--in_progress {
-  background: #eef4ff;
-  color: #2f6bdc;
+.project-task__title:focus-visible {
+  outline: none;
 }
 
-.project-task__status--in_progress::before {
-  background: linear-gradient(90deg, transparent 50%, currentcolor 50%);
+.project-task__title:focus-visible::after {
+  border-radius: 6px;
+  outline: 2px solid var(--dsh-color-brand);
+  outline-offset: -2px;
 }
 
-.project-task__status--done {
-  background: var(--dsh-color-success-soft);
-  color: var(--dsh-color-success);
+.project-task--done .project-task__title {
+  color: var(--dsh-color-muted);
 }
 
-.project-task__status--done::before {
-  background: currentcolor;
-}
-
-/* S4：执行列与任务信息中的执行规则、最近执行。 */
-.project-tasks__col-schedule {
-  min-width: 132px;
-}
-
-.project-task__schedule {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
+.project-task__sub {
+  overflow: hidden;
+  margin: 2px 0 0;
+  color: var(--dsh-color-muted);
+  font-size: var(--dsh-font-size-caption);
+  line-height: 18px;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.project-task__schedule-state {
-  padding: 0 6px;
-  border-radius: 5px;
-  background: #f1f2f3;
-  color: #4b4f4c;
-  font-size: var(--dsh-font-size-badge);
-  line-height: 18px;
-}
-
-.project-task__schedule-state--paused {
-  background: #fff3e6;
-  color: #a2520b;
-}
-
-.project-task__schedule-sub {
-  display: block;
-  margin-top: 2px;
-  color: var(--dsh-color-muted);
-  font-size: var(--dsh-font-size-caption);
-}
-
-.project-task__schedule-sub--success {
-  color: var(--dsh-color-success);
-}
-
-.project-task__schedule-sub--danger {
+.is-danger {
   color: var(--dsh-color-danger);
 }
 
-.project-task__schedule-sub--active {
-  color: #2459c2;
+.is-active {
+  color: var(--dsh-color-brand);
 }
 
-.project-task-info__schedule {
-  display: flex;
+.is-success {
+  color: var(--dsh-color-success);
+}
+
+.project-task__time {
+  display: inline-flex;
+  min-width: 0;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
+  color: var(--dsh-color-muted);
+  font-size: var(--dsh-font-size-caption);
+  white-space: nowrap;
 }
 
-.project-task__run-dot {
-  display: inline-block;
-  width: 7px;
-  height: 7px;
-  margin-right: 4px;
-  border-radius: 50%;
-  background: var(--dsh-color-muted);
-  vertical-align: middle;
+.project-task__time.is-danger {
+  color: var(--dsh-color-danger);
 }
 
-.project-task__run-dot--success {
-  background: var(--dsh-color-success);
-}
-
-.project-task__run-dot--danger {
-  background: var(--dsh-color-danger);
-}
-
-.project-task__run-dot--active {
-  background: #2459c2;
+.project-task__time-icon.is-dimmed {
+  color: var(--dsh-color-border-strong);
 }
 
 .project-task__person {
   display: inline-flex;
-  max-width: 150px;
+  min-width: 0;
   align-items: center;
-  gap: 6px;
-  padding: 3px 10px 3px 4px;
-  border-radius: 8px;
-  background: #f4f5f6;
-  color: #2c2f2d;
+  gap: 8px;
+  color: var(--dsh-color-text);
+  font-size: var(--dsh-font-size-caption);
 }
 
 .project-task__person-name {
@@ -1226,71 +1156,389 @@ defineExpose({ reload: load })
 }
 
 .project-task__avatar {
-  display: grid;
-  width: 20px;
-  height: 20px;
-  flex: 0 0 auto;
-  place-items: center;
+  display: inline-grid;
+  flex: none;
+  width: 24px;
+  height: 24px;
   border-radius: 50%;
-  color: #fff;
-  background: #f29d38;
-  font-size: var(--dsh-font-size-micro);
-  font-weight: 650;
+  place-items: center;
+  color: var(--dsh-color-brand-dark);
+  background: var(--dsh-color-brand-soft);
+  font-size: var(--dsh-font-size-badge);
+  font-weight: 600;
 }
 
 .project-task__avatar--agent {
-  color: #176750;
-  background: #e1f1eb;
+  color: #5b3fd0;
+  background: #f1edff;
 }
 
-.project-task__description,
-.project-task__note {
-  margin: 4px 0 0;
+.project-task__actions {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 2px;
+}
+
+.project-task__primary {
+  opacity: 0;
+}
+
+.project-task:hover .project-task__primary,
+.project-task:focus-within .project-task__primary,
+.project-task__primary.is-sticky {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .project-task__primary {
+    opacity: 1;
+  }
+}
+
+.project-task__more {
+  width: 32px;
+  color: var(--dsh-color-muted);
+}
+
+:global(.project-task-menu__danger) {
+  color: var(--dsh-color-danger) !important;
+}
+
+/* 任务详情 */
+.project-tasks--detail {
+  padding: 0;
+  overflow: hidden;
+}
+
+.project-task-detail {
+  flex: none;
+  padding: 14px 24px 12px;
+  border-bottom: 1px solid var(--dsh-color-border);
+}
+
+.project-task-detail__back {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
   color: var(--dsh-color-muted);
   font-size: var(--dsh-font-size-caption);
-  line-height: 1.55;
+  text-decoration: none;
+}
+
+.project-task-detail__back:hover {
+  color: var(--dsh-color-brand);
+}
+
+.project-task-detail__head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  margin-top: 6px;
+}
+
+.project-task-detail__title {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  color: var(--dsh-color-ink);
+  font-size: var(--dsh-font-size-header);
+  font-weight: 600;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.project-task-detail__header-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+}
+
+.project-task-detail__header-actions .el-button + .el-button,
+.project-task-detail__header-actions .el-dropdown {
+  margin-left: 0;
+}
+
+.project-task-detail__status {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  font-size: var(--dsh-font-size-caption);
+}
+
+.project-task__chip {
+  flex: none;
+  padding: 1px 10px;
+  border-radius: var(--dsh-radius-sm);
+  color: #475467;
+  background: #f1f2f4;
+  font-weight: 500;
+  line-height: 22px;
+}
+
+.project-task__chip--in_progress {
+  color: var(--dsh-color-brand-dark);
+  background: var(--dsh-color-brand-soft);
+}
+
+.project-task__chip--done {
+  color: var(--dsh-color-success);
+  background: var(--dsh-color-success-soft);
+}
+
+.project-task-detail__sub {
+  overflow: hidden;
+  color: var(--dsh-color-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.project-task-detail__sub.is-danger {
+  color: var(--dsh-color-danger);
+}
+
+.project-task-detail__sub.is-active {
+  color: var(--dsh-color-brand);
+}
+
+.project-task-detail__description {
+  margin: 10px 0 0;
+  color: var(--dsh-color-text);
+  font-size: var(--dsh-font-size-body);
+  line-height: 1.6;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
-.project-task__note {
-  color: var(--dsh-color-text);
+.project-task-detail__state {
+  padding: 20px 24px;
 }
 
-.project-task__meta {
-  margin: 4px 0 0;
-  color: var(--dsh-color-muted);
-  font-size: var(--dsh-font-size-micro);
+.project-task-detail__thread {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+}
+
+.project-task-detail__placeholder {
+  padding: 20px 24px;
+}
+
+/* 任务信息 */
+.project-task-info {
+  padding: 14px 16px;
+}
+
+.project-task-info--inline {
+  flex: none;
+  margin: 10px 24px 0;
+  padding: 10px 12px;
+  border-radius: var(--dsh-radius-sm);
+  background: #f7f8fa;
+}
+
+.project-task-info__facts {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.project-task-info__fact {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+  color: var(--dsh-color-text);
+  font-size: var(--dsh-font-size-caption);
+  line-height: 20px;
+}
+
+.project-task-info__fact svg {
+  flex: none;
+  color: var(--dsh-color-subtle);
+}
+
+.project-task-info__fact.is-danger,
+.project-task-info__fact.is-danger svg {
+  color: var(--dsh-color-danger);
+}
+
+.project-task-info__fact.is-success svg {
+  color: var(--dsh-color-success);
+}
+
+.project-task-info__text {
+  min-width: 0;
   overflow-wrap: anywhere;
 }
 
-.project-task__actions {
+.project-task-info__dot {
+  color: var(--dsh-color-subtle);
+}
+
+.project-task-info__action {
+  flex: none;
+  padding: 0;
+  border: 0;
+  color: var(--dsh-color-brand);
+  background: none;
+  font: inherit;
+  cursor: pointer;
+}
+
+.project-task-info__action:disabled {
+  color: var(--dsh-color-subtle);
+  cursor: default;
+}
+
+.project-task-info__files {
+  margin-top: 12px;
+}
+
+.project-task-info__files h2 {
+  margin: 0 0 4px;
+  color: var(--dsh-color-muted);
+  font-size: var(--dsh-font-size-badge);
+  font-weight: 500;
+}
+
+.project-task-info__files ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--dsh-color-text);
+  font-size: var(--dsh-font-size-caption);
+  line-height: 20px;
+}
+
+/* 跟进人选择 */
+.project-task-follower__list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.project-task-follower__option {
   display: flex;
-  flex-wrap: nowrap;
+  width: 100%;
+  min-height: 44px;
   align-items: center;
-  gap: 6px;
+  gap: 10px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--dsh-radius-sm);
+  color: var(--dsh-color-ink);
+  background: none;
+  font: inherit;
+  font-size: var(--dsh-font-size-body);
+  text-align: left;
+  cursor: pointer;
 }
 
-.project-task__actions .el-button + .el-button {
-  margin-left: 0;
+.project-task-follower__option:hover,
+.project-task-follower__option.is-current {
+  background: #f3f6ff;
 }
 
+.project-task-follower__option svg {
+  color: var(--dsh-color-brand);
+}
+
+.project-task-follower__name {
+  flex: 1;
+  min-width: 0;
+}
+
+/* 手机：行改为卡片（标题最多两行，负责人 · 时间一行） */
 @media (max-width: 720px) {
   .project-tasks {
-    padding: 14px 16px 40px;
+    padding: 12px 12px 40px;
   }
 
-  .project-tasks--detail {
-    padding: 0;
+  .project-task {
+    grid-template-columns: 22px minmax(0, 1fr) auto;
+    grid-template-areas:
+      'mark main actions'
+      '. meta actions';
+    row-gap: 4px;
+    column-gap: 10px;
+    padding: 10px 4px;
+  }
+
+  .project-task__mark {
+    grid-area: mark;
+    align-self: start;
+    margin-top: 1px;
+  }
+
+  .project-task__main {
+    grid-area: main;
+  }
+
+  .project-task__title {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    white-space: normal;
+  }
+
+  .project-task__actions {
+    grid-area: actions;
+    align-self: center;
+  }
+
+  .project-task__primary {
+    display: none;
+  }
+
+  .project-task__more {
+    width: 44px;
+    height: 44px;
+  }
+
+  .project-task__person,
+  .project-task__time {
+    grid-row: 2;
+  }
+
+  .project-task__person {
+    grid-column: 2;
+    justify-self: start;
+  }
+
+  .project-task__time {
+    grid-column: 2;
+    justify-self: end;
+  }
+
+  .project-task__time:empty {
+    display: none;
+  }
+
+  .project-task__avatar {
+    width: 20px;
+    height: 20px;
+    font-size: var(--dsh-font-size-micro);
   }
 
   .project-task-detail {
-    padding: 14px 16px 10px;
+    padding: 12px 16px 10px;
+  }
+
+  .project-task-detail__head {
+    flex-wrap: wrap;
   }
 
   .project-task-info--inline {
-    margin: 0 16px 10px;
+    margin: 10px 16px 0;
   }
 }
-
 </style>

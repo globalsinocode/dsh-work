@@ -54,7 +54,7 @@ async function runRevokedCase(
   }
   const auth = new PostgresAuthorizationService(db.client)
   const content = new PostgresContentService(db.client, new LocalObjectStorage(root), auth)
-  const agents = new PostgresAgentService(db.client, undefined, undefined)
+  const agents = new PostgresAgentService(db.client)
   const orchestration = new RunOrchestrationService(runs, conversations,
     new ModelGovernanceService(new PostgresModelGovernanceRepository(db.client)), runtime,
     content, undefined, agents, undefined, auth)
@@ -130,7 +130,7 @@ test('input file removed while the DSH Worker is active stops execution without 
   const conversations = new PostgresConversationRepository(db.client)
   const auth = new PostgresAuthorizationService(db.client)
   const content = new PostgresContentService(db.client, new LocalObjectStorage(join(root, 'storage')), auth)
-  const agents = new PostgresAgentService(db.client, undefined, undefined)
+  const agents = new PostgresAgentService(db.client)
   const context: { orchestration?: RunOrchestrationService } = {}
   const runtime = new DshAcpRuntimeAdapter({
     runtimeId: 'runtime-local-01',

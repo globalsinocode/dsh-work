@@ -148,6 +148,30 @@ describe('每 Attempt patch 生成器（模型路由方案 4.4）', () => {
     })
   })
 
+  it('员工个人授权的连接：启动失败不让 Attempt 失败，单独列入全部放行名单，不进生效清单（UA-S1）', async () => {
+    await withDirectory(async (directory) => {
+      const patchPath = join(directory, 'personal.patch.yml')
+      const personal: McpRuntimeConnection = {
+        snapshot: {
+          connector_id: 'connector-github', server_name: 'github', transport: 'streamable-http',
+          endpoint: 'https://mcp.github.example.test/', auth_type: 'user_token', capability_digest: '0'.repeat(64),
+        },
+        headers: { Authorization: 'Bearer employee-secret' },
+      }
+      const shared = { ...mcpConnection, capabilities: [{ name: 'query', description: 'Query.', inputSchema: { type: 'object' } }] }
+      const prepared = await prepareAttemptProcess(base, { connections: [shared, personal] }, patchPath)
+      const content = await readFile(patchPath, 'utf8')
+      const inserted = (parse(content) as PatchEntry[]).flatMap(entry => entry.insert ?? [])
+      assert.deepEqual(inserted.map(entry => [entry.id, entry.config?.['failOnStartupError']]), [['mcp-crm', true], ['mcp-github', false]])
+      assert.doesNotMatch(content, /employee-secret/)
+      assert.equal(prepared.env?.['DSH_MCP_VALUE_1_0'], 'Bearer employee-secret')
+      assert.deepEqual(JSON.parse(prepared.env?.['DSH_ALLOWED_MCP_SERVERS_JSON'] ?? ''), ['crm', 'github'])
+      assert.deepEqual(JSON.parse(prepared.env?.['DSH_UNRESTRICTED_MCP_SERVERS_JSON'] ?? ''), ['github'])
+      assert.deepEqual((JSON.parse(prepared.env?.['DSH_APPROVED_MCP_CAPABILITIES_JSON'] ?? '') as Array<{ serverName: string }>)
+        .map(item => item.serverName), ['crm'])
+    })
+  })
+
   it('既无路由也无 MCP 时不生成 patch', async () => {
     await withDirectory(async (directory) => {
       const prepared = await prepareAttemptProcess(base, { connections: [] }, join(directory, 'none.yml'), { EXTRA: '1' })

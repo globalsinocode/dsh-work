@@ -17,9 +17,8 @@ const props = withDefaults(
     workspaceId: string
     workspaceName?: string
     /**
-     * 当前操作人在该团队的员工角色；无法判定时传 null。
-     * Agent 的添加/停用/启用/升级/移出全部要求负责人（与服务端一致），
-     * 非负责人只读名册——写入口不渲染而不是点了才被拒。
+     * 当前操作人的空间身份；无法判定时传 null。成员权限相同：任一成员都可添加、
+     * 停用、启用、升级与移出 Agent（与服务端一致）；身份未知时只读名册。
      */
     currentUserRole?: TeamMemberRole | null
     /** Agent 成员列表：优先由本组件按 `loadAgentMembers` 通过既有 T4 接口加载。 */
@@ -60,7 +59,7 @@ const addingAgent = ref(false)
 
 const agentMemberList = ref<WorkspaceAgentMember[]>(props.agentMembers)
 
-const isOwner = computed(() => props.currentUserRole === 'owner')
+const canManage = computed(() => props.currentUserRole !== null)
 
 /**
  * M-R5 操作世代：空间切换、弹窗关闭都会递增——确认等待中发生切换或
@@ -125,7 +124,7 @@ function onAgentSearchInput(value: string) {
 }
 
 async function searchAgentCandidates(query: string) {
-  if (!isOwner.value || !props.open) return
+  if (!canManage.value || !props.open) return
   const workspaceId = props.workspaceId
   const gen = dialogGeneration
   const seq = ++candidateSearchSeq
@@ -140,7 +139,7 @@ async function searchAgentCandidates(query: string) {
     candidate.value.nextCursor = page.nextCursor
   } catch (error) {
     if (!generationAlive(gen) || props.workspaceId !== workspaceId || seq !== candidateSearchSeq) return
-    notifyActionFailure('搜索 Agent', '平台已发布 Agent', error, '确认当前为负责人且平台允许该 Agent 加入本空间。')
+    notifyActionFailure('搜索 Agent', '平台已发布 Agent', error, '确认平台允许该 Agent 加入本空间后重试。')
   } finally {
     if (generationAlive(gen) && props.workspaceId === workspaceId && seq === candidateSearchSeq) {
       candidate.value.loading = false
@@ -243,10 +242,6 @@ onBeforeUnmount(() => {
     @update:model-value="emit('update:open', $event)"
   >
     <div class="member-dialog__body">
-      <p class="member-dialog__hint">
-        Agent 成员只按关联版本与可用状态呈现；添加与生命周期操作限负责人。
-      </p>
-
       <section data-testid="member-section-agent" class="member-dialog__section">
         <header class="member-dialog__section-heading">
           <h3>Agent</h3>
@@ -264,9 +259,6 @@ onBeforeUnmount(() => {
             <div class="member-dialog__copy">
               <strong>{{ member.name }}</strong>
               <span>{{ member.description }}</span>
-              <span v-if="member.deliverableDataScopes" data-testid="agent-deliverable-scopes">
-                本空间可交付数据范围：{{ member.deliverableDataScopes.length ? member.deliverableDataScopes.join('、') : '无' }}
-              </span>
             </div>
             <el-tooltip
               :content="member.unavailableReason || agentStatusLabel(member)"
@@ -318,13 +310,11 @@ onBeforeUnmount(() => {
 
         <p v-else data-testid="agent-empty" class="member-dialog__empty">
           <span>尚未加入 Agent</span>
-          <small v-if="isOwner">从平台已发布且允许加入本空间的 Agent 中选择，确认职责与依赖后加入。</small>
-          <small v-else>请联系负责人添加可用的 Agent。</small>
         </p>
 
         <p v-if="loadAgentError" class="member-dialog__warning">{{ loadAgentError }}</p>
 
-        <div v-if="isOwner && !archived" class="member-dialog__add">
+        <div v-if="canManage && !archived" class="member-dialog__add">
           <el-button data-testid="member-add-agent" :icon="Plus" :loading="loadingAgents" @click="openAgentSearch">
             添加 Agent
           </el-button>
@@ -370,10 +360,6 @@ onBeforeUnmount(() => {
                 <dt>所需工具</dt>
                 <dd>{{ candidate.selected.toolNames?.join('、') || '详情待平台补充' }}</dd>
               </div>
-              <div>
-                <dt>数据范围</dt>
-                <dd>{{ candidate.selected.dataScope || '详情待平台补充' }}</dd>
-              </div>
             </dl>
             <el-button
               type="primary"
@@ -407,13 +393,6 @@ onBeforeUnmount(() => {
   gap: 18px;
   max-height: 62vh;
   overflow-y: auto;
-}
-
-.member-dialog__hint {
-  margin: 0;
-  color: #8b918c;
-  font-size: var(--dsh-font-size-micro);
-  line-height: 1.6;
 }
 
 .member-dialog__section {

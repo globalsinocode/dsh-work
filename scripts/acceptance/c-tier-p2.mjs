@@ -3,7 +3,7 @@
 // 不读写数据库，不代办登录；结论由验收人复核 evidence.json 后填写。
 //
 // 用法（在 Mac mini 部署目录运行）：
-//   1. 启动检查：server.stderr.log 中 `execution container toolchain:` 一行列出 bash、rg、soffice、pdftoppm、python3
+//   1. 启动检查：server.stderr.log 中 `execution container toolchain:` 一行列出 bash、rg、soffice、curl、pdftoppm、python3
 //      与 noto-cjk-sc；`curl http://127.0.0.1:4190/health` 中执行容器为 available 且没有 diskLow。
 //   2. 测试员工（只有 employee 角色）在浏览器登录员工端，把会话 Cookie（`<名>=<值>`）写入只有本人可读的文件：
 //      `install -m 0600 /dev/null "$HOME/c-tier-cookie.txt"` 后用编辑器写入；不要粘贴到对话或命令参数。
@@ -317,7 +317,7 @@ const SCENARIOS = {
     scenario.check('健康检查可读', response.status === 200, response.status)
     scenario.check('执行容器可用', container?.status === 'available', JSON.stringify(container ?? null))
     scenario.check('数据卷剩余空间充足（无 diskLow）', container && !container.diskLow, JSON.stringify(container ?? null))
-    scenario.review('在服务日志中核对 “execution container toolchain:” 一行（bash、rg、soffice、pdftoppm、python3 及版本）')
+    scenario.review('在服务日志中核对 “execution container toolchain:” 一行（bash、rg、soffice、curl、pdftoppm、python3 及版本）')
   },
 
   async 'office-xlsx'(client, options, scenario, state) {

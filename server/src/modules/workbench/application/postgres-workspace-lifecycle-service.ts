@@ -1,3 +1,4 @@
+import { tenantId } from '../../../domain/tenant.ts'
 import { randomUUID } from 'node:crypto'
 
 import type { DatabaseClient, DatabaseTransaction } from '../../../infrastructure/postgres/database.ts'
@@ -10,7 +11,6 @@ import {
 import { workspaceStateConflict } from './workspace-state-conflict-error.ts'
 import { invalidRequest } from '../../../domain/request-errors.ts'
 
-const tenantId = 'tenant-dsh-work'
 
 export type WorkspaceLifecycleStatus = 'active' | 'archived'
 
@@ -133,7 +133,7 @@ export class PostgresWorkspaceLifecycleService {
         actorUserId,
         workspaceId,
         target === 'archived' ? 'workspace.archive' : 'workspace.restore',
-        target === 'archived' ? '负责人归档团队空间（只读保留）' : '负责人恢复团队空间',
+        target === 'archived' ? '创建人归档团队空间（只读保留）' : '创建人恢复团队空间',
       )
       return { id: workspaceId, status: target, archivedAt: toIso(archivedAt) }
     })
@@ -151,7 +151,7 @@ async function assertCurrentOwner(
        and member_role = 'owner'
   `
   if (!owner || owner.userId !== actorUserId) {
-    throw authorizationDenied('仅空间负责人可以归档或恢复团队空间')
+    throw authorizationDenied('仅空间创建人可以归档或恢复团队空间')
   }
 }
 

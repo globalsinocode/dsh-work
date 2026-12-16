@@ -1,18 +1,31 @@
 <script setup lang="ts">
-import { nextTick, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Files, Plus } from '@element-plus/icons-vue'
+import { Files, MagicStick, Plus } from '@element-plus/icons-vue'
 
 import { workbenchApi } from '@/api/client'
 import { useContentStore } from '@/stores/content'
-import type { Workspace, WorkspaceFile, WorkspaceFileVersion } from '@/types/domain'
+import type { Artifact, Workspace, WorkspaceFile, WorkspaceFileVersion } from '@/types/domain'
+import ArtifactContentDialog from '@/components/ArtifactContentDialog.vue'
+import ArtifactPreviewDialog from '@/components/ArtifactPreviewDialog.vue'
 import WorkspaceFileVersionsDialog from '@/components/WorkspaceFileVersionsDialog.vue'
-import { notifyActionFailure } from '@/utils/feedback'
+import { artifactPreview } from '@/utils/artifact-preview'
+import { downloadArtifactFile, notifyActionFailure } from '@/utils/feedback'
 import { describeVersionParseStatus, formatFileVersionLabel, toVersionFileReference } from '@/utils/workspace-file-versions'
 
-/** 空间详情的“文件 / 共享文件”页签：上传、文件列表、版本列表与上传新版本（TW-07）。 */
+/**
+ * 群组的“文件”页签（2026-12 与“成果”合并）：成员上传的共享文件与 Agent 产出的成果在同一列表，
+ * 按“全部 / 上传 / 成果”筛选。上传文件保留版本列表与上传新版本（TW-07）；成果可预览、下载。
+ * 两类都可“引用到对话”，随下一条 @Agent 的消息交给 Agent 读取。
+ */
+export type FilesFilter = 'all' | 'uploads' | 'artifacts'
+
 const props = defineProps<{
   workspace: Workspace
+  /** 空间成果（团队会话与项目任务执行登记的成果）。 */
+  artifacts: Artifact[]
+  /** 初始筛选；旧的 `?tab=artifacts` 链接进入“成果”。 */
+  initialFilter?: FilesFilter
   isTeam: boolean
   isPersonal: boolean
   isArchived: boolean
@@ -25,12 +38,64 @@ const emit = defineEmits<{
 }>()
 
 const contentStore = useContentStore()
+
+const filter = ref<FilesFilter>(props.initialFilter ?? 'all')
+watch(() => props.initialFilter, (value) => { if (value) filter.value = value })
+const filterOptions = computed(() => [
+  { id: 'all' as const, label: '全部', count: props.workspace.files.length + props.artifacts.length },
+  { id: 'uploads' as const, label: '上传', count: props.workspace.files.length },
+  { id: 'artifacts' as const, label: '成果', count: props.artifacts.length },
+])
+const shownFiles = computed(() => (filter.value === 'artifacts' ? [] : props.workspace.files))
+const shownArtifacts = computed(() => (filter.value === 'uploads' ? [] : props.artifacts))
+const isEmpty = computed(() => !shownFiles.value.length && !shownArtifacts.value.length)
+const emptyText = computed(() => {
+  if (filter.value === 'artifacts') return '暂无成果'
+  if (filter.value === 'uploads') return '暂无上传的文件'
+  return '暂无文件'
+})
+
+/** 成果来源：所属任务、承接 Agent 及版本、发起人（项目空间方案第 6 节）。 */
+function artifactOrigin(item: Artifact): string {
+  const origin = item.origin
+  if (!origin) return ''
+  return [
+    origin.projectTask ? `任务「${origin.projectTask.title}」` : null,
+    origin.agent ? `${origin.agent.name} ${origin.agent.version}` : null,
+    origin.initiatedBy ? `${origin.initiatedBy} 发起` : null,
+  ].filter((part): part is string => Boolean(part)).join(' · ')
+}
+
+function canReferenceArtifact(item: Artifact) {
+  return !props.isArchived && props.isTeam && item.canReference === true && Boolean(item.fileId)
+}
+
+/** 成果按其版本文件引用：与上传文件同一条引用通道（宿主按 `id` 作为引用的文件对象）。 */
+function referenceArtifact(item: Artifact) {
+  if (!canReferenceArtifact(item) || !item.fileId) return
+  emit('use-file', {
+    id: item.fileId,
+    name: item.name,
+    type: item.type.toUpperCase(),
+    size: item.size,
+    uploadedBy: item.origin?.agent?.name ?? '',
+    uploadedAt: item.createdAt,
+    canReference: true,
+  })
+}
+
+const previewOpen = ref(false)
+const previewArtifact = ref<Artifact | null>(null)
+function openArtifactPreview(item: Artifact) {
+  previewArtifact.value = item
+  previewOpen.value = true
+}
 const uploadInput = ref<HTMLInputElement>()
 const uploading = ref(false)
 
 /**
  * TW-07 / 3-T9 文件版本 UI。版本列表与历史下载属读取轨（归档空间仍可用）；上传新
- * 版本属执行轨（归档与只读成员都没有入口，服务端同样 403）。个人空间不渲染任何
+ * 版本属执行轨（归档空间没有入口，服务端同样 403）。个人空间不渲染任何
  * 版本 UI，也不发版本请求（AC-23）。
  */
 const versionDialogOpen = ref(false)
@@ -66,6 +131,7 @@ async function onUploadSelected(event: Event) {
   uploading.value = true
   try {
     await contentStore.uploadWorkspaceFile(props.workspace.id, file)
+    if (filter.value === 'artifacts') filter.value = 'all'
     ElMessage.success(`已上传“${file.name}”并通过基础安全门禁`)
   } catch (error) {
     notifyActionFailure('文件上传', `工作空间“${props.workspace.name}”中的文件“${file.name}”`, error, '按支持的格式和 20 MB 限制调整文件后重新上传。')
@@ -107,7 +173,7 @@ watch(versionDialogOpen, (open) => {
 })
 
 /**
- * 按版本引用到新对话：`ConversationStarter.useWorkspaceFile(file)` 用传入对象的
+ * 按版本引用到群聊：宿主用传入对象的
  * `id` 作为引用的不可变对象 id，因此这里必须传该版本的 `fileId`
  * （`toVersionFileReference`），历史 Run 才能追溯实际输入版本。
  */
@@ -187,20 +253,34 @@ async function onVersionUploadSelected(event: Event) {
 
 <template>
   <div class="workspace-files-tab">
-    <!-- 列表为空时由空状态提供“上传第一个文件”，页头不再重复上传入口。 -->
-    <header v-if="!isArchived && workspace.files.length" class="workspace-tab-pane__header">
+    <header class="workspace-tab-pane__header">
+      <div class="workspace-files-filter" role="radiogroup" aria-label="筛选文件">
+        <button
+          v-for="option in filterOptions"
+          :key="option.id"
+          type="button"
+          role="radio"
+          class="workspace-files-filter__option"
+          :class="{ 'is-active': filter === option.id }"
+          :aria-checked="filter === option.id"
+          :data-testid="`workspace-files-filter-${option.id}`"
+          @click="filter = option.id"
+        >
+          {{ option.label }}<span class="workspace-files-filter__count">{{ option.count }}</span>
+        </button>
+      </div>
       <el-button
+        v-if="!isArchived"
         data-testid="workspace-upload"
-        type="primary"
         :icon="Plus"
         :loading="uploading"
         @click="uploadFile"
       >
-        上传文件
+        上传
       </el-button>
     </header>
     <input ref="uploadInput" class="visually-hidden" type="file" accept=".pdf,.docx,.xlsx,.csv,.txt,.md" @change="onUploadSelected" />
-    <!-- 执行轨：上传新版本入口只在「团队 + 活跃 + 非只读成员」时存在。 -->
+    <!-- 执行轨：上传新版本入口只在「团队 + 活跃 + 成员」时存在。 -->
     <input
       v-if="canUploadFileVersions"
       ref="versionUploadInput"
@@ -211,8 +291,8 @@ async function onVersionUploadSelected(event: Event) {
       @change="onVersionUploadSelected"
     />
 
-    <div v-if="workspace.files.length" class="workspace-file-list panel">
-      <article v-for="file in workspace.files" :key="file.id" class="workspace-file-row">
+    <div v-if="!isEmpty" class="workspace-file-list panel">
+      <article v-for="file in shownFiles" :key="file.id" class="workspace-file-row" data-testid="workspace-file-row">
         <span class="workspace-file-row__icon"><el-icon><Files /></el-icon></span>
         <div class="workspace-file-row__copy">
           <strong class="workspace-file-row__name">
@@ -276,20 +356,59 @@ async function onVersionUploadSelected(event: Event) {
           >引用到对话</el-button>
         </div>
       </article>
+      <article
+        v-for="artifact in shownArtifacts"
+        :key="artifact.id"
+        class="workspace-file-row"
+        data-testid="workspace-artifact-row"
+      >
+        <span class="workspace-file-row__icon workspace-file-row__icon--artifact"><el-icon><MagicStick /></el-icon></span>
+        <div class="workspace-file-row__copy">
+          <strong class="workspace-file-row__name">
+            <span class="workspace-file-row__name-text" :title="artifact.name">{{ artifact.name }}</span>
+            <span class="workspace-file-row__version workspace-file-row__version--artifact">V{{ artifact.version }}</span>
+          </strong>
+          <span class="workspace-file-row__meta">
+            <span v-if="artifactOrigin(artifact)" data-testid="artifact-card-origin">{{ artifactOrigin(artifact) }}</span><template v-if="artifactOrigin(artifact)"> · </template>{{ artifact.size }} · {{ artifact.createdAt }}
+          </span>
+        </div>
+        <span class="workspace-file-row__type">{{ artifact.type.toUpperCase() }}</span>
+        <div class="workspace-file-row__actions">
+          <el-button
+            v-if="artifactPreview(artifact).kind !== null"
+            data-testid="artifact-preview-open"
+            plain
+            :aria-label="`预览 ${artifact.name}`"
+            @click="openArtifactPreview(artifact)"
+          >预览</el-button>
+          <span
+            v-else-if="artifactPreview(artifact).note"
+            class="workspace-file-row__note"
+            data-testid="artifact-preview-note"
+          >{{ artifactPreview(artifact).note }}</span>
+          <el-button plain data-testid="artifact-download" @click="downloadArtifactFile(artifact)">下载</el-button>
+          <el-button
+            v-if="canReferenceArtifact(artifact)"
+            data-testid="workspace-artifact-reference"
+            plain
+            @click="referenceArtifact(artifact)"
+          >引用到对话</el-button>
+        </div>
+      </article>
     </div>
 
-    <el-empty v-else :description="isPersonal ? '我的空间暂无文件' : '当前工作空间暂无共享文件'">
-      <el-button
-        v-if="!isArchived"
-        data-testid="workspace-upload-empty"
-        type="primary"
-        :icon="Plus"
-        :loading="uploading"
-        @click="uploadFile"
-      >
-        上传第一个文件
-      </el-button>
-    </el-empty>
+    <el-empty v-else :description="emptyText" />
+
+    <ArtifactPreviewDialog
+      v-if="previewArtifact?.type === 'html'"
+      v-model:open="previewOpen"
+      :artifact="previewArtifact"
+    />
+    <ArtifactContentDialog
+      v-else-if="previewArtifact"
+      v-model:open="previewOpen"
+      :artifact="previewArtifact"
+    />
 
     <!--
       版本列表与历史下载属读取轨：归档空间仍可打开；「引用此版本」随执行轨
@@ -319,10 +438,37 @@ async function onVersionUploadSelected(event: Event) {
 .workspace-tab-pane__header {
   display: flex;
   align-items: center;
-  justify-content: flex-end;
+  justify-content: space-between;
   width: 100%;
-  gap: 24px;
-  margin-bottom: 20px;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+.workspace-files-filter {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.workspace-files-filter__option {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid var(--dsh-color-border);
+  border-radius: 999px;
+  color: #464744;
+  background: #fff;
+  font: inherit;
+  font-size: var(--dsh-font-size-caption);
+  cursor: pointer;
+}
+.workspace-files-filter__option.is-active {
+  border-color: #171817;
+  color: #fff;
+  background: #171817;
+}
+.workspace-files-filter__count {
+  opacity: 0.7;
 }
 
 .workspace-file-list {
@@ -411,6 +557,18 @@ async function onVersionUploadSelected(event: Event) {
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
+}
+.workspace-file-row__note {
+  color: #909691;
+  font-size: var(--dsh-font-size-micro);
+}
+.workspace-file-row__icon--artifact {
+  color: #2447aa;
+  background: #edf2ff;
+}
+.workspace-file-row__version--artifact {
+  color: #2447aa;
+  background: #edf2ff;
 }
 .workspace-file-row__type {
   justify-self: center;

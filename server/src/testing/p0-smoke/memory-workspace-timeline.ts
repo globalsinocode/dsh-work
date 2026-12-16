@@ -80,7 +80,7 @@ export class MemoryWorkspaceTimeline {
     })
     items.push({
       kind: 'system', id: `w:${workspace.id}`, at: new Date(Date.UTC(2026, 7, 1)).toISOString(),
-      activityKind: 'workspace_created', actorName: workspace.owner, safeMetadata: {},
+      activityKind: 'workspace_created', actorId: null, actorName: workspace.owner, subjectName: null, safeMetadata: {},
     })
     items.sort((a, b) => b.at.localeCompare(a.at) || b.id.localeCompare(a.id))
     return { workspaceId: workspace.id, items: items.slice(0, input.limit ?? 40), nextCursor: null }

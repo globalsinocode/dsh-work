@@ -15,6 +15,7 @@ import { PostgresConversationRepository } from '../../modules/workbench/applicat
 import type { AgentRuntimePort, RuntimeManifest } from '../../modules/runtime/runtime-types.ts'
 import type { DatabaseClient } from './database.ts'
 import { createThrowawayDatabase, type ThrowawayDatabase } from './test-database.ts'
+import { grantRoleVisibility } from '../../testing/visibility-fixture.ts'
 
 if (!process.env.DSH_WORK_TEST_DATABASE_URL) throw new Error('DSH_WORK_TEST_DATABASE_URL 未配置')
 
@@ -48,7 +49,7 @@ before(async () => {
   throwaway = await createThrowawayDatabase({ namePrefix: 'dsh_work_agent_recommendation_test', maxConnections: 3 })
   database = throwaway.client
   operations = new PostgresOperationsService(database)
-  agents = new PostgresAgentService(database, operations, new PostgresSkillService(database, operations))
+  agents = new PostgresAgentService(database, new PostgresSkillService(database, operations))
   authorization = new PostgresAuthorizationService(database)
   conversations = new PostgresConversationRepository(database)
   recommendations = new AgentRecommendationService(database, agents, authorization)
@@ -80,10 +81,10 @@ async function publishedAgent(name: string, options: { recommend?: boolean; visi
   })
   await database`update agent_versions set status = 'published' where tenant_id = ${tenantId} and id = ${created.version.id}`
   await database`
-    update agents set status = 'published', active_version_id = ${created.version.id}, draft_version_id = null,
-                      visible_role_ids = ${database.json(options.visibleRoleIds ?? ['role-employee'])}
+    update agents set status = 'published', active_version_id = ${created.version.id}, draft_version_id = null
      where tenant_id = ${tenantId} and id = ${created.agent.id}
   `
+  await grantRoleVisibility(database, 'agent', created.agent.id, options.visibleRoleIds ?? ['role-employee'])
   return { agentId: created.agent.id, versionId: created.version.id }
 }
 
@@ -99,7 +100,7 @@ async function runFor(agentVersionId: string, prompt = '这件事该找哪个 AI
 
 test('迁移为 dsh-work 助手发布开启推荐的新版本', async () => {
   const [row] = await database<{ id: string; enabled: boolean }[]>`
-    select av.id, av.agent_recommendation_enabled as enabled
+    select av.id, coalesce((av.agent_spec #>> '{capabilities,agentRecommendation}')::boolean, false) as enabled
       from agents a join agent_versions av on av.tenant_id = a.tenant_id and av.id = a.active_version_id
      where a.tenant_id = ${tenantId} and a.id = 'agent-dsh-work-assistant'`
   assert.deepEqual(row, { id: 'agent-version-dsh-work-assistant-agent-recommendation-1', enabled: true })

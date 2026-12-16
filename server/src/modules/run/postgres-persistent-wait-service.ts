@@ -1,16 +1,17 @@
+import { tenantId } from '../../domain/tenant.ts'
 import { createHash, randomUUID } from 'node:crypto'
 
 import type { DatabaseClient, DatabaseTransaction } from '../../infrastructure/postgres/database.ts'
 import { isAuthorizationDenial, requestInvalid } from '../../domain/authorization-errors.ts'
 import { canonicalJson } from '../runtime/canonical-json.ts'
 import { compileRuntimeManifest } from '../runtime/manifest-compiler.ts'
+import { normalizePersistedRuntimeManifest } from '../runtime/runtime-manifest-compatibility.ts'
 import type { DurablePermissionContext, DurableWaitDecision } from '../runtime/dsh-acp-runtime-adapter.ts'
 import type { RuntimeManifest, RuntimeResumeCheckpointContext } from '../runtime/runtime-types.ts'
 import type { JsonObject, RunRecord } from './run-types.ts'
 import { PostgresRunRepository } from './postgres-run-repository.ts'
 import { RequestError, notFound, stateConflict } from '../../domain/request-errors.ts'
 
-const tenantId = 'tenant-dsh-work'
 
 export type ApprovalDecision = 'approved' | 'rejected'
 export interface PersistentApprovalRecord {
@@ -338,7 +339,7 @@ export class PostgresPersistentWaitService {
     }
     if (input.decision === 'rejected') return this.reject(current, input)
 
-    const sourceManifest = current.sourceManifest as unknown as RuntimeManifest
+    const sourceManifest = normalizePersistedRuntimeManifest(current.sourceManifest as unknown as RuntimeManifest)
     try {
       await this.callbacks.reauthorize(sourceManifest)
     } catch (error) {

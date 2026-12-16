@@ -4,6 +4,7 @@ import { dependencyUnavailable, invalidRequest, stateConflict } from '../../doma
 import { builtinTools } from './builtin-tools.ts'
 import type { ContainerCommand, ContainerCommandResult, ExecutionBackend, PythonModuleIndex } from './execution-backend.ts'
 import type { ExecutionTool } from './execution-toolchain.ts'
+import type { EgressAttachment } from './execution-egress-network.ts'
 import { PlatformToolError } from './platform-tool-contract.ts'
 import type { RuntimeToolDescriptor } from './runtime-types.ts'
 import {
@@ -37,6 +38,15 @@ export interface AttemptExecutionContainersOptions {
   }
   /** Current free-space floor (runtime parameters `disk.*`); read before every command. */
   diskThresholds?: () => DiskThresholds
+  /**
+   * 出站白名单（执行容器出站白名单方案 5.1）：有出站授权的 Attempt 在第一条命令前接入自己的内部网络，
+   * Attempt 结束、执行容器删除后断开。未配置时所有执行容器为 `--network none`。
+   */
+  egress?: {
+    hasGrant(attemptId: string): boolean
+    attach(attemptId: string): Promise<EgressAttachment | null>
+    detach(attemptId: string): Promise<void>
+  }
 }
 
 /**
@@ -78,8 +88,11 @@ interface AttemptContainer {
 }
 
 interface AttemptState {
+  attemptId: string
   workspace: string
   container?: AttemptContainer
+  /** 本 Attempt 的出站网络，第一条命令前接入一次；静止恢复重建的容器接回同一网络。null 为不出站。 */
+  egress?: Promise<EgressAttachment | null>
   /** Commands still running or still being followed by a quiescence check. */
   inflight: Set<Promise<unknown>>
   /** Quiescence could not be restored and the container could not be removed: no further commands. */
@@ -119,6 +132,7 @@ export class AttemptExecutionContainers {
   private retrying = false
   private readonly usage: Required<NonNullable<AttemptExecutionContainersOptions['usage']>>
   private readonly imageRecheckMs: number
+  private readonly egress: AttemptExecutionContainersOptions['egress']
   private imageCheck: { at: number; present: boolean } | undefined
   private imageCheckInflight: Promise<boolean> | undefined
 
@@ -128,6 +142,7 @@ export class AttemptExecutionContainers {
     this.image = options.image
     this.user = options.user
     this.imageRecheckMs = options.imageRecheckMs ?? IMAGE_RECHECK_INTERVAL_MS
+    this.egress = options.egress
     this.usage = {
       measure: options.usage?.measure ?? (workspace => measureWorkspace(workspace)),
       freeSpace: options.usage?.freeSpace ?? (workspace => freeSpace(workspace, options.diskThresholds?.() ?? WORKSPACE_LIMITS)),
@@ -191,7 +206,7 @@ export class AttemptExecutionContainers {
     let state = this.attempts.get(attemptId)
     if (state && state.workspace !== workspace) throw invalidRequest('同一 Attempt 的执行容器只能挂载一个工作区')
     if (!state) {
-      state = { workspace, inflight: new Set(), failed: false }
+      state = { attemptId, workspace, inflight: new Set(), failed: false }
       this.attempts.set(attemptId, state)
     }
     if (state.failed) {
@@ -226,21 +241,30 @@ export class AttemptExecutionContainers {
     return state.failed ? 'failed' : 'idle'
   }
 
-  /** Removes the Attempt's container, if one was created. */
+  /** Removes the Attempt's container, if one was created, then its egress network and token. */
   async release(attemptId: string) {
     const state = this.attempts.get(attemptId)
-    if (!state) return
+    if (!state) {
+      await this.egress?.detach(attemptId)
+      return
+    }
     this.attempts.delete(attemptId)
-    await Promise.allSettled([...state.inflight])
-    const container = state.container
-    if (!container) return
-    await container.ready.catch(() => undefined)
     try {
-      await this.backend.remove(container.name)
-    } catch (error) {
-      this.pendingRemoval.add(container.name)
-      console.warn(`execution container removal failed; retrying later: ${container.name}`)
-      throw error
+      await Promise.allSettled([...state.inflight])
+      const container = state.container
+      if (!container) return
+      await container.ready.catch(() => undefined)
+      try {
+        await this.backend.remove(container.name)
+      } catch (error) {
+        this.pendingRemoval.add(container.name)
+        console.warn(`execution container removal failed; retrying later: ${container.name}`)
+        throw error
+      }
+    } finally {
+      await state.egress?.catch(() => null)
+      // 令牌总是删除；容器删除失败时网络仍有成员，删除失败的网络由出站模块稍后重试。
+      await this.egress?.detach(attemptId)
     }
   }
 
@@ -330,10 +354,14 @@ export class AttemptExecutionContainers {
     if (state.container) return state.container
     const name = `dsh-exec-${randomBytes(8).toString('hex')}`
     const resolved = resolvedPath(state.workspace)
-    const ready = this.backend.startExecutionContainer({
+    if (state.egress === undefined) {
+      state.egress = this.egress?.hasGrant(state.attemptId) ? this.egress.attach(state.attemptId) : Promise.resolve(null)
+    }
+    const ready = state.egress.then(egress => this.backend.startExecutionContainer({
       name, image: this.image, user: this.user, workspace: state.workspace,
       ...(resolved !== state.workspace ? { workspaceAliases: [resolved] } : {}),
-    })
+      ...(egress ? { egress } : {}),
+    }))
     const container = { name, ready }
     state.container = container
     // A failed start is not retried within the Attempt (plan 4.4): later commands see the same failure.

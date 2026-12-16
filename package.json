@@ -1,6 +1,7 @@
 {
   "name": "dsh-work",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "packageManager": "pnpm@11.7.0",
   "scripts": {
@@ -8,6 +9,8 @@
     "dev:server": "pnpm --filter @dsh-work/server dev",
     "dev:workbench": "pnpm --filter @dsh-work/workbench-web dev",
     "dev:admin": "pnpm --filter @dsh-work/admin-web dev",
+    "dev:setup": "node scripts/dev/setup.mjs",
+    "dev:doctor": "node scripts/dev/setup.mjs --check",
     "dev:all": "pnpm --parallel --filter @dsh-work/server --filter @dsh-work/workbench-web --filter @dsh-work/admin-web dev",
     "build": "pnpm --filter './apps/*' --filter @dsh-work/server build",
     "typecheck": "pnpm --filter './apps/*' --filter @dsh-work/server typecheck",
@@ -40,7 +43,7 @@
     "probe:artifact": "pnpm probe -- artifact",
     "probe:cancel": "pnpm probe -- cancel",
     "probe:concurrency": "pnpm probe -- concurrency",
-    "test:scripts": "node --experimental-strip-types --test scripts/checks/checks.test.mjs scripts/checks/server-dependencies.test.mjs scripts/checks/runtime-authorization-wiring.test.mjs scripts/runtime/probe.test.mjs scripts/testing/playwright-p0-config.test.mjs scripts/testing/run-server-tests.test.mjs scripts/runtime/run-timings.test.mjs scripts/acceptance/c-tier-p2.test.mjs scripts/release/release-bundle.test.mjs scripts/knowledge/evaluate.test.mjs",
+    "test:scripts": "node --experimental-strip-types --test scripts/checks/checks.test.mjs scripts/checks/conventions.test.mjs scripts/dev/local-setup.test.mjs scripts/checks/server-dependencies.test.mjs scripts/checks/runtime-authorization-wiring.test.mjs scripts/runtime/probe.test.mjs scripts/testing/playwright-p0-config.test.mjs scripts/testing/run-server-tests.test.mjs scripts/runtime/run-timings.test.mjs scripts/acceptance/c-tier-p2.test.mjs scripts/release/release-bundle.test.mjs scripts/knowledge/evaluate.test.mjs",
     "ci:static": "pnpm verify && pnpm test:scripts && pnpm test:pf07:matrix && pnpm test:pf07:fixture && pnpm check:secrets && pnpm typecheck && pnpm lint && pnpm build",
     "ci:unit": "pnpm test:unit && pnpm test:m5:frontend && pnpm test:reranker",
     "test:reranker": "python3 -m unittest discover -s scripts/knowledge/reranker -p 'test_*.py' -v",

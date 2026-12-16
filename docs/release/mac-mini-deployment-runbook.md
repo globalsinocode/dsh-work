@@ -1,6 +1,6 @@
 # Mac mini 部署手册
 
-更新时间：2026-12-03（恢复 §8.1–§8.4；上游 0149 迁移说明；D1 0150 迁移说明）；2026-11-27（新增 12.4 节登录会话有效期改到平台配置，RP-S3）；2026-11-20（新增 12.3 节外部业务应用调用上下文，迁移 0131）；2026-11-16（删除 AI Hub 登录：第 5 节改为账号说明，首位管理员改由 `local-bootstrap.js` 初始化；新增 12.2 节升级步骤；删除已执行的模型路由升级步骤）
+更新时间：2026-12-16（下游同步上游至 2026-12-16：原 12.5 节“发起对话 403”改为 12.13 节）；2026-12-15（新增 12.12 节语音输入，迁移 0182）；2026-12-12（新增 12.10 节员工 OAuth，迁移 0180，回退到 0180 之前的版本前须删除员工 OAuth 的连接器；14.3 的公网网关示例不记录授权回调的地址）；2026-12-12（新增 12.9 节员工个人 Token，迁移 0177，回退到 0177 之前的版本前须删除个人 Token 的连接器）；2026-12-11（新增 12.8 节 Agent 自主完成，迁移 0179；12.7 节项目任务跟进人，迁移 0178）；2026-12-10（新增 12.6 节取消“发送员工身份”，迁移 0176，不可回滚；12.3 节标为已取消）；2026-12-10（新增 12.5 节执行容器出站白名单，迁移 0175，执行镜像需加 curl）；2026-11-27（新增 12.4 节登录会话有效期改到平台配置，RP-S3）；2026-11-20（新增 12.3 节外部业务应用调用上下文，迁移 0131）；2026-11-16（删除 AI Hub 登录：第 5 节改为账号说明，首位管理员改由 `local-bootstrap.js` 初始化；新增 12.2 节升级步骤；删除已执行的模型路由升级步骤）；下游：2026-12-03（恢复 §8.1–§8.4；上游 0149 迁移说明；D1 0150 迁移说明）；2026-11-27（新增 12.4 节登录会话有效期改到平台配置，RP-S3）；2026-11-20（新增 12.3 节外部业务应用调用上下文，迁移 0131）；2026-11-16（删除 AI Hub 登录：第 5 节改为账号说明，首位管理员改由 `local-bootstrap.js` 初始化；新增 12.2 节升级步骤；删除已执行的模型路由升级步骤）
 
 本流程用于在**已经安装 DSH 的 Apple Silicon Mac mini** 上首次部署 dsh-work。
 所有 dsh-work 命令以本仓库现有部署脚本为准；本文统一维护首次安装、升级、恢复和地址变更。
@@ -316,7 +316,7 @@ openssl x509 -in "${DWP_ROOT}/certs/server.crt" -noout -checkend 2592000
 | `DSH_WORK_MODEL_GATEWAY_HOST`、`DSH_WORK_MODEL_GATEWAY_PORT` | 平台模型网关监听地址，保持 `127.0.0.1` 与 `0`（系统分配端口）；只供本机 DSH Worker 访问，不在 Nginx 中暴露。启动日志 `dsh-work model gateway listening on …` 一行给出实际地址 |
 | `DSH_EXPECTED_VERSION`、`DSH_EXPECTED_COMMIT` | 生产主 Runtime Lock：`0.1.2-rc.1` 和 `76fda729799fe9b3848dbe2c211d4b231032b81e` |
 | `DSH_RUNTIME_COMPATIBILITY` | 必须保持未设置；这是本地开发专用开关 |
-| `DSH_WORK_EXECUTION_IMAGE` | **必填**（执行隔离方案 4.9：执行容器为必需）。所有 DSH 子进程、员工侧运行的 `bash` 与 `python_execute` 都在每 Attempt 的执行容器内运行，所有已发布 Agent 的员工侧运行都具备运行命令的能力。镜像须按摘要锁定并通过启动时的工具链检查（必需 `bash`、`rg`、LibreOffice `soffice` 与 `pdftoppm`，`python_execute` 另需 `python3`；服务日志 `execution container toolchain:` 一行列出检查到的工具与版本），服务须以非 root 账号运行，需要 Docker 26 及以上。当前镜像为 `ghcr.io/tonycc/dsh-work/execution@sha256:a59f988be919b4332a79d5a4ad92fff3af542e56cbffbb58dc47bf6be195f42c`（2026-10-27 构建，GHCR 包为公开，无需登录即可拉取）。正式执行镜像由 [执行镜像工作流](../../.github/workflows/execution-image.yml) 从 [deploy/execution-image](../../deploy/execution-image/Dockerfile) 构建、检查并推送 GHCR（附来源证明），运行摘要见该次运行的 Summary；在 Mac mini 上按摘要拉取一次（`docker pull ghcr.io/<owner>/<repo>/execution@sha256:…`，可先用 `gh attestation verify oci://<同一引用> --repo <owner>/<repo>` 核对来源），再把同一引用填入本项。服务以 `--pull never` 运行，不联网拉取；部署预检在镜像未设置、未按摘要锁定或本机不存在时拒绝部署。更换镜像时先拉取新镜像，再部署改了引用的配置。启动检查（含 DSH 工具调度的独占性核对）失败时服务照常启动，但不在宿主执行 DSH：所有 Agent 运行在创建前以“执行容器不可用”失败，`/health` 的 `executionCapabilities.executionContainer` 与管理端 Runtime 页面显示不可用，原因见服务日志；修复后重启服务。服务运行中执行镜像被删除（例如清理 Docker 腾空间）时，`/health` 与管理端约 15 秒内转为“不可用”，新的 Agent 运行在创建前被拒绝，服务日志记录 `execution image is missing`；按摘要重新拉取同一镜像后自动恢复，无需重启。只有 docker 明确答复镜像不存在才按缺失处理；检查本身超时或出错时保留上一次结论并记录 `execution image check failed`。Office/PDF 成果的解析文本另由同一镜像的一次性容器（`dsh-py-*`，最多 2 个）生成，失败只记日志；镜像须以 `名称@sha256:` 引用（本地镜像 ID 不能用于解析容器）。运行中的执行容器以 `dsh-exec-*` 命名，启动时与 `dsh-py-*` 一并清扫。每个 Attempt 工作区上限 2 GB；数据卷剩余空间低于 10 GB 或 10% 时不运行命令（`/health` 的 `executionCapabilities.executionContainer.diskLow` 与管理端 Runtime 页面告警）。`<数据根>/dsh-attempts/` 下的 Attempt 工作区在 Attempt 结束后删除（失败的保留 3 天），服务启动后与每 6 小时按同一规则清扫历史目录，`manifest.json` 等元数据文件保留。C 档 P2 已于 2026-10-28 验收通过，复验运行随 Release 发布的 `scripts/acceptance/c-tier-p2.mjs` |
+| `DSH_WORK_EXECUTION_IMAGE` | **必填**（执行隔离方案 4.9：执行容器为必需）。所有 DSH 子进程、员工侧运行的 `bash` 与 `python_execute` 都在每 Attempt 的执行容器内运行，所有已发布 Agent 的员工侧运行都具备运行命令的能力。镜像须按摘要锁定并通过启动时的工具链检查（必需 `bash`、`rg`、LibreOffice `soffice`、`pdftoppm` 与 `curl`，`python_execute` 另需 `python3`；服务日志 `execution container toolchain:` 一行列出检查到的工具与版本），服务须以非 root 账号运行，需要 Docker 26 及以上。当前镜像为 `ghcr.io/tonycc/dsh-work/execution@sha256:a59f988be919b4332a79d5a4ad92fff3af542e56cbffbb58dc47bf6be195f42c`（2026-10-27 构建，GHCR 包为公开，无需登录即可拉取）。正式执行镜像由 [执行镜像工作流](../../.github/workflows/execution-image.yml) 从 [deploy/execution-image](../../deploy/execution-image/Dockerfile) 构建、检查并推送 GHCR（附来源证明），运行摘要见该次运行的 Summary；在 Mac mini 上按摘要拉取一次（`docker pull ghcr.io/<owner>/<repo>/execution@sha256:…`，可先用 `gh attestation verify oci://<同一引用> --repo <owner>/<repo>` 核对来源），再把同一引用填入本项。服务以 `--pull never` 运行，不联网拉取；部署预检在镜像未设置、未按摘要锁定或本机不存在时拒绝部署。更换镜像时先拉取新镜像，再部署改了引用的配置。启动检查（含 DSH 工具调度的独占性核对）失败时服务照常启动，但不在宿主执行 DSH：所有 Agent 运行在创建前以“执行容器不可用”失败，`/health` 的 `executionCapabilities.executionContainer` 与管理端 Runtime 页面显示不可用，原因见服务日志；修复后重启服务。服务运行中执行镜像被删除（例如清理 Docker 腾空间）时，`/health` 与管理端约 15 秒内转为“不可用”，新的 Agent 运行在创建前被拒绝，服务日志记录 `execution image is missing`；按摘要重新拉取同一镜像后自动恢复，无需重启。只有 docker 明确答复镜像不存在才按缺失处理；检查本身超时或出错时保留上一次结论并记录 `execution image check failed`。Office/PDF 成果的解析文本另由同一镜像的一次性容器（`dsh-py-*`，最多 2 个）生成，失败只记日志；镜像须以 `名称@sha256:` 引用（本地镜像 ID 不能用于解析容器）。运行中的执行容器以 `dsh-exec-*` 命名，启动时与 `dsh-py-*` 一并清扫。每个 Attempt 工作区上限 2 GB；数据卷剩余空间低于 10 GB 或 10% 时不运行命令（`/health` 的 `executionCapabilities.executionContainer.diskLow` 与管理端 Runtime 页面告警）。`<数据根>/dsh-attempts/` 下的 Attempt 工作区在 Attempt 结束后删除（失败的保留 3 天），服务启动后与每 6 小时按同一规则清扫历史目录，`manifest.json` 等元数据文件保留。C 档 P2 已于 2026-10-28 验收通过，复验运行随 Release 发布的 `scripts/acceptance/c-tier-p2.mjs` |
 | `DSH_WORK_EXECUTION_CONTAINER`、`DSH_WORK_PYTHON_IMAGE`、`DSH_WORK_PYTHON_PACKAGES`、`DSH_WORK_PYTHON_USER`、`DSH_WORK_EXECUTION_MAX_CONTAINERS` | 已删除（执行隔离方案 4.9），从 `runtime.env` 中移除。仍设置时服务只在启动日志提示被忽略；把开关改为 `off` 不会回到宿主执行，需要回退时部署上一个 Release |
 | `DSH_WORK_TLS_CERT_FILE`、`DSH_WORK_TLS_KEY_FILE` | `<dsh-work 根目录>/certs/server.crt`、`<dsh-work 根目录>/certs/server.key` |
 | `DSH_WORK_CA_CERT_FILE`、`NODE_EXTRA_CA_CERTS` | 两者均为 `<dsh-work 根目录>/certs/root-ca.crt` |
@@ -752,7 +752,7 @@ bash "${DWP_ROOT}/current/scripts/deploy/rollback.sh" "${DWP_ROLLBACK_VERSION}" 
 ```
 
 回滚仍会验证 GitHub Release 并执行备份，因此需要 GitHub 可达和 NAS 就绪；不是离线
-切软链接。它只回滚应用，不降级数据库，不能用来修复破坏性迁移；破坏性迁移之后要先恢复发布前备份。备份恢复属于破坏性操作，
+切软链接。它只回滚应用，不降级数据库，不能用来修复破坏性迁移；破坏性迁移（删除表或列、旧版本不能在其后运行，目前为 0129、0176）之后要先恢复发布前备份。备份恢复属于破坏性操作，
 需在确认的维护窗口按本文第 12 节执行。
 
 最后安排共享服务器的维护窗口，验证 Mac mini 重启并登录、Docker Desktop 重启后
@@ -962,11 +962,13 @@ fi
 
 ### 12.3 外部业务应用调用上下文（EA-S1，迁移 0131）
 
+**已取消：** 迁移 0176 删除了“发送员工身份”（见 12.6），以下开启步骤只适用于 0131～0175 之间的版本。
+
 适用于升级到包含迁移 `0131_mcp_employee_identity` 的版本。迁移只新增列和表，可以向后兼容，不需要改 `runtime.env`；所有 MCP 连接器的“发送员工身份”默认关闭，升级后行为不变。按第 12 节常规升级即可，不需要单独的维护窗口。
 
-**为某个外部业务应用开启“发送员工身份”**（[功能规则第 14 节](../development/feature-rules.md#14-外部业务应用接入ea-s1)、[外部业务应用接入方案](../design/external-app-integration-plan.md)第 6 节）：
+**为某个外部业务应用开启“发送员工身份”**（历史步骤，仅适用于 0131～0175 版本；现行外部应用接入规则见[功能规则第 14 节](../development/feature-rules.md#14-外部业务应用接入)）：
 
-1. 与外部应用的开发方按[方案第 6 节](../design/external-app-integration-plan.md#6-外部应用的接入约定)逐项核对接入约定，至少包括：
+1. 与外部应用的开发方逐项核对原调用上下文接入约定，至少包括：
    - 外部应用校验 Bearer 凭据，凭据只给 dsh-work 使用；跨网络访问用 HTTPS；
    - 调用工具时拒绝以下请求：缺少 `X-DSH-Work-Visibility` 或取值不是 `personal`、`shared`；`personal` 却没有任何 `X-DSH-Work-Viewer-*`；`shared` 却带有 `X-DSH-Work-Viewer-*`；
    - 按 `X-DSH-Work-Viewer-Mobile` 识别员工（其次钉钉 userid、邮箱，都对应不上按无权限处理），按员工在本系统中的权限返回数据；`shared` 调用只返回所有员工可见的数据；
@@ -974,7 +976,7 @@ fi
    - 访问日志不原样记录手机号与邮箱。
 2. 在管理端“MCP 连接器”中，用该应用单独签发的 Bearer Token 登记连接器。不要复用其他连接器的 Token：凭据共用的连接器不能开启“发送员工身份”。
 3. 打开连接器详情，开启“发送员工身份”并确认。只影响此后新启动的运行。
-4. 按[验收目录 PF-MCP-P2](../../e2e/catalog/admin-platform.md#pf-mcp-p2-真实-mcp-与-dsh-发布前验收) 第 4 步核对：
+4. 核对（原验收目录 PF-MCP-P2 第 4 步，已随 UA-S0 删除）：
    - 一名员工在个人对话中只拿到本人有权的数据；
    - 在项目空间中只拿到所有员工可见的数据，且写入被拒绝；
    - 管理端连接器详情的“最近调用”显示对应的调用上下文。
@@ -992,7 +994,128 @@ fi
 - **升级前检查：** 如果 `DSH_WORK_SESSION_TTL_SECONDS` 小于 3600（不足 1 小时），升级后会按 1 小时签发会话，只在启动日志中告警“超出范围 3600–604800”，即比原来宽松。确实需要短于 1 小时的会话时，升级前先评估；无法接受时暂缓升级并反馈。
 - 知识库检索超时（默认 10 秒，3～11 秒）、知识库上传与下载超时、模型首个响应超时同样改在“平台配置 › 外部服务”中调整，默认值与升级前一致，升级后行为不变。
 
-### 12.5 发起对话 403：不是空间成员（2026-12-03）
+### 12.5 执行容器出站白名单（EG-S1，迁移 0175）
+
+适用于升级到包含出站白名单的版本。迁移只新增三张表，随服务启动自动执行，不需要维护窗口。
+
+1. **先换执行镜像：** 新版本的启动检查把 `curl` 列为必需工具，旧镜像没有 `curl` 时执行容器不可用、所有 Agent 运行被拒绝。升级前按 12.1 第 2 步拉取包含 `curl` 的新执行镜像（执行镜像工作流合入后的摘要），与新版本一起部署。
+2. 升级后白名单为空，执行容器与升级前一样不能联网；平台管理员在管理端“安全与运维 › 出站白名单”添加企业内部服务后，之后新建的运行才可访问。
+3. 服务启动时在 Docker 上核实 Attempt 内部网络不能解析外部域名、不能到达外部地址与本服务端口，并启动常驻出站代理容器 `dsh-egress-proxy`（同一执行镜像）。核实或启动失败时服务照常运行、执行容器照常不能联网，原因记入服务日志 `execution egress unavailable` 并在出站白名单页显示。
+4. 每个有出站网络的 Attempt 使用一个 `dsh-egress-*` 内部网络，Attempt 结束即删除；Docker 默认地址池约可容纳 30 个网络，同时运行的 Attempt 数不要超过该值。代理与服务经 `<数据根>/egress/` 交换令牌、白名单与连接日志，不要手工修改该目录。
+
+### 12.6 取消“发送员工身份”（UA-S0，迁移 0176）
+
+适用于升级到包含迁移 `0176_drop_mcp_employee_identity` 的版本（[MCP 员工个人授权方案](../design/mcp-user-authorization-plan.md) 5.0）。迁移随服务启动自动执行，不需要改 `runtime.env`。
+
+**影响：** 迁移删除 `mcp_connector_profiles.employee_identity_enabled` 列与 `mcp_attempt_call_contexts` 表，**不能回退到旧版本**：旧版本读取已删除的列会失败。要回退只能用本次升级前的备份恢复数据库再回滚应用（第 12 节）。
+
+1. **升级前确认（升级后开关列已删除，查不到哪些连接器开过）：** 在管理端“MCP 连接器”列表中找出标为“发送员工身份”的连接器并记下名称。逐个与对应外部应用的负责人确认：升级后调用不再带 `X-DSH-Work-*` 请求头，依赖这些请求头识别员工的应用（如 Ferry）将无法识别员工，在改为员工个人授权接入之前不能按员工返回数据或写入。
+   - 负责人确认应用在缺少这些请求头时拒绝请求的，可以保留（升级后该连接器的调用会被拒绝，不会外泄数据）。
+   - 无法确认的，升级前先停用该连接器或从 Agent 中取消选择：否则能用该 Agent 的员工都能拿到这份凭据可读的全部数据。等应用改为员工个人授权后再恢复。
+2. 按第 12 节常规升级。
+3. **升级后检查：** 连接器详情不再有“发送员工身份”开关；“最近调用”中升级前的记录仍显示调用上下文，升级后的调用不再显示。
+
+### 12.7 项目任务跟进人（TK-S2，迁移 0178）
+
+适用于升级到包含迁移 `0178_project_task_follower` 的版本（[功能规则 3.9](../development/feature-rules.md#39-项目简报与项目任务s1s3-统一任务与任务对话s4-执行规则s6-agent-任务工具)“跟进人”）。迁移随服务启动自动执行，不需要改 `runtime.env`；只加列与约束，旧版本忽略新列，回退应用不需要恢复数据库。
+
+**影响：** 已有任务的跟进人按创建人回填（创建人已不在空间的为空）。之后“任务被他人完成”与“定时执行被自动暂停或停止”的站内通知发给跟进人；原来收到暂停 / 停止通知的规则设置人，若不是跟进人就不再收到。跟进人为空时发给空间创建人。
+
+1. 按第 12 节常规升级。
+2. **升级后检查：** 打开任一群组任务详情，任务信息中有“某某 跟进 · 更改”；更改后任务对话出现“将跟进人改为…”记录。
+
+### 12.8 Agent 自主完成（TK-S3，迁移 0179）
+
+适用于升级到包含迁移 `0179_project_task_completion_claims` 的版本（[功能规则 3.9](../development/feature-rules.md#39-项目简报与项目任务s1s3-统一任务与任务对话s4-执行规则s6-agent-任务工具)“Agent 自主完成”）。迁移随服务启动自动执行，不需要改 `runtime.env`；只新建表，回退应用不需要恢复数据库（旧版本不读这张表，已登记未收尾的完成登记不再生效）。
+
+**影响：** 执行规则为手动的 Agent 任务，成员发起执行后，Agent 判断已完成时任务会在执行成功结束后自动进入“已完成”，任务对话出现“某 Agent 判断任务已完成”，跟进人收到完成通知。定时任务不受影响。
+
+1. 按第 12 节常规升级。
+2. **升级后检查：** 在一个手动执行的 Agent 任务上“立即执行”一个能一次完成的小任务，确认执行成功后任务进入“已完成”且有上述系统记录；需要真实 DSH，模型是否调用该工具取决于任务说明与模型判断。
+
+### 12.9 员工个人 Token（UA-S1，迁移 0177）
+
+适用于升级到包含迁移 `0177_mcp_user_authorizations` 的版本（[MCP 员工个人授权方案](../design/mcp-user-authorization-plan.md) 5.1～5.5）。迁移随服务启动自动执行，不需要改 `runtime.env`；只新建表与加列，旧版本不读它们。
+
+**影响：** 管理端“新增 MCP”的认证方式多出“员工个人 Token”。这类连接器登记时不连接服务、没有工具清单，员工各自授权后，服务向该员工列出的全部工具都开放给 Agent。
+
+**回退限制：** 0177 之前的版本不认识员工个人 Token 的连接器，会不带凭据去连接，选用它的 Agent 运行会失败。回退到 0177 之前的版本前，先在管理端删除所有认证方式为“员工个人 Token”的连接器（同时删除员工的个人授权），并用下面的查询确认为 0：
+
+```bash
+docker compose --env-file "${DWP_ROOT}/runtime.env" \
+  -f "${DWP_ROOT}/current/deploy/compose.yaml" \
+  -f "${DWP_ROOT}/generated/compose.endpoints.yaml" \
+  exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atc "
+    select count(*) from connectors where protocol = '\''mcp'\'' and auth_type in ('\''user_token'\'', '\''user_oauth'\'') and deleted_at is null;"'
+```
+
+1. 按第 12 节常规升级。
+2. **升级后检查：** “新增 MCP”中选“员工个人 Token”时没有“测试连接”按钮；登记后列表认证方式为“员工个人 Token”、工具数量为“—”，没有“检查”；“全部检查”不检查它；详情显示“已授权 0 人”，可修改获取 Token 的方法。让一个 Agent 选用它并发布后，能用该 Agent 的员工在“用户中心 › 已连接的应用”看到它，授权后状态为“已授权”；没有授权时对话照常完成，回答下方列出“未授权，本次没有使用”。保存 Token 时由平台服务直接连接该服务，连不上时先确认 Mac mini 能访问其地址。
+
+### 12.10 员工 OAuth（UA-S2，迁移 0180）
+
+适用于升级到包含迁移 `0180_mcp_oauth` 的版本（[MCP 员工个人授权方案](../design/mcp-user-authorization-plan.md) 5.3～5.5）。迁移随服务启动自动执行，不需要改 `runtime.env`；只新建表与加列、放宽取值。
+
+**影响：** 管理端“新增 MCP”的认证方式多出“员工 OAuth”。员工在提供方的页面授权，令牌加密保存，运行启动前自动刷新。
+
+**回调地址：** 由员工端默认入口决定，为 `DSH_WORK_WORKBENCH_DEFAULT_ORIGIN` 加 `/oauth/mcp/callback`。不支持或拒绝自动注册的提供方，须先在对方创建 OAuth 应用并填入这个地址，管理端会显示。之后改了默认入口（第 13 节），员工不能再授权，直到在每个员工 OAuth 连接器的详情中“更新回调地址”：手工填写客户端的先在提供方改好，已有授权保留；自动注册的会重新注册，员工须重新授权。
+
+**网络：** 登记、授权与刷新由平台服务直接连接 MCP 服务与它的授权服务器，不经 DSH 的代理，只走 HTTPS（内网服务只能用 HTTP 的见 12.11）。Mac mini 须能直接解析并访问这些域名；使用假 IP 的代理会把域名解析到保留地址，检查时提示指向不允许访问的地址。
+
+**访问日志：** 授权回调的地址带一次性授权码。平台自带的 Nginx 不记录它；前面另有网关的（14.3），网关也不能记录。
+
+**回退限制：** 0180 之前的版本不认识员工 OAuth 的连接器。回退前先在管理端删除所有认证方式为“员工 OAuth”的连接器（同时删除员工的授权，并在提供方撤销），并确认为 0；回退到 0177 之前的另按 12.9 节：
+
+```bash
+docker compose --env-file "${DWP_ROOT}/runtime.env" \
+  -f "${DWP_ROOT}/current/deploy/compose.yaml" \
+  -f "${DWP_ROOT}/generated/compose.endpoints.yaml" \
+  exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atc "
+    select count(*) from connectors where protocol = '\''mcp'\'' and auth_type = '\''user_oauth'\'' and deleted_at is null;"'
+```
+
+1. 按第 12 节常规升级。
+2. **升级后检查：** “新增 MCP”中选“员工 OAuth”，填地址后“检查授权方式”能得出结果，登记后列表认证方式为“员工 OAuth”。让一个 Agent 选用它并发布后，员工在电脑浏览器的“用户中心 › 已连接的应用”授权：新标签页打开提供方页面，同意后原页面变为“已授权”，对话能使用该服务。检查员工端 Nginx 的访问日志中没有 `/oauth/mcp/callback?`。
+
+### 12.11 内网 OAuth 允许 HTTP（UA-S4）
+
+适用于包含部署开关 `DSH_WORK_MCP_OAUTH_ALLOW_INTERNAL_HTTP` 的版本（[MCP 员工个人授权方案](../design/mcp-user-authorization-plan.md) UA22 与 5.3“内网 HTTP 开关”）。无迁移，默认关闭，升级本身不需要改 `runtime.env`。
+
+**用途：** 员工 OAuth 的服务部署在内网、只有 HTTP（例如局域网的 Ferry `http://192.168.31.46:18081/mcp`）时，登记会提示“OAuth 地址是 HTTP，需开启 … 或改用 HTTPS”。开启后，登记地址在内网的连接器可以用 HTTP 完成发现、注册、授权、换取、刷新与撤销；平台服务发出的请求解析到的地址须全部在内网，员工浏览器打开的授权页须是内网 IP 或与登记地址同一主机。公网地址仍只能 HTTPS。
+
+**风险：** 员工在提供方登录页输入的账号密码、授权码、访问令牌与刷新令牌在内网明文传输，同一网络中能抓包的人可以冒用员工在该服务中的身份。开发与生产都可开启，部署前检查不拦截；开启时服务启动日志给出警告，管理端连接器列表的认证方式旁标注“HTTP 授权”。推荐做法仍是给该服务加 HTTPS，开关只作过渡。
+
+**开启：** 在 `runtime.env` 中加入下面一行，按第 12 节重启服务：
+
+```bash
+DSH_WORK_MCP_OAUTH_ALLOW_INTERNAL_HTTP=true
+```
+
+**关闭后的影响：** 开启时登记的 HTTP 连接器，关闭并重启后员工发起授权不会再跳转到 HTTP 登录页，提示暂时连不上；管理端列表的“HTTP 授权”变为红色，详情说明原因。员工已有的访问令牌在有效期内仍会使用，到期后刷新按连不上处理、不要求重新授权；要立即停用，删除或停用该连接器。重新开启即恢复。
+
+**改为 HTTPS：**
+
+1. 给该服务配上内网 CA 签发的证书（可复用 `root-ca.crt` 所属的 CA），在服务前加反向代理或由服务直接提供 HTTPS，并把服务对外的地址改为 HTTPS（Ferry 为 `PUBLIC_URL`）。
+2. 平台已信任 `root-ca.crt`（`NODE_EXTRA_CA_CERTS`，第 7 节）；证书由其他 CA 签发的，把它的根证书合并进该文件后重启。员工电脑须信任同一个根证书。
+3. 连接器的服务地址不能修改（UA20）：在管理端用 HTTPS 地址新增连接器，在选用旧连接器的 Agent 中换选后重新验证、发布，再删除旧连接器；员工须重新授权。
+4. 确认管理端没有带“HTTP 授权”的连接器后，从 `runtime.env` 删除开关并重启。
+
+### 12.12 语音输入（迁移 0182）
+
+适用于升级到包含迁移 `0182_speech_input` 的版本（[语音输入方案](../design/voice-input-plan.md) 4.2）。迁移随服务启动自动执行，只新建 `speech_settings`、`speech_sessions` 两张表。
+
+**影响：** 管理端“模型治理”多出“语音识别”标签页；“平台配置”多出“语音输入单次最长时长”（默认 60 秒）与“语音用量记录保留天数”（默认 180 天）。服务商、上游地址与 API Key 只有平台管理员能改；API Key 以 `DSH_CREDENTIAL_MASTER_KEY` 加密保存。
+
+**总开关默认开启：** `runtime.env` 里设了 `DSH_WORK_SPEECH_API_KEY` 的，升级后语音输入即可用（地址与模型可用 `DSH_WORK_SPEECH_WS_URL`、`DSH_WORK_SPEECH_MODEL` 指定，地址只接受 `wss://`、主机为 `dashscope.aliyuncs.com` 或 `*.aliyuncs.com`、路径为 `/api-ws/v1/inference`（不是对话接口的 `/compatible-mode/v1`），否则启动日志提示并忽略）。不想开放的，升级后在“语音识别”中关闭；没有设 Key 也没在页面保存 Key 的，员工端不显示语音入口。在页面保存过 Key 后，`DSH_WORK_SPEECH_*` 不再生效。
+
+**数据：** 音频实时发往阿里云百炼识别，不经数据防护遮盖；平台只记每次的时长与结束原因，不存音频或识别文字。
+
+**网络：** Mac mini 须能直接访问上游地址（默认 `dashscope.aliyuncs.com:443`；百炼文档列出的是按业务空间区分的 `wss://<业务空间 ID>.cn-beijing.maas.aliyuncs.com/api-ws/v1/inference`，也在白名单内）。员工端经 `/api/workbench/v1/speech/stream` 的 WebSocket 连接平台：平台自带的 Nginx 已转发 `Upgrade`；前面另有网关的（14.3）须为该路径单独转发 `Upgrade`。
+
+1. 按第 12 节常规升级。
+2. **升级后检查：** 平台管理员打开“模型治理 › 语音识别”，状态与 Key 末四位符合预期。配好 Key 后，员工端 `GET /api/workbench/v1/speech/config` 返回 `enabled: true`。
+
+### 12.13 发起对话 403：不是空间成员（2026-12-03）
 
 适用于员工从项目空间发起对话被 403 拒绝，且提示“工作空间不存在、已归档或当前用户无权访问”（错误码 `workspace_access_denied`）。该错误对用户不可区分四种原因：空间不存在、空间已归档、他人个人空间、当前用户不是该空间成员。
 
@@ -1000,7 +1123,7 @@ fi
 - **修复：** 由该空间现任负责人/管理员在“项目空间 › 空间详情 › 成员”中把员工加入为成员。界面名称是“项目空间”；没有「工作空间 → 成员」入口。平台管理员如果不是空间成员，不能假定可通过普通成员接口直接加入；需要走经审批的空间治理流程。
 - **SQL 兜底：** 仅在受控审批后执行，且必须在同一事务中 `update workspaces set team_auth_revision = team_auth_revision + 1` 以触发授权修订；禁止直接改成员表后不更新修订。
 - **通用规则：** 角色（含部门负责人、平台管理员）不等于空间成员，需要显式加入；归档空间只能查看历史内容，恢复活跃后才可预期新建会话成功。2026-12-02 生产回填显示 `department_manager` 当前 0 名持有人，不能把此类 403 归因于该角色。
-- **验收：** 非成员/不存在/他人个人空间/已归档团队空间返回完全相同的 403 body；viewer 仍为角色不足的 `permission_denied`；加入活跃空间后同一请求恢复 201。
+- **验收：** 非成员/不存在/他人个人空间/已归档团队空间返回完全相同的 403 body；加入活跃空间后同一请求恢复 201。
 
 ## 13. 多 IP、固定域名与证书
 
@@ -1090,7 +1213,9 @@ bash current/scripts/deploy/set-macmini-endpoints.sh plan \
 - **保留原始 Host（`m.example.com:4174`）：** 4174 Nginx 按它匹配 `server_name` 并写入 `X-Forwarded-Host`，后端据此确认请求来自已登记的公网 origin；改写成内网地址会让登录与写请求的来源校验失败（403），未登记的 Host 返回 421；
 - 只转发员工端页面、`/api/workbench/`，以及 `/auth/workbench/` 下**显式列出**的路径；不转发 `/api/admin/`、`/auth/admin/`、`/health*`，也不整段转发 `/auth/`；
 - 对登录与免登接口按真实客户端 IP 限流（应用内不按连接地址限流：反向代理后所有请求共享一个地址）。同一办公网出口或运营商 NAT 后的员工共用一个 IP，额度按“整个办公室”估算：钉钉会话 12 小时过期后，早上上班时会集中免登。下例给免登单独的宽松额度，密码登录额度稍紧；上线后按访问日志调整，账号级的连续失败锁定仍由应用负责；
-- `/api/workbench/` 关闭缓冲（事件流需要）。
+- `/api/workbench/` 关闭缓冲（事件流需要）；
+- `/api/workbench/v1/speech/stream` 是 WebSocket（员工端语音输入，12.12），须转发 `Upgrade` 与 `Connection: upgrade`，不能沿用清空 `Connection` 的公共片段，读超时不短于单次最长时长（最长 120 秒）；
+- 不在访问日志中记录 `/oauth/mcp/callback?…`（员工 OAuth 的一次性授权码，12.10 节），该页面的 `Referrer-Policy` 只发来源，否则它加载的文件会把完整地址带进日志。
 
 Nginx 示例（域名、证书路径与上游地址按实际替换；上游证书由企业根 CA 签发，含公网域名的 DNS SAN）：
 
@@ -1101,6 +1226,9 @@ limit_req_zone $binary_remote_addr zone=dsh_work_dingtalk:10m rate=300r/m;
 limit_req_zone $binary_remote_addr zone=dsh_work_telemetry:10m rate=120r/m;
 # 每个客户端 IP 的并发连接上限：事件流是长连接，按办公室规模留余量。
 limit_conn_zone $binary_remote_addr zone=dsh_work_conn:10m;
+# 授权回调的地址带一次性授权码：不写访问日志，页面加载的文件只带来源。
+map $request_uri $dsh_work_access_log      { default 1; ~^/oauth/mcp/callback\? 0; }
+map $request_uri $dsh_work_referrer_policy { default "same-origin"; ~^/oauth/mcp/callback\? "strict-origin"; }
 
 upstream dsh_work_workbench {
   server 192.168.1.99:4174;
@@ -1115,7 +1243,8 @@ server {
 
   add_header Strict-Transport-Security "max-age=31536000" always;
   add_header X-Content-Type-Options "nosniff" always;
-  add_header Referrer-Policy "same-origin" always;
+  add_header Referrer-Policy $dsh_work_referrer_policy always;
+  access_log /var/log/nginx/dsh-work.access.log combined if=$dsh_work_access_log;
   client_max_body_size 50m;
   limit_conn dsh_work_conn 200;
 
@@ -1136,6 +1265,17 @@ server {
   location = /auth/workbench/logout              { proxy_pass https://dsh_work_workbench; include /etc/nginx/dsh-work-public-proxy; }
   location /auth/ { return 404; }
 
+  # 员工端语音输入（12.12）：WebSocket，须转发 Upgrade；公共片段把 Connection 清空，这里单独写全请求头。
+  location = /api/workbench/v1/speech/stream {
+    proxy_pass https://dsh_work_workbench;
+    proxy_http_version 1.1;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_read_timeout 180s;
+  }
   location /api/workbench/ {
     proxy_pass https://dsh_work_workbench;
     include /etc/nginx/dsh-work-public-proxy;

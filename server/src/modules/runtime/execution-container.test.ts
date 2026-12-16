@@ -543,15 +543,14 @@ test('real docker: a command writing past the workspace cap is stopped in the co
     argv: ['bash', '-c', script], cwd: workspace, maxOutputBytes: 4096, timeoutMs: 60_000, mayLeaveProcesses: true,
   }, new AbortController().signal)
   try {
-    // Hold at 3 simulated GiB: above the 2 GiB stop cap, below the 4 GiB
-    // terminal-failure cap. An unbounded writer can cross both while Docker/
-    // host scheduling is delayed, correctly failing the Attempt before cleanup.
-    const stopped = await run('mkdir -p work; head -c 3145728 /dev/zero > work/f; sleep 60; echo FINISHED')
+    // Slow enough that measuring and stopping finish well before the 4 GiB fail line (about 3 s after the
+    // cap); left alone, the 100 files of 128 KiB would end far above that line.
+    const stopped = await run('mkdir -p work; for i in $(seq 1 100); do head -c 131072 /dev/zero > work/f$i; sleep 0.2; done; echo FINISHED')
     assert.equal(stopped.limit, 'workspace')
     assert.doesNotMatch(stopped.stdout, /FINISHED/, 'the writer was stopped before it finished')
     assert.match(stopped.stderr, /超过上限 2 GB/)
     const written = (await measureWorkspace(join(workspace, 'work'))).bytes
-    assert.ok(written < 20 * 1024 * 1024, `stopped soon after crossing the cap (${written} bytes on disk)`)
+    assert.ok(written < 4 * 1024 * 1024, `stopped soon after crossing the cap (${written} bytes on disk)`)
     // Deleting is not stopped, and the Attempt goes on.
     const cleaned = await run('rm -rf work; echo CLEANED')
     assert.equal(cleaned.limit, undefined)

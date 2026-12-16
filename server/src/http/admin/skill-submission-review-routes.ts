@@ -33,7 +33,7 @@ export function registerSkillSubmissionReviewRoutes(router: Router, reviews: Ski
     ), 'postgres')
   })
   router.post(`${basePath}/skill-submissions/:submissionId/approve`, async (request, context) => {
-    const body = await readJsonBody<{ versionId?: unknown; visibleRoleIds?: unknown }>(request)
+    const body = await readJsonBody<{ versionId?: unknown; visibility?: unknown }>(request)
     return envelope('admin', await reviews.approve(requireRequestIdentity(context, 'admin').userId, context.params['submissionId'] ?? '', body), 'postgres')
   })
   router.post(`${basePath}/skill-submissions/:submissionId/reject`, async (request, context) => {

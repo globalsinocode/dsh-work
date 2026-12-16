@@ -8,11 +8,10 @@ import type { ExecutionAuthorizationGate } from './execution-authorization-gate.
 import type { RunEventRecorder } from './run-event-recorder.ts'
 import { tenantId, runtimeId, type OrchestrationDependencies } from './orchestration-dependencies.ts'
 
-/** 后台车道容量不足以保留交互余量时的失败说明；摘要与档案在下一次触发时重试，验证案例可重跑。 */
+/** 后台车道容量不足以保留交互余量时的失败说明；摘要在下一次触发时重试，验证案例可重跑。 */
 const backgroundCapacityMessage: Record<BackgroundLanePurpose, string> = {
   'session-summary': 'Runtime 容量不足以在保留交互余量的同时生成摘要',
   'agent-release-trial': 'Runtime 容量不足以在保留交互余量的同时运行验证案例',
-  'project-archive': 'Runtime 容量不足以在保留交互余量的同时整理项目档案',
 }
 
 /**

@@ -59,36 +59,24 @@ after(async () => {
 })
 
 // ---------------------------------------------------------------------------
-// 角色门禁（AC-30）：负责人/管理员可读，普通成员/只读成员必须类型化 403
+// 身份门禁（AC-30）：空间成员可读，非成员类型化 403
 // ---------------------------------------------------------------------------
 
-test('负责人与管理员可读空间用量；普通成员与只读成员得到类型化 403（不是 500）', async () => {
+test('空间成员都可读空间用量（成员权限相同）', async () => {
   const ws = uniqueWorkspace('roles')
   const owner = `${ws}-owner`
-  const admin = `${ws}-admin`
   const member = `${ws}-member`
-  const viewer = `${ws}-viewer`
-  for (const [id, name] of [[owner, '用量负责人'], [admin, '用量管理员'], [member, '用量普通成员'], [viewer, '用量只读成员']] as const) {
+  for (const [id, name] of [[owner, '用量创建人'], [member, '用量成员']] as const) {
     await seedUser(id, name)
   }
   await seedTeamWorkspace(ws, [
     { userId: owner, role: 'owner' },
-    { userId: admin, role: 'admin' },
     { userId: member, role: 'member' },
-    { userId: viewer, role: 'viewer' },
   ])
 
-  const forOwner = await api('GET', `/api/workbench/v1/workspaces/${ws}/usage`, { as: owner })
-  assert.equal(forOwner.status, 200, '负责人必须可读')
-  const forAdmin = await api('GET', `/api/workbench/v1/workspaces/${ws}/usage`, { as: admin })
-  assert.equal(forAdmin.status, 200, '管理员必须可读')
-
-  for (const [userId, label] of [[member, '普通成员'], [viewer, '只读成员']] as const) {
-    const denied = await api('GET', `/api/workbench/v1/workspaces/${ws}/usage`, { as: userId })
-    assert.notEqual(denied.status, 500, `${label}不得落 500（requireTeamRole 的裸 Error 必须被翻译）`)
-    assert.equal(denied.status, 403, `${label}必须 403`)
-    assert.equal(errorOf(denied)?.code, 'permission_denied', `${label}必须是类型化 403`)
-    assert.equal(errorOf(denied)?.message, '仅负责人或管理员可以查看空间用量')
+  for (const userId of [owner, member]) {
+    const response = await api('GET', `/api/workbench/v1/workspaces/${ws}/usage`, { as: userId })
+    assert.equal(response.status, 200, `${userId} 必须可读`)
   }
 })
 
@@ -134,7 +122,7 @@ test('归档空间的现任负责人/管理员仍可读取历史用量（读取�
   await seedUser(admin, '归档用量管理员')
   await seedTeamWorkspace(ws, [
     { userId: owner, role: 'owner' },
-    { userId: admin, role: 'admin' },
+    { userId: admin, role: 'member' },
   ], 'archived')
   await seedUsageEvent({ workspaceId: ws, userId: owner, daysAgo: 1, status: 'success', inputTokens: 7, outputTokens: 3 })
 
@@ -199,7 +187,7 @@ test('totals 与 daily 数值正确：多天、多状态、estimated 混排，�
   }
   await seedTeamWorkspace(ws, [
     { userId: owner, role: 'owner' },
-    { userId: admin, role: 'admin' },
+    { userId: admin, role: 'member' },
     { userId: member, role: 'member' },
   ])
   await seedTeamWorkspace(other, [{ userId: otherOwner, role: 'owner' }])
@@ -437,10 +425,10 @@ test('服务层直接调用同样执行完整门禁（防御性：不依赖路�
   ])
 
   await assert.rejects(
-    () => usage.getWorkspaceUsage({ workspaceId: ws, actorUserId: member }),
+    () => usage.getWorkspaceUsage({ workspaceId: ws, actorUserId: `${ws}-stranger` }),
     (error: unknown) => (error as { status?: number; code?: string }).status === 403
-      && (error as { code?: string }).code === 'permission_denied',
-    '服务层必须把角色不足翻译成类型化 403',
+      && (error as { code?: string }).code === 'workspace_access_denied',
+    '服务层必须把非成员翻译成类型化 403',
   )
   await assert.rejects(
     () => usage.getWorkspaceUsage({ workspaceId: `${ws}-missing`, actorUserId: member }),
@@ -720,14 +708,14 @@ async function seedUser(id: string, displayName: string) {
     ) values (${id}, ${tenantId}, ${`directory:${id}`}, ${displayName}, null, 'active', 'local', true)
   `
   await database`
-    insert into user_roles (tenant_id, user_id, role_id, source_key)
-    values (${tenantId}, ${id}, 'role-employee', 'local') on conflict do nothing
+    insert into user_roles (tenant_id, user_id, role_id)
+    values (${tenantId}, ${id}, 'role-employee') on conflict do nothing
   `
 }
 
 async function seedTeamWorkspace(
   workspaceId: string,
-  members: Array<{ userId: string; role: 'owner' | 'admin' | 'member' | 'viewer' }>,
+  members: Array<{ userId: string; role: 'owner' | 'member' }>,
   status: 'active' | 'archived' = 'active',
 ) {
   const ownerId = members[0]?.userId ?? 'U00001'

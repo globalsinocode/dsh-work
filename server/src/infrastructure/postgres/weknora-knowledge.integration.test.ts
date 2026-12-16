@@ -28,6 +28,8 @@ import { PostgresConversationRepository } from '../../modules/workbench/applicat
 import { WeKnoraDouble } from '../../testing/weknora-double.ts'
 import type { DatabaseClient } from './database.ts'
 import { createThrowawayDatabase, type ThrowawayDatabase } from './test-database.ts'
+import { approveAgentCapabilities, revokeAgentCapability } from '../../testing/capability-fixture.ts'
+import { grantRoleVisibility } from '../../testing/visibility-fixture.ts'
 
 if (!process.env.DSH_WORK_TEST_DATABASE_URL) throw new Error('DSH_WORK_TEST_DATABASE_URL 未配置')
 
@@ -54,7 +56,7 @@ before(async () => {
   database = throwaway.client
   const baseUrl = await double.start()
   const operations = new PostgresOperationsService(database)
-  agents = new PostgresAgentService(database, operations, new PostgresSkillService(database, operations))
+  agents = new PostgresAgentService(database, new PostgresSkillService(database, operations))
   conversations = new PostgresConversationRepository(database)
   const connection = new PostgresKnowledgeConnection(database, { bootstrap: { baseUrl, apiKey: double.apiKey, embeddingModelId: 'embed-1', timeoutMs: 500 } })
   await connection.ensureBootstrap()
@@ -129,10 +131,13 @@ async function publishedAgent(executionRoleIds: string[]) {
   })
   await database`update agent_versions set status = 'published' where tenant_id = ${tenantId} and id = ${created.version.id}`
   await database`
-    update agents set status = 'published', active_version_id = ${created.version.id}, draft_version_id = null,
-                      visible_role_ids = '["role-employee"]'::jsonb
+    update agents set status = 'published', active_version_id = ${created.version.id}, draft_version_id = null
      where tenant_id = ${tenantId} and id = ${created.agent.id}
   `
+  await grantRoleVisibility(database, 'agent', created.agent.id, ['role-employee'])
+  // 能力授权（RO-S3）：Agent 须已批准“检索企业知识库”。创建人能检索时开启即批准；不传角色时撤销，模拟未批准。
+  if (executionRoleIds.length) await approveAgentCapabilities(database, created.agent.id)
+  else await database`delete from agent_capability_approvals where tenant_id = ${tenantId} and agent_id = ${created.agent.id}`
   return created.version.id
 }
 
@@ -158,9 +163,9 @@ async function ask(sessionId: string, prompt: string) {
 
 const searches = () => double.requests.filter(request => request.path === '/api/v1/knowledge-search')
 
-test('迁移给带 workbench:use 的角色加上查看权限，并删除原有知识表', async () => {
+test('知识库权限码已删除（迁移 0160），原有知识表已删除', async () => {
   const [role] = await database<{ permissions: string[] }[]>`select permissions from roles where tenant_id = ${tenantId} and id = 'role-employee'`
-  assert.ok(role?.permissions.includes('knowledge:view'))
+  assert.deepEqual(role?.permissions, ['workbench:use'])
   const [tables] = await database<{ count: number }[]>`
     select count(*)::int as count from information_schema.tables
      where table_name in ('knowledge_documents', 'knowledge_sources', 'knowledge_chunks', 'run_knowledge_sources')
@@ -189,7 +194,7 @@ test('只检索所选且可见的知识库，按部门授权与“包含下级�
   const [document] = result.manifest.knowledge_context
   assert.equal(document?.excerpt, '可用库存低于安全库存时应进入预警。')
   assert.equal(document?.version, '20260801.0930')
-  assert.equal(document?.dataScope, 'knowledge:供应链制度库')
+  assert.equal(document?.source, 'knowledge:供应链制度库')
 
   assert.match(result.answer, /本次检索到的资料\n- 【1】库存安全水位规范（更新于 2026-08-01）/)
   assert.match(result.answer, /知识库“财务制度库”你已无权查看，本次未使用/)
@@ -456,13 +461,8 @@ test('R07 manual new turn preserves outage answer and has exactly one context/ci
   await assert.rejects(orchestration.retry(failed.runId, EMPLOYEE), /只有失败或已取消/)
 })
 
-test('Agent 岗位角色不具备查看级别时不检索，会话添加了知识库时提示 AI 同事未开通（WK14，功能规则第 11 节）', async () => {
-  await database`
-    insert into roles (id, tenant_id, code, name, permissions)
-    values ('role-no-knowledge', ${tenantId}, 'no_knowledge', '无知识权限', '["workbench:use"]')
-    on conflict (id) do nothing
-  `
-  const versionId = await publishedAgent(['role-no-knowledge'])
+test('Agent 未批准“检索企业知识库”时不检索，会话添加了知识库时提示 AI 同事未开通（WK14，功能规则第 11 节）', async () => {
+  const versionId = await publishedAgent([])
   const result = await ask(await session(['kb-supply'], versionId), '安全库存？')
   assert.equal(result.manifest.knowledge_status, 'skipped')
   assert.equal(result.manifest.knowledge_skipped_reason, 'agent_not_permitted')
@@ -490,22 +490,20 @@ test('原连接已更换的知识库在页脚单独提示，不说成无权查�
   assert.equal(searches().length, 0)
 })
 
-test('员工已不具备查看级别时，所选知识库按“你已无权查看”跳过（功能规则第 11 节）', async () => {
-  const sessionId = await session(['kb-supply'])
-  await database`update roles set permissions = permissions - 'knowledge:view' where tenant_id = ${tenantId} and id = 'role-employee'`
+test('维护人总能检索自己维护的知识库，不需要部门授权（RO-S5b）', async () => {
+  const sessionId = await session(['kb-finance'])
+  await database`
+    insert into external_knowledge_base_maintainers (tenant_id, knowledge_base_id, user_id) values (${tenantId}, 'kb-finance', ${EMPLOYEE})
+  `
   try {
-    // Agent 的岗位角色也是 role-employee：员工的判断在前，提示按员工无权查看。
-    const result = await ask(sessionId, '安全库存？')
-    assert.equal(result.manifest.knowledge_status, 'skipped')
-    assert.deepEqual(result.manifest.knowledge_skipped_bases, ['供应链制度库'])
-    assert.match(result.answer, /知识库“供应链制度库”你已无权查看，本次未使用。/)
+    const result = await ask(sessionId, '报销标准是什么？')
+    assert.ok(!(result.manifest.knowledge_skipped_bases ?? []).includes('财务制度库'))
+    assert.doesNotMatch(result.answer, /你已无权查看/)
+    const request = searches().at(-1)
+    assert.deepEqual((request?.body as { knowledge_base_ids: string[] }).knowledge_base_ids, ['kb-ext-finance'])
   } finally {
-    await database`
-      update roles set permissions = permissions || '["knowledge:view"]'::jsonb
-       where tenant_id = ${tenantId} and id = 'role-employee' and not permissions ? 'knowledge:view'
-    `
+    await database`delete from external_knowledge_base_maintainers where tenant_id = ${tenantId} and knowledge_base_id = 'kb-finance'`
   }
-  assert.equal(searches().length, 0)
 })
 
 // 功能规则第 11 节（KO9）：装配条件、实时复核、引用续编与审计。
@@ -534,7 +532,7 @@ test('知识检索工具续编引用序号，同一分段沿用原序号，页�
   const output = await provider.searchForTool(toolInput(result, '库存盘点与安全库存的规定'))
   assert.deepEqual(output.documents.map(document => [document.ordinal, document.title]), [[1, '库存安全水位规范'], [2, '盘点规范']])
   assert.equal(output.documents[1]?.updatedDate, '2026-05-01')
-  assert.equal(output.remainingCalls, 2)
+  assert.equal(output.remainingCalls, 5)
   const rows = await database<{ ordinal: number; source: string }[]>`
     select ordinal, source from run_knowledge_citations where tenant_id = ${tenantId} and attempt_id = ${result.attemptId} order by ordinal
   `
@@ -571,7 +569,7 @@ test('执行前检索没有结果、工具检索到时，页脚列出资料而�
 
 test('知识检索工具的次数上限、范围收窄与实时复核（KO9，KS3）', async () => {
   const result = await ask(await session(['kb-supply', 'kb-finance']), '安全库存怎么算？')
-  await assert.rejects(provider.searchForTool(toolInput(result, '安全库存', 4)), toolError('TOOL_PRECONDITION_FAILED'))
+  await assert.rejects(provider.searchForTool(toolInput(result, '安全库存', 7)), toolError('TOOL_PRECONDITION_FAILED'))
   await assert.rejects(provider.searchForTool(toolInput(result, '安全库存', 1, ['不存在的库'])), toolError('TOOL_PRECONDITION_FAILED'))
   // 只能在所选范围内收窄：财务制度库所选但不可见，按名称收窄到它时范围为空。
   await assert.rejects(provider.searchForTool(toolInput(result, '报销', 1, ['财务制度库'])), toolError('TOOL_PRECONDITION_FAILED'))
@@ -626,7 +624,7 @@ test('同一文档的另一个分段续编序号，页脚合并为一行（评�
   assert.match(footer, /本次检索到的资料\n- 【1】【2】库存安全水位规范（更新于 2026-08-01）$/)
 })
 
-test('知识检索工具：中途收回 Agent 岗位权限后拒绝；原连接已更换与无权查看分开返回（评审 PR 118）', async () => {
+test('知识检索工具：中途撤销 Agent 的知识库检索批准后拒绝；原连接已更换与无权查看分开返回（评审 PR 118）', async () => {
   const versionId = await publishedAgent(['role-employee'])
   const result = await ask(await session(['kb-supply', 'kb-finance', 'kb-supply-only'], versionId), '安全库存怎么算？')
   await database`update external_knowledge_bases set status = 'unavailable' where tenant_id = ${tenantId} and id = 'kb-supply-only'`
@@ -637,11 +635,8 @@ test('知识检索工具：中途收回 Agent 岗位权限后拒绝；原连接�
   } finally {
     await database`update external_knowledge_bases set status = 'active' where tenant_id = ${tenantId} and id = 'kb-supply-only'`
   }
-  await database`
-    delete from agent_principal_role_grants g using agent_versions av, execution_principals ep
-     where av.tenant_id = ${tenantId} and av.id = ${versionId} and ep.tenant_id = av.tenant_id and ep.agent_id = av.agent_id
-       and ep.kind = 'agent' and g.tenant_id = ep.tenant_id and g.principal_id = ep.id
-  `
+  const [{ agentId }] = await database<{ agentId: string }[]>`select agent_id as "agentId" from agent_versions where tenant_id = ${tenantId} and id = ${versionId}`
+  await revokeAgentCapability(database, agentId!, 'knowledge')
   await assert.rejects(provider.searchForTool({ ...toolInput(result, '安全库存'), agentVersionId: versionId }), toolError('TOOL_PRECONDITION_FAILED'))
 })
 

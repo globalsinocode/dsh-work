@@ -117,12 +117,9 @@ fixture.router.post('/api/workbench/v1/test/automations/:automationId/publish-ag
   if (!task.agentId) throw new Error('固定版本所属 Agent 不存在')
   const versionId = `agent-version-${randomUUID()}`
   await fixture.db.client`
-    insert into agent_versions (
-      id, tenant_id, agent_id, version, name, description, system_prompt,
-      skill_refs, web_search_enabled, project_tasks_enabled, status, created_by
-    )
-    select ${versionId}, tenant_id, agent_id, '2.0.0', name, description, system_prompt,
-           skill_refs, web_search_enabled, project_tasks_enabled, 'published', ${ownerUserId}
+    insert into agent_versions (id, tenant_id, agent_id, version, mcp_scope, status, created_by, agent_spec)
+    select ${versionId}, tenant_id, agent_id, '2.0.0', mcp_scope,
+           'published', ${ownerUserId}, jsonb_set(agent_spec, '{metadata,version}', '"2.0.0"')
       from agent_versions
      where tenant_id = ${testTenant} and id = ${task.agentVersionId}
   `

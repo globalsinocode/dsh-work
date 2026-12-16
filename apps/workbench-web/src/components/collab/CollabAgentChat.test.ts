@@ -3,6 +3,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { APP_DEVELOPER_AGENT_ID, useAppShortcutsStore } from '@/stores/app-shortcuts'
 import { useAuthStore } from '@/stores/auth'
 import { useContentStore } from '@/stores/content'
 import { useTaskStore } from '@/stores/tasks'
@@ -19,6 +20,7 @@ const api = vi.hoisted(() => ({
   resolveConversation: vi.fn(),
   getKnowledgeStatus: vi.fn(),
   getSessionKnowledgeBases: vi.fn(),
+  listAppShortcuts: vi.fn(),
 }))
 vi.mock('@/api/client', () => ({ workbenchApi: api }))
 vi.mock('@/utils/feedback', () => ({ notifyActionFailure: vi.fn(), downloadArtifactFile: vi.fn() }))
@@ -83,9 +85,24 @@ describe('CollabAgentChat (S5c 单聊)', () => {
     api.listConversationTargets.mockResolvedValue({ items: [], nextCursor: null })
     api.getRun.mockImplementation(async (id: string) => run(id, id === 'r-new' ? 's-new' : 's-old', id === 'r-new' ? '本周' : '上周'))
     const auth = useAuthStore()
-    vi.spyOn(auth, 'user', 'get').mockReturnValue({ id: 'U1', name: '林岚', title: '', department: '', avatarText: '林', role: 'employee', dataScopes: [] })
+    vi.spyOn(auth, 'user', 'get').mockReturnValue({ id: 'U1', name: '林岚', title: '', department: '', avatarText: '林', role: 'employee'})
     Element.prototype.scrollIntoView = vi.fn()
     Element.prototype.scrollTo = vi.fn()
+  })
+
+  it('UA-S1c: only the newest segment offers to authorize unused apps', async () => {
+    api.getAgentConversation.mockResolvedValue(conversation())
+    api.getRun.mockImplementation(async (id: string) => ({
+      ...run(id, id === 'r-new' ? 's-new' : 's-old', id),
+      mcpSkips: [{
+        runId: id, connectorId: 'jira', name: 'Jira', reason: 'not_authorized', skippedAt: '2026-10-22T09:00:00.000Z',
+        authorized: false, authorizable: true, scheduled: false,
+      }],
+    }))
+    const wrapper = await mountChat()
+    const buttons = (id: string) => wrapper.get(`[data-session-id="${id}"]`).findAll('[data-testid="mcp-skips"] button').length
+    expect(wrapper.findAll('[data-testid="mcp-skips"]')).toHaveLength(2)
+    expect([buttons('s-old'), buttons('s-new')]).toEqual([0, 1])
   })
 
   it('shows the sessions oldest first with “话题 · 时间” dividers', async () => {
@@ -118,6 +135,15 @@ describe('CollabAgentChat (S5c 单聊)', () => {
     await vi.waitFor(() => expect(order).toHaveLength(20))
     expect(peak).toBeLessThanOrEqual(4)
     expect(order.slice(0, 4)).toEqual(['r-0', 'r-1', 'r-2', 'r-3'])
+  })
+
+  it('reads run details even when the recent-run list already cached them, so cards from earlier rounds show', async () => {
+    // 启动时的最近执行列表不带推荐等卡片：缓存里已有终态执行也要按详情再读一次。
+    useTaskStore().upsert(run('r-new', 's-new', '列表中的本周'))
+    api.getAgentConversation.mockResolvedValue(conversation())
+    const wrapper = await mountChat()
+    expect(api.getRun).toHaveBeenCalledWith('r-new')
+    expect(wrapper.text()).toContain('回答：本周')
   })
 
   it('continues the latest session through the existing run entry', async () => {
@@ -195,7 +221,7 @@ describe('CollabAgentChat: 选用 Skill 开始新会话（MODE-E2E-18）', () =>
     api.getAgentConversation.mockResolvedValue(conversation())
     api.getSkills.mockResolvedValue([skill])
     const auth = useAuthStore()
-    vi.spyOn(auth, 'user', 'get').mockReturnValue({ id: 'U1', name: '林岚', title: '', department: '', avatarText: '林', role: 'employee', dataScopes: [] })
+    vi.spyOn(auth, 'user', 'get').mockReturnValue({ id: 'U1', name: '林岚', title: '', department: '', avatarText: '林', role: 'employee'})
     Element.prototype.scrollIntoView = vi.fn()
     Element.prototype.scrollTo = vi.fn()
   })
@@ -275,5 +301,42 @@ describe('CollabAgentChat: 选用 Skill 开始新会话（MODE-E2E-18）', () =>
     await submit(wrapper, '继续')
     expect(start).toHaveBeenCalled()
     expect(useContentStore().skills.map(item => item.id)).toEqual(['skill-report'])
+  })
+
+  it('refreshes app shortcuts when an app-developer run finishes, and skips for other agents', async () => {
+    const runningTask = { ...run('r-new', 's-new', '做个报名表'), status: 'running' as const }
+    api.getAgentConversation.mockResolvedValue(conversation({
+      agent: { id: APP_DEVELOPER_AGENT_ID, name: '应用开发专家', description: '制作应用', version: '1.0.0', available: true },
+    }))
+    api.getRun.mockImplementation(async (id: string) => id === 'r-new' ? runningTask : run(id, 's-old', '上周'))
+    api.listAppShortcuts.mockResolvedValue({
+      items: [{
+        id: 's1', appKey: 'team-signup', name: '团建报名', url: 'https://ferry.example.com/apps/team-signup',
+        description: '', sourceSessionId: 's-new', sourceRunId: 'r-new', createdAt: '', updatedAt: '',
+      }],
+    })
+
+    await mountChat({ agentId: APP_DEVELOPER_AGENT_ID })
+    const taskStore = useTaskStore()
+    const appShortcuts = useAppShortcutsStore()
+    expect(api.listAppShortcuts).not.toHaveBeenCalled()
+
+    taskStore.getTask('r-new')!.status = 'succeeded'
+    await flushPromises()
+    expect(api.listAppShortcuts).toHaveBeenCalledTimes(1)
+    expect(appShortcuts.hasItems).toBe(true)
+
+    // 普通 AI 同事完成时不刷新个人应用目录。
+    api.listAppShortcuts.mockClear()
+    const otherRunning = { ...run('r-other', 's-other', '查库存'), status: 'running' as const }
+    api.getAgentConversation.mockResolvedValue(conversation({
+      items: [segment('s-other', 'r-other', '查库存', '2026-10-22T09:00:00.000Z')],
+      continueSessionId: 's-other',
+    }))
+    api.getRun.mockResolvedValue(otherRunning)
+    await mountChat({ agentId: 'agent-x' })
+    taskStore.getTask('r-other')!.status = 'succeeded'
+    await flushPromises()
+    expect(api.listAppShortcuts).not.toHaveBeenCalled()
   })
 })

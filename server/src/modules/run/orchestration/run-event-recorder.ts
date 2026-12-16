@@ -206,7 +206,7 @@ export class RunEventRecorder {
       await this.deps.operations?.appendAudit('system', 'run.failed', run.id, 'failed', event.trace_id, code)
       if (!run.sessionId) await this.onSystemRunTerminal(run, 'failed', '')
       // 项目空间 S4：任务对话中的执行失败累计，连续失败时暂停定时执行（非任务对话时无操作）。
-      else void this.deps.projectTasks?.noteTaskRunTerminal?.(run.sessionId, 'failed')
+      else void this.deps.projectTasks?.noteTaskRunTerminal?.(run.sessionId, 'failed', { id: run.id, requestedBy: run.requestedBy })
     } else if (event.event_type === 'run.completed') {
       const attempt = await this.deps.runs.getAttempt(tenantId, event.attempt_id)
       const assistantOutput = this.assistantOutputs.get(event.attempt_id) ?? ''
@@ -230,12 +230,11 @@ export class RunEventRecorder {
       })
       await this.deps.operations?.appendAudit('system', 'run.completed', run.id, 'success', event.trace_id, 'DSH Runtime 执行完成')
       // EX-02：会话 Run 结束后按需在后台生成摘要；无 Session 的 Run 可能就是摘要运行本身。
-      // 项目空间 S2：任务线程的一次执行成功后交给档案员整理（非任务线程时无操作）。
       if (run.sessionId) {
         void this.deps.sessionSummaries?.scheduleAfterRun(run)
-        // 引用页脚是给读者的出处说明，不是任务成果，不进入档案。
-        void this.deps.projectArchivist?.afterTaskRun(run, this.modelOutputs.get(event.attempt_id) ?? assistantOutput)
-        void this.deps.projectTasks?.noteTaskRunTerminal?.(run.sessionId, 'succeeded')
+        void this.deps.projectTasks?.noteTaskRunTerminal?.(run.sessionId, 'succeeded', {
+          id: run.id, requestedBy: run.requestedBy, output: this.modelOutputs.get(event.attempt_id) ?? assistantOutput,
+        })
       } else await this.onSystemRunTerminal(run, 'succeeded', assistantOutput)
       this.assistantOutputs.delete(event.attempt_id)
       this.modelOutputs.delete(event.attempt_id)
@@ -263,10 +262,9 @@ export class RunEventRecorder {
     }
   }
 
-  /** 无 Session 的系统运行（档案整理、会话摘要）结束时，交给对应入口保存结果。 */
+  /** 无 Session 的系统运行（会话摘要）结束时，交给对应入口保存结果。 */
   private async onSystemRunTerminal(run: RunRecord, status: 'succeeded' | 'failed' | 'cancelled', output: string) {
     if (await this.deps.promptEnhancements?.onRunTerminal(run, status, output)) return
-    if (await this.deps.projectArchivist?.onRunTerminal(run, status, output)) return
     await this.deps.sessionSummaries?.onRunTerminal(run, status, output)
   }
 

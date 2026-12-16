@@ -143,6 +143,7 @@ describe('elapsed time', () => {
   it('labels tools with plain names', () => {
     expect(toolActionLabel('read')).toBe('读取文件')
     expect(toolActionLabel('python_execute', true)).toBe('正在运行 Python')
+    expect(toolActionLabel('delegate_task', true)).toBe('正在委派子任务')
     expect(toolActionLabel('mes.progress', true)).toBe('正在调用 mes.progress')
   })
 })

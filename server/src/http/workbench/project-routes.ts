@@ -1,10 +1,7 @@
 import type { PostgresAuthorizationService } from '../../modules/authorization/postgres-authorization-service.ts'
-import type { PostgresProjectArchiveService } from '../../modules/workbench/application/postgres-project-archive-service.ts'
 import type { PostgresProjectService } from '../../modules/workbench/application/postgres-project-service.ts'
 import {
   projectAllRoles as allRoles,
-  projectGovernanceRoles as governanceRoles,
-  projectWriterRoles as writerRoles,
 } from '../../domain/project-roles.ts'
 import {
   envelope,
@@ -20,17 +17,15 @@ import { requireTeamActor } from './workspace-member-routes.ts'
 
 const basePath = '/api/workbench/v1'
 const projectOnly = { teamOnlyMessage: '仅项目空间支持简报与任务' }
-const archiveOnly = { teamOnlyMessage: '仅项目空间支持项目档案' }
 
 /**
- * 项目空间 S1/S2：项目简报、项目任务与项目档案（docs/design/project-space-plan.md 第 4～7 节）。
+ * 项目空间 S1：项目简报与项目任务（docs/design/project-space-plan.md 第 4～6 节；项目档案已于 2026-12 下线）。
  * 读取走读取轨（归档空间现任成员可读），写入走执行轨；服务层在事务内复核角色与空间状态。
  */
 export function registerProjectRoutes(
   router: Router,
   projects: PostgresProjectService,
   authorization: PostgresAuthorizationService,
-  archive: PostgresProjectArchiveService,
 ) {
   router.get(`${basePath}/workspaces/:workspaceId/brief`, async (_request, context) => {
     const identity = requireRequestIdentity(context, 'workbench')
@@ -42,7 +37,7 @@ export function registerProjectRoutes(
   router.put(`${basePath}/workspaces/:workspaceId/brief`, async (request, context) => {
     const identity = requireRequestIdentity(context, 'workbench')
     const workspaceId = context.params['workspaceId'] ?? ''
-    await requireTeamActor(authorization, identity, workspaceId, governanceRoles, projectOnly)
+    await requireTeamActor(authorization, identity, workspaceId, allRoles, projectOnly)
     const body = await readObject(request)
     return envelope('workbench', await projects.saveBrief(workspaceId, identity.userId, {
       content: body.content,
@@ -78,7 +73,7 @@ export function registerProjectRoutes(
   router.post(`${basePath}/workspaces/:workspaceId/project-tasks`, async (request, context) => {
     const identity = requireRequestIdentity(context, 'workbench')
     const workspaceId = context.params['workspaceId'] ?? ''
-    await requireTeamActor(authorization, identity, workspaceId, [...writerRoles], projectOnly)
+    await requireTeamActor(authorization, identity, workspaceId, [...allRoles], projectOnly)
     const body = await readObject(request)
     const task = await projects.createTask(workspaceId, identity.userId, {
       title: body.title,
@@ -96,7 +91,7 @@ export function registerProjectRoutes(
   router.patch(`${basePath}/workspaces/:workspaceId/project-tasks/:taskId`, async (request, context) => {
     const identity = requireRequestIdentity(context, 'workbench')
     const workspaceId = context.params['workspaceId'] ?? ''
-    await requireTeamActor(authorization, identity, workspaceId, [...writerRoles], projectOnly)
+    await requireTeamActor(authorization, identity, workspaceId, [...allRoles], projectOnly)
     const body = await readObject(request)
     return envelope('workbench', await projects.updateTask(workspaceId, context.params['taskId'] ?? '', identity.userId, {
       title: body.title,
@@ -111,7 +106,7 @@ export function registerProjectRoutes(
   router.delete(`${basePath}/workspaces/:workspaceId/project-tasks/:taskId`, async (_request, context) => {
     const identity = requireRequestIdentity(context, 'workbench')
     const workspaceId = context.params['workspaceId'] ?? ''
-    await requireTeamActor(authorization, identity, workspaceId, [...writerRoles], projectOnly)
+    await requireTeamActor(authorization, identity, workspaceId, [...allRoles], projectOnly)
     await projects.removeTask(workspaceId, context.params['taskId'] ?? '', identity.userId)
     return envelope('workbench', { removed: true }, 'postgres')
   })
@@ -119,7 +114,7 @@ export function registerProjectRoutes(
   router.post(`${basePath}/workspaces/:workspaceId/project-tasks/:taskId/start`, async (request, context) => {
     const identity = requireRequestIdentity(context, 'workbench')
     const workspaceId = context.params['workspaceId'] ?? ''
-    await requireTeamActor(authorization, identity, workspaceId, [...writerRoles], projectOnly)
+    await requireTeamActor(authorization, identity, workspaceId, [...allRoles], projectOnly)
     const body = await readObject(request)
     const headerKey = request.headers['idempotency-key']
     const task = await projects.startAgentTask(workspaceId, context.params['taskId'] ?? '', identity.userId, {
@@ -134,7 +129,7 @@ export function registerProjectRoutes(
   router.post(`${basePath}/workspaces/:workspaceId/project-tasks/:taskId/status`, async (request, context) => {
     const identity = requireRequestIdentity(context, 'workbench')
     const workspaceId = context.params['workspaceId'] ?? ''
-    await requireTeamActor(authorization, identity, workspaceId, [...writerRoles], projectOnly)
+    await requireTeamActor(authorization, identity, workspaceId, [...allRoles], projectOnly)
     const body = await readObject(request)
     return envelope('workbench', await projects.setTaskStatus(workspaceId, context.params['taskId'] ?? '', identity.userId, {
       status: body.status,
@@ -143,48 +138,34 @@ export function registerProjectRoutes(
     }), 'postgres')
   })
 
+  // 当前进展：一句话，显示在任务列表与详情；成员都可更新。
+  router.put(`${basePath}/workspaces/:workspaceId/project-tasks/:taskId/progress`, async (request, context) => {
+    const identity = requireRequestIdentity(context, 'workbench')
+    const workspaceId = context.params['workspaceId'] ?? ''
+    await requireTeamActor(authorization, identity, workspaceId, [...allRoles], projectOnly)
+    const body = await readObject(request)
+    return envelope('workbench', await projects.setTaskProgress(workspaceId, context.params['taskId'] ?? '', identity.userId, {
+      progress: body.progress,
+    }), 'postgres')
+  })
+
+  // TK-S2：更改跟进人（默认创建人）；成员都可更改。
+  router.put(`${basePath}/workspaces/:workspaceId/project-tasks/:taskId/follower`, async (request, context) => {
+    const identity = requireRequestIdentity(context, 'workbench')
+    const workspaceId = context.params['workspaceId'] ?? ''
+    await requireTeamActor(authorization, identity, workspaceId, [...allRoles], projectOnly)
+    const body = await readObject(request)
+    return envelope('workbench', await projects.setTaskFollower(workspaceId, context.params['taskId'] ?? '', identity.userId, {
+      userId: body.userId,
+    }), 'postgres')
+  })
+
   // S4：恢复因连续失败或规则设置人失效而暂停的定时执行。
   router.post(`${basePath}/workspaces/:workspaceId/project-tasks/:taskId/schedule/resume`, async (_request, context) => {
     const identity = requireRequestIdentity(context, 'workbench')
     const workspaceId = context.params['workspaceId'] ?? ''
-    await requireTeamActor(authorization, identity, workspaceId, [...writerRoles], projectOnly)
+    await requireTeamActor(authorization, identity, workspaceId, [...allRoles], projectOnly)
     return envelope('workbench', await projects.resumeTaskSchedule(workspaceId, context.params['taskId'] ?? '', identity.userId), 'postgres')
-  })
-
-  router.get(`${basePath}/workspaces/:workspaceId/project-archive`, async (_request, context) => {
-    const identity = requireRequestIdentity(context, 'workbench')
-    const workspaceId = context.params['workspaceId'] ?? ''
-    await requireTeamActor(authorization, identity, workspaceId, [...allRoles], { ...archiveOnly, allowArchived: true })
-    return envelope('workbench', await archive.getArchive(workspaceId, identity.userId), 'postgres')
-  })
-
-  router.put(`${basePath}/workspaces/:workspaceId/project-archive`, async (request, context) => {
-    const identity = requireRequestIdentity(context, 'workbench')
-    const workspaceId = context.params['workspaceId'] ?? ''
-    await requireTeamActor(authorization, identity, workspaceId, [...writerRoles], archiveOnly)
-    const body = await readObject(request)
-    return envelope('workbench', await archive.saveArchive(workspaceId, identity.userId, {
-      baseVersionNo: body.baseVersionNo,
-      items: body.items,
-    }), 'postgres')
-  })
-
-  router.get(`${basePath}/workspaces/:workspaceId/project-archive/versions`, async (_request, context) => {
-    const identity = requireRequestIdentity(context, 'workbench')
-    const workspaceId = context.params['workspaceId'] ?? ''
-    await requireTeamActor(authorization, identity, workspaceId, [...allRoles], { ...archiveOnly, allowArchived: true })
-    return envelope('workbench', await archive.listVersions(workspaceId, identity.userId), 'postgres')
-  })
-
-  router.post(`${basePath}/workspaces/:workspaceId/project-archive/rollback`, async (request, context) => {
-    const identity = requireRequestIdentity(context, 'workbench')
-    const workspaceId = context.params['workspaceId'] ?? ''
-    await requireTeamActor(authorization, identity, workspaceId, [...writerRoles], archiveOnly)
-    const body = await readObject(request)
-    return envelope('workbench', await archive.rollbackArchive(workspaceId, identity.userId, {
-      versionNo: body.versionNo,
-      baseVersionNo: body.baseVersionNo,
-    }), 'postgres')
   })
 }
 

@@ -17,6 +17,8 @@ import { testApiAuthenticator } from '../../server/src/testing/test-identity.ts'
 import { envelope, Router, requireRequestIdentity } from '../../server/src/http/router.ts'
 import { registerSkillRoutes } from '../../server/src/http/admin/skill-routes.ts'
 import { registerSkillSubmissionReviewRoutes } from '../../server/src/http/admin/skill-submission-review-routes.ts'
+import { registerVisibilityRoutes } from '../../server/src/http/admin/visibility-routes.ts'
+import { listVisibilityOptions } from '../../server/src/modules/authorization/visibility-options.ts'
 import { PostgresAuthorizationService } from '../../server/src/modules/authorization/postgres-authorization-service.ts'
 import { PostgresOperationsService } from '../../server/src/modules/admin/application/postgres-operations-service.ts'
 import { PostgresRunRepository } from '../../server/src/modules/run/postgres-run-repository.ts'
@@ -109,7 +111,7 @@ router.get(`${base}/session`, (_request, context) => {
 })
 router.get(`${base}/identity/roles`, async () => envelope('admin', await database.client`
   select id, code, name, description, status, permissions,
-    '[]'::jsonb as "dataScopes", 0 as "userCount", false as system, now() as "updatedAt"
+    0 as "userCount", false as system, now() as "updatedAt"
     from roles where tenant_id = ${tenantId} and status = 'active' order by name
 `, 'postgres'))
 for (const path of ['tasks', 'runtimes', 'workspaces', 'health', 'usage', 'assistant/sessions', 'connectors']) {
@@ -118,6 +120,7 @@ for (const path of ['tasks', 'runtimes', 'workspaces', 'health', 'usage', 'assis
 router.get(`${base}/platform-status`, () => envelope('admin', { mode: 'test', identity: 'prototype', persistence: 'postgres', runtime: 'synthetic' }, 'postgres'))
 registerSkillRoutes(router, skills, async () => ({ skills: [], scenarios: [], disabledBuiltinSkills: [] }))
 registerSkillSubmissionReviewRoutes(router, reviews)
+registerVisibilityRoutes(router, { list: () => listVisibilityOptions(database.client) })
 
 // 测试接口：清空并准备两条待审核提交；读取提交人看到的结论（P1 浏览器只走管理端，员工卡片由集成测试覆盖）。
 router.post(`${base}/test/skill-submissions/fixture`, async () => {

@@ -1,0 +1,9 @@
+/* 验证与发布各卡片共用的版式。 */
+.validation-card { margin-bottom: 14px; padding: 18px; }
+.card-head { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 10px; margin-bottom: 10px; }
+.card-head h3 { margin: 2px 0 0; color: var(--color-text-heading); font-size: var(--font-size-body); }
+.card-head__title { display: flex; align-items: baseline; flex-wrap: wrap; gap: 10px; min-width: 0; }
+.card-head__title span { color: var(--color-text-muted); font-size: var(--font-size-badge); overflow-wrap: anywhere; }
+.hint { margin: 6px 0 0; color: var(--color-text-muted); font-size: var(--font-size-badge); line-height: 1.55; }
+.mono { font-family: monospace; }
+.section-alert { margin: 10px 0; }

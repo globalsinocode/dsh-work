@@ -9,7 +9,6 @@ import { registerDingTalkBindingRoutes } from '../../http/workbench/dingtalk-bin
 import { PostgresDingTalkSelfBindingService } from './dingtalk/dingtalk-self-service.ts'
 import { envelope, requireRequestIdentity, Router } from '../../http/router.ts'
 import { DingTalkDirectoryDouble } from '../../testing/dingtalk-double.ts'
-import { IdentityAdministrationService } from './administration-service.ts'
 import { loadIdentityConfiguration } from './config.ts'
 import { DingTalkAuthService } from './dingtalk/dingtalk-auth-service.ts'
 import { loadDingTalkConfiguration } from './dingtalk/dingtalk-config.ts'
@@ -25,7 +24,6 @@ const publicOrigin = `http://${publicHost}`
 let origin: string
 let database: ThrowawayDatabase
 let local: LocalAuthService
-let administration: IdentityAdministrationService
 let dingtalk: DingTalkDirectoryDouble
 let server: Server
 let adminId: string
@@ -50,7 +48,6 @@ before(async () => {
   dingtalk = new DingTalkDirectoryDouble('ding-corp-test').addDepartment(11, '销售部').addDepartment(12, '华东区')
   const settings = staticDingTalkSettings(dingtalkConfig, dingtalk)
   local = new LocalAuthService(config, database.client, settings)
-  administration = new IdentityAdministrationService(database.client)
   adminId = (await local.bootstrap({ username: 'dt.admin@example.invalid', name: '钉钉管理员', password })).userId
   registerLocalAuthRoutes(router, local)
   registerDingTalkAuthRoutes(router, new DingTalkAuthService(config, database.client, settings), local)
@@ -85,7 +82,6 @@ async function call(path: string, options: { method?: string; cookie?: string; b
 async function employee(options: { mustChangePassword?: boolean } = {}) {
   const username = `dt.employee.${++sequence}@example.invalid`
   const { userId } = await local.createAccount({ username, name: `员工${sequence}`, password }, adminId)
-  await administration.grantRole({ userId, roleId: 'role-employee', actorId: adminId })
   if (!options.mustChangePassword) await database.client`update local_user_credentials set must_change_password = false where user_id = ${userId}`
   return { userId, username }
 }

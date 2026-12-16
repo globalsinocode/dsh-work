@@ -33,6 +33,6 @@ onBeforeUnmount(()=>{generation++})
  <WorkspaceDetailView v-if="ready" v-bind="$attrs">
   <template v-for="(_, name) in $slots" #[name]="scope"><slot :name="name" v-bind="scope ?? {}" /></template>
  </WorkspaceDetailView>
- <el-result v-else-if="error" icon="warning" :title="error"><template #extra><el-button @click="load">重试</el-button><el-button @click="router.push('/workspaces')">返回项目空间</el-button></template></el-result>
+ <el-result v-else-if="error" icon="warning" :title="error"><template #extra><el-button @click="load">重试</el-button><el-button @click="router.push('/c/groups')">返回群组</el-button></template></el-result>
  <el-skeleton v-else :rows="6" animated />
 </template>

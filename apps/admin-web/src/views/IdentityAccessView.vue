@@ -9,6 +9,7 @@ import { useListPagination } from '@/composables/use-list-pagination'
 import { useAuthStore } from '@/stores/auth'
 import DingTalkBindingPanel from '@/components/dingtalk/DingTalkBindingPanel.vue'
 import RolePermissionEditor from '@/components/RolePermissionEditor.vue'
+import VisibleResourceTable from '@/components/VisibleResourceTable.vue'
 import { permissionTags, permissionsBeyond } from '@/utils/admin-modules'
 import { dingtalkBoundBy, dingtalkRevokeReason, dingtalkStatusLabel, dingtalkStatusTag } from '@/utils/dingtalk'
 import type {
@@ -16,6 +17,7 @@ import type {
   IdentityRoleSummary,
   IdentityUserPage,
   IdentityUserSummary,
+  VisibleResource,
   LocalPermissionDefinition,
   OrganizationDepartment,
 } from '@/types/domain'
@@ -61,7 +63,6 @@ const activeTab = ref<'users' | 'roles'>('users')
 const selectedUser = ref<IdentityUserSummary>()
 const userDrawerOpen = ref(false)
 const selectedRoleId = ref('')
-const userScopes = ref<string[]>([])
 const roleDialogOpen = ref(false)
 const editingRole = ref<IdentityRoleSummary>()
 const roleForm = reactive({
@@ -70,11 +71,13 @@ const roleForm = reactive({
   description: '',
   status: 'active' as 'active' | 'disabled',
   permissions: [] as string[],
-  dataScopes: [] as string[],
 })
 
+/** 内置角色（RO-S4）：平台管理员与员工；员工由系统自动持有，不分配也不移除。 */
+const EMPLOYEE_ROLE = 'role-employee'
 const assignableRoles = computed(() => roles.value.filter(role => (
   role.status === 'active'
+  && role.id !== EMPLOYEE_ROLE
   && !selectedUser.value?.roles.some(assigned => assigned.id === role.id)
   // 只列出不超过操作人自身的角色（功能规则第 13 节），服务端同样复核。
   && (authStore.platformAdmin || permissionsBeyond(role.permissions, authStore.permissions).length === 0)
@@ -85,8 +88,8 @@ const permissionNames = computed(() => Object.fromEntries(permissionDefinitions.
  * 平台管理员角色只有平台管理员能改；含操作人没有的权限的角色只读。
  */
 function roleLockReason(role: IdentityRoleSummary) {
+  if (role.system) return '内置'
   if (!authStore.canManageIdentity || authStore.platformAdmin) return ''
-  if (role.id === 'role-platform-admin') return '仅平台管理员可改'
   return permissionsBeyond(role.permissions, authStore.permissions).length ? '含你没有的权限' : ''
 }
 const editingRoleLocked = computed(() => !authStore.canManageIdentity || Boolean(editingRole.value && roleLockReason(editingRole.value)))
@@ -95,15 +98,17 @@ function userLockReason(user: IdentityUserSummary | undefined) {
   if (!user || authStore.platformAdmin) return ''
   if (user.id === authStore.user.id) return '不能操作自己的账号'
   // 与服务端 assertCanManageUser 同一口径：本地授予的任一角色含 admin:* 即为平台管理员；只看启用的角色。
-  // 数据范围的比较只在服务端做，前端放行后仍可能被拒绝并提示原因。
   const localIds = new Set(user.roles.map(role => role.id))
-  const roleIds = new Set([...localIds, ...(user.departmentRoles ?? []).map(role => role.id)])
-  const heldRoles = roles.value.filter(role => roleIds.has(role.id) && role.status === 'active')
+  const heldRoles = roles.value.filter(role => localIds.has(role.id) && role.status === 'active')
   if (localIds.has('role-platform-admin') || heldRoles.some(role => localIds.has(role.id) && role.permissions.includes('admin:*'))) {
     return '平台管理员的账号只有平台管理员可以操作'
   }
   const held = heldRoles.flatMap(role => role.permissions)
   return permissionsBeyond(held, authStore.permissions).length ? '对方的权限比你高，不能操作这个账号' : ''
+}
+/** 员工的管理类角色：“员工”人人都有，不单独显示。 */
+function managementRoles(user: IdentityUserSummary) {
+  return user.roles.filter(role => role.id !== EMPLOYEE_ROLE)
 }
 const selectedUserLockReason = computed(() => userLockReason(selectedUser.value))
 const canManageSelectedUser = computed(() => authStore.canManageIdentity && !selectedUserLockReason.value)
@@ -265,11 +270,30 @@ async function toggleAccountStatus() {
   }
 }
 
+// 可以使用（RO-S4b）：打开员工详情时读取经全体员工、本人或所在部门可见的资源。
+const usable = ref<VisibleResource[]>([])
+const usableLoading = ref(false)
+let usableRequest = 0
+
+async function loadUsable(userId: string) {
+  const request = ++usableRequest
+  usable.value = []
+  usableLoading.value = true
+  try {
+    const items = await adminApi.userUsableResources(userId)
+    if (request === usableRequest) usable.value = items
+  } catch {
+    if (request === usableRequest) usable.value = []
+  } finally {
+    if (request === usableRequest) usableLoading.value = false
+  }
+}
+
 function openUser(user: IdentityUserSummary) {
   selectedUser.value = user
   selectedRoleId.value = ''
-  userScopes.value = [...user.dataScopes]
   userDrawerOpen.value = true
+  void loadUsable(user.id)
 }
 
 async function grantRole() {
@@ -309,20 +333,6 @@ async function revokeRole(role: IdentityUserSummary['roles'][number]) {
   }
 }
 
-async function saveUserScopes() {
-  if (!selectedUser.value || !authStore.canManageIdentity) return
-  saving.value = true
-  try {
-    const user = await adminApi.replaceIdentityUserScopes(selectedUser.value.id, userScopes.value)
-    replaceUser(user)
-    ElMessage.success('用户数据范围已保存')
-  } catch (cause) {
-    showMutationError(cause, '数据范围保存失败')
-  } finally {
-    saving.value = false
-  }
-}
-
 async function revokeSessions() {
   if (!selectedUser.value || !authStore.canManageIdentity) return
   const confirmed = await ElMessageBox.confirm(
@@ -348,7 +358,7 @@ async function revokeSessions() {
 function openCreateRole() {
   editingRole.value = undefined
   Object.assign(roleForm, {
-    code: '', name: '', description: '', status: 'active', permissions: [], dataScopes: [],
+    code: '', name: '', description: '', status: 'active', permissions: [],
   })
   roleDialogOpen.value = true
 }
@@ -361,7 +371,6 @@ function openEditRole(role: IdentityRoleSummary) {
     description: role.description,
     status: role.status,
     permissions: [...role.permissions],
-    dataScopes: [...role.dataScopes],
   })
   roleDialogOpen.value = true
 }
@@ -376,14 +385,12 @@ async function saveRole() {
         description: roleForm.description,
         status: roleForm.status,
         permissions: roleForm.permissions,
-        dataScopes: roleForm.dataScopes,
       })
     } else {
       await adminApi.createIdentityRole({
         name: roleForm.name,
         description: roleForm.description,
         permissions: roleForm.permissions,
-        dataScopes: roleForm.dataScopes,
       })
     }
     await Promise.all([refreshRoles(), refreshUsers()])
@@ -452,13 +459,11 @@ function replaceUser(user: IdentityUserSummary) {
   const index = users.value.findIndex(item => item.id === user.id)
   if (index >= 0) users.value[index] = user
   selectedUser.value = user
-  userScopes.value = [...user.dataScopes]
 }
 
 function refreshSelectedUser() {
   if (!selectedUser.value) return
   selectedUser.value = users.value.find(user => user.id === selectedUser.value?.id)
-  if (selectedUser.value) userScopes.value = [...selectedUser.value.dataScopes]
 }
 
 function formatDate(value: string | null | undefined) {
@@ -499,8 +504,8 @@ onMounted(() => void load())
           <dd><strong class="overview-stat__value">{{ userSummary.synchronized }}</strong><small>{{ userSummary.active }} 个有效账号</small></dd>
         </div>
         <div class="overview-stat">
-          <dt>已授权员工</dt>
-          <dd><strong class="overview-stat__value">{{ userSummary.authorized }}</strong><small>至少具有一个本地角色</small></dd>
+          <dt>管理者</dt>
+          <dd><strong class="overview-stat__value">{{ userSummary.authorized }}</strong></dd>
         </div>
         <div class="overview-stat">
           <dt>本地角色</dt>
@@ -560,11 +565,10 @@ onMounted(() => void load())
               </template>
             </el-table-column>
             <el-table-column prop="department" label="组织 / 部门" min-width="140" show-overflow-tooltip />
-            <el-table-column label="本地角色" min-width="180">
+            <el-table-column label="管理权限" min-width="180">
               <template #default="scope">
-                <div v-if="scope.row.roles.length || scope.row.departmentRoles?.length" class="tag-list">
-                  <el-tag v-for="role in scope.row.roles" :key="role.id" effect="plain" :type="role.status === 'active' ? 'primary' : 'info'">{{ role.name }}</el-tag>
-                  <el-tag v-for="role in scope.row.departmentRoles ?? []" :key="role.grantId" effect="plain" type="info" :title="`来自部门“${role.departmentName}”`">{{ role.name }}（部门）</el-tag>
+                <div v-if="managementRoles(scope.row).length" class="tag-list">
+                  <el-tag v-for="role in managementRoles(scope.row)" :key="role.id" effect="plain" :type="role.status === 'active' ? 'primary' : 'info'">{{ role.name }}</el-tag>
                 </div>
                 <span v-else class="empty-value">尚未授权</span>
               </template>
@@ -592,16 +596,16 @@ onMounted(() => void load())
       <el-tab-pane label="角色与权限" name="roles">
         <section class="content-panel role-toolbar">
           <div><strong>本地角色</strong><span>角色权限由 dsh-work 管理，变更后立即重新计算。</span></div>
-          <el-button v-if="authStore.canManageIdentity" type="primary" @click="openCreateRole">新建角色</el-button>
+          <el-button v-if="authStore.canManageIdentity" type="primary" @click="openCreateRole">新建模块管理员角色</el-button>
         </section>
         <section class="content-panel content-panel--flush">
           <el-table v-loading="loading" class="data-table" :data="pagedRoles" empty-text="暂无角色">
             <el-table-column label="角色" min-width="210"><template #default="scope"><div class="role-cell"><strong>{{ scope.row.name }}</strong><code>{{ scope.row.code }}</code></div></template></el-table-column>
             <el-table-column label="功能权限" min-width="300"><template #default="scope"><div class="tag-list"><el-tag v-for="tag in permissionTags(scope.row.permissions, permissionNames)" :key="tag" effect="plain">{{ tag }}</el-tag><span v-if="!scope.row.permissions.length" class="empty-value">未配置</span></div></template></el-table-column>
-            <el-table-column label="数据范围" min-width="230"><template #default="scope"><span class="scope-copy">{{ scope.row.dataScopes.join('、') || '未配置' }}</span></template></el-table-column>
-            <el-table-column prop="userCount" label="有效员工" width="100" align="center" />
+            <el-table-column label="持有人" width="150"><template #default="scope">{{ scope.row.id === EMPLOYEE_ROLE ? '全部在职员工' : `${scope.row.userCount} 人` }}</template></el-table-column>
+            <el-table-column label="类型" width="100"><template #default="scope">{{ scope.row.system ? '内置' : '按需新增' }}</template></el-table-column>
             <el-table-column label="状态" width="90"><template #default="scope"><el-tag :type="scope.row.status === 'active' ? 'success' : 'info'" effect="plain">{{ scope.row.status === 'active' ? '启用' : '停用' }}</el-tag></template></el-table-column>
-            <el-table-column label="操作" width="150" fixed="right"><template #default="scope"><div class="role-actions"><el-button link type="primary" @click="openEditRole(scope.row)">{{ authStore.canManageIdentity && !roleLockReason(scope.row) ? '配置' : '查看' }}</el-button><span v-if="roleLockReason(scope.row)" class="role-lock-reason">{{ roleLockReason(scope.row) }}</span></div></template></el-table-column>
+            <el-table-column label="操作" width="150" fixed="right"><template #default="scope"><div class="role-actions"><el-button v-if="!scope.row.system" link type="primary" @click="openEditRole(scope.row)">{{ authStore.canManageIdentity && !roleLockReason(scope.row) ? '配置' : '查看' }}</el-button><span v-if="roleLockReason(scope.row) && !scope.row.system" class="role-lock-reason">{{ roleLockReason(scope.row) }}</span></div></template></el-table-column>
           </el-table>
           <div class="table-footer identity-pagination">
             <span>第 {{ rolePage }} 页，共 {{ roles.length }} 个角色</span>
@@ -674,28 +678,28 @@ onMounted(() => void load())
         />
 
         <section class="drawer-section">
-          <div class="drawer-section__heading"><div><strong>角色</strong><span>决定可用功能和角色数据范围</span></div></div>
+          <div class="drawer-section__heading"><div><strong>角色</strong></div></div>
           <div class="assigned-roles">
-            <div v-for="role in selectedUser.roles" :key="role.id" class="assigned-role">
+            <div class="assigned-role">
+              <span><strong>员工</strong></span>
+            </div>
+            <div v-for="role in managementRoles(selectedUser)" :key="role.id" class="assigned-role">
               <span><strong>{{ role.name }}</strong><code>{{ role.code }}</code></span>
               <el-button v-if="canManageSelectedUser" link type="danger" :disabled="saving" @click="revokeRole(role)">移除</el-button>
             </div>
-            <div v-for="role in selectedUser.departmentRoles ?? []" :key="role.grantId" class="assigned-role">
-              <span><strong>{{ role.name }}</strong><code>{{ role.code }}</code></span>
-              <el-tag effect="plain" type="info">来自部门“{{ role.departmentName }}”，在组织架构中修改</el-tag>
-            </div>
-            <el-empty v-if="!selectedUser.roles.length && !selectedUser.departmentRoles?.length" :image-size="56" description="尚未分配本地角色" />
           </div>
           <div v-if="canManageSelectedUser" class="inline-form">
             <el-select v-model="selectedRoleId" aria-label="选择要分配的角色" filterable placeholder="选择要分配的角色"><el-option v-for="role in assignableRoles" :key="role.id" :label="role.name" :value="role.id" /></el-select>
-            <el-button type="primary" :loading="saving" :disabled="!selectedRoleId" @click="grantRole">分配角色</el-button>
+            <el-button type="primary" :loading="saving" :disabled="!selectedRoleId" @click="grantRole">设为管理者</el-button>
           </div>
         </section>
 
-        <section class="drawer-section">
-          <div class="drawer-section__heading"><div><strong>用户数据范围</strong><span>与角色数据范围合并，不覆盖角色授权</span></div></div>
-          <el-select v-model="userScopes" multiple filterable allow-create default-first-option :disabled="!canManageSelectedUser" placeholder="例如 region:east"><el-option v-for="scope in userScopes" :key="scope" :label="scope" :value="scope" /></el-select>
-          <div v-if="canManageSelectedUser" class="drawer-section__actions"><el-button type="primary" :loading="saving" @click="saveUserScopes">保存数据范围</el-button></div>
+        <section class="drawer-section" aria-label="可以使用">
+          <div class="drawer-section__heading">
+            <div><strong>可以使用</strong></div>
+            <router-link v-if="authStore.canRead('org')" class="drawer-link" to="/organization">在组织架构中查看所属部门</router-link>
+          </div>
+          <VisibleResourceTable :items="usable" :loading="usableLoading" mode="user" empty-text="暂无可用资源" />
         </section>
 
         <section class="drawer-section">
@@ -705,11 +709,11 @@ onMounted(() => void load())
       </template>
     </el-drawer>
 
-    <el-dialog v-model="roleDialogOpen" :title="editingRole ? `${editingRoleLocked ? '查看' : '配置'}角色：${editingRole.name}` : '新建角色'" width="min(1080px, calc(100vw - 32px))">
+    <el-dialog v-model="roleDialogOpen" :title="editingRole ? `${editingRoleLocked ? '查看' : '配置'}角色：${editingRole.name}` : '新建模块管理员角色'" width="min(1080px, calc(100vw - 32px))">
       <el-form label-position="top" :disabled="editingRoleLocked">
         <el-alert v-if="authStore.canManageIdentity && editingRole && roleLockReason(editingRole)" class="role-lock-alert" type="info" :closable="false" :title="`${roleLockReason(editingRole)}，只能查看。`" />
         <div class="form-grid">
-          <el-form-item label="角色名称" required><el-input v-model="roleForm.name" placeholder="例如 采购部知识库管理员" /></el-form-item>
+          <el-form-item label="角色名称" required><el-input v-model="roleForm.name" placeholder="例如 钉钉集成管理员" /></el-form-item>
           <el-form-item label="角色编码">
             <div class="role-code"><code>{{ editingRole ? roleForm.code : '保存后生成' }}</code><span>{{ editingRole ? '系统生成，不可修改' : '系统自动生成，不需要填写' }}</span></div>
           </el-form-item>
@@ -724,7 +728,6 @@ onMounted(() => void load())
             :platform-role="editingRole?.id === 'role-platform-admin'"
           />
         </el-form-item>
-        <el-form-item label="角色数据范围"><el-select v-model="roleForm.dataScopes" multiple filterable allow-create default-first-option placeholder="例如 department:supply-chain"><el-option v-for="scope in roleForm.dataScopes" :key="scope" :label="scope" :value="scope" /></el-select></el-form-item>
       </el-form>
       <template #footer><el-button @click="roleDialogOpen = false">{{ editingRoleLocked ? '关闭' : '取消' }}</el-button><el-button v-if="!editingRoleLocked" type="primary" :loading="saving" :disabled="!roleForm.name.trim()" @click="saveRole">{{ editingRole ? '保存角色' : '创建角色' }}</el-button></template>
     </el-dialog>
@@ -749,7 +752,7 @@ onMounted(() => void load())
 .activity-cell small { color: var(--color-text-muted); font-size: var(--font-size-badge); }
 .account-details { overflow-wrap: anywhere; }
 .tag-list { display: flex; flex-wrap: wrap; gap: 5px; }
-.empty-value, .scope-copy { color: var(--color-text-muted); font-size: var(--font-size-badge); }
+.empty-value { color: var(--color-text-muted); font-size: var(--font-size-badge); }
 .role-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
 .role-toolbar > div { display: flex; flex-direction: column; }
 .role-toolbar strong { color: var(--color-text-heading); }
@@ -762,6 +765,8 @@ onMounted(() => void load())
 .drawer-section__heading { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
 .drawer-section__heading > div { display: flex; flex-direction: column; }
 .drawer-section__heading strong { color: var(--color-text-heading); }
+.drawer-link { color: var(--color-primary); font-size: var(--font-size-badge); text-decoration: none; }
+.drawer-link:hover { text-decoration: underline; }
 .drawer-section__heading span { margin-top: 3px; color: var(--color-text-muted); font-size: var(--font-size-badge); }
 .assigned-roles { display: grid; gap: 8px; }
 .assigned-role { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; border: 1px solid var(--color-border); border-radius: var(--radius-tag); }
@@ -771,7 +776,6 @@ onMounted(() => void load())
 .inline-form { display: flex; align-items: center; gap: 10px; margin-top: 12px; }
 .inline-form .el-select, .drawer-section > .el-select, .el-dialog .el-select { width: 100%; }
 .inline-form .el-select { flex: 1; }
-.drawer-section__actions { display: flex; justify-content: flex-end; margin-top: 12px; }
 .account-form :deep(.el-form-item__error) { position: static; width: 100%; }
 .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
 .role-code { display: flex; height: 32px; align-items: center; gap: 8px; }

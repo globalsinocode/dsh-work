@@ -98,7 +98,8 @@ export function registerClientErrorRoutes(router: Router, options: ClientErrorRo
   // 登录前的页面（登录、钉钉免登）也要能上报，因此放在与登录同一前缀 `/auth/{workbench|admin}/` 下，
   // 不经 `/api/*/v1` 的强制身份校验；身份按需解析。
   for (const app of ['workbench', 'admin'] as const) router.post(`/auth/${app}/client-errors`, async request => {
-    const batch = parseClientErrorBatch(await readReport(request, app))
+    // 接口路径按本路由器已注册的模板匹配（EL1）；原始路径只用于匹配。
+    const batch = parseClientErrorBatch(await readReport(request, app), { resolveEndpoint: (method, pathname) => router.matchTemplate(method, pathname) })
     if (batch.app !== app) throw new ClientErrorReportInvalid('上报来源与内容不一致')
 
     const identity: RequestIdentity | undefined = await resolveIdentity(request, app)

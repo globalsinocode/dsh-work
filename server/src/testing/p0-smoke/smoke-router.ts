@@ -5,12 +5,15 @@
  */
 import { registerAssistantRoutes } from '../../http/admin/assistant-routes.ts'
 import { registerModelGovernanceRoutes } from '../../http/admin/model-routes.ts'
+import { registerSpeechAdminRoutes } from '../../http/admin/speech-admin-routes.ts'
+import { registerSpeechRoutes } from '../../http/workbench/speech-routes.ts'
 import { registerOrganizationRoutes } from '../../http/admin/organization-routes.ts'
+import { registerVisibilityRoutes } from '../../http/admin/visibility-routes.ts'
 import { registerKnowledgeAdminRoutes } from '../../http/admin/knowledge-admin-routes.ts'
 import { registerSkillInstallationRoutes } from '../../http/admin/skill-installation-routes.ts'
-import { registerUserPreferenceRoutes } from '../../http/workbench/preference-routes.ts'
 import { registerConversationTargetRoutes } from '../../http/workbench/conversation-target-routes.ts'
 import { registerUserNotificationRoutes } from '../../http/workbench/user-notification-routes.ts'
+import { registerAppShortcutRoutes } from '../../http/workbench/app-shortcut-routes.ts'
 import { registerKnowledgeRoutes } from '../../http/workbench/knowledge-routes.ts'
 import { registerWorkspaceTimelineRoutes } from '../../http/workbench/workspace-timeline-routes.ts'
 import { Router, envelope, readJsonBody } from '../../http/router.ts'
@@ -18,15 +21,20 @@ import { MemoryModelGovernanceRepository } from '../../modules/model/memory-mode
 import { ModelGovernanceService } from '../../modules/model/model-governance-service.ts'
 import { testApiAuthenticator } from '../test-identity.ts'
 import { AdminQueryService } from './admin-query-service.ts'
-import { MemoryUserPreferenceStore } from './memory-user-preferences.ts'
 import { MemoryDingTalkBindingStore } from './memory-dingtalk-binding.ts'
+import { MemoryMcpConnectionStore } from './memory-mcp-connections.ts'
+import { registerMcpConnectionRoutes } from '../../http/workbench/mcp-connection-routes.ts'
 import { registerDingTalkBindingRoutes } from '../../http/workbench/dingtalk-binding-routes.ts'
 import { MemoryConversationTargetStore } from './memory-conversation-targets.ts'
 import { MemoryOrganizationStore } from './memory-organization.ts'
 import { MemoryUserNotificationStore } from './memory-user-notifications.ts'
+import { MemoryAppShortcutStore } from './memory-app-shortcuts.ts'
 import { MemoryKnowledgeBaseStore } from './memory-knowledge.ts'
+import { MemorySpeechSettings } from './memory-speech.ts'
 import { MemoryKnowledgeAdminStore } from './memory-knowledge-admin.ts'
 import { MemoryWorkspaceTimeline } from './memory-workspace-timeline.ts'
+import { MemoryMcpOAuthClientStore } from './memory-mcp-oauth-clients.ts'
+import { registerMcpOAuthClientRoutes } from '../../http/admin/mcp-oauth-client-routes.ts'
 import { registerAdminRoutes } from './admin-routes.ts'
 import { registerModelUsageRoutes } from '../../http/admin/model-usage-routes.ts'
 import { registerDataProtectionRoutes } from '../../http/admin/data-protection-routes.ts'
@@ -40,6 +48,8 @@ import { registerClientErrorRoutes } from '../../http/client-error-routes.ts'
 import { registerUsageAnalyticsRoutes } from '../../http/admin/usage-analytics-routes.ts'
 import { registerPlatformConfigRoutes } from '../../http/admin/platform-config-routes.ts'
 import { SmokePlatformConfigService } from './platform-config-service.ts'
+import { registerEgressAllowlistRoutes } from '../../http/admin/egress-allowlist-routes.ts'
+import { SmokeEgressAllowlistService } from './egress-allowlist-service.ts'
 import { SmokeUsageAnalyticsService } from './usage-analytics-service.ts'
 import { registerUnavailableWorkbenchCommandRoutes } from './unavailable-routes.ts'
 import { WorkbenchQueryService } from './workbench-query-service.ts'
@@ -60,25 +70,34 @@ export function createSmokeRouter() {
   registerSkillInstallationRoutes(router)
   registerWorkbenchRoutes(router, workbenchQueries)
   registerSmokeProjectRoutes(router)
-  registerUserPreferenceRoutes(router, new MemoryUserPreferenceStore(), 'prototype-memory')
   registerDingTalkBindingRoutes(router, new MemoryDingTalkBindingStore(), 'prototype-memory')
+  const mcpConnections = new MemoryMcpConnectionStore()
+  registerMcpConnectionRoutes(router, mcpConnections, mcpConnections, 'prototype-memory')
   registerConversationTargetRoutes(router, new MemoryConversationTargetStore(repository), undefined, 'prototype-memory')
   registerUserNotificationRoutes(router, new MemoryUserNotificationStore(), undefined, 'prototype-memory')
+  registerAppShortcutRoutes(router, new MemoryAppShortcutStore(), undefined, 'prototype-memory')
   const knowledge = new MemoryKnowledgeBaseStore()
   registerKnowledgeRoutes(router, knowledge, undefined, 'prototype-memory')
   // 测试专用：切换测试身份的知识库权限级别（KB-P0-01 在三种权限下运行）。
   router.post('/api/testing/p0/knowledge-level', async request => {
     const body = await readJsonBody<{ level?: string }>(request)
-    if (body.level !== 'none' && body.level !== 'view' && body.level !== 'docs' && body.level !== 'bases') throw new Error('invalid level')
-    knowledge.level = body.level
-    return { level: knowledge.level }
+    // 'maintainer' 表示“本部门知识库的维护人”（RO-S5b 起文档管理不再是权限级别）。
+    if (body.level !== 'none' && body.level !== 'view' && body.level !== 'maintainer' && body.level !== 'bases') throw new Error('invalid level')
+    knowledge.level = body.level === 'maintainer' ? 'view' : body.level
+    knowledge.maintainer = body.level === 'maintainer' || body.level === 'bases'
+    return { level: body.level }
   })
   // 冒烟只有一个测试身份：授权直接通过，成员与归档口径由 PostgreSQL 集成测试覆盖。
   registerWorkspaceTimelineRoutes(router, new MemoryWorkspaceTimeline(repository), { authorizeWorkbench: async () => undefined as never }, 'prototype-memory')
   const modelUsage = new SmokeModelUsageService()
   registerAdminRoutes(router, new AdminQueryService(repository, modelUsage))
+  registerMcpOAuthClientRoutes(router, new MemoryMcpOAuthClientStore(repository), 'prototype-memory')
   registerModelUsageRoutes(router, modelUsage, 'prototype-memory')
-  registerErrorRecordsRoutes(router, new SmokeErrorRecordsService(), 'prototype-memory')
+  registerErrorRecordsRoutes(router, new SmokeErrorRecordsService(), {
+    adapter: 'prototype-memory',
+    // 冒烟环境的确定性健康摘要：执行镜像缺失、磁盘余量正常。
+    health: async () => ({ dsh: 'available', executionContainer: 'unavailable', diskLow: false }),
+  })
   // 冒烟只校验上报能发出并通过结构校验（OBS-E2E-03）；不入库，来源校验由服务端单测覆盖。
   registerClientErrorRoutes(router, { record: async () => undefined, recordPageViews: async (_userId, _app, views) => views.length, authenticate: testApiAuthenticator, validateOrigin: () => undefined })
   registerUsageAnalyticsRoutes(router, new SmokeUsageAnalyticsService(), 'prototype-memory')
@@ -87,9 +106,30 @@ export function createSmokeRouter() {
     diskStatus: () => runtimeParameters.diskStatus(),
     adapter: 'prototype-memory',
   })
+  // 出站白名单（EG-S2 冒烟）：冒烟环境没有执行容器，出站显示为不可用。
+  registerEgressAllowlistRoutes(router, new SmokeEgressAllowlistService(), {
+    availability: () => ({ available: false, reason: '冒烟环境没有执行容器，运行不会出站' }),
+  })
   registerDataProtectionRoutes(router, new SmokeDataProtectionService(), 'prototype-memory')
   registerModelGovernanceRoutes(router, new ModelGovernanceService(new MemoryModelGovernanceRepository()))
-  registerOrganizationRoutes(router, new MemoryOrganizationStore(), 'prototype-memory')
+  // 语音输入（语音输入方案 3.1、4.2）：管理端开关与员工端能力接口共用一份内存设置；语音流由 E2E 在浏览器里模拟。
+  const speech = new MemorySpeechSettings()
+  registerSpeechAdminRoutes(router, speech, 'prototype-memory')
+  registerSpeechRoutes(router, { available: async () => speech.available(), maxDurationSeconds: () => speech.maxDuration() }, undefined, 'prototype-memory')
+  const organization = new MemoryOrganizationStore()
+  registerOrganizationRoutes(router, organization, 'prototype-memory')
+  registerVisibilityRoutes(router, { list: async () => {
+    const snapshot = await organization.snapshot()
+    const names = new Map(snapshot.departments.map(department => [department.id, department]))
+    return {
+      departments: snapshot.departments.map(({ id, parentId, name }) => ({ id, parentId, name: parentId ? name : '全公司' })),
+      employees: snapshot.employees.filter(employee => employee.status === 'active').map(employee => {
+        const primary = snapshot.members.find(member => member.userId === employee.id && member.primary)
+        const department = primary ? names.get(primary.departmentId) : undefined
+        return { id: employee.id, name: employee.name, departmentId: department?.parentId ? department.id : null, departmentName: department?.parentId ? department.name : null }
+      }),
+    }
+  } }, 'prototype-memory')
   registerKnowledgeAdminRoutes(router, new MemoryKnowledgeAdminStore(), 'prototype-memory')
   router.get('/health/live', () => ({ status: 'ok', service: 'dsh-work-p0-smoke' }))
   router.get('/health/ready', () => ({ status: 'ready', core: true, testOnly: true }))

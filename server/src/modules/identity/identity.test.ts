@@ -35,9 +35,8 @@ test('admin API read permissions are enforced per route', () => {
 
 test('business permissions are defined locally', () => {
   assert.deepEqual(Object.values(LOCAL_PERMISSIONS), [
-    'workbench:use', 'workbench:manage', 'admin:*', 'admin:read', 'admin:write', 'audit:read',
+    'workbench:use', 'admin:*', 'admin:read', 'admin:write', 'audit:read',
     'data-protection:terms',
-    'knowledge:view', 'knowledge:docs', 'knowledge:bases',
   ])
   assert.equal(Object.values(LOCAL_PERMISSIONS).some(permission => permission.startsWith('dsh_work.')), false)
 })
@@ -64,10 +63,9 @@ function adminIdentity(permissions: string[]): RequestIdentity {
       title: '测试角色',
       department: '测试部门',
       avatarText: '测',
-      role: 'auditor',
-      dataScopes: [],
+      role: 'business_admin',
     },
-    roleIds: ['role-auditor'],
+    roleIds: ['role-readonly'],
     permissions,
     dataScopes: [],
     authorizationVersion: 1,

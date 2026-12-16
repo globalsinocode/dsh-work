@@ -40,7 +40,7 @@ test('Agent lifecycle publishes, versions, rolls back and controls employee visi
     description: '用于验证 Agent 完整版本生命周期和员工端可见性。',
     owner: '不会采用客户端负责人',
     department: '不会采用客户端部门',
-    visibleRoleIds: ['role-employee'],
+    visibility: { all: true },
     welcomeMessage: '',
     examplePrompts: ['请介绍你的能力'],
     systemPrompt: '你是集成测试助手，只能根据当前授权数据回答，并且必须给出简洁、可验证的结论。',
@@ -53,6 +53,8 @@ test('Agent lifecycle publishes, versions, rolls back and controls employee visi
   assert.equal(created.agent.owner, '陈默')
   assert.equal(created.agent.status, 'draft')
   assert.equal(created.agent.version, '0.1.0')
+  assert.equal(created.agent.pendingVersionStatus, 'draft')
+  assert.equal(created.version.agentId, agentId)
 
   // 状态直改不再能发布草稿：必须经验证与发布（全部案例判定通过）
   await assert.rejects(
@@ -61,6 +63,7 @@ test('Agent lifecycle publishes, versions, rolls back and controls employee visi
   )
   await publishDraft(agentId)
   assert.equal((await agents.getAgents()).find(agent => agent.id === agentId)?.status, 'published')
+  assert.equal((await agents.getAgents()).find(agent => agent.id === agentId)?.pendingVersionStatus, null)
 
   const employeeAgents = await agents.listWorkbenchAgents('U00001')
   assert.ok(employeeAgents.some(agent => agent.id === agentId && agent.version === '0.1.0'))
@@ -126,7 +129,18 @@ test('Agent lifecycle publishes, versions, rolls back and controls employee visi
   assert.equal((await agents.getAgents()).find(agent => agent.id === agentId)?.version, '0.3.0')
 
   // 发布历史保存在版本上：每个曾发布的版本保留发布时间与发布人。
-  const published = (await agents.getAgentVersions()).filter(version => version.agentId === agentId && version.status === 'published')
+  const versionNumbers = (await database<{ version: string }[]>`
+    select version from agent_versions where agent_id = ${agentId}
+  `).map(row => row.version)
+  const published = (await Promise.all(versionNumbers.map(version => agents.getAgentVersionByNumber(agentId, version))))
+    .filter(version => version?.status === 'published').map(version => version!)
   assert.deepEqual(published.map(version => version.version).sort(), ['0.1.0', '0.2.0'])
   assert.ok(published.every(version => version.publishedAt && version.publishedBy))
+
+  // 按 Agent 与版本号读取单个版本，不再全量读取全部版本。
+  const v010 = await agents.getAgentVersionByNumber(agentId, '0.1.0')
+  assert.equal(v010?.agentId, agentId)
+  assert.equal((await agents.getAgentVersion(v010!.id))?.version, '0.1.0')
+  assert.equal(await agents.getAgentVersion('agent-version-missing'), undefined)
+  assert.equal(await agents.getAgentVersionByNumber(agentId, '9.9.9'), undefined)
 })

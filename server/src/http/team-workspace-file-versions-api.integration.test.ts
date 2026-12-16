@@ -755,17 +755,17 @@ function testApiAuthenticator(request: import('node:http').IncomingMessage): Pro
 // 评审发现的权限与健壮性缺口（3-T6 修复）
 // ---------------------------------------------------------------------------
 
-test('只读成员不得上传新版本、也不得新建共享文件（方案 §5 / AC-08）', async () => {
+test('非成员不得上传新版本、也不得新建共享文件（AC-08）', async () => {
   const workspaceId = uniqueWorkspace('viewer-write')
   const ownerId = `${workspaceId}-owner`
   const viewerId = `${workspaceId}-viewer`
   await seedUser(ownerId, '只读上传负责人')
   await seedUser(viewerId, '只读上传成员')
-  await seedTeamWorkspace(workspaceId, [{ userId: ownerId, role: 'owner' }, { userId: viewerId, role: 'viewer' }])
+  await seedTeamWorkspace(workspaceId, [{ userId: ownerId, role: 'owner' }])
   const initial = await uploadInitialFile(workspaceId, '只读上传.txt', 'initial body', ownerId)
   const logicalFileId = initial.logicalFileId
 
-  // 只读成员没有上传权限：直接调写 API 也必须被拒（AC-08），不能只靠前端不渲染。
+  // 非成员没有上传权限：直接调写 API 也必须被拒（AC-08），不能只靠前端不渲染。
   await assert.rejects(
     content.uploadWorkspaceFileVersion({
       workspaceId,
@@ -776,27 +776,25 @@ test('只读成员不得上传新版本、也不得新建共享文件（方案 �
       note: null,
       actorUserId: viewerId,
     }),
-    /只读成员/,
   )
   const versionUpload = await api('POST', `/api/workbench/v1/workspaces/${workspaceId}/files/${logicalFileId}/versions`, {
     as: viewerId,
     raw: Buffer.from('viewer should not upload'),
     headers: { 'content-type': 'text/plain', 'x-file-name': encodeURIComponent('只读上传-v2.txt') },
   })
-  assert.equal(versionUpload.status, 403, '只读成员上传新版本必须 403（此前 201）')
+  assert.equal(versionUpload.status, 403, '非成员上传新版本必须 403')
 
   await assert.rejects(
     content.storeWorkspaceFile(workspaceId, '只读新建.txt', 'text/plain', Buffer.from('viewer file'), viewerId),
-    /只读成员/,
   )
   const createUpload = await api('POST', `/api/workbench/v1/workspaces/${workspaceId}/files`, {
     as: viewerId,
     raw: Buffer.from('viewer file'),
     headers: { 'content-type': 'text/plain', 'x-file-name': encodeURIComponent('只读新建.txt') },
   })
-  assert.equal(createUpload.status, 403, '只读成员新建共享文件必须 403')
+  assert.equal(createUpload.status, 403, '非成员新建共享文件必须 403')
 
-  // 对照：成员角色可以上传，说明闸门只挡只读成员。
+  // 对照：成员可以上传，说明闸门只挡非成员。
   const memberId = `${workspaceId}-member`
   await seedUser(memberId, '普通上传成员')
   await database`
@@ -924,14 +922,14 @@ async function seedUser(id: string, displayName: string) {
     ) values (${id}, ${tenantId}, ${`directory:${id}`}, ${displayName}, null, 'active', 'local', true)
   `
   await database`
-    insert into user_roles (tenant_id, user_id, role_id, source_key)
-    values (${tenantId}, ${id}, 'role-employee', 'local') on conflict do nothing
+    insert into user_roles (tenant_id, user_id, role_id)
+    values (${tenantId}, ${id}, 'role-employee') on conflict do nothing
   `
 }
 
 async function seedTeamWorkspace(
   workspaceId: string,
-  members: Array<{ userId: string; role: 'owner' | 'admin' | 'member' | 'viewer' }>,
+  members: Array<{ userId: string; role: 'owner' | 'member' }>,
 ) {
   const ownerId = members[0]?.userId ?? 'U00001'
   await database`

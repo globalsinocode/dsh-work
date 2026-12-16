@@ -6,6 +6,7 @@ import AdminShell from '@/layouts/AdminShell.vue'
 import { roleLabels, useAuthStore } from '@/stores/auth'
 import { useAdminAssistantStore } from '@/stores/admin-assistant'
 import { ADMIN_MODULE_LABELS, ADMIN_MODULES, READ_ONLY_MODULES, type AdminModule } from '@/utils/admin-modules'
+import { workbenchBaseUrl } from '@/utils/workbench-url'
 
 const route = useRoute()
 const router = useRouter()
@@ -38,15 +39,7 @@ function selectConversation(id: string) {
 }
 
 function openWorkbench() {
-  const baseUrl = siblingApplicationUrl(import.meta.env.VITE_WORKBENCH_URL, '4174')
-  window.location.assign(`${baseUrl}/workbench`)
-}
-
-function siblingApplicationUrl(configured: string | undefined, port: string) {
-  if (configured) return configured.replace(/\/$/, '')
-  const url = new URL(window.location.href)
-  url.port = port
-  return url.origin
+  window.location.assign(`${workbenchBaseUrl()}/workbench`)
 }
 
 function logout() {

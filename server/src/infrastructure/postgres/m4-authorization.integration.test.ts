@@ -23,6 +23,8 @@ import { PostgresConversationRepository } from '../../modules/workbench/applicat
 import { PostgresWorkspaceAgentMemberService } from '../../modules/workbench/application/postgres-workspace-agent-member-service.ts'
 import type { DatabaseClient } from './database.ts'
 import { createThrowawayDatabase, type ThrowawayDatabase } from './test-database.ts'
+import { fixtureAgentSpec } from '../../testing/agent-spec-fixture.ts'
+import { grantRoleVisibility } from '../../testing/visibility-fixture.ts'
 
 const databaseUrl = process.env.DSH_WORK_TEST_DATABASE_URL
 if (!databaseUrl) throw new Error('DSH_WORK_TEST_DATABASE_URL 未配置')
@@ -41,7 +43,7 @@ before(async () => {
   database = throwaway.client
   authorization = new PostgresAuthorizationService(database)
   const skills = new PostgresSkillService(database)
-  agents = new PostgresAgentService(database, undefined, skills)
+  agents = new PostgresAgentService(database, skills)
   conversations = new PostgresConversationRepository(database)
   runtime = new CapturingAuthorizationRuntime()
   orchestration = new RunOrchestrationService(
@@ -73,20 +75,10 @@ test('authorization is fail-closed and compiles the effective identity into Runt
     workspaceId: 'ws-supply',
     agentVersionId: 'agent-version-dsh-work-assistant-1',
   })
-  // 项目空间 S0（D4）：团队空间的岗位角色只取 Agent 授权，不与发起人角色求交。
-  const [assistantRoles] = await database<{ roleIds: string[] }[]>`
-    select coalesce(array_agg(g.role_id order by g.role_id), '{}') as "roleIds"
-      from agent_principal_role_grants g
-      join execution_principals ep on ep.tenant_id = g.tenant_id and ep.id = g.principal_id
-      join agent_versions av on av.tenant_id = ep.tenant_id and av.agent_id = ep.agent_id
-     where av.id = 'agent-version-dsh-work-assistant-1'
-  `
-  assert.deepEqual([...allowed.roleIds].sort(), assistantRoles?.roleIds)
-  assert.ok(allowed.roleIds.includes('role-platform-admin'), '发起人不是平台管理员，也不应裁掉 Agent 自身的岗位角色')
-  assert.ok(allowed.permissions.includes('workbench:use'))
-  assert.ok(allowed.dataScopes.includes('enterprise:authorized'))
-  assert.ok(allowed.dataScopes.includes('workspace:authorized'))
-  assert.ok(!allowed.dataScopes.includes('domain:supply-chain'), '员工空间授权不能扩大 Agent 自身数据授权')
+  // 岗位角色已删除（RO-S3）：执行授权不再携带角色与权限码，Agent 只用已批准的能力。
+  assert.deepEqual([allowed.roleIds, allowed.permissions], [[], []])
+  // 数据范围已停用（RO-S1）：授权决策不再携带数据范围。
+  assert.deepEqual(allowed.dataScopes, [])
 
   const personalWorkspaceId = await conversations.resolveWorkspaceId(undefined, 'U00001')
   assert.equal(personalWorkspaceId, 'ws-personal-U00001')
@@ -96,8 +88,7 @@ test('authorization is fail-closed and compiles the effective identity into Runt
     agentVersionId: 'agent-version-dsh-work-assistant-1',
   })
   assert.equal(personalAllowed.workspaceId, personalWorkspaceId)
-  // 个人空间仍按发起员工裁剪角色。
-  assert.deepEqual(personalAllowed.roleIds, ['role-employee'])
+  assert.deepEqual(personalAllowed.roleIds, [])
   const [personalGrantCount] = await database<{ count: number }[]>`
     select count(*)::integer as count from workspace_capability_grants
      where tenant_id = 'tenant-dsh-work' and workspace_id = ${personalWorkspaceId}
@@ -150,7 +141,7 @@ test('authorization is fail-closed and compiles the effective identity into Runt
       name: '越权创建验证',
       description: '普通员工不能通过管理服务创建 Agent。',
       owner: '', department: '', 
-      visibleRoleIds: ['role-employee'], 
+      visibility: { all: true }, 
       welcomeMessage: '', examplePrompts: ['测试权限'],
       systemPrompt: '这是一个不会被创建的越权测试 Agent 配置。',
       maxOutputBytes: 65536, maxToolCalls: 20, timeoutSeconds: 300,
@@ -158,24 +149,6 @@ test('authorization is fail-closed and compiles the effective identity into Runt
     }),
     /没有.*的修改权限/,
   )
-
-  await database`
-    delete from data_scope_grants
-     where tenant_id = 'tenant-dsh-work' and id = 'grant-role-employee-workspace'
-  `
-  try {
-    const narrowed = await authorization.authorizeRuntime({
-      userId: 'U00001',
-      agentVersionId: 'agent-version-dsh-work-assistant-1',
-    })
-    assert.ok(!narrowed.dataScopes.includes('workspace:authorized'), '内置工具不会补回已撤销的数据范围')
-  } finally {
-    await database`
-      insert into data_scope_grants (id, tenant_id, subject_type, subject_id, scope_code, scope_value)
-      values ('grant-role-employee-workspace', 'tenant-dsh-work', 'role', 'role-employee', 'capability', 'workspace:authorized')
-      on conflict do nothing
-    `
-  }
 
   const session = await orchestration.createSession({
     userId: 'U00001',
@@ -207,11 +180,11 @@ test('authorization is fail-closed and compiles the effective identity into Runt
     disclosure_user_id: 'U00001',
     executor_authorization_version: allowed.executorAuthorizationVersion,
   })
-  assert.ok(!manifest?.data_scopes.includes('domain:supply-chain'))
+  assert.deepEqual(manifest?.data_scopes, [])
   assert.deepEqual(manifest?.skills, [{ id: 'skill-document', version: '1.0.0' }])
-  // 内置工具由平台统一装配：默认工具 + 激活 Skill；联网搜索默认关闭。
+  // 内置工具由平台统一装配：默认工具 + 激活 Skill + 成果质检；联网搜索默认关闭。
   assert.deepEqual(manifest?.tools.map(tool => tool.id), [
-    'read', 'glob', 'grep', 'read_image', 'write', 'edit', 'str_replace_editor', 'todo_write', 'bash', 'activate_skill',
+    'read', 'glob', 'grep', 'read_image', 'write', 'edit', 'str_replace_editor', 'todo_write', 'bash', 'activate_skill', 'verify_artifact',
   ])
   assert.ok(manifest?.tools.every(tool => tool.version === '1.0.0'))
 
@@ -244,16 +217,12 @@ test('personal Skill sessions use a compatible stable default Agent and reject a
     `
     await transaction`
       insert into agent_versions (
-        id, tenant_id, agent_id, version, name, description, welcome_message,
-        example_prompts, system_prompt, max_output_bytes, max_tool_calls,
-        timeout_seconds, skill_refs, status, created_by, published_at
+        id, tenant_id, agent_id, version, status, created_by, published_at, agent_spec
       ) values (
-        ${agentVersionId}, 'tenant-dsh-work', ${agentId}, '1.0.0', '未开启联网搜索的候选 Agent',
-        '验证 Skill 与 Agent 的工具兼容选择。', '', '[]', '只处理不需要工具的文本任务。', 65536, 20, 300, '[]',
-        'published', 'U00008', now()
+        ${agentVersionId}, 'tenant-dsh-work', ${agentId}, '1.0.0', 'published', 'U00008', now(), ${transaction.json(fixtureAgentSpec({ agentId: agentId, version: '1.0.0', name: '未开启联网搜索的候选 Agent', description: '验证 Skill 与 Agent 的工具兼容选择。', welcomeMessage: '', examplePrompts: [], systemPrompt: '只处理不需要工具的文本任务。', maxOutputBytes: 65536, maxToolCalls: 20, timeoutSeconds: 300, skills: [] }))}
       )
     `
-    await transaction`update agents set visible_role_ids = '["role-employee"]' where tenant_id = 'tenant-dsh-work' and id = ${agentId}`
+    await grantRoleVisibility(transaction, 'agent', agentId, ['role-employee'])
     await transaction`update agents set active_version_id = ${agentVersionId} where id = ${agentId}`
     await transaction`
       insert into skills (id, tenant_id, key, name, category, description, owner_user_id, created_by, status)
@@ -347,7 +316,7 @@ test('5-T4 管理操作人与会话拒绝类型化：HTTP 仍是 403 permission_
     name: '类型化越权验证',
     description: '普通员工不能通过 Agent 管理服务创建 Agent。',
     owner: '', department: '', 
-    visibleRoleIds: ['role-employee'], 
+    visibility: { all: true }, 
     welcomeMessage: '', examplePrompts: ['测试权限'],
     systemPrompt: '这是一个不会被创建的越权测试 Agent 配置。',
     maxOutputBytes: 65536, maxToolCalls: 20, timeoutSeconds: 300,

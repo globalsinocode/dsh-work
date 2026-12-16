@@ -8,47 +8,11 @@ test.beforeEach(async ({ page }) => {
 
 const adminUrl = `http://localhost:${process.env.DSH_WORK_ADMIN_PORT ?? 4180}`
 
-test('employee can open the workbench and enter a team workspace', async ({ page }) => {
-  await page.goto('/workbench')
-
-  await expect(page).toHaveTitle(/新对话 · dsh-work/)
-  await expect(page.getByRole('heading', { name: /dsh-work，我帮你/ })).toBeVisible()
-  await expect(page.getByLabel('对话输入')).toBeVisible()
-  await expect(page.getByRole('button', { name: '发送消息' })).toBeDisabled()
-  await expect(page.getByLabel('当前活动')).toHaveCount(0)
-  await expect(page.getByRole('group', { name: '选择工作模式' })).toHaveCount(0)
-  await expect(page.getByLabel('选择执行模式')).toHaveCount(0)
-  await expect(page.getByLabel('选择数据权限范围')).toHaveCount(0)
-  await expect(page.getByLabel('选择 Agent')).toHaveCount(0)
-
-  const commonTasks = page.getByRole('navigation', { name: '常用任务' })
-  await expect(commonTasks.getByRole('button')).toHaveCount(4)
-  await commonTasks.getByRole('button', { name: '分析文件' }).click()
-  await expect(page.getByLabel('对话输入')).toHaveValue('分析我上传的文件，概括主要指标、异常项和需要跟进的问题。')
-
-  await page.getByRole('button', { name: '项目空间', exact: true }).click()
-  await expect(page).toHaveURL(/\/workspaces$/)
-  await expect(page.getByRole('heading', { name: '项目空间', exact: true })).toBeVisible()
-  await expect(page.getByText('供应链经营分析', { exact: true })).toBeVisible()
-
-  await page.getByText('供应链经营分析', { exact: true }).first().click()
-  await expect(page).toHaveURL(/\/workspaces\/ws-supply/)
-  // 页签可访问名是「标签 + 计数」（如「对话 12」）；对话页签内还有一层
-  // 「新对话／历史对话」切换（同为 role=tab），因此限定在外层 tablist 内匹配。
-  const workspaceTabs = page.getByRole('tablist', { name: '工作空间内容' })
-  // 项目空间默认进入“任务”页签（项目空间 S1）。
-  await expect(workspaceTabs.getByRole('tab', { name: /^任务/ })).toHaveAttribute('aria-selected', 'true')
-  await expect(workspaceTabs.getByRole('tab', { name: /^对话/ })).toBeVisible()
-  await expect(workspaceTabs.getByRole('tab', { name: /^共享文件/ })).toBeVisible()
-  await expect(workspaceTabs.getByRole('tab', { name: /^成果/ })).toBeVisible()
-  await expect(workspaceTabs.getByRole('tab', { name: /^档案/ })).toBeVisible()
-})
-
 test('employee can inspect shared files and workspace artifacts', async ({ page }) => {
-  await page.goto('/workspaces/ws-supply?tab=files')
+  await page.goto('/c/chats/group/ws-supply?tab=files')
 
-  const workspaceTabs = page.getByRole('tablist', { name: '工作空间内容' })
-  await expect(workspaceTabs.getByRole('tab', { name: /^共享文件/ })).toHaveAttribute('aria-selected', 'true')
+  const workspaceTabs = page.getByRole('tablist', { name: '群组内容' })
+  await expect(workspaceTabs.getByRole('tab', { name: /^文件/ })).toHaveAttribute('aria-selected', 'true')
   await expect(page.locator('#workspace-panel-files')).toBeVisible()
 
   const filesPanel = page.locator('#workspace-panel-files')
@@ -57,21 +21,26 @@ test('employee can inspect shared files and workspace artifacts', async ({ page 
   // Prototype 文件没有服务端确认的 canReference，团队文件不得提供引用入口。
   await expect(filesPanel.getByRole('button', { name: '引用到对话' })).toHaveCount(0)
 
-  await workspaceTabs.getByRole('tab', { name: /^成果/ }).click()
-  await expect(page.locator('#workspace-panel-artifacts')).toBeVisible()
-  await expect(page.getByText('华东区订单交付风险清单.xlsx', { exact: true })).toBeVisible()
-  await expect(page.getByText('华东区交付风险分析报告.pdf', { exact: true })).toBeVisible()
+  // 2026-12：成果并入“文件”页签，不再有单独的“成果”页签；“全部”同时列出上传文件与成果。
+  await expect(workspaceTabs.getByRole('tab', { name: /^成果/ })).toHaveCount(0)
+  await expect(filesPanel.getByText('华东区订单交付风险清单.xlsx', { exact: true })).toBeVisible()
+
+  await filesPanel.getByRole('radio', { name: /^成果/ }).click()
+  await expect(filesPanel.getByText('华东区订单交付风险清单.xlsx', { exact: true })).toBeVisible()
+  await expect(filesPanel.getByText('华东区交付风险分析报告.pdf', { exact: true })).toBeVisible()
+  await expect(filesPanel.getByText('八月生产计划_v3.xlsx', { exact: true })).toHaveCount(0)
 })
 
 test('employee can preview an HTML artifact inside a sandboxed frame', async ({ page }) => {
   // ART-E2E-01：HTML 成果沙箱预览。
-  await page.goto('/workspaces/ws-supply?tab=artifacts')
+  // 成果在“文件”页签的“成果”筛选下（2026-12 合并），旧的 ?tab=artifacts 直接进入该筛选。
+  await page.goto('/c/chats/group/ws-supply?tab=artifacts')
 
-  const htmlCard = page.locator('.artifact-card', { hasText: '华东区交付风险看板.html' })
+  const htmlCard = page.getByTestId('workspace-artifact-row').filter({ hasText: '华东区交付风险看板.html' })
   await expect(htmlCard).toBeVisible()
   await expect(htmlCard.getByRole('button', { name: '预览' })).toBeVisible()
   // 非 HTML 成果不提供预览入口。
-  const xlsxCard = page.locator('.artifact-card', { hasText: '华东区订单交付风险清单.xlsx' })
+  const xlsxCard = page.getByTestId('workspace-artifact-row').filter({ hasText: '华东区订单交付风险清单.xlsx' })
   await expect(xlsxCard.getByRole('button', { name: '预览' })).toHaveCount(0)
 
   await htmlCard.getByRole('button', { name: '预览' }).click()
@@ -121,16 +90,6 @@ test('administrator can navigate governance modules and switch Skill tabs', asyn
   await expect(builtinTools.getByText('随平台代码发布', { exact: false })).toBeVisible()
 })
 
-test('administrator sees the speech transcription configuration tab (VOICE-ADM-P0)', async ({ page }) => {
-  await page.goto(`${adminUrl}/model-governance`)
-  await page.getByRole('tab', { name: '语音转写' }).click()
-  const panel = page.getByRole('region', { name: '语音转写配置' })
-  await expect(panel).toBeVisible()
-  await expect(panel.getByText('尚未配置。保存地址、模型、API Key 与供应商策略后，必须通过真实连通检查才能启用员工端语音。')).toBeVisible()
-  await expect(panel.getByLabel('服务地址')).toBeVisible()
-  await expect(panel.getByRole('button', { name: '保存配置' })).toBeVisible()
-})
-
 test('administrator sees pending Skill submissions and their content (SKC-01 P0)', async ({ page }) => {
   await page.goto(`${adminUrl}/skills`)
   const skillTabs = page.getByRole('tablist', { name: 'Skill 管理' })
@@ -155,6 +114,7 @@ test('administrator views built-in Skills read-only, sets a covered scenario and
   await expect(builtin.getByText('文件分析（平台内置）', { exact: true })).toBeVisible()
   await expect(builtin.getByText('HTML 页面（平台内置）', { exact: true })).toBeVisible()
   await expect(builtin.getByText('Office 文档（平台内置）', { exact: true })).toBeVisible()
+  await expect(builtin.getByText('应用开发（平台内置）', { exact: true })).toBeVisible()
 
   await builtin.getByRole('row', { name: /HTML 页面（平台内置）/ }).getByRole('button', { name: '查看' }).click()
   const builtinDetail = page.getByRole('dialog', { name: 'HTML 页面（平台内置）' })
@@ -301,48 +261,110 @@ test('platform administrator reconciles an unknown MCP call and sees the conflic
   await expect(page.getByText('没有待核对的调用')).toBeVisible()
 })
 
-test('connector administrator turns “发送员工身份” on and off for a Bearer MCP Connector (PF-MCP-03)', async ({ page }) => {
+test('administrator registers OAuth MCP connectors and maintains their clients (UA-ADMIN-OAUTH-P0)', async ({ page }) => {
   await page.goto(`${adminUrl}/connectors`)
-  const row = page.getByRole('row', { name: /企业知识 MCP/ })
-  await expect(row).toBeVisible()
-  await expect(row.getByText('发送员工身份', { exact: true })).toHaveCount(0)
-  await row.getByRole('button', { name: '查看' }).click()
+  const open = async (name: string, endpoint: string) => {
+    await page.getByRole('button', { name: '新增 MCP' }).click()
+    const dialog = page.getByRole('dialog', { name: '新增 MCP Connector' })
+    await dialog.getByLabel('连接器名称').fill(name)
+    await dialog.getByLabel('Streamable HTTP 地址').fill(endpoint)
+    await dialog.getByText('员工 OAuth', { exact: true }).click()
+    await dialog.getByLabel('上游权限说明').fill('按员工本人的权限')
+    return { dialog, inspect: dialog.getByRole('button', { name: '检查授权方式' }), submit: dialog.getByRole('button', { name: '添加 MCP' }) }
+  }
 
-  const toggle = page.getByRole('switch', { name: '发送员工身份' })
-  // Element Plus 把真实开关输入框视觉隐藏，点击其可见的开关本体；状态仍按可访问的 switch 断言。
-  const switchControl = page.locator('[data-action="toggle-employee-identity"]')
-  await expect(toggle).not.toBeChecked()
-  await expect(page.getByText(/结果只给一个人看的调用.*Agent 主动任务/)).toBeVisible()
-  await switchControl.click()
-  const dialog = page.getByRole('dialog', { name: '向“企业知识 MCP”发送员工身份？' })
-  await expect(dialog).toContainText('平台用户 ID、手机号、邮箱和钉钉账号')
-  await dialog.getByRole('button', { name: '确认开启' }).click()
-  await expect(toggle).toBeChecked()
-  await expect(row.getByText('发送员工身份', { exact: true })).toBeVisible()
+  const notion = await open('Notion', 'https://no-oauth.example.invalid/mcp')
+  await notion.inspect.click()
+  await expect(notion.dialog.getByRole('alert').filter({ hasText: '没有提供 OAuth 授权信息' })).toContainText('员工个人 Token')
+  await expect(notion.submit).toBeDisabled()
+  await notion.dialog.getByLabel('Streamable HTTP 地址').fill('https://notion.example.invalid/mcp')
+  await notion.inspect.click()
+  await expect(notion.dialog.getByText('支持自动注册，登记时平台自动取得客户端。')).toBeVisible()
+  await notion.dialog.getByText('content:write', { exact: true }).click()
+  await notion.submit.click()
+  const notionRow = page.getByRole('row').filter({ hasText: 'Notion' })
+  await expect(notionRow).toContainText('员工 OAuth')
+  await expect(notionRow.getByRole('button', { name: '检查' })).toHaveCount(0)
+  await notionRow.getByRole('button', { name: '查看' }).click()
+  const notionDetail = page.getByRole('dialog', { name: 'Notion' })
+  await expect(notionDetail).toContainText('自动注册')
+  await expect(notionDetail).toContainText('content:read、comments:write')
+  await expect(notionDetail.getByText('员工获取 Token 的方法')).toHaveCount(0)
+  await notionDetail.getByRole('button', { name: '重新注册' }).click()
+  await page.getByRole('dialog', { name: '重新注册' }).getByRole('button', { name: '重新注册' }).click()
+  await expect(page.getByText('已重新注册')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(notionDetail).toBeHidden()
 
-  // 关闭不再确认，冒烟数据恢复原状，不影响其他用例。
-  await switchControl.click()
-  await expect(toggle).not.toBeChecked()
-  await expect(row.getByText('发送员工身份', { exact: true })).toHaveCount(0)
+  const linear = await open('Linear', 'https://manual.example.invalid/mcp')
+  await linear.inspect.click()
+  await expect(linear.dialog.getByText('https://work.example.invalid/oauth/mcp/callback')).toBeVisible()
+  await expect(linear.submit).toBeDisabled()
+  await linear.dialog.getByLabel('Client ID').fill('linear-client')
+  await linear.dialog.getByLabel('Client Secret').fill('fixture-only')
+  await linear.submit.click()
+  await expect(page.getByRole('row').filter({ hasText: 'Linear' })).toBeVisible()
+
+  // 声明支持自动注册、登记时却拒绝的：改为手工填写。
+  const figma = await open('Figma', 'https://rejects.example.invalid/mcp')
+  await figma.inspect.click()
+  await figma.submit.click()
+  await expect(figma.dialog.getByText('服务拒绝了自动注册')).toBeVisible()
+  await expect(figma.submit).toBeDisabled()
+  await figma.dialog.getByLabel('Client ID').fill('figma-client')
+  await figma.dialog.getByLabel('Client Secret').fill('fixture-only')
+  await figma.submit.click()
+  await expect(page.getByRole('row').filter({ hasText: 'Figma' })).toBeVisible()
+
+  // 平台地址改变过的连接器：更新回调地址后提示消失，已有授权保留。
+  await page.getByRole('row').filter({ hasText: 'GitHub' }).getByRole('button', { name: '查看' }).click()
+  const github = page.getByRole('dialog', { name: 'GitHub' })
+  await expect(github).toContainText('Client ID：example-client-id')
+  await expect(github.getByRole('alert')).toContainText('更新之前员工不能授权')
+  await github.getByRole('button', { name: '更新回调地址' }).click()
+  await page.getByRole('dialog', { name: '更新回调地址' }).getByRole('button', { name: '已改好，更新' }).click()
+  await expect(github.getByRole('alert')).toHaveCount(0)
+  await expect(github).toContainText('https://work.example.invalid/oauth/mcp/callback')
+  await expect(github).toContainText('5 人')
+  await github.getByRole('button', { name: '更换 Client Secret' }).click()
+  // 没有保存就关闭详情：密钥不留到下次打开。
+  await github.getByLabel('新的 Client Secret').fill('fixture-unsaved')
+  await github.getByRole('button', { name: /关闭|Close/ }).click()
+  await expect(github).toBeHidden()
+  await page.getByRole('row').filter({ hasText: 'GitHub' }).getByRole('button', { name: '查看' }).click()
+  await github.getByRole('button', { name: '更换 Client Secret' }).click()
+  await expect(github.getByLabel('新的 Client Secret')).toHaveValue('')
+  await github.getByLabel('新的 Client Secret').fill('fixture-next')
+  await github.getByRole('button', { name: '保存' }).click()
+  await expect(github.getByRole('status').filter({ hasText: '已更换' })).toBeVisible()
 })
 
-test('a Connector without authentication cannot turn on “发送员工身份” and says why (PF-MCP-03)', async ({ page }) => {
-  // 冒烟夹具只有一个 Bearer 连接器：在列表响应中追加一个无认证连接器，开关状态与原因由服务端给出。
-  await page.route('**/api/admin/v1/connectors', async route => {
-    const response = await route.fetch()
-    const body = await response.json() as { data: Array<Record<string, unknown> & { mcp?: Record<string, unknown> }> }
-    const source = body.data.find(item => item.id === 'connector-mcp-knowledge')!
-    body.data.push({
-      ...source, id: 'connector-mcp-open', name: '公开查询 MCP', authType: 'none', credentialRef: '无独立凭据',
-      mcp: { ...source.mcp, serverName: 'open_query', employeeIdentity: { enabled: false, available: false, unavailableReason: '无认证的连接器任何人都能伪造员工身份，只有 Bearer 认证的连接器可以开启' } },
-    })
-    await route.fulfill({ response, json: body })
-  })
+test('administrator edits an MCP connector name and upstream scope only (UA-S3)', async ({ page }) => {
   await page.goto(`${adminUrl}/connectors`)
-  const row = page.getByRole('row', { name: /公开查询 MCP/ })
+  const edit = async (from: string, to: string, scope: string) => {
+    await page.getByRole('row').filter({ hasText: from }).getByRole('button', { name: '更多' }).click()
+    await page.getByRole('menuitem', { name: '编辑' }).click()
+    const dialog = page.getByRole('dialog', { name: `编辑 MCP Connector · ${from}` })
+    await expect(dialog.getByLabel('Streamable HTTP 地址')).toHaveValue('https://knowledge.internal.example/mcp')
+    await expect(dialog.getByLabel('Streamable HTTP 地址')).toBeDisabled()
+    await expect(dialog.getByLabel('认证方式')).toHaveValue('Bearer Token')
+    await expect(dialog.getByLabel('认证方式')).toBeDisabled()
+    await dialog.getByLabel('连接器名称').fill('')
+    await expect(dialog.getByRole('button', { name: '保存' })).toBeDisabled()
+    await dialog.getByLabel('连接器名称').fill(to)
+    await dialog.getByLabel('上游权限说明').fill(scope)
+    await dialog.getByRole('button', { name: '保存' }).click()
+    await expect(dialog).toBeHidden()
+  }
+  await edit('企业知识 MCP', '企业知识库', '读取已授权的企业知识空间与公告。')
+  const row = page.getByRole('row').filter({ hasText: '企业知识库' })
+  await expect(row).toContainText('https://knowledge.internal.example/mcp')
+  await expect(row).toContainText('Bearer Token')
   await row.getByRole('button', { name: '查看' }).click()
-  await expect(page.getByRole('switch', { name: '发送员工身份' })).toBeDisabled()
-  await expect(page.getByRole('note')).toHaveText('无认证的连接器任何人都能伪造员工身份，只有 Bearer 认证的连接器可以开启')
+  await expect(page.getByRole('dialog', { name: '企业知识库' })).toContainText('读取已授权的企业知识空间与公告。')
+  await page.keyboard.press('Escape')
+  await edit('企业知识库', '企业知识 MCP', '读取已授权的企业知识空间。')
+  await expect(page.getByRole('row').filter({ hasText: '企业知识 MCP' })).toBeVisible()
 })
 
 test('platform administrator can review one Agent experience iteration application', async ({ page }) => {
@@ -413,7 +435,8 @@ test('employee conversations do not expose controlled-memory submission', async 
     }) })
   })
   await page.goto(`/conversations/${run.id}`)
-  await expect(page.getByText('委外加工发料应依据已审核的委外订单执行', { exact: false })).toBeVisible()
+  await expect(page).toHaveURL(/\/c\/chats\/agent\//)
+  await expect(page.getByText('委外加工发料应依据已审核的委外订单执行', { exact: false }).first()).toBeVisible()
   await expect(page.getByRole('button', { name: '提交受控记忆候选' })).toHaveCount(0)
   await page.goto('/settings')
   await expect(page.getByRole('heading', { name: '用户中心' })).toBeVisible()
@@ -430,7 +453,7 @@ test('employee sees each step and a running timer while a run is in progress (EX
     })
   }
 
-  await page.goto('/conversations/run-260828-002')
+  await page.goto('/c/chats/group/ws-supply/conversations/run-260828-002')
   // 已结束的步骤默认收起为一行，只显示当前步骤与计时；展开后按顺序列出已结束的步骤。
   await expect(page.getByRole('list', { name: '已完成的步骤' })).toHaveCount(0)
   const steps = page.getByRole('list', { name: '当前步骤' })
@@ -446,7 +469,7 @@ test('employee sees each step and a running timer while a run is in progress (EX
   await expect(page.getByText(/正在处理 · 已用/)).toBeVisible()
   await expect(page.getByText(/没有新的输出/)).toHaveCount(0)
 
-  await page.goto('/conversations/run-260828-001')
+  await page.goto('/c/chats/group/ws-supply/conversations/run-260828-001')
   await expect(page.getByRole('list', { name: '执行步骤' })).toHaveCount(0)
   await page.getByText('已完成 5 个步骤（调用工具 2 次）').click()
   const finished = page.getByRole('list', { name: '执行步骤' })

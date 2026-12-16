@@ -86,7 +86,6 @@ const sourceTypeLabels: Record<TaskSource['type'], string> = {
           <small v-else-if="source.version || source.effectiveAt">
             <template v-if="source.version">v{{ source.version }}</template>
             <template v-if="source.effectiveAt"> · {{ source.effectiveAt }} 生效</template>
-            <template v-if="source.dataScope"> · {{ source.dataScope }}</template>
           </small>
           <p>{{ source.description }}</p>
         </article>

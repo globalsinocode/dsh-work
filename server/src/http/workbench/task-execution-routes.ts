@@ -1,3 +1,4 @@
+import { tenantId } from '../../domain/tenant.ts'
 import type { PostgresAuthorizationService, SessionAuthorizationContext } from '../../modules/authorization/postgres-authorization-service.ts'
 import { authorizationDenied, requestInvalid } from '../../domain/authorization-errors.ts'
 import type { RunOrchestrationService } from '../../modules/run/run-orchestration-service.ts'
@@ -91,7 +92,7 @@ export function registerTaskOperationAdminRoutes(
   router.post('/api/admin/v1/task-executions/:taskId/operations/:operationId/resolve', async (request, context) => {
     const identity = requireRequestIdentity(context, 'admin')
     await authorization.requireAdminModule(identity.userId, 'connector', 'write')
-    const operation = await tasks.getOperation('tenant-dsh-work', context.params['operationId'] ?? '')
+    const operation = await tasks.getOperation(tenantId, context.params['operationId'] ?? '')
     if (!operation || operation.taskId !== context.params['taskId']) throw authorizationDenied('外部操作不存在或不可访问')
     const body = await readJsonBody<{ status?: unknown; receipt?: unknown; errorCode?: unknown } | null>(request)
     if (!body || (body.status !== 'completed' && body.status !== 'failed')) {
@@ -107,7 +108,7 @@ export function registerTaskOperationAdminRoutes(
       throw requestInvalid('completed 状态不能提供 errorCode')
     }
     const resolved = await tasks.resolveOperation({
-      tenantId: 'tenant-dsh-work',
+      tenantId,
       operationId: operation.id,
       status: body.status,
       receipt: JSON.parse(JSON.stringify(body.receipt)) as JsonObject,

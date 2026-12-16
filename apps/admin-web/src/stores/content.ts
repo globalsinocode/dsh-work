@@ -6,10 +6,10 @@ import { useAuthStore } from './auth'
 import type {
   AdminTaskSummary,
   AgentDefinition,
+  AgentSummary,
   AgentDraftConfiguration,
   CreateAgentDraftInput,
   AgentJoinedWorkspaceRecord,
-  AgentVersionRecord,
   AuditEvent,
   ConnectorDefinition,
   BuiltinToolStatus,
@@ -25,6 +25,7 @@ import type {
   SkillReleaseRecord,
   SkillVersionRecord,
   UpdateRuntimeConfigurationInput,
+  VisibilityInput,
 } from '../types/domain'
 
 export const useContentStore = defineStore('admin-content', () => {
@@ -32,8 +33,10 @@ export const useContentStore = defineStore('admin-content', () => {
   const tasks = ref<AdminTaskSummary[]>([])
   const runtimes = ref<RuntimeDefinition[]>([])
   const workspaces = ref<ManagedWorkspaceDefinition[]>([])
-  const agents = ref<AgentDefinition[]>([])
-  const agentVersions = ref<AgentVersionRecord[]>([])
+  /** 列表摘要（GET /agents）。 */
+  const agents = ref<AgentSummary[]>([])
+  /** 按 id 缓存的完整定义：详情与编辑页按需读取，修改后与摘要一起更新。 */
+  const agentDetails = ref<Record<string, AgentDefinition>>({})
   const skills = ref<SkillDefinition[]>([])
   const skillVersions = ref<SkillVersionRecord[]>([])
   const skillReleaseRecords = ref<SkillReleaseRecord[]>([])
@@ -86,7 +89,6 @@ export const useContentStore = defineStore('admin-content', () => {
       runtimeData,
       workspaceData,
       agentData,
-      agentVersionData,
       skillData,
       skillVersionData,
       skillReleaseData,
@@ -103,7 +105,6 @@ export const useContentStore = defineStore('admin-content', () => {
       when(authStore.canRead('connector'), adminApi.getRuntimes, []),
       when(authStore.canRead('ops'), adminApi.getWorkspaces, []),
       when(authStore.canRead('agent'), adminApi.getAgents, []),
-      when(authStore.canRead('agent'), adminApi.getAgentVersions, []),
       when(authStore.canRead('skill') || authStore.canWrite('agent'), adminApi.getSkills, []),
       when(authStore.canRead('skill'), adminApi.getSkillVersions, []),
       when(authStore.canRead('skill'), adminApi.getSkillReleaseRecords, []),
@@ -118,7 +119,6 @@ export const useContentStore = defineStore('admin-content', () => {
     runtimes.value = runtimeData
     workspaces.value = workspaceData
     agents.value = agentData
-    agentVersions.value = agentVersionData
     skills.value = skillData
     skillVersions.value = skillVersionData
     skillReleaseRecords.value = skillReleaseData
@@ -135,11 +135,21 @@ export const useContentStore = defineStore('admin-content', () => {
    * 局部刷新：保存或刷新某一块后只重拉这一块，不再走 load(true) 重拉十几个全平台接口。
    * 无权限的模块保持原样（与 loadAdminData 的权限口径一致）。
    */
+  /** 读取单个 Agent 的完整定义并同步列表摘要。 */
+  async function loadAgent(agentId: string) {
+    const { agent } = await adminApi.getAgent(agentId)
+    storeAgent(agent)
+    return agent
+  }
+
+  function storeAgent(agent: AgentDefinition) {
+    agentDetails.value = { ...agentDetails.value, [agent.id]: agent }
+    replaceById(agents.value, toAgentSummary(agent))
+  }
+
   async function reloadAgents() {
     if (!authStore.canRead('agent')) return
-    const [agentData, agentVersionData] = await Promise.all([adminApi.getAgents(), adminApi.getAgentVersions()])
-    agents.value = agentData
-    agentVersions.value = agentVersionData
+    agents.value = await adminApi.getAgents()
   }
 
   async function reloadSkills() {
@@ -185,20 +195,16 @@ export const useContentStore = defineStore('admin-content', () => {
   async function setAgentStatus(
     agentId: string,
     status: 'published' | 'disabled',
+    expectedRevision?: string,
   ) {
-    const result = await adminApi.setAgentStatus({ agentId, status })
-    replaceById(agents.value, result.agent)
-    const version = agentVersions.value.find(
-      (item) => item.agentId === agentId && item.version === result.agent.version,
-    )
-    if (version) version.status = status
+    const result = await adminApi.setAgentStatus({ agentId, status, expectedRevision })
+    storeAgent(result.agent)
     return result.agent
   }
 
   async function createAgentDraft(input: CreateAgentDraftInput) {
     const result = await adminApi.createAgentDraft(input)
-    agents.value.unshift(result.agent)
-    agentVersions.value.unshift(result.version)
+    storeAgent(result.agent)
     return result.agent
   }
 
@@ -209,25 +215,20 @@ export const useContentStore = defineStore('admin-content', () => {
       ...configuration,
       ...(expectedRevision ? { expectedRevision } : {}),
     })
-    replaceById(agents.value, result.agent)
-    replaceById(agentVersions.value, result.version)
+    storeAgent(result.agent)
     return result.agent
   }
 
-  async function rollbackAgent(agentId: string, version: string) {
-    const result = await adminApi.rollbackAgent({ agentId, version })
-    replaceById(agents.value, result.agent)
-    const target = agentVersions.value.find(
-      (item) => item.agentId === agentId && item.version === version,
-    )
-    if (target) target.status = 'published'
+  async function rollbackAgent(agentId: string, version: string, expectedRevision?: string) {
+    const result = await adminApi.rollbackAgent({ agentId, version, expectedRevision })
+    storeAgent(result.agent)
     return result.agent
   }
 
   /** 平台治理开关（convergence §1）：关闭后该 Agent 不再出现在团队空间候选。 */
   async function setAgentWorkspaceJoin(agentId: string, allowWorkspaceJoin: boolean) {
     const result = await adminApi.setAgentWorkspaceJoin({ agentId, allowWorkspaceJoin })
-    replaceById(agents.value, result.agent)
+    storeAgent(result.agent)
     return result.agent
   }
 
@@ -294,8 +295,8 @@ export const useContentStore = defineStore('admin-content', () => {
     return skill
   }
 
-  async function setSkillVisibility(skillId: string, roleIds: string[] | null, reason: string) {
-    const skill = await adminApi.setSkillVisibility(skillId, { roleIds, reason })
+  async function setSkillVisibility(skillId: string, visibility: VisibilityInput, reason: string) {
+    const skill = await adminApi.setSkillVisibility(skillId, { visibility, reason })
     replaceById(skills.value, skill)
     return skill
   }
@@ -351,6 +352,42 @@ export const useContentStore = defineStore('admin-content', () => {
     return connector
   }
 
+  async function updateMcpConnector(connectorId: string, input: { name: string; scopeDescription: string }) {
+    const connector = await adminApi.updateMcpConnector(connectorId, input)
+    replaceById(connectors.value, connector)
+    return connector
+  }
+
+  async function updateMcpTokenInstructions(connectorId: string, tokenInstructions: string) {
+    const connector = await adminApi.updateMcpTokenInstructions({ connectorId, tokenInstructions })
+    replaceById(connectors.value, connector)
+    return connector
+  }
+
+  async function registerMcpOAuthConnector(input: Parameters<typeof adminApi.registerMcpOAuthConnector>[0]) {
+    const connector = await adminApi.registerMcpOAuthConnector(input)
+    connectors.value.push(connector)
+    return connector
+  }
+
+  async function replaceMcpOAuthSecret(connectorId: string, clientSecret: string) {
+    const connector = await adminApi.replaceMcpOAuthSecret(connectorId, clientSecret)
+    replaceById(connectors.value, connector)
+    return connector
+  }
+
+  async function reregisterMcpOAuthClient(connectorId: string) {
+    const connector = await adminApi.reregisterMcpOAuthClient(connectorId)
+    replaceById(connectors.value, connector)
+    return connector
+  }
+
+  async function updateMcpOAuthRedirect(connectorId: string) {
+    const connector = await adminApi.updateMcpOAuthRedirect(connectorId)
+    replaceById(connectors.value, connector)
+    return connector
+  }
+
   async function approveMcpCapabilities(connectorId: string, capabilityDigest: string) {
     const connector = await adminApi.approveMcpCapabilities({ connectorId, capabilityDigest })
     replaceById(connectors.value, connector)
@@ -359,12 +396,6 @@ export const useContentStore = defineStore('admin-content', () => {
 
   async function setMcpConnectorStatus(connectorId: string, status: 'enabled' | 'disabled') {
     const connector = await adminApi.setMcpConnectorStatus({ connectorId, status })
-    replaceById(connectors.value, connector)
-    return connector
-  }
-
-  async function setMcpEmployeeIdentity(connectorId: string, enabled: boolean) {
-    const connector = await adminApi.setMcpEmployeeIdentity({ connectorId, enabled })
     replaceById(connectors.value, connector)
     return connector
   }
@@ -392,7 +423,7 @@ export const useContentStore = defineStore('admin-content', () => {
     runtimes,
     workspaces,
     agents,
-    agentVersions,
+    agentDetails,
     skills,
     skillVersions,
     skillReleaseRecords,
@@ -411,6 +442,7 @@ export const useContentStore = defineStore('admin-content', () => {
     initialized,
     load,
     reloadAgents,
+    loadAgent,
     reloadSkills,
     reloadHealth,
     reloadRuntimes,
@@ -436,14 +468,26 @@ export const useContentStore = defineStore('admin-content', () => {
     registerMcpConnector,
     deleteMcpConnector,
     rotateMcpCredential,
+    updateMcpConnector,
+    updateMcpTokenInstructions,
+    registerMcpOAuthConnector,
+    replaceMcpOAuthSecret,
+    reregisterMcpOAuthClient,
+    updateMcpOAuthRedirect,
     setMcpConnectorStatus,
-    setMcpEmployeeIdentity,
     approveMcpCapabilities,
     getMcpInvocationAudits,
     checkRuntime,
     updateRuntimeConfiguration,
   }
 })
+
+function toAgentSummary(agent: AgentDefinition): AgentSummary {
+  const { id, name, description, owner, department, visibility, allowWorkspaceJoin, status, version,
+    activeVersion, pendingVersionStatus, updatedAt, revision } = agent
+  return { id, name, description, owner, department, visibility, allowWorkspaceJoin, status, version,
+    activeVersion, pendingVersionStatus, updatedAt, revision }
+}
 
 function replaceById<T extends { id: string }>(collection: T[], item: T) {
   const index = collection.findIndex((candidate) => candidate.id === item.id)

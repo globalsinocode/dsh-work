@@ -1,146 +1,44 @@
+import { tenantId } from '../../domain/tenant.ts'
+import { capabilityFlagsFromSpec, mergeCapabilityFlags, normalizeCapabilityFlags, type AgentCapabilityFlags } from '../../domain/agent-capabilities.ts'
 import { assertDraftCopyPlan } from './agent-draft-copy-policy.ts'
-import { createHash, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 
 import type {
   AgentDefinition,
-  AgentDraftConfiguration,
   AgentMcpScope,
+  AgentSummary,
   AgentVersionRecord,
-  AgentVersionStatus,
   CreateAgentDraftInput,
   PublishStatus,
   UpdateAgentDraftInput,
 } from '../../domain/types.ts'
 import type { DatabaseClient, DatabaseTransaction } from '../../infrastructure/postgres/database.ts'
-import type { AuditTrail } from '../../domain/audit-trail.ts'
-import type { PostgresSkillService, RuntimeSkillConfiguration } from '../skill/postgres-skill-service.ts'
-import type { CoveringSkill } from '../skill/builtin-skills.ts'
+import type { PostgresSkillService } from '../skill/postgres-skill-service.ts'
 import type { McpScopePort } from '../tool/postgres-mcp-connector-service.ts'
-import { agentBuiltinToolNames, parseBuiltinToolReference, unavailableSkillTools } from '../runtime/builtin-tools.ts'
-import type { McpConnectionSnapshot } from '../runtime/runtime-types.ts'
 import { authorizationDenied } from '../../domain/authorization-errors.ts'
 import { requireAdminModuleActor } from '../authorization/admin-actor.ts'
-import { assertAgentAccessWithinActor, assertAgentCapabilityWithinActor } from './agent-access-service.ts'
-import { agentSpecFromConfiguration, assembleAgentInstructions, assertAgentSpecContent, type AgentSpec } from './agent-spec.ts'
+import { assertAgentCapabilityWithinActor, autoApproveCapabilities } from './agent-access-service.ts'
+import { KNOWLEDGE_CAPABILITY, declaredCapabilityKeys } from '../authorization/agent-capability-approvals.ts'
+import { agentSpecFromConfiguration } from './agent-spec.ts'
 import { normalizeAgentMcpScope } from '../tool/agent-mcp-scope.ts'
-import { RequestError, accessDenied, dependencyUnavailable, invalidRequest, notFound, stateConflict } from '../../domain/request-errors.ts'
+import { agentVersionOrderDesc, nextAgentVersion } from './agent-version-number.ts'
+import { accessDenied, dependencyUnavailable, invalidRequest, notFound, stateConflict } from '../../domain/request-errors.ts'
+import { appendAgentAudit } from './agent-audit.ts'
+import {
+  assertAgentMutationRevision, assertConfiguration, assertSkillToolsAvailable, visibilityLabels, insertDraftVersion,
+  mergeSkillReferences, normalizeConfiguration, readAgentRows, readVersionRows, toAgentDefinition, toVersionRecord,
+  versionDefinitionValues, type AgentRow,
+} from './agent-rows.ts'
+import {
+  listWorkbenchAgentEntries, listWorkspaceAgentCandidates, toWorkbenchAgent,
+  type WorkbenchAgentDefinition, type WorkspaceAgentCandidate,
+} from './agent-workbench-directory.ts'
+import { buildRuntimeSnapshot, type RuntimeAgentSnapshot, type RuntimeSnapshotRunContext } from './agent-runtime-snapshot.ts'
+import { normalizeVisibility, replaceVisibility } from '../authorization/resource-visibility.ts'
 
-const tenantId = 'tenant-dsh-work'
-
-const asJson = (value: unknown) => JSON.parse(JSON.stringify(value))
-
-/**
- * Platform-seeded default assistant (0003 seed). It is the workbench's
- * implicit default: `listWorkbenchAgents` orders it first and new team
- * workspaces auto-join it so a fresh space can start conversations
- * without a manual owner step.
- */
-export const DEFAULT_WORKBENCH_AGENT_ID = 'agent-dsh-work-assistant'
-
-interface AgentRow {
-  agentSpec: AgentSpec | null
-  /** Status of the editable version row: a frozen candidate is no longer edited in place. */
-  versionStatus: 'draft' | 'candidate' | 'published' | 'disabled'
-  /** Version the current pointer targets; null before the first publication. */
-  activeVersion?: string | null
-  id: string
-  name: string
-  description: string
-  welcomeMessage: string
-  owner: string
-  department: string
-  persistedStatus: PublishStatus
-  activeVersionId: string | null
-  draftVersionId: string | null
-  versionId: string
-  version: string
-  systemPrompt: string
-  /** Agent-level audience: roles that may ask this Agent for work. */
-  roleIds: string[]
-  examplePrompts: string[]
-  allowWorkspaceJoin: boolean
-  maxOutputBytes: number
-  maxToolCalls: number
-  timeoutSeconds: number
-  skills: string[]
-  webSearchEnabled: boolean
-  projectTasksEnabled: boolean
-  agentRecommendationEnabled: boolean
-  skillCreationEnabled: boolean
-  webFetchEnabled: boolean
-  mcpScope: AgentMcpScope
-  updatedAt: Date
-}
-
-export type AgentFingerprintSource = Omit<Pick<AgentRow,
-  | 'versionId'
-  | 'name'
-  | 'description'
-  | 'welcomeMessage'
-  | 'systemPrompt'
-  | 'examplePrompts'
-  | 'skills'
-  | 'webSearchEnabled'
-  | 'projectTasksEnabled'
-  | 'agentRecommendationEnabled'
-  | 'skillCreationEnabled'
-  | 'webFetchEnabled'
-  | 'mcpScope'
-  | 'maxOutputBytes'
-  | 'maxToolCalls'
-  | 'timeoutSeconds'
->, 'mcpScope'> & { mcpScope?: AgentMcpScope; agentSpec?: AgentSpec | null }
-
-interface VersionRow {
-  id: string
-  agentId: string
-  agentSpec: AgentSpec | null
-  version: string
-  name: string
-  description: string
-  status: AgentVersionStatus
-  createdAt: Date
-  createdBy: string
-  publishedAt: Date | null
-  publishedBy: string | null
-  sourceVersion: string | null
-  summary: string
-  welcomeMessage: string
-  examplePrompts: string[]
-  systemPrompt: string
-  maxOutputBytes: number
-  maxToolCalls: number
-  timeoutSeconds: number
-  skills: string[]
-  webSearchEnabled: boolean
-  projectTasksEnabled: boolean
-  agentRecommendationEnabled: boolean
-  skillCreationEnabled: boolean
-  webFetchEnabled: boolean
-  mcpScope: AgentMcpScope
-}
-
-export interface WorkbenchAgentDefinition {
-  id: string
-  name: string
-  description: string
-  welcomeMessage: string
-  version: string
-  examplePrompts: string[]
-  /** 当前启用版本开启了“可创建 Skill”：Skill 广场的“创建 Skill”入口据此找到 Skill 创建专家（功能规则 5.6）。 */
-  canCreateSkills: boolean
-}
-
-export interface WorkspaceAgentCandidate {
-  id: string
-  name: string
-  description: string
-  activeVersion: {
-    id: string
-    version: string
-    status: PublishStatus
-  }
-}
+export { AGENT_APPROVAL_MODE, type RuntimeAgentSnapshot } from './agent-runtime-snapshot.ts'
+export { DEFAULT_WORKBENCH_AGENT_ID, PROJECT_PLANNER_AGENT_ID, type WorkbenchAgentDefinition, type WorkspaceAgentCandidate } from './agent-workbench-directory.ts'
+export { splitSkillReferences } from './agent-rows.ts'
 
 export interface AgentJoinedWorkspaceRecord {
   workspaceId: string
@@ -153,44 +51,11 @@ export interface AgentJoinedWorkspaceRecord {
   createdAt: string
 }
 
-export interface RuntimeAgentSnapshot {
-  versionId: string
-  /** Identity supplied by the platform directory, never the governance owner. */
-  principalId?: string
-  principalAuthorizationVersion?: number
-  modelRequirements: AgentSpec['model']['requirements']
-  systemPrompt: string
-  skills: string[]
-  skillInstructions: RuntimeSkillConfiguration[]
-  /** 本次全部 Skill（含依赖）及其“覆盖内置场景”（只有 Agent 固定与会话选择的 Skill 有），派发时据此去掉被覆盖或同名的平台内置 Skill。 */
-  coveringSkills: CoveringSkill[]
-  /** Agent 固定引用、但执行镜像缺少其 Python 依赖而本次不装配的 Skill（2026-11-04 依赖登记）。 */
-  unavailableSkills?: Array<{ reference: string; name: string; missing: string[] }>
-  /** 本 Agent 装配的内置工具名称（注册表默认工具、开启的联网搜索、Skill 需要的 Python 执行）。 */
-  runtimeTools: string[]
-  /** Agent 版本是否开启项目任务管理；实际工具由派发时按运行场景装配。 */
-  projectTasksEnabled: boolean
-  /** Agent 版本是否可推荐其他 AI 同事；实际工具由派发时按运行场景装配。 */
-  agentRecommendationEnabled: boolean
-  /** Agent 版本是否可创建 Skill（功能规则 5.6）；实际工具由派发时按运行场景装配。 */
-  skillCreationEnabled: boolean
-  /** PF-03 currently usable tenant MCP Connectors, fixed in the Attempt snapshot. */
-  mcpConnections: McpConnectionSnapshot[]
-  approvalMode: 'always' | 'risk_based' | 'never'
-  /** Agent-level audience; execution roles come from the authorization decision. */
-  roleIds: string[]
-  maxOutputBytes: number
-  maxToolCalls: number
-  timeoutSeconds: number
-}
-
 export interface AgentPrincipalGovernance {
   principalId: string
   agentId: string
   status: 'active' | 'disabled'
   authorizationVersion: number
-  roleIds: string[]
-  dataScopes: string[]
 }
 
 export interface AgentMutationSnapshot {
@@ -198,40 +63,72 @@ export interface AgentMutationSnapshot {
   revision: string
 }
 
+/**
+ * Agent 配置与生命周期：创建、编辑草稿、启停、回滚与治理开关。
+ * 行读取与映射见 agent-rows.ts，员工侧目录见 agent-workbench-directory.ts，
+ * 运行快照见 agent-runtime-snapshot.ts，验证与发布见 agent-validation-service.ts。
+ */
 export class PostgresAgentService {
   private readonly database: DatabaseClient
-  private readonly operations?: AuditTrail
   private readonly skillService?: PostgresSkillService
   private readonly mcp?: McpScopePort
 
   constructor(
     database: DatabaseClient,
-    operations?: AuditTrail,
     skillService?: PostgresSkillService,
     mcp?: McpScopePort,
   ) {
     this.database = database
-    this.operations = operations
     this.skillService = skillService
     this.mcp = mcp
   }
 
+  /** 管理端列表：只返回列表需要的字段，不带 SOUL.md、AGENTS.md 等正文。 */
+  async listAgentSummaries(): Promise<AgentSummary[]> {
+    const rows = await this.database<(Omit<AgentSummary, 'visibility' | 'updatedAt' | 'revision' | 'pendingVersionStatus' | 'status'> & {
+      persistedStatus: PublishStatus; draftVersionId: string | null; versionStatus: string; updatedAt: Date; revision: number
+    })[]>`
+      select a.id, av.agent_spec #>> '{metadata,name}' as name, av.agent_spec #>> '{metadata,description}' as description,
+             owner.display_name as owner, coalesce(owner.department_id, '未分配部门') as department,
+             a.allow_workspace_join as "allowWorkspaceJoin",
+             a.status as "persistedStatus", a.draft_version_id as "draftVersionId",
+             av.version, av.status as "versionStatus", active.version as "activeVersion",
+             a.revision, a.updated_at as "updatedAt"
+        from agents a
+        join users owner on owner.tenant_id = a.tenant_id and owner.id = a.owner_user_id
+        join agent_versions av on av.tenant_id = a.tenant_id and av.id = coalesce(a.draft_version_id, a.active_version_id)
+        left join agent_versions active on active.tenant_id = a.tenant_id and active.id = a.active_version_id
+       where a.tenant_id = ${tenantId}
+       order by a.updated_at desc
+    `
+    const labels = await visibilityLabels(this.database, rows.map(row => row.id))
+    return rows.map(({ persistedStatus, draftVersionId, versionStatus, updatedAt, revision, ...row }) => ({
+      ...row,
+      visibility: labels.get(row.id) ?? '未设置',
+      status: persistedStatus === 'disabled' ? 'disabled' : draftVersionId ? 'draft' : persistedStatus,
+      activeVersion: row.activeVersion ?? null,
+      pendingVersionStatus: draftVersionId && (versionStatus === 'draft' || versionStatus === 'candidate') ? versionStatus : null,
+      updatedAt: updatedAt.toISOString(),
+      revision: String(revision),
+    }))
+  }
+
+  /** 完整定义（含工作版本的全部配置）；管理端详情与编辑页使用。 */
   async getAgents(): Promise<AgentDefinition[]> {
     const rows = await this.readAgentRows()
     return rows.map(toAgentDefinition)
   }
 
+  async getAgent(agentId: string): Promise<AgentDefinition> {
+    return this.requireAgent(agentId)
+  }
+
   async getAgentPrincipal(agentId: string, sql: DatabaseClient | DatabaseTransaction = this.database): Promise<AgentPrincipalGovernance> {
     const [row] = await sql<{
       principalId: string; agentId: string; status: 'active' | 'disabled'; authorizationVersion: number
-      roleIds: string[]; dataScopes: string[]
     }[]>`
       select ep.id as "principalId", ep.agent_id as "agentId", ep.status,
-             ep.authorization_version as "authorizationVersion",
-             coalesce((select jsonb_agg(g.role_id order by g.role_id) from agent_principal_role_grants g
-                       where g.tenant_id = ep.tenant_id and g.principal_id = ep.id), '[]'::jsonb) as "roleIds",
-             coalesce((select jsonb_agg(g.scope_value order by g.scope_value) from agent_principal_scope_grants g
-                       where g.tenant_id = ep.tenant_id and g.principal_id = ep.id), '[]'::jsonb) as "dataScopes"
+             ep.authorization_version as "authorizationVersion"
         from execution_principals ep
        where ep.tenant_id = ${tenantId} and ep.kind = 'agent' and ep.agent_id = ${agentId}
     `
@@ -239,66 +136,36 @@ export class PostgresAgentService {
     return row
   }
 
-  /** Runtime and release checks must ignore role grants whose role has since been disabled. */
+  /** 岗位角色已删除（RO-S3）：与 getAgentPrincipal 相同，保留给发布检查与夹具。 */
   async getAgentExecutionPrincipal(agentId: string, sql: DatabaseClient | DatabaseTransaction = this.database): Promise<AgentPrincipalGovernance> {
-    const principal = await this.getAgentPrincipal(agentId, sql)
-    const activeRoles = await sql<{ id: string }[]>`
-      select g.role_id as id from agent_principal_role_grants g
-        join roles r on r.tenant_id = g.tenant_id and r.id = g.role_id and r.status = 'active'
-       where g.tenant_id = ${tenantId} and g.principal_id = ${principal.principalId}
-       order by g.role_id
-    `
-    return { ...principal, roleIds: activeRoles.map(role => role.id) }
+    return this.getAgentPrincipal(agentId, sql)
   }
 
-  async getAgentVersions(): Promise<AgentVersionRecord[]> {
-    const rows = await this.database<VersionRow[]>`
-      select av.id, av.agent_id as "agentId", av.version, av.name, av.description, av.status,
-             av.created_at as "createdAt", creator.display_name as "createdBy",
-             av.published_at as "publishedAt", publisher.display_name as "publishedBy",
-             av.source_version as "sourceVersion", av.change_summary as summary,
-             av.welcome_message as "welcomeMessage", av.example_prompts as "examplePrompts",
-             av.system_prompt as "systemPrompt", av.max_output_bytes as "maxOutputBytes",
-             av.max_tool_calls as "maxToolCalls",
-             av.timeout_seconds as "timeoutSeconds", av.skill_refs as skills, av.web_search_enabled as "webSearchEnabled",
-             av.project_tasks_enabled as "projectTasksEnabled",
-             av.agent_recommendation_enabled as "agentRecommendationEnabled",
-             av.skill_creation_enabled as "skillCreationEnabled",
-             av.web_fetch_enabled as "webFetchEnabled",
-             av.mcp_scope as "mcpScope",
-             av.agent_spec as "agentSpec"
-        from agent_versions av
-        join users creator on creator.tenant_id = av.tenant_id and creator.id = av.created_by
-        left join users publisher on publisher.tenant_id = av.tenant_id and publisher.id = av.published_by
-       where av.tenant_id = ${tenantId}
-       order by av.created_at desc
-    `
-    return rows.map(toVersionRecord)
+  /** 单个版本；不存在时返回 undefined。 */
+  async getAgentVersion(versionId: string): Promise<AgentVersionRecord | undefined> {
+    const [version] = await readVersionRows(this.database, this.database`and av.id = ${versionId}`)
+    return version ? toVersionRecord(version) : undefined
   }
 
-  async createAgent(input: CreateAgentDraftInput) {
+  /** 某个 Agent 的指定版本号（如 `0.2.0`）；不存在时返回 undefined。 */
+  async getAgentVersionByNumber(agentId: string, version: string): Promise<AgentVersionRecord | undefined> {
+    const [record] = await readVersionRows(this.database, this.database`and av.agent_id = ${agentId} and av.version = ${version}`)
+    return record ? toVersionRecord(record) : undefined
+  }
+
+  /**
+   * autoApprove=false 用于系统预置（例如 Skill 创建专家）：没有人“开启”这些能力，仍由平台管理员批准。
+   */
+  async createAgent(input: CreateAgentDraftInput, options: { autoApprove?: boolean } = {}) {
     const actor = await this.requireActor(input.actor)
     const configuration = normalizeConfiguration(input, actor.displayName, actor.department)
     assertConfiguration(configuration)
-    if (!Array.isArray(input.executionRoleIds ?? []) || !Array.isArray(input.executionDataScopes ?? [])
-      || (input.executionRoleIds ?? []).some(role => typeof role !== 'string' || !role.trim())
-      || (input.executionDataScopes ?? []).some(scope => typeof scope !== 'string' || !scope.trim() || scope.length > 128)) {
-      throw invalidRequest('Agent 执行授权参数无效')
-    }
-    if (!Array.isArray(input.visibleRoleIds ?? [])
-      || (input.visibleRoleIds ?? []).some(role => typeof role !== 'string' || !role.trim())) {
-      throw invalidRequest('Agent 可见角色参数无效')
-    }
-    const visibleRoleIds = unique(input.visibleRoleIds ?? [])
-    const executionRoleIds = unique(input.executionRoleIds ?? [])
-    const executionDataScopes = unique(input.executionDataScopes ?? [])
-    await this.assertInitialAgentGrants(unique([...visibleRoleIds, ...executionRoleIds]))
-    // 授出不超过自身（功能规则第 13 节）：创建时的执行授权同样受约束。
-    await assertAgentAccessWithinActor(this.database, actor.id, {
-      roleIds: executionRoleIds, dataScopes: executionDataScopes,
-      widened: executionRoleIds.length > 0 || executionDataScopes.length > 0,
-    })
-    await this.assertCapabilityReferences(configuration.skills, configuration.webSearchEnabled)
+    // 可见范围（RO-S2）：创建时选填，缺省为无人可见，之后在“权限”中设置。
+    const visibility = input.visibility === undefined
+      ? { all: false, departments: [], userIds: [] }
+      : await normalizeVisibility(this.database, input.visibility, 'Agent 可见范围')
+    // 岗位角色已删除（RO-S3）：旧客户端传入的执行授权忽略；能力在“权限”中批准，创建时没有任何批准。
+    await this.assertCapabilityReferences(configuration.skills, configuration)
     await this.assertMcpConnectorSelection(configuration.mcpScope)
     const versionId = `agent-version-${randomUUID()}`
     const version = '0.1.0'
@@ -308,64 +175,40 @@ export class PostgresAgentService {
       await transaction`
         insert into agents (
           id, tenant_id, name, description, welcome_message, owner_user_id, created_by,
-          status, draft_version_id, visible_role_ids
+          status, draft_version_id
         ) values (
           ${configuration.id}, ${tenantId}, ${configuration.name}, ${configuration.description},
-          ${configuration.welcomeMessage}, ${actor.id}, ${actor.id}, 'draft', null,
-          ${transaction.json(visibleRoleIds)}
+          ${configuration.welcomeMessage}, ${actor.id}, ${actor.id}, 'draft', null
         )
       `
-      await transaction`
-        insert into agent_versions (
-          id, tenant_id, agent_id, version, name, description, welcome_message,
-          example_prompts, system_prompt, max_output_bytes,
-          max_tool_calls, timeout_seconds, skill_refs, web_search_enabled, project_tasks_enabled,
-          agent_recommendation_enabled, skill_creation_enabled, web_fetch_enabled, mcp_scope, agent_spec, status, created_by, change_summary
-        ) values (
-          ${versionId}, ${tenantId}, ${configuration.id}, ${version}, ${configuration.name},
-          ${configuration.description}, ${configuration.welcomeMessage}, ${transaction.json(configuration.examplePrompts)},
-          ${configuration.systemPrompt}, ${configuration.maxOutputBytes},
-          ${configuration.maxToolCalls}, ${configuration.timeoutSeconds}, ${transaction.json(configuration.skills)},
-          ${configuration.webSearchEnabled}, ${configuration.projectTasksEnabled},
-          ${configuration.agentRecommendationEnabled}, ${configuration.skillCreationEnabled}, ${configuration.webFetchEnabled},
-          ${transaction.json(asJson(configuration.mcpScope))},
-          ${transaction.json(asJson(spec))}, 'draft', ${actor.id}, ${configuration.changeSummary}
-        )
-      `
-      // Visibility is not execution authorization. Empty grants fail closed;
-      // only explicit creation grants or a later access update can enable it.
-      for (const roleId of executionRoleIds) await transaction`
-        insert into agent_principal_role_grants (tenant_id, principal_id, role_id)
-        values (${tenantId}, ${`principal-agent-${configuration.id}`}, ${roleId})
-      `
-      for (const scope of executionDataScopes) await transaction`
-        insert into agent_principal_scope_grants (tenant_id, principal_id, scope_value)
-        values (${tenantId}, ${`principal-agent-${configuration.id}`}, ${scope})
-      `
+      await replaceVisibility(transaction, 'agent', configuration.id, visibility, actor.id)
+      await insertDraftVersion(transaction, {
+        id: versionId, agentId: configuration.id, version, configuration, spec, createdBy: actor.id, sourceVersion: null,
+      })
       await transaction`
         update agents set draft_version_id = ${versionId}, updated_at = now()
          where tenant_id = ${tenantId} and id = ${configuration.id}
       `
+      await appendAgentAudit(transaction, { actorId: actor.id, action: 'agent.create', agentId: configuration.id, detail: `创建 Agent ${version}` })
+      // 开启即批准：创建人自己能用的能力（含默认开启的开关与“检索企业知识库”）直接批准。
+      if (options.autoApprove !== false) {
+        await autoApproveCapabilities(transaction, configuration.id, actor.id,
+          [...declaredCapabilityKeys({ agentSpec: spec, mcpScope: configuration.mcpScope ?? null }), KNOWLEDGE_CAPABILITY])
+      }
     })
-    await this.audit(actor.id, 'agent.create', configuration.id, 'success', `创建 Agent ${version}`)
     return this.requireAgentResult(configuration.id, versionId)
   }
 
-  private async assertInitialAgentGrants(roleIds: string[]) {
-    if (roleIds.length === 0) return
-    const rows = await this.database<{ id: string }[]>`
-      select id from roles where tenant_id = ${tenantId} and status = 'active'
-        and id in ${this.database(roleIds)}
-    `
-    if (rows.length !== roleIds.length) throw invalidRequest('Agent 授权包含无效或停用角色')
-  }
-
   async getMutationSnapshot(agentId: string): Promise<AgentMutationSnapshot> {
-    const [row] = await this.readAgentRows(agentId)
-    if (!row) throw notFound(`Agent 不存在：${agentId}`)
-    return { agent: toAgentDefinition(row), revision: agentMutationRevision(row) }
+    const agent = await this.requireAgent(agentId)
+    return { agent, revision: agent.revision ?? '' }
   }
 
+  /**
+   * 保存工作草稿（管理端自动保存）。工作版本是可编辑草稿时就地更新，是已发布或已冻结的版本时生成新草稿版本。
+   * Skill、联网搜索与 MCP 引用只在相关配置变化时复核；验证前检查与发布事务还会完整复核一次。
+   * 已发布 Agent 的名称、说明与欢迎语（agents 表上的展示副本）只随发布或回滚更新，草稿修改不提前对员工生效。
+   */
   async updateAgent(
     input: UpdateAgentDraftInput,
     expectedRevision?: string,
@@ -380,96 +223,78 @@ export class PostgresAgentService {
         ...input,
         id: input.agentId,
         mcpScope: input.mcpScope ?? current.mcpScope,
-        webSearchEnabled: input.webSearchEnabled ?? current.webSearchEnabled,
-        projectTasksEnabled: input.projectTasksEnabled ?? current.projectTasksEnabled,
-        agentRecommendationEnabled: input.agentRecommendationEnabled ?? current.agentRecommendationEnabled,
-        skillCreationEnabled: input.skillCreationEnabled ?? current.skillCreationEnabled,
-        webFetchEnabled: input.webFetchEnabled ?? current.webFetchEnabled,
+        ...mergeCapabilityFlags(input, current),
       },
       current.owner,
       current.department,
     )
     assertConfiguration(configuration)
-    await this.assertCapabilityReferences(configuration.skills, configuration.webSearchEnabled)
-    await this.assertMcpConnectorSelection(configuration.mcpScope)
+    if (referencesChanged(current, configuration)) await this.assertCapabilityReferences(configuration.skills, configuration)
+    if (mcpScopeChanged(current.mcpScope, configuration.mcpScope)) await this.assertMcpConnectorSelection(configuration.mcpScope)
 
     let draftVersionId = current.draftVersionId
     await this.database.begin(async transaction => {
       const locked = await this.lockAgentForMutation(transaction, input.agentId)
       if (!locked) throw notFound(`Agent 不存在：${input.agentId}`)
       assertAgentMutationRevision(locked, expectedRevision)
-      await this.requireActor(input.actor, transaction)
+      // 引用只在相对读取时的内容变化时才复核：读取后若被其他保存改过引用（未带修订号时修订检查拦不住），
+      // 本次的“未变化”判断已不成立，拒绝而不是跳过复核写入。
+      const lockedDefinition = toAgentDefinition(locked)
+      if (referencesChanged(current, { skills: lockedDefinition.skills, ...lockedDefinition.capabilities })
+        || mcpScopeChanged(current.mcpScope, locked.mcpScope)) {
+        throw stateConflict('Agent 配置已变化（可能已被其他管理员或流程修改），请刷新后重新编辑')
+      }
       if (options.draftCopyOnly) {
-        if (!locked.draftVersionId) throw authorizationDenied('一次确认仅允许修改现有草稿')
-        assertDraftCopyPlan(toAgentDefinition(locked), { ...configuration, agentId: input.agentId })
+        // 一次确认只能修改现有的可编辑草稿：不生成新版本，也不改已发布的目录信息、当前版本或运行策略。
+        if (!locked.draftVersionId || locked.versionStatus !== 'draft') throw authorizationDenied('一次确认仅允许修改现有草稿')
+        const draft = toAgentDefinition(locked)
+        assertDraftCopyPlan({ ...draft, ...draft.capabilities }, { ...configuration, agentId: input.agentId })
       }
       // A frozen candidate is validated as is (S3); editing it starts a new draft version.
       draftVersionId = locked.draftVersionId && locked.versionStatus === 'draft' ? locked.draftVersionId : null
       if (draftVersionId) {
+        const definition = versionDefinitionValues(transaction, configuration,
+          agentSpecFromConfiguration(configuration, locked.version, locked.agentSpec))
         await transaction`
-          update agent_versions
-             set name = ${configuration.name}, description = ${configuration.description},
-                 welcome_message = ${configuration.welcomeMessage},
-                 example_prompts = ${transaction.json(configuration.examplePrompts)},
-                 system_prompt = ${configuration.systemPrompt},
-                 max_output_bytes = ${configuration.maxOutputBytes}, max_tool_calls = ${configuration.maxToolCalls},
-                 timeout_seconds = ${configuration.timeoutSeconds},
-                 skill_refs = ${transaction.json(configuration.skills)},
-                 web_search_enabled = ${configuration.webSearchEnabled},
-                 project_tasks_enabled = ${configuration.projectTasksEnabled},
-                 agent_recommendation_enabled = ${configuration.agentRecommendationEnabled},
-                 skill_creation_enabled = ${configuration.skillCreationEnabled},
-                 web_fetch_enabled = ${configuration.webFetchEnabled},
-                 mcp_scope = ${transaction.json(asJson(configuration.mcpScope))},
-                 agent_spec = ${transaction.json(asJson(agentSpecFromConfiguration(configuration, locked.version, locked.agentSpec)))},
-                 change_summary = ${configuration.changeSummary}
+          update agent_versions set ${transaction(definition)}
            where tenant_id = ${tenantId} and id = ${draftVersionId} and status = 'draft'
         `
       } else {
         if (!locked.activeVersionId && !locked.draftVersionId) throw stateConflict('Agent 没有可用于创建新版本的版本')
-        const [latest] = await transaction<{ version: string }[]>`
+        const latest = await transaction<{ version: string }[]>`
           select version from agent_versions
            where tenant_id = ${tenantId} and agent_id = ${input.agentId}
-           order by split_part(version, '.', 1)::integer desc,
-                    split_part(version, '.', 2)::integer desc,
-                    split_part(version, '.', 3)::integer desc
+           order by ${agentVersionOrderDesc(transaction)}
            limit 1
         `
         draftVersionId = `agent-version-${randomUUID()}`
-        const newVersion = nextVersion(latest?.version ?? locked.version)
-        await transaction`
-          insert into agent_versions (
-            id, tenant_id, agent_id, version, name, description, welcome_message,
-            example_prompts, system_prompt, max_output_bytes,
-            max_tool_calls, timeout_seconds, skill_refs, web_search_enabled, project_tasks_enabled,
-            agent_recommendation_enabled, skill_creation_enabled, web_fetch_enabled, mcp_scope, agent_spec, status, created_by, source_version, change_summary
-          ) values (
-            ${draftVersionId}, ${tenantId}, ${input.agentId}, ${newVersion},
-            ${configuration.name}, ${configuration.description}, ${configuration.welcomeMessage},
-            ${transaction.json(configuration.examplePrompts)}, ${configuration.systemPrompt},
-            ${configuration.maxOutputBytes}, ${configuration.maxToolCalls}, ${configuration.timeoutSeconds},
-            ${transaction.json(configuration.skills)}, ${configuration.webSearchEnabled},
-            ${configuration.projectTasksEnabled}, ${configuration.agentRecommendationEnabled},
-            ${configuration.skillCreationEnabled}, ${configuration.webFetchEnabled},
-            ${transaction.json(asJson(configuration.mcpScope))},
-            ${transaction.json(asJson(agentSpecFromConfiguration(configuration, newVersion, locked.agentSpec)))},
-            'draft', ${actor.id}, ${locked.version}, ${configuration.changeSummary}
-          )
-        `
+        const newVersion = nextAgentVersion(latest.map(row => row.version), locked.version)
+        await insertDraftVersion(transaction, {
+          id: draftVersionId, agentId: input.agentId, version: newVersion, configuration,
+          spec: agentSpecFromConfiguration(configuration, newVersion, locked.agentSpec),
+          createdBy: actor.id, sourceVersion: locked.version,
+        })
       }
-      if (options.draftCopyOnly) {
-        // Do not modify published catalog metadata, active version or runtime policy.
-        await transaction`update agents set updated_at = now() where tenant_id = ${tenantId} and id = ${input.agentId}`
-      } else {
+      // 从未发布的 Agent 没有对员工生效的版本，展示副本跟随草稿；已发布的只随发布或回滚更新。
+      const catalog = locked.activeVersionId ? transaction`` : transaction`
+        , name = ${configuration.name}, description = ${configuration.description}, welcome_message = ${configuration.welcomeMessage}
+      `
       await transaction`
-        update agents set name = ${configuration.name}, description = ${configuration.description},
-                          welcome_message = ${configuration.welcomeMessage}, draft_version_id = ${draftVersionId},
-                          updated_at = now()
+        update agents set draft_version_id = ${draftVersionId}, revision = revision + 1, updated_at = now() ${catalog}
          where tenant_id = ${tenantId} and id = ${input.agentId}
       `
+      await appendAgentAudit(transaction, { actorId: actor.id, action: 'agent.draft.update', agentId: input.agentId, detail: '保存 Agent 待发布版本' })
+      // 开启即批准：只看本次保存新开启的能力（相对保存前的工作版本），其中编辑人自己能用的直接批准；
+      // 之前已声明但未批准或被撤销的能力保持原状，不因无关的保存被重新批准。一次确认的草稿修改不改变能力，不涉及。
+      if (!options.draftCopyOnly) {
+        const before = new Set(declaredCapabilityKeys({ agentSpec: locked.agentSpec, mcpScope: locked.mcpScope ?? null }))
+        const enabled = declaredCapabilityKeys({
+          agentSpec: agentSpecFromConfiguration(configuration, locked.version, locked.agentSpec),
+          mcpScope: configuration.mcpScope ?? null,
+        }).filter(key => !before.has(key))
+        await autoApproveCapabilities(transaction, input.agentId, actor.id, enabled)
       }
     })
-    await this.audit(actor.id, 'agent.draft.update', input.agentId, 'success', '保存 Agent 待发布版本')
     if (!draftVersionId) throw new Error('Agent 草稿版本创建失败')
     return this.requireAgentResult(input.agentId, draftVersionId)
   }
@@ -479,31 +304,32 @@ export class PostgresAgentService {
     status: Extract<PublishStatus, 'published' | 'disabled'>
     actor: string
   }, expectedRevision?: string) {
+    if (input.status !== 'published' && input.status !== 'disabled') throw invalidRequest('状态只能是 published 或 disabled')
     const actor = await this.requireActor(input.actor)
     const [current] = await this.readAgentRows(input.agentId)
     if (!current) throw notFound(`Agent 不存在：${input.agentId}`)
-    // 重新启用等于把 Agent 的能力重新开放给可见角色：能力不能超过操作人（功能规则第 13 节）。
-    if (input.status === 'published') await assertAgentCapabilityWithinActor(this.database, actor.id, input.agentId)
 
     if (input.status === 'disabled') {
-      const release = await this.database.begin(async transaction => {
+      await this.database.begin(async transaction => {
         const locked = await this.lockAgentForMutation(transaction, input.agentId)
         if (!locked) throw notFound(`Agent 不存在：${input.agentId}`)
         assertAgentMutationRevision(locked, expectedRevision)
         // 停用是管理状态切换，与待发布草稿独立：草稿保留并可在治理流程中继续推进，
-        // 发布只切换活动版本，不隐式重新启用（见 publishDraftWithinTransaction）。
+        // 发布只切换活动版本，不隐式重新启用（见验证与发布）。
         if (!locked.activeVersionId) throw stateConflict('尚未发布的 Agent 不能停用')
         const activeVersionId = locked.activeVersionId
         const updated = await transaction`
-          update agents set status = 'disabled', updated_at = now()
+          update agents set status = 'disabled', revision = revision + 1, updated_at = now()
            where tenant_id = ${tenantId} and id = ${input.agentId}
              and status = 'published' and active_version_id = ${activeVersionId}
            returning id
         `
         if (!updated.length) throw stateConflict('仅已发布状态的 Agent 可以停用，或状态已变化请刷新后重试')
-        return activeVersionId
+        await appendAgentAudit(transaction, {
+          actorId: actor.id, action: 'agent.disable', agentId: input.agentId,
+          detail: `停用当前 Agent（版本 ${activeVersionId}），不影响已创建的运行。`,
+        })
       })
-      await this.audit(actor.id, 'agent.disable', input.agentId, 'success', `停用当前 Agent（版本 ${release}），不影响已创建的运行。`)
       return { agent: await this.requireAgent(input.agentId) }
     }
 
@@ -516,7 +342,9 @@ export class PostgresAgentService {
       }
       throw stateConflict('当前 Agent 没有可发布草稿，也不处于停用状态')
     }
-    const release = await this.database.begin(async transaction => {
+    // 重新启用等于把 Agent 的能力重新开放给可见角色：能力不能超过操作人（功能规则第 13 节）。
+    await assertAgentCapabilityWithinActor(this.database, actor.id, input.agentId)
+    await this.database.begin(async transaction => {
       const locked = await this.lockAgentForMutation(transaction, input.agentId)
       if (!locked) throw notFound(`Agent 不存在：${input.agentId}`)
       assertAgentMutationRevision(locked, expectedRevision)
@@ -525,51 +353,32 @@ export class PostgresAgentService {
       }
       const activeVersionId = locked.activeVersionId
       const updated = await transaction`
-        update agents set status = 'published', updated_at = now()
+        update agents set status = 'published', revision = revision + 1, updated_at = now()
          where tenant_id = ${tenantId} and id = ${input.agentId}
            and status = 'disabled' and active_version_id = ${activeVersionId}
          returning id
       `
       if (!updated.length) throw stateConflict('Agent 状态已发生变化，请刷新后重试')
-      return activeVersionId
+      await appendAgentAudit(transaction, {
+        actorId: actor.id, action: 'agent.enable', agentId: input.agentId, detail: `重新启用当前 Agent 版本 ${activeVersionId}。`,
+      })
     })
-    await this.audit(actor.id, 'agent.enable', input.agentId, 'success', `重新启用当前 Agent 版本 ${release}。`)
     return { agent: await this.requireAgent(input.agentId) }
   }
 
-  async rollback(input: { agentId: string; version: string; actor: string }) {
+  async rollback(input: { agentId: string; version: string; actor: string }, expectedRevision?: string) {
     const actor = await this.requireActor(input.actor)
     const [current] = await this.readAgentRows(input.agentId)
     if (!current) throw notFound(`Agent 不存在：${input.agentId}`)
-    const [target] = await this.database<VersionRow[]>`
-      select av.id, av.agent_id as "agentId", av.version, av.name, av.description, av.status, av.created_at as "createdAt",
-             creator.display_name as "createdBy", av.published_at as "publishedAt",
-             publisher.display_name as "publishedBy", av.source_version as "sourceVersion",
-             av.change_summary as summary,
-             av.welcome_message as "welcomeMessage", av.example_prompts as "examplePrompts",
-             av.system_prompt as "systemPrompt", av.max_output_bytes as "maxOutputBytes",
-             av.max_tool_calls as "maxToolCalls",
-             av.timeout_seconds as "timeoutSeconds", av.skill_refs as skills,
-             av.web_search_enabled as "webSearchEnabled",
-             av.project_tasks_enabled as "projectTasksEnabled",
-             av.agent_recommendation_enabled as "agentRecommendationEnabled",
-             av.skill_creation_enabled as "skillCreationEnabled",
-             av.web_fetch_enabled as "webFetchEnabled"
-        from agent_versions av
-        join users creator on creator.tenant_id = av.tenant_id and creator.id = av.created_by
-        left join users publisher on publisher.tenant_id = av.tenant_id and publisher.id = av.published_by
-       where av.tenant_id = ${tenantId} and av.agent_id = ${input.agentId}
-         and av.version = ${input.version} and av.status = 'published'
-    `
+    const [target] = await readVersionRows(this.database, this.database`
+      and av.agent_id = ${input.agentId} and av.version = ${input.version} and av.status = 'published'
+    `)
     if (!target) throw notFound(`已发布 Agent Version 不存在：${input.agentId}@${input.version}`)
-    await this.assertCapabilityReferences(target.skills, target.webSearchEnabled)
-
     if (!current.activeVersionId) throw stateConflict('尚未发布的 Agent 不能回滚')
     if (current.activeVersionId === target.id) throw stateConflict(`v${target.version} 已是当前活动版本，无需回滚`)
-    const [activeBefore] = await this.database<{ version: string }[]>`
-      select version from agent_versions where tenant_id = ${tenantId} and id = ${current.activeVersionId}
-    `
-    const note = `活动版本由 v${activeBefore?.version ?? '—'} 回滚到 v${target.version}；启停状态与进行中的草稿保持不变。`
+    // 回滚与保存草稿走同一套引用复核：Skill、联网搜索与 MCP Connector 选择（MCP 在下方事务内加锁复核）。
+    await this.assertCapabilityReferences(target.skills, target)
+    const note = `活动版本由 v${current.activeVersion ?? '—'} 回滚到 v${target.version}；启停状态与进行中的草稿保持不变。`
     // F-03：回滚只移动活动版本指针。行锁 + 比较活动版本防止与并发发布/回滚交错；
     // 不改变 agents.status（停用中的 Agent 回滚后仍停用），也不停用进行中的草稿及其发布候选。
     await this.database.begin(async transaction => {
@@ -577,23 +386,25 @@ export class PostgresAgentService {
       if (!locked || locked.activeVersionId !== current.activeVersionId) {
         throw stateConflict('Agent 当前版本已发生变化，请刷新后重试')
       }
+      assertAgentMutationRevision(locked, expectedRevision)
       const [stillPublished] = await transaction<{ id: string }[]>`
         select id from agent_versions
          where tenant_id = ${tenantId} and id = ${target.id} and status = 'published'
          for share
       `
       if (!stillPublished) throw notFound(`已发布 Agent Version 不存在：${input.agentId}@${input.version}`)
+      await this.assertMcpConnectorSelection(target.mcpScope, transaction)
       const moved = await transaction<{ id: string }[]>`
         update agents set active_version_id = ${target.id}, name = ${target.name},
                           description = ${target.description},
-                          welcome_message = ${target.welcomeMessage}, updated_at = now()
+                          welcome_message = ${target.welcomeMessage ?? ''}, revision = revision + 1, updated_at = now()
          where tenant_id = ${tenantId} and id = ${input.agentId}
            and active_version_id = ${current.activeVersionId}
         returning id
       `
       if (!moved.length) throw stateConflict('Agent 当前版本已发生变化，请刷新后重试')
+      await appendAgentAudit(transaction, { actorId: actor.id, action: 'agent.rollback', agentId: input.agentId, detail: note })
     })
-    await this.audit(actor.id, 'agent.rollback', input.agentId, 'success', note)
     return { agent: await this.requireAgent(input.agentId) }
   }
 
@@ -611,27 +422,18 @@ export class PostgresAgentService {
     if (typeof input.allowWorkspaceJoin !== 'boolean') {
       throw invalidRequest('allowWorkspaceJoin 必须为布尔值')
     }
-    const [current] = await this.readAgentRows(input.agentId)
-    if (!current) throw notFound(`Agent 不存在：${input.agentId}`)
     await this.database.begin(async transaction => {
-      const [locked] = await transaction<{ id: string }[]>`
-        select id from agents
+      const updated = await transaction<{ id: string }[]>`
+        update agents set allow_workspace_join = ${input.allowWorkspaceJoin}, revision = revision + 1, updated_at = now()
          where tenant_id = ${tenantId} and id = ${input.agentId}
-         for update
+        returning id
       `
-      if (!locked) throw notFound(`Agent 不存在：${input.agentId}`)
-      await transaction`
-        update agents set allow_workspace_join = ${input.allowWorkspaceJoin}
-         where tenant_id = ${tenantId} and id = ${input.agentId}
-      `
+      if (!updated.length) throw notFound(`Agent 不存在：${input.agentId}`)
+      await appendAgentAudit(transaction, {
+        actorId: actor.id, action: 'agent.workspace_join.update', agentId: input.agentId,
+        detail: input.allowWorkspaceJoin ? '允许该 Agent 加入团队空间' : '禁止该 Agent 加入团队空间',
+      })
     })
-    await this.audit(
-      actor.id,
-      'agent.workspace_join.update',
-      input.agentId,
-      'success',
-      input.allowWorkspaceJoin ? '允许该 Agent 加入团队空间' : '禁止该 Agent 加入团队空间',
-    )
     return this.requireAgent(input.agentId)
   }
 
@@ -644,16 +446,7 @@ export class PostgresAgentService {
       select id from agents where tenant_id = ${tenantId} and id = ${agentId}
     `
     if (!agent) throw notFound(`Agent 不存在：${agentId}`)
-    const rows = await this.database<{
-      workspaceId: string
-      workspaceName: string
-      workspaceType: 'personal' | 'team'
-      workspaceStatus: string
-      memberStatus: 'available' | 'disabled'
-      version: string
-      addedBy: string
-      createdAt: Date
-    }[]>`
+    const rows = await this.database<(Omit<AgentJoinedWorkspaceRecord, 'createdAt'> & { createdAt: Date })[]>`
       select wam.workspace_id as "workspaceId", w.name as "workspaceName",
              w.workspace_type as "workspaceType", w.status as "workspaceStatus",
              wam.status as "memberStatus", av.version,
@@ -666,79 +459,34 @@ export class PostgresAgentService {
          and wam.status <> 'removed'
        order by wam.created_at desc, wam.id desc
     `
-    return rows.map(row => ({
-      workspaceId: row.workspaceId,
-      workspaceName: row.workspaceName,
-      workspaceType: row.workspaceType,
-      workspaceStatus: row.workspaceStatus,
-      memberStatus: row.memberStatus,
-      version: row.version,
-      addedBy: row.addedBy,
-      createdAt: row.createdAt.toISOString(),
-    }))
+    return rows.map(row => ({ ...row, createdAt: row.createdAt.toISOString() }))
   }
 
   async listWorkbenchAgents(userId: string, sessionRoleIds?: string[]): Promise<WorkbenchAgentDefinition[]> {
-    const roleIds = sessionRoleIds === undefined
-      ? (await this.database<{ roleId: string }[]>`
-          select role_id as "roleId" from user_roles
-           where tenant_id = ${tenantId} and user_id = ${userId}
-             and (valid_until is null or valid_until > now())
-        `).map(row => row.roleId)
-      : unique(sessionRoleIds)
-    if (roleIds.length === 0) return []
-    return this.database<WorkbenchAgentDefinition[]>`
-      select a.id, av.name, av.description, av.welcome_message as "welcomeMessage",
-             av.version, av.example_prompts as "examplePrompts",
-             av.skill_creation_enabled as "canCreateSkills"
-        from agents a
-        join agent_versions av on av.tenant_id = a.tenant_id and av.id = a.active_version_id
-        join execution_principals ep on ep.tenant_id = a.tenant_id and ep.agent_id = a.id
-          and ep.kind = 'agent' and ep.status = 'active'
-        join users u on u.tenant_id = a.tenant_id and u.id = ${userId} and u.status = 'active'
-       where a.tenant_id = ${tenantId} and a.status = 'published'
-         and av.status = 'published'
-         and exists (
-           select 1 from roles r
-            where r.tenant_id = a.tenant_id and r.id in ${this.database(roleIds)}
-              and a.visible_role_ids ? r.id
-         )
-       order by case when a.id = ${DEFAULT_WORKBENCH_AGENT_ID} then 0 else 1 end,
-                a.updated_at desc, a.id
-    `
+    return (await listWorkbenchAgentEntries(this.database, userId, sessionRoleIds)).map(toWorkbenchAgent)
   }
 
+  /**
+   * 员工发起对话或定时任务时选定运行版本。会话中额外选用了 Skill 时，按候选顺序找第一个能提供其所需工具的 Agent；
+   * 目录查询已带出当前版本定义，不再逐个查版本。
+   */
   async resolveWorkbenchAgentVersion(
     agentId: string | undefined,
     userId: string,
     sessionRoleIds?: string[],
     additionalSkillReferences: string[] = [],
   ): Promise<string> {
-    const agents = await this.listWorkbenchAgents(userId, sessionRoleIds)
+    const agents = await listWorkbenchAgentEntries(this.database, userId, sessionRoleIds)
     const candidates = agentId ? agents.filter(agent => agent.id === agentId) : agents
     if (!candidates.length) throw (agentId ? notFound('Agent 不存在或当前用户不可用') : accessDenied('当前用户没有可用 Agent'))
+    if (!additionalSkillReferences.length) return candidates[0]!.activeVersionId
     for (const candidate of candidates) {
-      const [row] = await this.database<{
-        activeVersionId: string
-        skills: string[]
-        webSearchEnabled: boolean
-        projectTasksEnabled: boolean
-      }[]>`
-        select a.active_version_id as "activeVersionId", av.skill_refs as skills,
-               av.web_search_enabled as "webSearchEnabled",
-               av.project_tasks_enabled as "projectTasksEnabled"
-          from agents a
-          join agent_versions av on av.tenant_id = a.tenant_id and av.id = a.active_version_id
-         where a.tenant_id = ${tenantId} and a.id = ${candidate.id}
-      `
-      if (!row?.activeVersionId) continue
-      if (!additionalSkillReferences.length) return row.activeVersionId
       try {
         await this.assertCapabilityReferences(
-          mergeSkillReferences(row.skills, additionalSkillReferences),
-          row.webSearchEnabled,
+          mergeSkillReferences(candidate.capabilities.skills, additionalSkillReferences),
+          capabilityFlagsFromSpec(candidate.capabilities),
         )
-        return row.activeVersionId
+        return candidate.activeVersionId
       } catch (error) {
         if (agentId) throw error
       }
@@ -751,135 +499,28 @@ export class PostgresAgentService {
     requesterUserId: string,
     sessionRoleIds?: string[],
   ): Promise<WorkspaceAgentCandidate[]> {
-    const roleIds = sessionRoleIds === undefined
-      ? (await this.database<{ roleId: string }[]>`
-          select role_id as "roleId" from user_roles
-           where tenant_id = ${tenantId} and user_id = ${requesterUserId}
-             and (valid_until is null or valid_until > now())
-        `).map(row => row.roleId)
-      : unique(sessionRoleIds)
-    if (roleIds.length === 0) return []
-    const rows = await this.database<{
-      id: string
-      name: string
-      description: string
-      versionId: string
-      version: string
-      versionStatus: PublishStatus
-    }[]>`
-      select a.id, a.name, a.description,
-             av.id as "versionId", av.version, av.status as "versionStatus"
-        from agents a
-        join agent_versions av on av.tenant_id = a.tenant_id and av.id = a.active_version_id
-        join execution_principals ep on ep.tenant_id = a.tenant_id and ep.agent_id = a.id
-          and ep.kind = 'agent' and ep.status = 'active'
-        join users u on u.tenant_id = a.tenant_id and u.id = ${requesterUserId} and u.status = 'active'
-       where a.tenant_id = ${tenantId}
-         and a.status = 'published'
-         and a.allow_workspace_join = true
-         and av.status = 'published'
-         and exists (
-           select 1 from roles r
-            where r.tenant_id = a.tenant_id and r.id in ${this.database(roleIds)}
-              and a.visible_role_ids ? r.id
-         )
-         and not exists (
-           select 1 from workspace_agent_members wam
-            where wam.tenant_id = a.tenant_id and wam.workspace_id = ${workspaceId}
-              and wam.agent_id = a.id and wam.status <> 'removed'
-         )
-       order by a.updated_at desc
-    `
-    return rows.map(row => ({
-      id: row.id,
-      name: row.name,
-      description: row.description,
-      activeVersion: { id: row.versionId, version: row.version, status: row.versionStatus },
-    }))
+    return listWorkspaceAgentCandidates(this.database, workspaceId, requesterUserId, sessionRoleIds)
   }
 
   async getRuntimeSnapshot(
     versionId: string,
     additionalSkillReferences: string[] = [],
+    run?: RuntimeSnapshotRunContext,
   ): Promise<RuntimeAgentSnapshot> {
-    const [row] = await this.database<(Omit<RuntimeAgentSnapshot, 'skillInstructions' | 'runtimeTools' | 'approvalMode' | 'mcpConnections'> & AgentFingerprintSource & {
-      agentId: string; agentSpec: AgentSpec | null; versionStatus: AgentVersionStatus
-    })[]>`
-      select av.id as "versionId", av.agent_id as "agentId", ep.id as "principalId",
-             ep.authorization_version as "principalAuthorizationVersion",
-             av.name, av.description, av.welcome_message as "welcomeMessage",
-             av.example_prompts as "examplePrompts", av.mcp_scope as "mcpScope",
-             av.system_prompt as "systemPrompt", av.skill_refs as skills,
-             av.web_search_enabled as "webSearchEnabled",
-             av.project_tasks_enabled as "projectTasksEnabled",
-             av.agent_recommendation_enabled as "agentRecommendationEnabled",
-             av.skill_creation_enabled as "skillCreationEnabled",
-             av.web_fetch_enabled as "webFetchEnabled",
-             a.visible_role_ids as "roleIds",
-             av.max_output_bytes as "maxOutputBytes", av.max_tool_calls as "maxToolCalls",
-             av.timeout_seconds as "timeoutSeconds",
-             av.agent_spec as "agentSpec",
-             av.status as "versionStatus",
-             coalesce(av.agent_spec #> '{model,requirements}', '[]'::jsonb) as "modelRequirements"
-        from agent_versions av
-        join agents a on a.tenant_id = av.tenant_id and a.id = av.agent_id
-        join execution_principals ep on ep.tenant_id = av.tenant_id and ep.agent_id = av.agent_id
-          and ep.kind = 'agent' and ep.status = 'active'
-       where av.tenant_id = ${tenantId} and av.id = ${versionId}
-    `
-    if (!row) throw notFound(`Agent Version 不存在或 Agent 执行身份已停用：${versionId}`)
-    const skills = mergeSkillReferences(row.skills, additionalSkillReferences)
-    const principal = await this.getAgentExecutionPrincipal(row.agentId)
-    if (principal.status !== 'active') throw authorizationDenied('Agent 执行身份已停用')
-    await this.assertCapabilityReferences(skills, row.webSearchEnabled)
-    // 依赖登记（2026-11-04）：执行镜像缺少 Python 依赖时，Agent 固定引用的 Skill 本次不装配并告知模型，
-    // 其余照常运行；员工在会话中直接选用的 Skill 缺依赖时拒绝本次运行。
-    // 按合并后的列表拆分（同一 Skill 只保留一个版本，会话选用的版本优先）；员工在会话中选用的引用即使 AI 同事也固定了，
-    // 也按“直接选用”处理。
-    const unavailableSkills: Array<{ reference: string; name: string; missing: string[] }> = []
-    const { pinnedOnly, selected } = splitSkillReferences(skills, additionalSkillReferences)
-    const skillInstructions = this.skillService
-      ? uniqueSkills([
-          ...await this.skillService.resolveRuntimeSkills(pinnedOnly, { dependencyGaps: 'omit', omitted: unavailableSkills }),
-          ...await this.skillService.resolveRuntimeSkills(selected),
-        ])
-      : []
-    // 内置工具按注册表装配：默认工具、Agent 开启的联网搜索与读取网页、Skill 需要的 Python 执行。
-    // Runtime 停用清单在创建 Attempt 时扣除。
-    const skillExecutionTools = skillInstructions.flatMap(skill => skill.tools)
-      .flatMap(reference => parseBuiltinToolReference(reference)?.name === 'python_execute' ? ['python_execute'] : [])
-    const runtimeTools = unique([...agentBuiltinToolNames({ webSearchEnabled: row.webSearchEnabled, webFetchEnabled: row.webFetchEnabled }), ...skillExecutionTools])
-    const approvalMode = 'never' as const
-    const mcpConnections = await this.resolveMcpConnections(row.mcpScope)
-    const runtimeSkills = this.skillService
-      ? skillInstructions.map(skill => `${skill.id}@${skill.version}`)
-      : skills
-    const rootIds = new Set(skills.map(reference => reference.slice(0, reference.lastIndexOf('@'))))
-    const covered = this.skillService ? await this.skillService.readCoveredBuiltinScenarios([...rootIds]) : new Map<string, string[]>()
-    // 依赖 Skill 也参与同名判断（避免 Manifest 目录重名），但只有 Agent 固定与会话选择的 Skill 能按场景覆盖。
-    const coveringSkills: CoveringSkill[] = skillInstructions.map(skill => ({
-      reference: `${skill.id}@${skill.version}`,
-      name: skill.name ?? skill.id,
-      scenarios: rootIds.has(skill.id) ? covered.get(skill.id) ?? [] : [],
-      modelInvocable: !skill.disableModelInvocation,
-    }))
-    const systemPrompt = row.agentSpec
-      ? assembleAgentInstructions(row.agentSpec)
-      : row.systemPrompt
-    const { agentId: _agentId, agentSpec: _agentSpec, versionStatus: _versionStatus, ...snapshot } = row
-    return { ...snapshot, systemPrompt, skills: runtimeSkills, skillInstructions, coveringSkills, unavailableSkills, runtimeTools, mcpConnections, approvalMode }
+    return buildRuntimeSnapshot(
+      { database: this.database, skillService: this.skillService, mcp: this.mcp },
+      versionId,
+      additionalSkillReferences,
+      run,
+    )
   }
 
   /** Skill 必须已发布；Skill 需要的内置工具必须能由该 Agent 提供（联网搜索须开启）。 */
-  private async assertCapabilityReferences(skills: string[], webSearchEnabled: boolean) {
+  private async assertCapabilityReferences(skills: string[], flags: AgentCapabilityFlags) {
     if (!this.skillService) return
     await this.skillService.assertPublishedReferences(skills)
     // 只校验配置（保存与运行前共用）；执行镜像缺 Python 依赖由运行与 Agent 验证处理，不阻止保存。
-    const runtimeSkills = await this.skillService.resolveRuntimeSkills(skills, { dependencyGaps: 'ignore' })
-    const problems = unavailableSkillTools(runtimeSkills.flatMap(skill => skill.tools), { webSearchEnabled })
-    if (problems.length) {
-      throw authorizationDenied(`所选 Skill 需要的工具不可用：${problems.join('、')}`, { status: 422, code: 'invalid_request', suggestion: '按提示调整输入内容或文件后重新提交。' })
-    }
+    assertSkillToolsAvailable(await this.skillService.resolveRuntimeSkills(skills, { dependencyGaps: 'ignore' }), flags)
   }
 
   private async requireActor(userId: string, sql: DatabaseClient | DatabaseTransaction = this.database) {
@@ -887,56 +528,15 @@ export class PostgresAgentService {
   }
 
   private async readAgentRows(agentId?: string): Promise<AgentRow[]> {
-    return this.database<AgentRow[]>`
-      select a.id, av.name, av.description, av.welcome_message as "welcomeMessage",
-             owner.display_name as owner, coalesce(owner.department_id, '未分配部门') as department,
-             a.status as "persistedStatus", a.active_version_id as "activeVersionId",
-             a.draft_version_id as "draftVersionId", av.id as "versionId", av.version,
-             av.status as "versionStatus", active.version as "activeVersion",
-             av.system_prompt as "systemPrompt", a.visible_role_ids as "roleIds",
-             av.example_prompts as "examplePrompts",
-             a.allow_workspace_join as "allowWorkspaceJoin",
-             av.max_output_bytes as "maxOutputBytes", av.max_tool_calls as "maxToolCalls",
-             av.timeout_seconds as "timeoutSeconds",
-             av.skill_refs as skills, av.web_search_enabled as "webSearchEnabled",
-             av.project_tasks_enabled as "projectTasksEnabled",
-             av.agent_recommendation_enabled as "agentRecommendationEnabled",
-             av.skill_creation_enabled as "skillCreationEnabled", av.web_fetch_enabled as "webFetchEnabled", av.mcp_scope as "mcpScope",
-             av.agent_spec as "agentSpec", a.updated_at as "updatedAt"
-        from agents a
-        join users owner on owner.tenant_id = a.tenant_id and owner.id = a.owner_user_id
-        join agent_versions av on av.tenant_id = a.tenant_id
-         and av.id = coalesce(a.draft_version_id, a.active_version_id)
-        left join agent_versions active on active.tenant_id = a.tenant_id and active.id = a.active_version_id
-       where a.tenant_id = ${tenantId} ${agentId ? this.database`and a.id = ${agentId}` : this.database``}
-       order by a.updated_at desc
-    `
+    return readAgentRows(
+      this.database,
+      agentId ? this.database`and a.id = ${agentId}` : this.database``,
+      this.database`order by a.updated_at desc`,
+    )
   }
 
   private async lockAgentForMutation(transaction: DatabaseTransaction, agentId: string): Promise<AgentRow | undefined> {
-    const [row] = await transaction<AgentRow[]>`
-      select a.id, av.name, av.description, av.welcome_message as "welcomeMessage",
-             owner.display_name as owner, coalesce(owner.department_id, '未分配部门') as department,
-             a.status as "persistedStatus", a.active_version_id as "activeVersionId",
-             a.draft_version_id as "draftVersionId", av.id as "versionId", av.version,
-             av.status as "versionStatus",
-             av.system_prompt as "systemPrompt", a.visible_role_ids as "roleIds",
-             av.example_prompts as "examplePrompts",
-             a.allow_workspace_join as "allowWorkspaceJoin",
-             av.max_output_bytes as "maxOutputBytes", av.max_tool_calls as "maxToolCalls",
-             av.timeout_seconds as "timeoutSeconds",
-             av.skill_refs as skills, av.web_search_enabled as "webSearchEnabled",
-             av.project_tasks_enabled as "projectTasksEnabled",
-             av.agent_recommendation_enabled as "agentRecommendationEnabled",
-             av.skill_creation_enabled as "skillCreationEnabled", av.web_fetch_enabled as "webFetchEnabled", av.mcp_scope as "mcpScope",
-             av.agent_spec as "agentSpec", a.updated_at as "updatedAt"
-        from agents a
-        join users owner on owner.tenant_id = a.tenant_id and owner.id = a.owner_user_id
-        join agent_versions av on av.tenant_id = a.tenant_id
-         and av.id = coalesce(a.draft_version_id, a.active_version_id)
-       where a.tenant_id = ${tenantId} and a.id = ${agentId}
-       for update of a, av
-    `
+    const [row] = await readAgentRows(transaction, transaction`and a.id = ${agentId}`, transaction`for update of a, av`)
     return row
   }
 
@@ -946,229 +546,34 @@ export class PostgresAgentService {
     return toAgentDefinition(row)
   }
 
-  private async assertMcpConnectorSelection(scope: AgentMcpScope | undefined): Promise<void> {
+  private async assertMcpConnectorSelection(scope: AgentMcpScope | undefined, transaction?: DatabaseTransaction): Promise<void> {
     const normalized = normalizeAgentMcpScope(scope)
     if (normalized.mode !== 'selected') return
     if (!this.mcp) throw dependencyUnavailable('MCP Connector 服务未接入')
-    await this.mcp.validateSelection(normalized.connectorIds)
-  }
-
-  private async resolveMcpConnections(scope: AgentMcpScope | undefined): Promise<McpConnectionSnapshot[]> {
-    if (normalizeAgentMcpScope(scope).mode === 'none') return []
-    if (!this.mcp) throw dependencyUnavailable('MCP Connector 服务未接入')
-    return this.mcp.resolveConnections(scope)
+    await this.mcp.validateSelection(normalized.connectorIds, transaction)
   }
 
   private async requireAgentResult(agentId: string, versionId: string) {
     const agent = await this.requireAgent(agentId)
-    const versions = await this.getAgentVersions()
-    const version = versions.find(item => item.id === versionId)
-    if (!version) throw notFound(`Agent Version 不存在：${versionId}`)
+    const version = await this.getAgentVersion(versionId)
+    if (!version || version.agentId !== agentId) throw notFound(`Agent Version 不存在：${versionId}`)
     return { agent, version }
   }
-
-  private audit(actorId: string, action: string, agentId: string, result: 'success' | 'failed', detail: string) {
-    return this.operations?.appendAudit(actorId, action, agentId, result, `trace-agent-${randomUUID()}`, detail)
-      ?? Promise.resolve()
-  }
 }
 
-function normalizeConfiguration(
-  input: AgentDraftConfiguration,
-  owner: string,
-  department: string,
-): AgentDraftConfiguration & { webSearchEnabled: boolean; projectTasksEnabled: boolean; agentRecommendationEnabled: boolean; skillCreationEnabled: boolean; webFetchEnabled: boolean } {
-  const welcomeMessage = input.welcomeMessage.trim()
-    || `你好，我是${input.name.trim() || '企业 Agent'}。${input.description.trim() || '我会协助你完成工作。'}`.slice(0, 120)
-  return {
-    ...input,
-    name: input.name.trim(),
-    description: input.description.trim(),
-    owner,
-    department,
-    welcomeMessage,
-    examplePrompts: unique(input.examplePrompts),
-    systemPrompt: input.systemPrompt.trim(),
-    ...(input.workInstructions !== undefined ? { workInstructions: input.workInstructions?.trim() ?? '' } : {}),
-    skills: unique(input.skills),
-    webSearchEnabled: input.webSearchEnabled === true,
-    projectTasksEnabled: input.projectTasksEnabled === true,
-    agentRecommendationEnabled: input.agentRecommendationEnabled === true,
-    skillCreationEnabled: input.skillCreationEnabled === true,
-    webFetchEnabled: input.webFetchEnabled === true,
-    mcpScope: normalizeAgentMcpScope(input.mcpScope),
-    changeSummary: input.changeSummary.trim() || '更新 Agent 配置',
-  }
+/** Skill 引用或决定 Skill 所需工具能否提供的能力开关有变化时，保存才需要复核引用。 */
+function referencesChanged(current: AgentRow, next: { skills: string[] } & AgentCapabilityFlags) {
+  const before = [...current.skills].sort()
+  const after = [...next.skills].sort()
+  if (before.length !== after.length || before.some((reference, index) => reference !== after[index])) return true
+  const currentFlags = normalizeCapabilityFlags(current) as Record<string, boolean>
+  const nextFlags = normalizeCapabilityFlags(next) as Record<string, boolean>
+  return Object.keys(currentFlags).some(key => currentFlags[key] !== nextFlags[key])
 }
 
-function assertConfiguration(input: AgentDraftConfiguration & { webSearchEnabled: boolean; projectTasksEnabled: boolean; agentRecommendationEnabled: boolean; skillCreationEnabled: boolean; webFetchEnabled: boolean }) {
-  if (!/^[a-z][a-z0-9-]{2,47}$/.test(input.id)) throw invalidRequest('Agent 标识格式不正确')
-  // 定义字段与包入口共用同一规范化校验（AgentSpec 内容边界）。
-  assertAgentSpecContent(agentSpecFromConfiguration(input, ''))
-  // Drafts may start with no audience or business-data access. The release
-  // gate requires an audience before the first trial; an Agent without data
-  // grants is a basic Agent without platform business-data access.
-  if (!input.examplePrompts.length) throw invalidRequest('必须配置至少一个示例问题')
-}
-
-function toAgentDefinition(row: AgentRow): AgentDefinition {
-  return {
-    id: row.id,
-    name: row.name,
-    description: row.description,
-    owner: row.owner,
-    department: row.department,
-    visibility: audienceLabel(row.roleIds),
-    roleIds: row.roleIds,
-    allowWorkspaceJoin: row.allowWorkspaceJoin,
-    // 管理状态优先于草稿外观：停用中的 Agent 即使有待发布草稿也显示「已停用」，
-    // 否则停用被草稿掩盖且无法从列表重新启用。
-    status: row.persistedStatus === 'disabled' ? 'disabled' : row.draftVersionId ? 'draft' : row.persistedStatus,
-    version: row.version,
-    activeVersion: row.activeVersion ?? null,
-    welcomeMessage: row.welcomeMessage,
-    examplePrompts: row.examplePrompts,
-    systemPrompt: row.systemPrompt,
-    workInstructions: row.agentSpec?.workProcedures?.body ?? '',
-    maxOutputBytes: row.maxOutputBytes,
-    maxToolCalls: row.maxToolCalls,
-    timeoutSeconds: row.timeoutSeconds,
-    skills: row.skills,
-    webSearchEnabled: row.webSearchEnabled,
-    projectTasksEnabled: row.projectTasksEnabled,
-    agentRecommendationEnabled: row.agentRecommendationEnabled,
-    skillCreationEnabled: row.skillCreationEnabled,
-    webFetchEnabled: row.webFetchEnabled,
-    mcpScope: normalizeAgentMcpScope(row.mcpScope),
-    updatedAt: formatDateTime(row.updatedAt),
-    revision: agentMutationRevision(row),
-  }
-}
-
-function audienceLabel(roleIds: string[]) {
-  return roleIds.length === 0 ? '未设置' : roleIds.includes('role-employee') ? '全体试点员工' : `指定 ${roleIds.length} 个角色`
-}
-
-function toVersionRecord(row: VersionRow): AgentVersionRecord {
-  return {
-    id: row.id,
-    agentId: row.agentId,
-    version: row.version,
-    status: row.status,
-    createdAt: formatDateTime(row.createdAt),
-    createdBy: row.createdBy,
-    ...(row.publishedAt ? { publishedAt: formatDateTime(row.publishedAt) } : {}),
-    ...(row.publishedBy ? { publishedBy: row.publishedBy } : {}),
-    ...(row.sourceVersion ? { sourceVersion: row.sourceVersion } : {}),
-    summary: row.summary,
-    welcomeMessage: row.welcomeMessage,
-    examplePrompts: row.examplePrompts,
-    systemPrompt: row.systemPrompt,
-    workInstructions: row.agentSpec?.workProcedures?.body ?? '',
-    maxOutputBytes: row.maxOutputBytes,
-    maxToolCalls: row.maxToolCalls,
-    timeoutSeconds: row.timeoutSeconds,
-    skills: row.skills,
-    webSearchEnabled: row.webSearchEnabled,
-    projectTasksEnabled: row.projectTasksEnabled,
-    agentRecommendationEnabled: row.agentRecommendationEnabled,
-    skillCreationEnabled: row.skillCreationEnabled,
-    webFetchEnabled: row.webFetchEnabled,
-    mcpScope: normalizeAgentMcpScope(row.mcpScope),
-  }
-}
-
-export function configurationFingerprint(row: AgentFingerprintSource) {
-  return createHash('sha256').update(JSON.stringify({
-    versionId: row.versionId,
-    name: row.name,
-    description: row.description,
-    welcomeMessage: row.welcomeMessage,
-    systemPrompt: row.systemPrompt,
-    workInstructions: row.agentSpec?.workProcedures?.body ?? '',
-    // F-09：员工可见角色是发布属性，不影响 Agent 行为，也不参与试运行，因此不进入定义指纹；
-    // 调整可见范围不作废试运行证据，由发布事务复核角色有效性并单独审计。平台数据范围上限仍计入。
-    examplePrompts: [...row.examplePrompts],
-    skills: [...row.skills].sort(),
-    webSearchEnabled: row.webSearchEnabled,
-    projectTasksEnabled: row.projectTasksEnabled,
-    // 推荐开关晚于既有证据加入：关闭时不进入指纹，升级不作废已有验证结果。
-    ...(row.agentRecommendationEnabled ? { agentRecommendationEnabled: true } : {}),
-    // 可创建 Skill 同样晚于既有证据加入：关闭时不进入指纹。
-    ...(row.skillCreationEnabled ? { skillCreationEnabled: true } : {}),
-    // 读取网页同样晚于既有证据加入：关闭时不进入指纹。
-    ...(row.webFetchEnabled ? { webFetchEnabled: true } : {}),
-    mcpScope: normalizeAgentMcpScope(row.mcpScope),
-    maxOutputBytes: row.maxOutputBytes,
-    maxToolCalls: row.maxToolCalls,
-    timeoutSeconds: row.timeoutSeconds,
-  })).digest('hex')
-}
-
-function agentMutationRevision(row: AgentRow) {
-  return createHash('sha256').update(JSON.stringify({
-    configuration: configurationFingerprint(row),
-    persistedStatus: row.persistedStatus,
-    activeVersionId: row.activeVersionId,
-    draftVersionId: row.draftVersionId,
-    owner: row.owner,
-    department: row.department,
-  })).digest('hex')
-}
-
-function assertAgentMutationRevision(row: AgentRow, expectedRevision?: string) {
-  if (expectedRevision && agentMutationRevision(row) !== expectedRevision) {
-    throw new RequestError(409, 'state_conflict', 'Agent 配置已变化（可能已被其他管理员或流程修改），请刷新后重新编辑')
-  }
-}
-
-function nextVersion(current: string) {
-  const [major = 0, minor = 0] = current.split('.').map(Number)
-  return `${major}.${minor + 1}.0`
-}
-
-function unique(values: string[]) {
-  return [...new Set(values.map(value => value.trim()).filter(Boolean))]
-}
-
-function mergeSkillReferences(base: string[], additional: string[]) {
-  const references = new Map<string, string>()
-  for (const reference of [...base, ...additional]) {
-    const normalized = reference.trim()
-    const { id } = parseReference(normalized)
-    references.set(id, normalized)
-  }
-  return [...references.values()]
-}
-
-function parseReference(reference: string) {
-  const separator = reference.lastIndexOf('@')
-  if (separator <= 0 || separator === reference.length - 1) {
-    throw invalidRequest(`工具引用必须锁定版本：${reference}`)
-  }
-  return { id: reference.slice(0, separator), version: reference.slice(separator + 1) }
-}
-
-function formatDateTime(value: Date) {
-  return value.toISOString().slice(0, 16).replace('T', ' ')
-}
-
-/**
- * 把合并后的 Skill 引用（同一 Skill 只留一个版本，会话选用优先）分成只由 AI 同事固定的与员工在会话中选用的。
- * 员工选用的引用即使 AI 同事也固定了，也归入选用。
- */
-export function splitSkillReferences(merged: string[], additional: string[]) {
-  const chosen = new Set(additional.map(reference => reference.trim()))
-  return { pinnedOnly: merged.filter(reference => !chosen.has(reference)), selected: merged.filter(reference => chosen.has(reference)) }
-}
-
-/** 按 `id@version` 去重，保留首次出现的顺序。 */
-function uniqueSkills<T extends { id: string; version: string }>(skills: T[]): T[] {
-  const seen = new Set<string>()
-  return skills.filter(skill => {
-    const key = `${skill.id}@${skill.version}`
-    if (seen.has(key)) return false
-    seen.add(key)
-    return true
-  })
+function mcpScopeChanged(before: AgentMcpScope | undefined, after: AgentMcpScope | undefined) {
+  const left = normalizeAgentMcpScope(before)
+  const right = normalizeAgentMcpScope(after)
+  return left.mode !== right.mode
+    || JSON.stringify([...left.connectorIds].sort()) !== JSON.stringify([...right.connectorIds].sort())
 }

@@ -5,6 +5,9 @@ deploy_root=${1:?Usage: backup.sh DEPLOY_ROOT [RELEASE_DIR]}
 release_dir=${2:-"${deploy_root}/current"}
 runtime_env="${deploy_root}/runtime.env"
 umask 077
+script_directory=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=launchd-job.sh
+source "${script_directory}/launchd-job.sh"
 
 [[ -r "${runtime_env}" ]] || { echo "missing ${runtime_env}" >&2; exit 1; }
 set -a
@@ -43,7 +46,6 @@ label=com.company.dsh-work.server
 service_target="gui/${UID}/${label}"
 restart_server=false
 if launchctl print "${service_target}" >/dev/null 2>&1; then
-  launchctl bootout "${service_target}"
   restart_server=true
 fi
 
@@ -57,6 +59,8 @@ cleanup() {
   fi
 }
 trap cleanup EXIT
+# Wait for the server to exit before dumping: its shutdown still writes to the database and data root.
+stop_launchd_job "${service_target}"
 
 endpoint_compose=$("${release_dir}/scripts/deploy/render-endpoint-compose.sh" "${deploy_root}" "${release_dir}")
 docker compose --env-file "${runtime_env}" -f "${compose_file}" -f "${endpoint_compose}" exec -T postgres \

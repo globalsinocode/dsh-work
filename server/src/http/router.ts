@@ -12,6 +12,7 @@ import { invalidRequest, stateConflict } from '../domain/request-errors.ts'
 import { decideAdminRouteAccess, type AdminRouteView } from '../domain/admin-permissions.ts'
 import type { ServerFailure } from '../domain/error-records.ts'
 import { classifyTerminal, type ClientTerminal } from '../domain/usage-analytics.ts'
+import { attachVerifiedIdentityToken } from '../domain/verified-identity.ts'
 
 export type { ServerFailure }
 
@@ -64,6 +65,9 @@ function writeJson(response: ServerResponse, status: number, payload: unknown) {
 
 export class Router {
   private readonly routes: RouteDefinition[] = []
+  private readonly routesByMethod = new Map<string, RouteDefinition[]>()
+  /** 不被前置动态路由遮蔽的静态路径 O(1) 查找表，严格保持与线性注册顺序等价。 */
+  private readonly staticRoutesByMethod = new Map<string, Map<string, RouteDefinition>>()
   private readonly authenticateApi?: ApiAuthenticator
 
   /**
@@ -109,6 +113,26 @@ export class Router {
     return this.routes.map(({ method, path }) => ({ method, path }))
   }
 
+  /**
+   * 只读的模板匹配（错误记录定位优化 EL1）：按与分发相同的顺序找到 `method + 完整路径` 对应的注册模板，
+   * 匹配不到时为 null。不改变分发逻辑；调用方不得保存或记录传入的原始路径。
+   */
+  matchTemplate(method: string, pathname: string): string | null {
+    return this.findRoute(method, pathname)?.path ?? null
+  }
+
+  private findRoute(method: string, pathname: string): RouteDefinition | undefined {
+    const staticHit = this.staticRoutesByMethod.get(method)?.get(pathname)
+    if (staticHit) return staticHit
+    const candidates = this.routesByMethod.get(method)
+    if (!candidates) return undefined
+    for (const candidate of candidates) {
+      if (candidate.parameterNames.length > 0 && candidate.pattern.test(pathname)) return candidate
+      if (candidate.parameterNames.length === 0 && candidate.path === pathname) return candidate
+    }
+    return undefined
+  }
+
   private register(method: string, path: string, handler: RouteHandler) {
     const parameterNames: string[] = []
     const source = path
@@ -119,7 +143,25 @@ export class Router {
         return '([^/]+)'
       })
       .join('/')
-    this.routes.push({ path, method, pattern: new RegExp(`^${source}$`), parameterNames, handler })
+    const definition: RouteDefinition = { path, method, pattern: new RegExp(`^${source}$`), parameterNames, handler }
+    this.routes.push(definition)
+    let bucket = this.routesByMethod.get(method)
+    if (!bucket) {
+      bucket = []
+      this.routesByMethod.set(method, bucket)
+    }
+    if (parameterNames.length === 0) {
+      const shadowedByDynamic = bucket.some(existing => existing.parameterNames.length > 0 && existing.pattern.test(path))
+      if (!shadowedByDynamic) {
+        let staticMap = this.staticRoutesByMethod.get(method)
+        if (!staticMap) {
+          staticMap = new Map()
+          this.staticRoutesByMethod.set(method, staticMap)
+        }
+        if (!staticMap.has(path)) staticMap.set(path, definition)
+      }
+    }
+    bucket.push(definition)
   }
 
   async handle(request: IncomingMessage, response: ServerResponse) {
@@ -131,7 +173,7 @@ export class Router {
 
     const url = new URL(request.url ?? '/', `http://${request.headers.host ?? 'localhost'}`)
     const method = request.method ?? 'GET'
-    const route = this.routes.find((candidate) => candidate.method === method && candidate.pattern.test(url.pathname))
+    const route = this.findRoute(method, url.pathname)
 
     if (!route) {
       const error = {
@@ -178,7 +220,11 @@ export class Router {
       if (failure.status >= 500) {
         this.reportServerFailure({ traceId: failure.error.traceId, method, routePath: route.path, status: failure.status,
           code: failure.error.code, errorMessage: error instanceof Error ? error.message : failure.error.message,
-          params, userId: identity?.userId ?? null })
+          params, userId: identity?.userId ?? null,
+          // 未预期异常带上堆栈与错误类型名（EL4）；类型化错误按“路由模板 + 错误码”归类，不存堆栈。
+          ...(failure.error.code === 'operation_failed' && error instanceof Error
+            ? { errorName: error.name, ...(typeof error.stack === 'string' ? { stack: error.stack } : {}) }
+            : {}) })
       }
       if (response.headersSent || response.writableEnded) {
         response.end()
@@ -305,10 +351,10 @@ export function requestTerminal(request: IncomingMessage, identity: RequestIdent
 }
 
 export function sessionAuthorizationContext(identity: RequestIdentity) {
-  return {
+  return attachVerifiedIdentityToken(identity, {
     roleIds: [...identity.roleIds],
     dataScopes: [...identity.dataScopes],
-  }
+  })
 }
 
 /**

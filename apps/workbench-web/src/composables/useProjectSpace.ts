@@ -35,16 +35,16 @@ export function useProjectSpace(options: {
 
   const agentMembers = ref<WorkspaceAgentMember[]>([])
   const workspaceMembers = ref<WorkspaceMember[]>([])
-  /** 服务端返回的调用者角色（负责人转交后不再等于创建者，不能靠姓名推断）。 */
+  /** 服务端返回的调用者空间身份（创建人转交后不再等于原创建者，不能靠姓名推断）。 */
   const serverUserRole = ref<TeamMemberRole | null>(null)
   const currentUserRole = computed<TeamMemberRole | null>(() => {
     const override = options.roleOverride?.()
     return override !== undefined ? override : serverUserRole.value
   })
-  /** 负责人判定来自服务端角色，不在前端按创建者猜测（负责人-only 动作的唯一依据）。 */
+  /** 创建人判定来自服务端身份（归档、恢复与转交的唯一依据）。 */
   const isOwner = computed(() => currentUserRole.value === 'owner')
 
-  /** 当前操作人可发起对话的 Agent 成员：与服务端 allowedActions 一致（只读成员为空）。 */
+  /** 当前操作人可发起对话的 Agent 成员：与服务端 allowedActions 一致。 */
   const startableAgentMembers = computed(() => agentMembers.value
     .filter(member => member.status === 'available' && member.allowedActions.includes('start_conversation')))
   const startableAgentMemberIds = computed(() => startableAgentMembers.value.map(member => member.id))
@@ -59,28 +59,23 @@ export function useProjectSpace(options: {
   const workspaceArtifacts = computed(() =>
     contentStore.artifacts.filter((artifact) => artifact.workspaceId === options.workspaceId.value))
 
-  const canWriteRole = computed(() => currentUserRole.value !== null && currentUserRole.value !== 'viewer')
+  const canWriteRole = computed(() => currentUserRole.value !== null)
   /**
-   * TW-10 共享讨论的写入口径：团队空间中非只读成员且空间未归档才可发言/触发执行；
-   * 角色未知（名册请求失败）时不给入口。
+   * TW-10 共享讨论的写入口径：团队空间成员且空间未归档才可发言/触发执行；
+   * 身份未知（名册请求失败）时不给入口。
    */
   const canWriteTeamContent = computed(() => isTeam.value && !isArchived.value && canWriteRole.value)
   /**
-   * 上传新版本（执行轨）与写入同一口径：归档空间、只读成员与角色未知时都不给入口，
+   * 上传新版本（执行轨）与写入同一口径：归档空间与身份未知时都不给入口，
    * 避免一个注定 403 的假入口；服务端 403 仍是最终兜底。
    */
   const canUploadFileVersions = canWriteTeamContent
   /** 「引用此版本」与「引用到对话」同口径：归档空间无法发起新对话，不渲染引用入口。 */
   const canReferenceFileVersion = computed(() => isTeam.value && !isArchived.value)
-  /** 项目简报只由负责人与管理员在活动空间编辑（项目空间 S1）。 */
-  const canEditBrief = computed(() =>
-    isTeam.value && !isArchived.value && (currentUserRole.value === 'owner' || currentUserRole.value === 'admin'))
-  /**
-   * 空间用量的可见门禁：仅团队空间中服务端确认的负责人／管理员（AC-30）。归档空间属
-   * 读取轨，负责人/管理员仍可查看。
-   */
-  const canViewUsage = computed(() =>
-    isTeam.value && (currentUserRole.value === 'owner' || currentUserRole.value === 'admin'))
+  /** 项目简报：成员在活动空间都可编辑。 */
+  const canEditBrief = canWriteTeamContent
+  /** 空间用量：团队空间的成员都可查看；归档空间属读取轨，仍可查看。 */
+  const canViewUsage = computed(() => isTeam.value && canWriteRole.value)
 
   let memberRequestSeq = 0
   let agentMemberRequestSeq = 0
@@ -101,8 +96,11 @@ export function useProjectSpace(options: {
     }
   }
 
-  /** 员工名册与服务端判定的调用者角色。团队成员均可读取；个人空间不请求（AC-23）。 */
-  async function loadWorkspaceMembers(workspaceId = currentId()) {
+  /**
+   * 员工名册与服务端判定的调用者角色。团队成员均可读取；个人空间不请求（AC-23）。
+   * `syncMemberCount` 把名册人数写回这一空间的摘要，见 refreshTeamMembers。
+   */
+  async function loadWorkspaceMembers(workspaceId = currentId(), options: { syncMemberCount?: boolean } = {}) {
     if (!workspaceId || !isTeam.value) return
     const seq = ++memberRequestSeq
     try {
@@ -110,6 +108,7 @@ export function useProjectSpace(options: {
       if (seq !== memberRequestSeq || workspaceId !== currentId()) return
       workspaceMembers.value = directory.items
       serverUserRole.value = directory.currentUserRole
+      if (options.syncMemberCount && workspace.value) workspace.value.memberCount = directory.items.length
     } catch (error) {
       if (seq !== memberRequestSeq || workspaceId !== currentId()) return
       workspaceMembers.value = []
@@ -118,9 +117,14 @@ export function useProjectSpace(options: {
     }
   }
 
+  /**
+   * 添加或移除成员与 Agent、转交创建人之后重取名册与 Agent 成员。空间摘要的人数（群组头部
+   * “N 位成员”）与名册同出 workspace_members：名册取回后写回这一个空间，不为此全量刷新空间列表。
+   * 进入页面时摘要刚由空间列表取回，以它为准，不写回。
+   */
   function refreshTeamMembers() {
     void loadAgentMembers()
-    void loadWorkspaceMembers()
+    void loadWorkspaceMembers(currentId(), { syncMemberCount: true })
   }
 
   /** 空间切换：作废在途成员请求并清空名册与角色（评审 M7）。 */

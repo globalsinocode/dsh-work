@@ -20,16 +20,12 @@ import type {
   SessionThread,
   TaskResult,
   TaskRun,
-  TeamMemberRole,
-  UiMode,
   AgentConversation,
   ConversationLocation,
   ConversationTarget,
   MentionSummary,
   UserNotification,
   WorkspaceTimelineItem,
-  UserPreferences,
-  SpeechTranscriptionStatus,
   WorkbenchAgent,
   WorkbenchSession,
   WorkbenchSkill,
@@ -38,8 +34,6 @@ import type {
   WorkspaceActivityQuery,
   WorkspaceAgentMember,
   MemberDisclosureImpact,
-  ProjectArchive,
-  ProjectArchiveVersion,
   ProjectBrief,
   ProjectTask,
   ProjectTaskEvent,
@@ -60,6 +54,11 @@ import type {
   WorkspaceUsageQuery,
   UploadedWorkspaceFileVersion,
   DingTalkSelfBinding,
+  McpAuthorizationFailure,
+  McpAuthorizationOutcome,
+  McpOAuthCallbackParameters,
+  McpUserConnection,
+  AppShortcutItem,
 } from '../types/domain'
 import type {
   KnowledgeBase,
@@ -73,7 +72,7 @@ import type {
   SessionKnowledgeBase,
 } from '../types/knowledge'
 
-const baseUrl = import.meta.env.VITE_WORKBENCH_API_BASE_URL ?? '/api/workbench/v1'
+export const baseUrl = import.meta.env.VITE_WORKBENCH_API_BASE_URL ?? '/api/workbench/v1'
 
 export class WorkbenchApiError extends ApiError {
   constructor(payload: ApiErrorPayload, status: number, fallback: string) {
@@ -96,6 +95,8 @@ const { request, requestBlob: requestFile } = createApiClient({
 const requestBlob = (path: string) => requestFile(path, status => `文件下载失败（${status}）`)
 
 export const workbenchApi = {
+  /** 语音输入能力（语音输入方案 3.1）：不含服务商、地址或密钥。 */
+  getSpeechConfig: () => request<{ enabled: boolean; maxDurationSeconds: number; sampleRate: number }>('/speech/config'),
   getContentPolicy: () => request<{ version: string; physicalDeletion: false; retentionDays: null; notice: string }>('/content-policy'),
   listPersonalFiles: (query: PersonalFileQuery = {}) => {
     const params = searchParams(query)
@@ -115,12 +116,24 @@ export const workbenchApi = {
   getConversationSession: (id: string) => request<UserSessionSummary>(`/sessions/${encodeURIComponent(id)}/summary`),
 
   getSession: () => request<WorkbenchSession>('/session'),
-  getPreferences: () => request<UserPreferences>('/me/preferences'),
   // 用户中心 › 钉钉（钉钉接入 DT-S1）：查看与解除本人的钉钉绑定。
   getDingTalkBinding: () => request<DingTalkSelfBinding>('/me/dingtalk-binding'),
   unbindDingTalk: () => request<DingTalkSelfBinding>('/me/dingtalk-binding', { method: 'DELETE' }),
-  updatePreferences: (input: { uiMode: UiMode }) =>
-    request<UserPreferences>('/me/preferences', { method: 'PUT', body: JSON.stringify(input) }),
+  // 用户中心 › 已连接的应用（UA-S1c）：查看、授权（含更换 Token）与断开；都返回最新列表。
+  listMcpConnections: () => request<McpUserConnection[]>('/me/mcp-connections'),
+  saveMcpConnection: (connectorId: string, token: string) =>
+    request<McpUserConnection[]>(`/me/mcp-connections/${encodeURIComponent(connectorId)}`, { method: 'PUT', body: JSON.stringify({ token }) }),
+  // 员工 OAuth（UA-S2b）：原页面创建授权请求并查询结果，新标签页发起与回调。
+  createMcpAuthorization: (connectorId: string) =>
+    request<{ id: string; startUrl: string }>(`/me/mcp-connections/${encodeURIComponent(connectorId)}/authorizations`, { method: 'POST' }),
+  getMcpAuthorization: (id: string) =>
+    request<{ status: 'pending' | 'authorized' | McpAuthorizationFailure }>(`/me/mcp-authorizations/${encodeURIComponent(id)}`),
+  startMcpAuthorization: (id: string) =>
+    request<McpAuthorizationOutcome>(`/me/mcp-authorizations/${encodeURIComponent(id)}/start`, { method: 'POST' }),
+  completeMcpAuthorization: (parameters: McpOAuthCallbackParameters) =>
+    request<McpAuthorizationOutcome>('/me/mcp-authorizations/callback', { method: 'POST', body: JSON.stringify(parameters) }),
+  disconnectMcpConnection: (connectorId: string) =>
+    request<McpUserConnection[]>(`/me/mcp-connections/${encodeURIComponent(connectorId)}`, { method: 'DELETE' }),
   listConversationTargets: (query: { query?: string; cursor?: string; limit?: number } = {}) => {
     const params = searchParams(query)
     return request<{ items: ConversationTarget[]; nextCursor: string | null }>(`/me/conversation-targets?${params}`)
@@ -161,12 +174,6 @@ export const workbenchApi = {
   getTasks: () => request<TaskRun[]>('/tasks'),
   getAgents: () => request<WorkbenchAgent[]>('/agents'),
   getSkills: () => request<WorkbenchSkill[]>('/skills'),
-  getSpeechTranscriptionStatus: () => request<SpeechTranscriptionStatus>('/speech-transcription/status'),
-  transcribeSpeech: (audio: Blob) => request<{ text: string }>('/speech-transcriptions', {
-    method: 'POST',
-    headers: { 'Content-Type': audio.type || 'application/octet-stream' },
-    body: audio,
-  }),
   getSkillCategories: () => request<{ categories: string[] }>('/skill-categories'),
   submitSkillDraft: (submissionId: string, versionId: string) =>
     request<SkillDraft>(`/skill-submissions/${encodeURIComponent(submissionId)}/submit`, { method: 'POST', body: JSON.stringify({ versionId }) }),
@@ -252,18 +259,18 @@ export const workbenchApi = {
     const suffix = search.size > 0 ? `?${search.toString()}` : ''
     return request<MemberCandidatePage>(`/member-candidates${suffix}`, { method: 'GET' })
   },
-  /** 团队空间名称/说明保存（仅负责人；说明传 `null` 显式清空）。 */
+  /** 团队空间名称/说明保存（成员都可改；说明传 `null` 显式清空）。 */
   updateWorkspace: (workspaceId: string, input: WorkspaceUpdateInput) =>
     request<Workspace>(`/workspaces/${encodeURIComponent(workspaceId)}`, {
       method: 'PATCH',
       body: JSON.stringify(input),
     }),
-  /** 归档团队空间（仅负责人）；有排队/运行中 Run 时服务端返回 409 state_conflict。 */
+  /** 归档团队空间（仅创建人）；有排队/运行中 Run 时服务端返回 409 state_conflict。 */
   archiveWorkspace: (workspaceId: string) =>
     request<WorkspaceLifecycleResult>(`/workspaces/${encodeURIComponent(workspaceId)}/archive`, {
       method: 'POST',
     }),
-  /** 恢复已归档团队空间（仅负责人）。 */
+  /** 恢复已归档团队空间（仅创建人）。 */
   restoreWorkspace: (workspaceId: string) =>
     request<WorkspaceLifecycleResult>(`/workspaces/${encodeURIComponent(workspaceId)}/restore`, {
       method: 'POST',
@@ -306,7 +313,7 @@ export const workbenchApi = {
       { method: 'GET' },
     ),
   /**
-   * 在既有逻辑文件下上传新版本（TW-07 / 3-T9，执行轨：归档与只读成员服务端返回
+   * 在既有逻辑文件下上传新版本（TW-07 / 3-T9，执行轨：归档空间与非成员服务端返回
    * 403）。文件名走 `X-File-Name`（必须 `encodeURIComponent`），更新说明走可选的
    * `X-File-Note`（≤500；留空则不发送该头部，服务端存 `null`）。
    */
@@ -373,14 +380,9 @@ export const workbenchApi = {
       { method: 'GET' },
     )
   },
-  addWorkspaceMember: (workspaceId: string, input: { userId: string; role: TeamMemberRole }) =>
+  addWorkspaceMember: (workspaceId: string, input: { userId: string; role?: 'member' }) =>
     request<WorkspaceMember>(`/workspaces/${encodeURIComponent(workspaceId)}/members`, {
       method: 'POST',
-      body: JSON.stringify(input),
-    }),
-  updateMemberRole: (workspaceId: string, userId: string, input: { role: TeamMemberRole }) =>
-    request<WorkspaceMember>(`/workspaces/${encodeURIComponent(workspaceId)}/members/${encodeURIComponent(userId)}`, {
-      method: 'PATCH',
       body: JSON.stringify(input),
     }),
   removeWorkspaceMember: (workspaceId: string, userId: string) =>
@@ -420,20 +422,6 @@ export const workbenchApi = {
   saveProjectBrief: (workspaceId: string, input: { content: string; dueDate: string | null }) =>
     request<ProjectBrief>(`/workspaces/${encodeURIComponent(workspaceId)}/brief`, {
       method: 'PUT',
-      body: JSON.stringify(input),
-    }),
-  getProjectArchive: (workspaceId: string) =>
-    request<ProjectArchive>(`/workspaces/${encodeURIComponent(workspaceId)}/project-archive`, { method: 'GET' }),
-  saveProjectArchive: (workspaceId: string, input: { baseVersionNo: number; items: string[] }) =>
-    request<ProjectArchiveVersion>(`/workspaces/${encodeURIComponent(workspaceId)}/project-archive`, {
-      method: 'PUT',
-      body: JSON.stringify(input),
-    }),
-  listProjectArchiveVersions: (workspaceId: string) =>
-    request<ProjectArchiveVersion[]>(`/workspaces/${encodeURIComponent(workspaceId)}/project-archive/versions`, { method: 'GET' }),
-  rollbackProjectArchive: (workspaceId: string, input: { versionNo: number; baseVersionNo: number }) =>
-    request<ProjectArchiveVersion>(`/workspaces/${encodeURIComponent(workspaceId)}/project-archive/rollback`, {
-      method: 'POST',
       body: JSON.stringify(input),
     }),
   listProjectTasks: (workspaceId: string, options: { limit?: number; cursor?: string; sessionId?: string } = {}) => {
@@ -476,6 +464,16 @@ export const workbenchApi = {
     request<ProjectTask>(`/workspaces/${encodeURIComponent(workspaceId)}/project-tasks/${encodeURIComponent(taskId)}/status`, {
       method: 'POST',
       body: JSON.stringify(input),
+    }),
+  setProjectTaskFollower: (workspaceId: string, taskId: string, userId: string) =>
+    request<ProjectTask>(`/workspaces/${encodeURIComponent(workspaceId)}/project-tasks/${encodeURIComponent(taskId)}/follower`, {
+      method: 'PUT',
+      body: JSON.stringify({ userId }),
+    }),
+  setProjectTaskProgress: (workspaceId: string, taskId: string, progress: string) =>
+    request<ProjectTask>(`/workspaces/${encodeURIComponent(workspaceId)}/project-tasks/${encodeURIComponent(taskId)}/progress`, {
+      method: 'PUT',
+      body: JSON.stringify({ progress }),
     }),
   resumeProjectTaskSchedule: (workspaceId: string, taskId: string) =>
     request<ProjectTask>(`/workspaces/${encodeURIComponent(workspaceId)}/project-tasks/${encodeURIComponent(taskId)}/schedule/resume`, {
@@ -553,8 +551,7 @@ export const workbenchApi = {
     ),
   /**
    * 空间用量（TW-09 / 4-T2，读取轨）。只展示 token 与调用次数，服务端不返回金额
-   * （口径 §1）。仅负责人／管理员可读：普通成员与只读成员服务端返回 403，个人空间
-   * 422，因此调用方必须先在角色门禁内判定后才请求（AC-30）。
+   * （口径 §1）。空间成员可读，非成员 403，个人空间 422（AC-30）。
    */
   listWorkspaceUsage: (workspaceId: string, input: WorkspaceUsageQuery = {}) => {
     const search = new URLSearchParams()
@@ -660,6 +657,11 @@ export const workbenchApi = {
       method: 'PUT',
       body: JSON.stringify({ knowledgeBaseIds }),
     }),
+
+  // 个人应用目录（功能规则 5.7）：仅本人可见的 Ferry 应用快捷书签。
+  listAppShortcuts: () => request<{ items: AppShortcutItem[] }>('/app-shortcuts'),
+  deleteAppShortcut: (shortcutId: string) =>
+    request<{ removed: true; id: string }>(`/app-shortcuts/${encodeURIComponent(shortcutId)}`, { method: 'DELETE' }),
 }
 
 /**

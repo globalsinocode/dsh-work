@@ -1,8 +1,8 @@
+import { tenantId } from '../../domain/tenant.ts'
 import type { DatabaseClient } from '../../infrastructure/postgres/database.ts'
 import type { RunRepository } from './run-repository.ts'
 import type { TaskRepository } from '../task/task-repository.ts'
 
-const tenantId = 'tenant-dsh-work'
 
 /** Read model for PF-01 API/event Tasks. It exposes persisted evidence only. */
 export class PostgresTaskQueryService {

@@ -254,7 +254,7 @@ test.describe('DT-EMP-01 钉钉内首次登录即绑定与拒绝情形', () => {
     await context.close()
   })
 
-  test('默认工作模式的员工在钉钉内进入协作模式，桌面浏览器仍是工作模式且偏好不变', async ({ browser }) => {
+  test('钉钉内与桌面浏览器都进入协作模式，没有模式切换', async ({ browser }) => {
     const { context, page } = await dingTalkPage(browser, 'ding-linlan')
     await page.goto(`${workbenchOrigin}/workbench`)
     await expectCollabShell(page)
@@ -266,9 +266,8 @@ test.describe('DT-EMP-01 钉钉内首次登录即绑定与拒绝情形', () => {
     await desktopPage.goto(`${workbenchOrigin}/login`)
     await passwordForm(desktopPage, 'linlan@example.invalid')
     await desktopPage.getByRole('button', { name: '登录' }).click()
-    await expect(desktopPage.getByRole('navigation', { name: '员工工作台主导航' })).toBeVisible()
-    const preferences = await desktopPage.evaluate(() => fetch('/api/workbench/v1/me/preferences').then(response => response.json()))
-    expect(preferences.data.uiMode).toBe('work')
+    await expect(desktopPage.getByRole('navigation', { name: '协作模式主导航' })).toBeVisible()
+    await expect(desktopPage.getByRole('button', { name: '切换模式' })).toHaveCount(0)
     await desktop.close()
   })
 })

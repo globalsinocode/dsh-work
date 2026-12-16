@@ -11,6 +11,7 @@ import type { PlatformToolContract } from './platform-tool-contract.ts'
 import type { RuntimeManifest } from './runtime-types.ts'
 
 const contract: PlatformToolContract = {
+  description: 'Echo a value.',
   inputSchema: {
     type: 'object', additionalProperties: false,
     properties: { value: { type: 'string', minLength: 1 } }, required: ['value'],

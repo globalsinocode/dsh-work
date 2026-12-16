@@ -1,8 +1,8 @@
+import { tenantId } from '../../domain/tenant.ts'
 import { randomUUID } from 'node:crypto'
 
 import type { DatabaseTransaction } from '../../infrastructure/postgres/database.ts'
 
-const tenantId = 'tenant-dsh-work'
 
 /** 站内通知的类型；与迁移 0110、0111、0118 的 CHECK 约束一一对应。 */
 export type UserNotificationKind =

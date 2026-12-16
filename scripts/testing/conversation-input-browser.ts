@@ -1,11 +1,10 @@
 /**
- * P1 conversation input fixture: disposable PostgreSQL + synthetic Runtime + prompt
+ * P1 conversation input fixture (prompt enhancement): disposable PostgreSQL + synthetic Runtime + prompt
  * enhancement service. No DSH, model or production database.
  */
 import { PersonalBrowserRuntime } from '../../server/src/infrastructure/postgres/personal-browser-runtime.ts'
 import { personalWorkbenchFixture } from '../../server/src/infrastructure/postgres/personal-workbench-test-fixture.ts'
 import { registerPromptEnhancementRoutes } from '../../server/src/http/workbench/prompt-enhancement-routes.ts'
-import { registerSpeechRoutes } from '../../server/src/http/workbench/speech-routes.ts'
 import { requireRequestIdentity } from '../../server/src/http/router.ts'
 
 class ConversationInputRuntime extends PersonalBrowserRuntime {
@@ -74,15 +73,5 @@ fixture.router.post('/api/workbench/v1/testing/conversation-input/enhancements/:
   await fixture.promptEnhancementService!.complete({ id, text: '迟到的增强结果不得复活终态' })
   return { data: await fixture.promptEnhancementService!.get({ userId: row.userId, workspaceId: row.workspaceId, id }) }
 })
-
-const speech = {
-  status: async () => ({ enabled: true, maxSeconds: 60, maxBytes: 10 * 1024 * 1024, supportedFormats: ['audio/webm;codecs=opus'] }),
-  assertAvailable: async () => undefined,
-  acquire: async () => 'p1-speech-attempt',
-  renew: async () => undefined,
-  transcribe: async () => ({ text: 'P1 语音转写结果' }),
-  release: async () => undefined,
-}
-registerSpeechRoutes(fixture.router, speech as never, fixture.auth)
 
 console.log(`conversation input P1 fixture listening on ${fixture.origin}`)

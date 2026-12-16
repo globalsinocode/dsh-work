@@ -2,12 +2,11 @@ import { invalidRequest, notFound, stateConflict } from '../../domain/request-er
 import type {
   OrganizationDepartment,
   OrganizationEmployee,
-  OrganizationGrant,
+  OrganizationManager,
   OrganizationMember,
-  OrganizationRole,
-  OrganizationRoleAssignment,
   OrganizationSnapshot,
 } from '../../modules/organization/postgres-organization-service.ts'
+import type { VisibleResource } from '../../modules/authorization/visible-resources.ts'
 
 /**
  * P0 冒烟用的组织架构（验收目录 ORG-P0-01）：一棵确定性的部门树与员工，只用于页面冒烟，
@@ -49,17 +48,7 @@ export class MemoryOrganizationStore {
     id: id!, name: name!, email: `${account}@example.invalid`, loginAccount: `${account}@example.invalid`, status: 'active' as const,
   }))
 
-  private readonly roles: OrganizationRole[] = [
-    { id: 'role-employee', code: 'employee', name: '员工', status: 'active', assignable: true },
-    { id: 'role-department-manager', code: 'department_manager', name: '部门负责人', status: 'active', assignable: true },
-    { id: 'role-supply-analyst', code: 'supply_analyst', name: '供应链分析员', status: 'active', assignable: true },
-    { id: 'role-platform-admin', code: 'platform_admin', name: '平台管理员', status: 'active', assignable: false },
-    { id: 'role-auditor', code: 'auditor', name: '审计员', status: 'active', assignable: false },
-  ]
-
-  private grants: OrganizationGrant[] = [
-    { id: 'grant-smoke-scm', departmentId: 'dept-scm', departmentName: '供应链中心', roleId: 'role-supply-analyst', includeDescendants: true, status: 'active' },
-  ]
+  private managers: OrganizationManager[] = []
 
   private sequence = 0
 
@@ -68,45 +57,41 @@ export class MemoryOrganizationStore {
       departments: this.departments.map(department => ({ ...department })),
       members: this.members.map(member => ({ ...member })),
       employees: this.employees.map(employee => ({ ...employee })),
-      grants: this.grants.map(grant => ({ ...grant })),
-      roles: this.roles.map(role => ({ ...role })),
-      roleAssignments: this.roleAssignments(),
+      managers: this.managers.map(manager => ({ ...manager })),
     }
   }
 
-  async grantRole(input: { departmentId: string; roleId: unknown; includeDescendants?: unknown; actorId: string }) {
-    if (typeof input.roleId !== 'string' || !input.roleId) throw invalidRequest('请选择要授予的角色')
-    if (input.includeDescendants !== undefined && typeof input.includeDescendants !== 'boolean') throw invalidRequest('includeDescendants 必须为布尔值')
+  /** 固定的可见范围夹具：全体员工的 Skill 与知识库，授给“供应链中心”（含下级）的 Agent，只授给采购部的知识库。 */
+  private readonly visibility: Array<{ type: VisibleResource['type']; id: string; name: string; to: 'all' | { departmentId: string; includeDescendants: boolean } }> = [
+    { type: 'agent', id: 'agent-scm', name: '供应链分析助手', to: { departmentId: 'dept-scm', includeDescendants: true } },
+    { type: 'skill', id: 'skill-score', name: '供应商评分', to: 'all' },
+    { type: 'knowledge_base', id: 'kb-buy', name: '采购制度库', to: { departmentId: 'dept-buy', includeDescendants: false } },
+    { type: 'knowledge_base', id: 'kb-handbook', name: '员工手册', to: 'all' },
+  ]
+
+  async visibleResources(departmentId: string): Promise<VisibleResource[]> {
+    const department = this.require(departmentId)
+    const ancestors = new Set<string>()
+    for (let cursor: OrganizationDepartment | undefined = department; cursor; cursor = this.departments.find(item => item.id === cursor!.parentId)) ancestors.add(cursor.id)
+    return this.visibility.flatMap((item): VisibleResource[] => {
+      if (item.to === 'all') return [{ type: item.type, id: item.id, name: item.name, reasons: [{ kind: 'all' as const }] }]
+      const grant = item.to
+      if (grant.departmentId !== department.id && !(grant.includeDescendants && ancestors.has(grant.departmentId))) return []
+      const name = this.departments.find(entry => entry.id === grant.departmentId)!.name
+      return [{ type: item.type, id: item.id, name: item.name, reasons: [{ kind: 'department' as const, departmentId: grant.departmentId, departmentName: name, includeDescendants: grant.includeDescendants }] }]
+    })
+  }
+
+  async setManagers(input: { departmentId: string; userIds: unknown; actorId: string }) {
+    if (!Array.isArray(input.userIds) || input.userIds.some(id => typeof id !== 'string' || !id)) throw invalidRequest('userIds 必须为员工 ID 数组')
     const department = this.require(input.departmentId)
-    const role = this.roles.find(item => item.id === input.roleId)
-    if (!role) throw notFound('角色不存在')
-    if (role.status !== 'active') throw stateConflict(`角色“${role.name}”已停用，不能授给部门`)
-    if (!role.assignable) throw stateConflict(`角色“${role.name}”含管理类权限，只能在“员工与权限”中单独授给个人`)
-    if (this.grants.some(grant => grant.status === 'active' && grant.departmentId === department.id && grant.roleId === role.id)) {
-      throw stateConflict('本部门已授予这个角色')
-    }
-    this.grants.push({
-      id: `grant-smoke-${++this.sequence}`, departmentId: department.id, departmentName: department.name,
-      roleId: role.id, includeDescendants: input.includeDescendants !== false, status: 'active',
-    })
+    const userIds = [...new Set(input.userIds as string[])]
+    if (userIds.some(id => !this.employees.some(employee => employee.id === id && employee.status === 'active'))) throw invalidRequest('包含不存在或已停用的员工')
+    this.managers = [
+      ...this.managers.filter(manager => manager.departmentId !== department.id),
+      ...userIds.map(userId => ({ departmentId: department.id, userId })),
+    ]
     return this.snapshot()
-  }
-
-  async revokeGrant(input: { grantId: string; actorId: string }) {
-    if (!this.grants.some(grant => grant.id === input.grantId)) throw notFound('部门授权不存在')
-    this.grants = this.grants.filter(grant => grant.id !== input.grantId)
-    return this.snapshot()
-  }
-
-  /** 冒烟员工都直接持有“员工”角色；部门授权按当前成员关系展开，与 PostgreSQL 的展开口径一致。 */
-  private roleAssignments(): OrganizationRoleAssignment[] {
-    const direct = this.employees.map(employee => ({ userId: employee.id, roleId: 'role-employee', source: 'direct' as const }))
-    const derived = this.grants.filter(grant => grant.status === 'active').flatMap(grant => {
-      const covered = grant.includeDescendants ? this.descendants(grant.departmentId) : [grant.departmentId]
-      const userIds = [...new Set(this.members.filter(member => covered.includes(member.departmentId)).map(member => member.userId))]
-      return userIds.map(userId => ({ userId, roleId: grant.roleId, source: { grantId: grant.id } }))
-    })
-    return [...direct, ...derived]
   }
 
   async createDepartment(input: { parentId: unknown; name: unknown; actorId: string }) {
@@ -157,7 +142,7 @@ export class MemoryOrganizationStore {
     const reasons = [children ? `还有 ${children} 个下级部门` : '', members ? `还有 ${members} 名成员` : ''].filter(Boolean)
     if (reasons.length) throw stateConflict(`不能删除“${department.name}”：${reasons.join('，')}`)
     this.departments = this.departments.filter(item => item.id !== department.id)
-    for (const grant of this.grants) if (grant.departmentId === department.id) grant.status = 'invalid'
+    this.managers = this.managers.filter(manager => manager.departmentId !== department.id)
     return this.snapshot()
   }
 

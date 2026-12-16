@@ -175,7 +175,7 @@ test('团队 Session 列表对所有成员可读，非成员被拒绝，个人�
   await seedTeamWorkspace(workspaceId, [
     { userId: ownerId, role: 'owner' },
     { userId: memberId, role: 'member' },
-    { userId: viewerId, role: 'viewer' },
+    { userId: viewerId, role: 'member' },
   ])
   const sessionId = `${workspaceId}-session`
   await createSession(sessionId, workspaceId, ownerId, '只读可见性')
@@ -193,12 +193,12 @@ test('团队 Session 列表对所有成员可读，非成员被拒绝，个人�
     [sessionId],
     '成员可读负责人发起的共享会话',
   )
-  // 只读成员同样可读。
+  // 其他成员同样可读。
   const asViewer = await api('GET', `/api/workbench/v1/workspaces/${workspaceId}/sessions`, { as: viewerId })
   assert.deepEqual(
     (asViewer.body.data as { items: Array<{ sessionId: string }> }).items.map(item => item.sessionId),
     [sessionId],
-    '只读成员可读共享会话',
+    '其他成员可读共享会话',
   )
 
   const outsider = await api('GET', `/api/workbench/v1/workspaces/${workspaceId}/sessions`, { as: outsiderId })
@@ -287,7 +287,7 @@ test('执行轨：归档团队空间拒绝删除自己的会话（只读保留�
   assert.equal(archivedDelete.status, 403, '归档空间不得删除会话')
 })
 
-test('viewer 不得归档共享会话：创建者被降级为只读后删除被拒（评审 H2）', async () => {
+test('离开空间的会话创建者不得再删除共享会话（评审 H2）', async () => {
   const workspaceId = 'ws-sessions-viewer-delete'
   const ownerId = `${workspaceId}-owner`
   const memberId = `${workspaceId}-member`
@@ -302,15 +302,15 @@ test('viewer 不得归档共享会话：创建者被降级为只读后删除被�
   const baselineDelete = await api('DELETE', `/api/workbench/v1/sessions/${sessionId}`, { as: memberId })
   assert.equal(baselineDelete.status, 200)
 
-  // 第二会话：先降级为 viewer，再尝试删除——创建者身份不豁免只读约束。
+  // 第二会话：创建者离开空间后再尝试删除——创建者身份不豁免成员资格。
   const secondSessionId = `${workspaceId}-session-2`
-  await createSession(secondSessionId, workspaceId, memberId, '降级后待删会话')
+  await createSession(secondSessionId, workspaceId, memberId, '离开后待删会话')
   await database`
-    update workspace_members set member_role = 'viewer'
+    delete from workspace_members
      where tenant_id = ${tenantId} and workspace_id = ${workspaceId} and user_id = ${memberId}
   `
-  const viewerDelete = await api('DELETE', `/api/workbench/v1/sessions/${secondSessionId}`, { as: memberId })
-  assert.equal(viewerDelete.status, 403, 'viewer 创建者不得归档共享会话')
+  const leftDelete = await api('DELETE', `/api/workbench/v1/sessions/${secondSessionId}`, { as: memberId })
+  assert.equal(leftDelete.status, 403, '已离开空间的创建者不得删除共享会话')
 
   // 会话保持活动状态，未被部分修改。
   const [row] = await database<{ status: string }[]>`
@@ -404,14 +404,14 @@ async function seedUser(id: string, displayName: string) {
     ) values (${id}, ${tenantId}, ${`directory:${id}`}, ${displayName}, null, 'active', 'local', true)
   `
   await database`
-    insert into user_roles (tenant_id, user_id, role_id, source_key)
-    values (${tenantId}, ${id}, 'role-employee', 'local') on conflict do nothing
+    insert into user_roles (tenant_id, user_id, role_id)
+    values (${tenantId}, ${id}, 'role-employee') on conflict do nothing
   `
 }
 
 async function seedTeamWorkspace(
   workspaceId: string,
-  members: Array<{ userId: string; role: 'owner' | 'admin' | 'member' | 'viewer' }>,
+  members: Array<{ userId: string; role: 'owner' | 'member' }>,
 ) {
   const ownerId = members[0]?.userId ?? 'U00001'
   await database`

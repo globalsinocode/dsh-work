@@ -41,17 +41,18 @@ function fakeService(overrides: Partial<AutomationService> = {}): AutomationServ
   return {
     recoverInterruptedPreparations: async () => 0,
     processScheduledSlot: async () => null,
+    retryAfterRestart: async () => 0,
     ...overrides,
   } as unknown as AutomationService
 }
 
-/** 启动路径只需要 reserve/释放会话；advisory lock 查询固定返回持有成功。 */
+/** 启动路径只需要 reserve/释放会话；advisory lock 取得与每轮持锁复核固定返回成功。 */
 function fakeDatabase(): DatabaseClient {
   const connection = Object.assign(
-    async () => [{ ok: true }],
+    async () => [{ ok: true, pid: 1, backend_start: '2026-01-01 00:00:00+00' }],
     { release: async () => undefined },
   )
-  return { reserve: async () => connection } as unknown as DatabaseClient
+  return Object.assign(async () => [{ held: true }], { reserve: async () => connection }) as unknown as DatabaseClient
 }
 
 function makeSweep(input: {

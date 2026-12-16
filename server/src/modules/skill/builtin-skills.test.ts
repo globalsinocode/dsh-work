@@ -96,3 +96,13 @@ test('a dependency Skill with a built-in name covers it by name but never by sce
   assert.equal(result.skills.some(skill => skill.name === html.name), false)
   assert.deepEqual(result.exclusions, [{ skill: `${html.id}@${html.version}`, reason: 'covered', coveredBy: 'skill-dep@1.0.0' }])
 })
+
+test('a Skill dedicated to one Agent is assembled only for that Agent', () => {
+  const catalog = loadBuiltinSkillCatalog(root)
+  const dedicated = catalog.skills.filter(skill => skill.agentId)
+  assert.deepEqual(dedicated.map(skill => [skill.id, skill.agentId]), [['dsh-work-ferry-app', 'agent-app-developer']])
+  const resolved = (agentId: string) => catalog.resolve({ agentId, disabled: ['dsh-work-ferry-app'], covering: [] })
+  assert.equal(catalog.resolve({ agentId: 'agent-app-developer', disabled: [], covering: [] }).skills.length, catalog.skills.length)
+  assert.equal(resolved('agent-app-developer').exclusions.length, 1)
+  assert.deepEqual(resolved('agent-other').exclusions, [], '其他 Agent 不记录与自己无关的停用')
+})

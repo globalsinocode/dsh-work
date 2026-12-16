@@ -54,7 +54,6 @@ function mountPanel(props: Record<string, unknown> = {}) {
   return mount(WorkspaceInfoPanel, {
     props: {
       workspace: teamWorkspace,
-      dataScopes: ['订单数据'],
       currentUserRole: 'owner',
       agentMembers,
       ...props,
@@ -64,6 +63,10 @@ function mountPanel(props: Record<string, unknown> = {}) {
 }
 
 describe('WorkspaceInfoPanel 团队分支', () => {
+  it('不再展示企业数据范围（AMP-RO-01）', () => {
+    expect(mountPanel().text()).not.toContain('数据范围')
+  })
+
   it('splits employees and Agents with separate counts (AC-18)', () => {
     const wrapper = mountPanel()
 
@@ -83,11 +86,9 @@ describe('WorkspaceInfoPanel 团队分支', () => {
     expect(agentSection.findAll('[data-testid="panel-agent-status"]')).toHaveLength(2)
   })
 
-  it('lists the built-in 项目档案员 under Agent without counting it (项目空间 S2)', () => {
+  it('shows the empty Agent state without a system row (项目档案员已下线)', () => {
     const wrapper = mountPanel({ agentMembers: [] })
-    const archivist = wrapper.get('[data-testid="panel-archivist-row"]')
-    expect(archivist.text()).toContain('项目档案员')
-    expect(archivist.text()).toContain('系统')
+    expect(wrapper.find('[data-testid="panel-archivist-row"]').exists()).toBe(false)
     expect(wrapper.get('[data-testid="panel-agent-count"]').text()).toBe('0 个 Agent')
     expect(wrapper.text()).toContain('尚未加入 Agent')
   })
@@ -119,62 +120,42 @@ describe('WorkspaceInfoPanel 团队分支', () => {
   it('Agent 行只读展示，不提供行内发起入口（Agent 选择走输入区 @ 提及）', () => {
     // 右栏「开始对话」入口已按产品决定移除：可用、停用、不可用成员都只展示
     // 名称与状态点；任何人重新加回行内操作都会命中这两条断言。
-    for (const role of ['owner', 'admin', 'member', 'viewer', null] as const) {
+    for (const role of ['owner', 'member', null] as const) {
       const wrapper = mountPanel({ currentUserRole: role })
       expect(wrapper.findAll('[data-testid="panel-agent-start"]')).toHaveLength(0)
       expect(wrapper.findAll('[data-testid="panel-agent-active"]')).toHaveLength(0)
     }
   })
 
-  it('shows 管理成员 to owners and admins only', async () => {
-    for (const role of ['owner', 'admin']) {
+  it('shows 管理成员, 管理 Agent and 空间设置 to every member', async () => {
+    for (const role of ['owner', 'member']) {
       const wrapper = mountPanel({ currentUserRole: role })
-      expect(wrapper.find('[data-testid="panel-manage-members"]').exists()).toBe(true)
-      await wrapper.find('[data-testid="panel-manage-members"]').trigger('click')
-      expect(wrapper.emitted('manage-members')).toBeTruthy()
+      for (const [testId, event] of [
+        ['panel-manage-members', 'manage-members'],
+        ['panel-manage-agents', 'manage-agents'],
+        ['panel-workspace-settings', 'open-settings'],
+      ] as const) {
+        const entry = wrapper.find(`[data-testid="${testId}"]`)
+        expect(entry.exists()).toBe(true)
+        await entry.trigger('click')
+        expect(wrapper.emitted(event)).toBeTruthy()
+      }
     }
 
-    for (const role of ['member', 'viewer', null]) {
-      const wrapper = mountPanel({ currentUserRole: role })
-      expect(wrapper.find('[data-testid="panel-manage-members"]').exists()).toBe(false)
-    }
-  })
-
-  it('shows 管理 Agent in the Agent section to the owner only', async () => {
-    // Agent 添加/停用/移除是负责人-only 写轨（与服务端 addAgentMember 口径一致），
-    // 因此入口收敛在 Agent 区块且仅负责人可见；admin 管理员工但不管 Agent。
-    const owner = mountPanel({ currentUserRole: 'owner' })
-    const entry = owner.find('[data-testid="panel-manage-agents"]')
-    expect(entry.exists()).toBe(true)
-    expect(entry.text()).toContain('管理 Agent')
-    await entry.trigger('click')
-    expect(owner.emitted('manage-agents')).toBeTruthy()
-
-    for (const role of ['admin', 'member', 'viewer', null]) {
-      expect(mountPanel({ currentUserRole: role }).find('[data-testid="panel-manage-agents"]').exists()).toBe(false)
+    const unknown = mountPanel({ currentUserRole: null })
+    for (const testId of ['panel-manage-members', 'panel-manage-agents', 'panel-workspace-settings']) {
+      expect(unknown.find(`[data-testid="${testId}"]`).exists()).toBe(false)
     }
   })
 
-  it('shows the 空间设置 entry to the owner only', async () => {
-    const owner = mountPanel({ currentUserRole: 'owner' })
-    const entry = owner.find('[data-testid="panel-workspace-settings"]')
-    expect(entry.exists()).toBe(true)
-    await entry.trigger('click')
-    expect(owner.emitted('open-settings')).toBeTruthy()
-
-    for (const role of ['admin', 'member', 'viewer', null]) {
-      expect(mountPanel({ currentUserRole: role }).find('[data-testid="panel-workspace-settings"]').exists()).toBe(false)
-    }
-  })
-
-  it('renders the archived tag and read-only footer for archived teams', () => {
+  it('renders the archived tag and footer for archived teams', () => {
     const active = mountPanel()
     expect(active.find('[data-testid="panel-archived-tag"]').exists()).toBe(false)
 
     const archived = mountPanel({ workspace: { ...teamWorkspace, status: 'archived' } })
     expect(archived.find('[data-testid="panel-archived-tag"]').text()).toContain('已归档')
-    expect(archived.find('.workspace-info-panel__footer').text()).toContain('只读')
-    // 归档后 Agent 不可变更，不给「管理 Agent」入口；「管理成员」保留移除与转交等治理动作。
+    expect(archived.find('.workspace-info-panel__footer').text()).toContain('已归档')
+    // 归档后 Agent 不可变更，不给「管理 Agent」入口；「管理成员」保留移除。
     const archivedOwner = mountPanel({ workspace: { ...teamWorkspace, status: 'archived' }, currentUserRole: 'owner' })
     expect(archivedOwner.find('[data-testid="panel-manage-agents"]').exists()).toBe(false)
     expect(archivedOwner.find('[data-testid="panel-manage-members"]').exists()).toBe(true)

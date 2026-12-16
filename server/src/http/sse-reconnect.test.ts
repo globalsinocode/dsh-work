@@ -5,6 +5,7 @@ import { test } from 'node:test'
 import { authorizationDenied } from '../domain/authorization-errors.ts'
 import type { StoredRunEvent } from '../modules/run/run-types.ts'
 import { notifyRunEvent, runEventWaiterCount } from '../modules/run/run-event-notifier.ts'
+import { notifyWorkspaceActivity, workspaceActivityWaiterCount } from '../infrastructure/events/workspace-activity-notifier.ts'
 import { streamRunEvents, streamWorkspaceSessionEvents } from './workbench/conversation-routes.ts'
 
 test('SSE reconnect forwards Last-Event-ID and emits only later persisted events', async () => {
@@ -516,4 +517,69 @@ test('D2：knowledge.scope.truncated 事件原样通过 SSE 序列化，不被�
   assert.match(response.body, /"event_type":"knowledge\.scope\.truncated"/)
   assert.match(response.body, /"safe_metadata":\{"limit":20\}/)
   assert.equal(response.ended, true)
+})
+
+test('streamRunEvents prefers single-query readRunStreamBatch when provided', { timeout: 2000 }, async () => {
+  const response = new MemorySseResponse()
+  let batchCalls = 0
+  let fallbackCalls = 0
+  const runs = {
+    async readEventsAfterEvent() {
+      fallbackCalls += 1
+      return []
+    },
+    async getRun() {
+      fallbackCalls += 1
+      return null
+    },
+    async readRunStreamBatch(_tenantId: string, _runId: string, cursor?: string) {
+      batchCalls += 1
+      return {
+        run: {
+          id: 'run-batch', tenantId: 'tenant-dsh-work', taskId: 'task-batch', sessionId: 'session-batch',
+          requestedBy: 'U00001', idempotencyKey: 'idem-batch', status: 'succeeded' as const,
+          currentAttemptId: 'attempt-batch', createdAt: '2026-08-30T00:00:00.000Z', updatedAt: '2026-08-30T00:00:00.000Z',
+        },
+        events: cursor ? [] : [{
+          id: 'event-batch-1', tenantId: 'tenant-dsh-work', runId: 'run-batch', attemptId: 'attempt-batch', sequence: 1,
+          eventType: 'run.completed', displayMessage: '完成', safeMetadata: {}, traceId: 'trace-batch', occurredAt: '2026-08-30T00:00:01.000Z',
+        }],
+      }
+    },
+  }
+  await streamRunEvents(response, undefined, 'run-batch', runs, 5, 60_000)
+  assert.equal(fallbackCalls, 0)
+  assert.ok(batchCalls >= 1)
+  assert.ok(response.body.includes('id: event-batch-1'))
+})
+
+test('workspace session stream wakes immediately on notifyWorkspaceActivity without waiting for fallback poll', { timeout: 3000 }, async () => {
+  const response = new MemorySseResponse()
+  let updated = false
+  let polls = 0
+  const source = {
+    async listWorkspaceSessionActivity() {
+      polls += 1
+      return {
+        sessions: [{ sessionId: 'session-wake', activityAt: new Date(updated ? '2026-08-30T00:01:00.000Z' : '2026-08-30T00:00:00.000Z') }],
+        revision: 1,
+      }
+    },
+    async listRecentlyArchivedSessionIds() { return { ids: [], truncated: false } },
+    async listArchivedSessionIdsAmong() { return [] },
+    async listArchivedSessionIds() { return { ids: [], truncated: false } },
+  }
+  // 兜底轮询 60 秒：必须由 notifyWorkspaceActivity 立即唤醒才能在超时前收到 session.updated。
+  const streaming = streamWorkspaceSessionEvents(response, 'ws-wake', source, 60_000, 600_000)
+  while (polls < 1 || workspaceActivityWaiterCount('ws-wake') === 0) {
+    await new Promise(resolve => setImmediate(resolve))
+  }
+  updated = true
+  notifyWorkspaceActivity('ws-wake')
+  while (!response.body.includes('event: session.updated')) {
+    await new Promise(resolve => setImmediate(resolve))
+  }
+  response.emit('close')
+  await streaming
+  assert.equal(workspaceActivityWaiterCount('ws-wake'), 0)
 })

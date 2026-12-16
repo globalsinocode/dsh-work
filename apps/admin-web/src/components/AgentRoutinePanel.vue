@@ -2,14 +2,16 @@
 import { computed, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { adminApi } from '@/api/client'
-import type { AgentAccess, AgentRoutine, AgentRoutineExecution, AgentRoutineSchedule,
-  AgentJoinedWorkspaceRecord, AgentVersionRecord, IdentityUserSummary } from '@/types/domain'
+import type { AgentRoutine, AgentRoutineExecution, AgentRoutineSchedule,
+  AgentJoinedWorkspaceRecord, AgentVersionHistoryItem, IdentityUserSummary } from '@/types/domain'
 
 const props = defineProps<{
   agentId: string
-  versions: AgentVersionRecord[]
   canManage: boolean
 }>()
+
+/** 本 Agent 的版本（轻量字段），用于选择固定版本与显示版本号。 */
+const versions = ref<AgentVersionHistoryItem[]>([])
 
 const loading = ref(false)
 const saving = ref(false)
@@ -22,10 +24,6 @@ const approvalOpen = ref(false)
 const executionsOpen = ref(false)
 const selected = ref<AgentRoutine>()
 const executions = ref<AgentRoutineExecution[]>([])
-const approvedRoleIds = ref<string[]>([])
-const approvedDataScopes = ref<string[]>([])
-/** Agent 当前岗位权限；批准上限只能在其中选择。 */
-const grants = ref<Pick<AgentAccess, 'roleIds' | 'dataScopes'>>({ roleIds: [], dataScopes: [] })
 const name = ref('')
 const versionId = ref('')
 const workspaceId = ref('')
@@ -39,9 +37,9 @@ const eventType = ref('')
 const timeoutSeconds = ref<number | undefined>()
 const maxToolCalls = ref<number | undefined>()
 const maxOutputBytes = ref<number | undefined>()
-const publishedVersions = computed(() => props.versions.filter(version => version.status === 'published'))
+const publishedVersions = computed(() => versions.value.filter(version => version.status === 'published'))
 const versionLabel = (id: string) => {
-  const version = props.versions.find(item => item.id === id)
+  const version = versions.value.find(item => item.id === id)
   return version ? `v${version.version}` : id
 }
 const schedule = computed<AgentRoutineSchedule>(() => scheduleKind.value === 'event'
@@ -82,10 +80,11 @@ async function load() {
   const agentId = props.agentId
   loading.value = true
   try {
-    const [records, spaces, users] = await Promise.allSettled([
+    const [records, spaces, users, history] = await Promise.allSettled([
       adminApi.getAgentRoutines(agentId), adminApi.getAgentJoinedWorkspaces(agentId),
       // 接收人候选只在能修改时需要（Agent 修改权限可读取员工姓名的精简列表，功能规则第 13 节）。
       props.canManage ? adminApi.getIdentityUsers({ status: 'active', pageSize: 100 }) : Promise.reject(new Error('read only')),
+      adminApi.getAgentVersionHistory(agentId),
     ])
     if (props.agentId !== agentId) return
     if (records.status === 'rejected') throw records.reason
@@ -95,6 +94,7 @@ async function load() {
         && space.workspaceStatus === 'active' && space.memberStatus === 'available')
       : []
     recipients.value = users.status === 'fulfilled' ? users.value.items : []
+    versions.value = history.status === 'fulfilled' ? history.value.items : []
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : '主动任务加载失败')
   } finally {
@@ -141,39 +141,26 @@ async function save() {
     })
     else await adminApi.createAgentRoutine(props.agentId, input)
     editorOpen.value = false
-    ElMessage.success('主动任务草稿已保存；启用前仍需确认授权上限')
+    ElMessage.success('主动任务草稿已保存')
     await load()
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : '保存失败')
   } finally { saving.value = false }
 }
 
-async function openApproval(routine: AgentRoutine) {
+function openApproval(routine: AgentRoutine) {
   selected.value = routine
-  try {
-    const access = await adminApi.getAgentAccess(props.agentId)
-    grants.value = { roleIds: access.roleIds, dataScopes: access.dataScopes }
-  } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '无法读取 Agent 岗位权限')
-    return
-  }
-  approvedRoleIds.value = routine.approvedRoleIds.length ? [...routine.approvedRoleIds] : [...grants.value.roleIds]
-  approvedDataScopes.value = routine.approvedDataScopes.length ? [...routine.approvedDataScopes] : [...grants.value.dataScopes]
   approvalOpen.value = true
 }
 async function enable() {
-  if (!selected.value || !approvedRoleIds.value.length) {
-    ElMessage.warning('请选择至少一个执行角色')
-    return
-  }
+  if (!selected.value) return
   saving.value = true
   try {
     await adminApi.enableAgentRoutine(props.agentId, selected.value.id, {
       expectedRevision: selected.value.revision,
-      roleIds: approvedRoleIds.value, dataScopes: approvedDataScopes.value,
     })
     approvalOpen.value = false
-    ElMessage.success('授权上限已确认，主动任务已启用')
+    ElMessage.success('主动任务已启用')
     await load()
   } catch (error) { ElMessage.error(error instanceof Error ? error.message : '启用失败') }
   finally { saving.value = false }
@@ -243,10 +230,8 @@ async function showExecutions(routine: AgentRoutine) {
       <template #footer><el-button @click="editorOpen = false">取消</el-button><el-button type="primary" :loading="saving" @click="save">保存草稿</el-button></template>
     </el-dialog>
 
-    <el-dialog v-model="approvalOpen" title="确认 Agent 主动任务授权上限" width="540px" append-to-body>
-      <p>执行只使用下列批准范围与 Agent 当前授权的交集；Agent 停用、收权或空间撤权会阻断后续执行。</p>
-      <el-form label-position="top"><el-form-item label="批准角色"><el-select v-model="approvedRoleIds" multiple style="width:100%"><el-option v-for="role in grants.roleIds" :key="role" :value="role" :label="role" /></el-select></el-form-item>
-        <el-form-item label="批准数据范围"><el-select v-model="approvedDataScopes" multiple style="width:100%"><el-option v-for="scope in grants.dataScopes" :key="scope" :value="scope" :label="scope" /></el-select></el-form-item></el-form>
+    <el-dialog v-model="approvalOpen" title="启用主动任务" width="480px" append-to-body>
+      <p>按 Agent 已批准的能力执行；Agent 停用、撤销能力或空间撤权会阻断后续执行。</p>
       <template #footer><el-button @click="approvalOpen = false">取消</el-button><el-button type="primary" :loading="saving" @click="enable">确认并启用</el-button></template>
     </el-dialog>
 

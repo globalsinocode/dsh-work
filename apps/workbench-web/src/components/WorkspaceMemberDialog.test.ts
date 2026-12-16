@@ -1,6 +1,5 @@
 import ElementPlus, { ElMessageBox } from 'element-plus'
 import { flushPromises, mount } from '@vue/test-utils'
-import { ElOption, ElSelect } from 'element-plus'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { workbenchApi } from '@/api/client'
@@ -9,10 +8,10 @@ import WorkspaceMemberDialog from './WorkspaceMemberDialog.vue'
 
 const employees: WorkspaceMember[] = [
   { userId: 'u-owner', displayName: '林岚', role: 'owner', joinedAt: '2026-09-01T00:00:00.000Z', department: '供应链中心' },
-  { userId: 'u-owner-2', displayName: '郑野', role: 'owner', joinedAt: '2026-09-01T06:00:00.000Z', department: '供应链中心' },
-  { userId: 'u-admin', displayName: '周航', role: 'admin', joinedAt: '2026-09-02T00:00:00.000Z', department: '计划部' },
+  { userId: 'u-member-2', displayName: '郑野', role: 'member', joinedAt: '2026-09-01T06:00:00.000Z', department: '供应链中心' },
+  { userId: 'u-member-3', displayName: '周航', role: 'member', joinedAt: '2026-09-02T00:00:00.000Z', department: '计划部' },
   { userId: 'u-member', displayName: '陈默', role: 'member', joinedAt: '2026-09-03T00:00:00.000Z', department: '计划部' },
-  { userId: 'u-viewer', displayName: '苏晚', role: 'viewer', joinedAt: '2026-09-04T00:00:00.000Z', department: '未分配部门' },
+  { userId: 'u-viewer', displayName: '苏晚', role: 'member', joinedAt: '2026-09-04T00:00:00.000Z', department: '未分配部门' },
 ]
 
 function mountDialog(props: Record<string, unknown> = {}) {
@@ -49,7 +48,9 @@ describe('WorkspaceMemberDialog', () => {
     expect(panel.find('[data-testid="member-section-employee"]').exists()).toBe(true)
     // Agent 治理已独立到「管理 Agent」弹窗：此处不再渲染 Agent 区块。
     expect(panel.find('[data-testid="member-section-agent"]').exists()).toBe(false)
-    expect(panel.findAll('[data-testid="member-role-select"]')).toHaveLength(5)
+    // 只有创建人与成员两类，不再提供身份下拉。
+    expect(panel.findAll('[data-testid="member-role-select"]')).toHaveLength(0)
+    expect(panel.findAll('[data-testid="member-role-owner"]').map(item => item.text())).toEqual(['创建人'])
 
     const close = panel.find('[data-testid="member-dialog-close"]')
     expect(close.exists()).toBe(true)
@@ -119,7 +120,7 @@ describe('WorkspaceMemberDialog', () => {
     expect(wrapper.emitted('refresh')).toBeTruthy()
   })
 
-  it('warns before adding an employee who would narrow Agent data scopes (项目空间 S0)', async () => {
+  it('数据范围已停用（RO-S1）：添加员工不再预览收紧影响，也不弹确认', async () => {
     vi.mocked(workbenchApi.listMemberCandidates).mockResolvedValue({
       items: [{ id: 'u-narrow', displayName: '许宁', department: '财务部' }],
       nextCursor: null,
@@ -127,7 +128,7 @@ describe('WorkspaceMemberDialog', () => {
     vi.mocked(workbenchApi.previewMemberDisclosureImpact).mockResolvedValue([
       { agentMemberId: 'wam-1', name: '经营分析助手', lostDataScopes: ['scope:finance'] },
     ])
-    const confirm = vi.spyOn(ElMessageBox, 'confirm').mockRejectedValueOnce('cancel')
+    const confirm = vi.spyOn(ElMessageBox, 'confirm')
     const addMember = vi.spyOn(workbenchApi, 'addWorkspaceMember')
     const wrapper = mountDialog()
     await flushPromises()
@@ -142,10 +143,9 @@ describe('WorkspaceMemberDialog', () => {
     await panelOf(wrapper).find('[data-testid="member-candidate-row"] button').trigger('click')
     await flushPromises()
 
-    expect(workbenchApi.previewMemberDisclosureImpact).toHaveBeenCalledWith('ws-team', 'u-narrow')
-    expect(String(confirm.mock.calls[0]?.[0])).toContain('“经营分析助手”将不能再使用：scope:finance')
-    // 取消确认不添加成员。
-    expect(addMember).not.toHaveBeenCalled()
+    expect(workbenchApi.previewMemberDisclosureImpact).not.toHaveBeenCalled()
+    expect(confirm).not.toHaveBeenCalled()
+    expect(addMember).toHaveBeenCalledWith('ws-team', { userId: 'u-narrow', role: 'member' })
   })
 
   it('keeps a trailing cursor to load more employee candidates', async () => {
@@ -176,65 +176,25 @@ describe('WorkspaceMemberDialog', () => {
     expect(names).toEqual(['何雨采购部', '何晴财务部'])
   })
 
-  it('lets the owner change any role and remove any member', async () => {
-    const changeRole = vi.spyOn(workbenchApi, 'updateMemberRole').mockResolvedValue({
-      userId: 'u-member',
-      displayName: '陈默',
-      role: 'admin',
-      joinedAt: '2026-09-03T00:00:00.000Z',
-    })
-    const wrapper = mountDialog({ currentUserRole: 'owner' })
-    await flushPromises()
-
-    const memberSelect = panelOf(wrapper).findAllComponents(ElSelect)[3]
-    const options = memberSelect.findAllComponents(ElOption)
-    expect(options.map((option: { props: (name: string) => unknown }) => option.props('value')))
-      .toEqual(['owner', 'admin', 'member', 'viewer'])
-    memberSelect.vm.$emit('change', 'admin')
-    await flushPromises()
-    expect(changeRole).toHaveBeenCalledWith('ws-team', 'u-member', { role: 'admin' })
+  it('lets any member remove anyone except the creator', async () => {
+    for (const currentUserRole of ['owner', 'member'] as const) {
+      const wrapper = mountDialog({ currentUserRole })
+      await flushPromises()
+      const panel = panelOf(wrapper)
+      // 创建人（行 0）没有移除入口，其余 4 位成员都有。
+      expect(panel.findAll('[data-testid="member-remove"]')).toHaveLength(4)
+      expect(panel.find('[data-testid="member-add-employee"]').exists()).toBe(true)
+      wrapper.unmount()
+    }
   })
 
-  it('restricts an admin to member/viewer roles and disables self and other admins', async () => {
-    const wrapper = mountDialog({ currentUserRole: 'admin' })
-    await flushPromises()
-    const selects = panelOf(wrapper).findAllComponents(ElSelect)
-
-    // 两位负责人：管理员不能任免负责人。
-    expect(selects[0].props('disabled')).toBe(true)
-    expect(selects[1].props('disabled')).toBe(true)
-    // 自己所在行。
-    expect(selects[2].props('disabled')).toBe(true)
-    // 成员/只读成员行：只有「成员/只读成员」可选项，负责人与管理员被禁用。
-    expect(selects[3].props('disabled')).toBe(false)
-    expect(selects[4].props('disabled')).toBe(false)
-    expect(selects[3].findAllComponents(ElOption)
-      .filter((option: { props: (name: string) => unknown }) => option.props('disabled') === false)
-      .map((option: { props: (name: string) => unknown }) => option.props('value'))).toEqual(['member', 'viewer'])
-    // 只能移除「成员/只读成员」：负责人（行 0/1）与自己（行 2）都没有移除入口。
-    expect(panelOf(wrapper).findAll('[data-testid="member-remove"]')).toHaveLength(2)
-  })
-
-  it('renders a bare read-only employee list for plain members', async () => {
-    const wrapper = mountDialog({ currentUserRole: 'member' })
+  it('renders a read-only list while the identity is unknown', async () => {
+    const wrapper = mountDialog({ currentUserRole: null })
     await flushPromises()
     const panel = panelOf(wrapper)
 
-    expect(panel.findAll('[data-testid="member-role-select"]')).toHaveLength(0)
     expect(panel.findAll('[data-testid="member-remove"]')).toHaveLength(0)
     expect(panel.find('[data-testid="member-add-employee"]').exists()).toBe(false)
-    expect(panel.find('[data-testid="member-role-readonly"]').exists()).toBe(true)
-  })
-
-  it('marks the only owner as unique and blocks role change and removal', async () => {
-    const wrapper = mountDialog({ members: [employees[0]!], currentUserRole: 'owner' })
-    await flushPromises()
-    const panel = panelOf(wrapper)
-
-    // 最后负责人不渲染角色下拉，也不渲染移除；显示「负责人（唯一）」。
-    expect(panel.findAllComponents(ElSelect)).toHaveLength(0)
-    expect(panel.find('[data-testid="member-role-unique"]').text()).toContain('负责人（唯一）')
-    expect(panel.find('[data-testid="member-remove"]').exists()).toBe(false)
   })
 
   it('confirms removal before calling the API', async () => {
@@ -243,7 +203,7 @@ describe('WorkspaceMemberDialog', () => {
     const wrapper = mountDialog({ currentUserRole: 'owner' })
     await flushPromises()
 
-    await panelOf(wrapper).findAll('[data-testid="member-remove"]')[4].trigger('click')
+    await panelOf(wrapper).findAll('[data-testid="member-remove"]')[3].trigger('click')
     await flushPromises()
 
     expect(confirm).toHaveBeenCalled()
@@ -257,7 +217,7 @@ describe('WorkspaceMemberDialog', () => {
     const wrapper = mountDialog({ currentUserRole: 'owner' })
     await flushPromises()
 
-    await panelOf(wrapper).findAll('[data-testid="member-remove"]')[4].trigger('click')
+    await panelOf(wrapper).findAll('[data-testid="member-remove"]')[3].trigger('click')
     await flushPromises()
 
     expect(remove).not.toHaveBeenCalled()

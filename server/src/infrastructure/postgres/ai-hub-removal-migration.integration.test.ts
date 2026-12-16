@@ -95,33 +95,33 @@ test('0129 removes AI Hub sessions, tables and columns and allows only local acc
   `, /users_identity_provider_check/)
   await assert.rejects(sql`
     insert into authentication_sessions (session_hash, tenant_id, audience, user_id, authentication_provider,
-      authorization_version, permissions, data_scopes, permissions_expires_at, expires_at)
+      authorization_version, permissions, permissions_expires_at, expires_at)
     values ('oidc-after-0129', ${tenantId}, 'workbench', 'U00001', 'ai-hub-oidc',
-      1, '[]'::jsonb, '[]'::jsonb, now() + interval '1 hour', now() + interval '1 hour')
+      1, '[]'::jsonb, now() + interval '1 hour', now() + interval '1 hour')
   `, /authentication_sessions_provider_check|authentication_session_credentials/)
   await assert.rejects(sql`
     insert into authentication_sessions (session_hash, tenant_id, audience, user_id, authentication_provider,
-      authorization_version, permissions, data_scopes, permissions_expires_at, expires_at)
+      authorization_version, permissions, permissions_expires_at, expires_at)
     values ('provider-required', ${tenantId}, 'workbench', 'U00001', default,
-      1, '[]'::jsonb, '[]'::jsonb, now() + interval '1 hour', now() + interval '1 hour')
+      1, '[]'::jsonb, now() + interval '1 hour', now() + interval '1 hour')
   `, /null value|not-null/, '会话来源不再有默认值，必须由代码写明')
   await sql`
     insert into authentication_sessions (session_hash, tenant_id, audience, user_id, authentication_provider,
-      authorization_version, permissions, data_scopes, permissions_expires_at, expires_at)
+      authorization_version, permissions, permissions_expires_at, expires_at)
     values ('password-after-0129', ${tenantId}, 'workbench', 'U00001', 'local-password',
-      1, '[]'::jsonb, '[]'::jsonb, now() + interval '1 hour', now() + interval '1 hour')
+      1, '[]'::jsonb, now() + interval '1 hour', now() + interval '1 hour')
   `
   await sql`
     insert into authentication_sessions (session_hash, tenant_id, audience, user_id, authentication_provider, binding_id,
-      authorization_version, permissions, data_scopes, permissions_expires_at, expires_at)
+      authorization_version, permissions, permissions_expires_at, expires_at)
     values ('dingtalk-after-0129', ${tenantId}, 'workbench', 'U00001', 'dingtalk', 'binding-before-0129',
-      1, '[]'::jsonb, '[]'::jsonb, now() + interval '1 hour', now() + interval '1 hour')
+      1, '[]'::jsonb, now() + interval '1 hour', now() + interval '1 hour')
   `
   await assert.rejects(sql`
     insert into authentication_sessions (session_hash, tenant_id, audience, user_id, authentication_provider, binding_id,
-      authorization_version, permissions, data_scopes, permissions_expires_at, expires_at)
+      authorization_version, permissions, permissions_expires_at, expires_at)
     values ('dingtalk-without-binding', ${tenantId}, 'workbench', 'U00001', 'dingtalk', null,
-      1, '[]'::jsonb, '[]'::jsonb, now() + interval '1 hour', now() + interval '1 hour')
+      1, '[]'::jsonb, now() + interval '1 hour', now() + interval '1 hour')
   `, /authentication_session_credentials/, '钉钉会话仍必须带绑定')
   const [index] = await sql<{ definition: string }[]>`select indexdef as definition from pg_indexes where indexname = 'users_business_directory'`
   assert.match(index!.definition, /WHERE business_user/)

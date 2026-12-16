@@ -13,7 +13,7 @@ describe('admin module helpers', () => {
   })
 
   it('flags permissions beyond the actor after expanding implied codes', () => {
-    expect(permissionsBeyond(['admin:knowledge:read', 'knowledge:docs'], ['admin:knowledge:write', 'knowledge:bases'])).toEqual([])
+    expect(permissionsBeyond(['admin:knowledge:read', 'admin:agent:read'], ['admin:knowledge:write', 'admin:read'])).toEqual([])
     expect(permissionsBeyond(['admin:agent:write'], ['admin:agent:read'])).toEqual(['admin:agent:write'])
     expect(permissionsBeyond(['anything'], ['admin:*'])).toEqual([])
   })

@@ -56,9 +56,11 @@ test('连续不可用跨进程计数，最近一次成功恢复，告警与管�
       from knowledge_retrieval_alerts a
   `
   assert.deepEqual(result[0], { rule: 'consecutive_unavailable', recovered: true, events: 5 })
-  const groups = await errors.listGroups({ range: '7d', sort: 'recent', includeNotice: false })
-  assert.equal(groups.items.filter(group => group.message.startsWith('[R06 告警]') && group.count === 1).length, 1)
-  assert.equal(groups.items.filter(group => group.message.startsWith('[R06 恢复]') && group.count === 1).length, 1)
+  const groups = await sql<{ message: string; count: number }[]>`
+    select message, occurrence_count::int as count from error_groups where message like '[R06 %'
+  `
+  assert.equal(groups.filter(group => group.message.startsWith('[R06 告警]') && group.count === 1).length, 1)
+  assert.equal(groups.filter(group => group.message.startsWith('[R06 恢复]') && group.count === 1).length, 1)
 })
 
 test('跨日追账、阈值边界、缺失归属、库级告警与恢复', async () => {

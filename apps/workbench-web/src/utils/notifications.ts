@@ -1,6 +1,6 @@
 import type { RouteLocationRaw } from 'vue-router'
 
-import type { UiMode, UserNotification } from '@/types/domain'
+import type { UserNotification } from '@/types/domain'
 
 /** 通知正文的片段：`strong` 为人名与对象名，界面加粗显示。 */
 export interface NotificationTextPart {
@@ -82,12 +82,10 @@ export function notificationGlyph(item: UserNotification): string {
 }
 
 /**
- * 点击通知去往的地址。任务与项目使用 A 工作模式的地址，B 中由路由守卫映射到群组对应页
- * （mode-routes）；@ 我在 A 中打开该讨论，在 B 中打开群聊（讨论消息在群聊中）。定时任务与
- * Skill 审核打开对应对话（`/sessions/:id` 两种模式通用），没有对话时打开所在列表页。
- * 不可见的通知没有去向。
+ * 点击通知去往的地址：任务与项目打开群组对应页，@ 我打开群聊（讨论消息在群聊中）。定时任务与
+ * Skill 审核打开对应对话（`/sessions/:id`），没有对话时打开所在列表页。不可见的通知没有去向。
  */
-export function notificationLocation(item: UserNotification, mode: UiMode): RouteLocationRaw | null {
+export function notificationLocation(item: UserNotification): RouteLocationRaw | null {
   if (!item.visible || !item.target) return null
   const sessionId = item.target.sessionId
   if (item.target.type === 'automation') return sessionId ? { name: 'session-detail', params: { id: sessionId } } : { path: '/automations' }
@@ -97,11 +95,10 @@ export function notificationLocation(item: UserNotification, mode: UiMode): Rout
   const workspaceId = item.workspace.id
   switch (item.target.type) {
     case 'message':
-      if (mode === 'collab' || !item.target.sessionId) return { name: 'collab-group-chat', params: { id: workspaceId } }
-      return { name: 'workspace-conversation', params: { id: workspaceId, conversationId: item.target.sessionId } }
+      return { name: 'collab-group-chat', params: { id: workspaceId } }
     case 'project_task':
-      return { name: 'workspace-task', params: { id: workspaceId, taskId: item.target.id } }
+      return { name: 'collab-group-task', params: { id: workspaceId, taskId: item.target.id } }
     case 'workspace':
-      return { name: 'workspace-detail', params: { id: workspaceId } }
+      return { name: 'collab-group-chat', params: { id: workspaceId } }
   }
 }

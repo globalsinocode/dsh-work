@@ -4,7 +4,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, test } from 'node:test'
 
-import { configurationFingerprint, type AgentFingerprintSource } from '../agent/postgres-agent-service.ts'
 import { normalizeDraftDirectory, readDraftDirectory } from './skill-submission-service.ts'
 import { parseSkillDirectoryFiles } from './skill-package.ts'
 
@@ -45,26 +44,4 @@ test('草稿目录不存在、含符号链接或目录本身是链接时拒绝',
   await assert.rejects(readDraftDirectory(workspace, 'drafts/linked'), /不允许符号链接/)
   await symlink(join(workspace, 'output'), join(workspace, 'drafts', 'escape'))
   await assert.rejects(readDraftDirectory(workspace, 'drafts/escape'), /不是真实目录/)
-})
-
-test('可创建 Skill 开关关闭时不进入验证指纹，开启时改变指纹', () => {
-  const base = {
-    versionId: 'v1', name: '助手', description: '说明', welcomeMessage: '', systemPrompt: '你是助手。',
-    examplePrompts: [], skills: [], webSearchEnabled: false, projectTasksEnabled: false,
-    agentRecommendationEnabled: false, webFetchEnabled: false, maxOutputBytes: 65536, maxToolCalls: 20, timeoutSeconds: 300,
-  }
-  const before = configurationFingerprint(base as unknown as AgentFingerprintSource)
-  assert.equal(configurationFingerprint({ ...base, skillCreationEnabled: false } as AgentFingerprintSource), before)
-  assert.notEqual(configurationFingerprint({ ...base, skillCreationEnabled: true } as AgentFingerprintSource), before)
-})
-
-test('读取网页开关关闭时不进入验证指纹，开启时改变指纹', () => {
-  const base = {
-    versionId: 'v1', name: '助手', description: '说明', welcomeMessage: '', systemPrompt: '你是助手。',
-    examplePrompts: [], skills: [], webSearchEnabled: false, projectTasksEnabled: false,
-    agentRecommendationEnabled: false, skillCreationEnabled: false, maxOutputBytes: 65536, maxToolCalls: 20, timeoutSeconds: 300,
-  }
-  const before = configurationFingerprint(base as unknown as AgentFingerprintSource)
-  assert.equal(configurationFingerprint({ ...base, webFetchEnabled: false } as AgentFingerprintSource), before)
-  assert.notEqual(configurationFingerprint({ ...base, webFetchEnabled: true } as AgentFingerprintSource), before)
 })

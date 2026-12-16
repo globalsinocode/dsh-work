@@ -1,3 +1,4 @@
+import { mergeCapabilityFlags, normalizeCapabilityFlags } from '../../domain/agent-capabilities.ts'
 import { SmokeModelUsageService } from './model-usage-service.ts'
 
 import { assertAgentSpecLimits } from '../../modules/agent/agent-spec.ts'
@@ -143,11 +144,18 @@ export class AdminQueryService {
     const filterUser = input.user
       ? Object.values(await this.repository.read('users')).find((user) => user.id === input.user) ?? null
       : undefined
-    const filtered = sessions.filter((session) =>
+    // 按运行编号或会话编号定位（EL3）。
+    const runTarget = input.runId ? sessions.find((session) => session.runId === input.runId) : undefined
+    const target = input.runId ? runTarget?.id ?? '#none' : input.sessionId
+    const located = input.runId
+      ? (runTarget ? { runId: input.runId, sessionId: runTarget.id } : null)
+      : input.sessionId ? (sessions.some((session) => session.id === input.sessionId) ? { runId: null, sessionId: input.sessionId } : null) : undefined
+    // 定位时忽略其余筛选，与 PostgreSQL 实现一致。
+    const filtered = sessions.filter((session) => target ? session.id === target : (
       (!keyword || `${session.title} ${session.id} ${session.user} ${session.agentName} ${session.runId} ${session.traceId}`.toLowerCase().includes(keyword))
       && (!input.status || session.status === input.status)
       && (!input.workspace || session.workspaceId === input.workspace)
-      && (filterUser === undefined || session.user === filterUser?.name),
+      && (filterUser === undefined || session.user === filterUser?.name)),
     )
     const workspaceFacets = new Map<string, string>()
     for (const session of sessions) workspaceFacets.set(session.workspaceId, session.workspaceName)
@@ -168,6 +176,7 @@ export class AdminQueryService {
           .sort((left, right) => left.name.localeCompare(right.name, 'zh-CN')),
       },
       ...(filterUser !== undefined ? { filterUser: filterUser ? { id: filterUser.id, name: filterUser.name } : null } : {}),
+      ...(located !== undefined ? { located } : {}),
     }))
   }
 
@@ -193,12 +202,63 @@ export class AdminQueryService {
       })
   }
 
-  getAgents() {
-    return this.repository.read('agents')
+  async getAgents() {
+    const agents = await this.repository.read('agents')
+    return Promise.all(agents.map(agent => this.withPending(agent)))
   }
 
-  getAgentVersions() {
-    return this.repository.read('agentVersions')
+  /** 与 PostgreSQL 实现一致：列表只返回列表字段。 */
+  async listAgentSummaries() {
+    return (await this.getAgents()).map(agent => ({
+      id: agent.id, name: agent.name, description: agent.description, owner: agent.owner, department: agent.department,
+      visibility: agent.visibility, allowWorkspaceJoin: agent.allowWorkspaceJoin, status: agent.status,
+      version: agent.version, activeVersion: agent.activeVersion ?? null, pendingVersionStatus: agent.pendingVersionStatus,
+      updatedAt: agent.updatedAt, revision: agent.revision,
+    }))
+  }
+
+  async getAgent(agentId: string) {
+    const agent = (await this.repository.read('agents')).find(item => item.id === agentId)
+    if (!agent) throw notFound(`Agent 不存在：${agentId}`)
+    return this.withPending(agent)
+  }
+
+  /** 与 PostgreSQL 实现一致：工作版本指针上的草稿或冻结候选版本即待发布版本；能力开关另给出注册表映射。 */
+  private async withPending<T extends { id: string; version: string; capabilities: object }>(agent: T) {
+    const versions = await this.repository.read('agentVersions')
+    const pending = versions.find(version => version.agentId === agent.id && version.version === agent.version
+      && (version.status === 'draft' || version.status === 'candidate'))
+    return { ...agent, capabilities: normalizeCapabilityFlags(agent.capabilities), pendingVersionStatus: pending ? pending.status as 'draft' | 'candidate' : null }
+  }
+
+  async getAgentVersionByNumber(agentId: string, version: string) {
+    const record = (await this.repository.read('agentVersions'))
+      .find(item => item.agentId === agentId && item.version === version)
+    if (!record) throw notFound(`Agent Version 不存在：${agentId}@${version}`)
+    return record
+  }
+
+  /** 与 PostgreSQL 实现一致的版本历史分页：版本号从高到低，游标为上一页最后一个版本的 id。 */
+  async listAgentVersionHistory(agentId: string, options: { limit?: number; before?: string | null } = {}) {
+    const [agents, versions] = await Promise.all([this.repository.read('agents'), this.repository.read('agentVersions')])
+    const activeVersion = agents.find(agent => agent.id === agentId)?.activeVersion ?? null
+    const key = (version: string) => version.split('.').map(Number)
+    const compare = (a: string, b: string) => {
+      const [x, y] = [key(a), key(b)]
+      for (let index = 0; index < 3; index += 1) if ((x[index] ?? 0) !== (y[index] ?? 0)) return (y[index] ?? 0) - (x[index] ?? 0)
+      return 0
+    }
+    const all = versions.filter(item => item.agentId === agentId).sort((a, b) => compare(a.version, b.version))
+    const start = options.before ? all.findIndex(item => item.id === options.before) + 1 : 0
+    const page = options.limit === undefined ? all.slice(start) : all.slice(start, start + options.limit)
+    const items = page.map(item => ({
+      id: item.id, version: item.version, status: item.status, summary: item.summary,
+      createdAt: item.createdAt, createdBy: item.createdBy,
+      publishedAt: item.publishedAt ?? null, publishedBy: item.publishedBy ?? null,
+      active: item.version === activeVersion,
+    }))
+    const hasMore = options.limit !== undefined && start + options.limit < all.length
+    return { items, nextCursor: hasMore ? items[items.length - 1]!.id : null }
   }
 
   async createAgentDraft(input: CreateAgentDraftInput) {
@@ -220,23 +280,24 @@ export class AdminQueryService {
       agentRecommendationEnabled: input.agentRecommendationEnabled === true,
       skillCreationEnabled: input.skillCreationEnabled === true,
       webFetchEnabled: input.webFetchEnabled === true,
+      askUserEnabled: input.askUserEnabled === true,
+      planningEnabled: input.planningEnabled === true,
+      subagentsEnabled: input.subagentsEnabled === true,
     }
     assertDraftConfiguration(normalizedInput)
 
     const timestamp = prototypeTimestamp()
     const version = '0.1.0'
-    const { actor, changeSummary, visibleRoleIds, executionRoleIds: _roles, executionDataScopes: _scopes, ...configuration } = normalizedInput
+    const { actor, changeSummary, visibility: _visibility, executionRoleIds: _roles, executionDataScopes: _scopes, ...configuration } = normalizedInput
     void _roles
     void _scopes
+    void _visibility
+    const { webSearchEnabled: _webSearch, projectTasksEnabled: _projectTasks, agentRecommendationEnabled: _recommendation,
+      skillCreationEnabled: _skillCreation, webFetchEnabled: _webFetch, askUserEnabled: _askUser, planningEnabled: _planning, subagentsEnabled: _subagents, ...definition } = configuration
     const agent: AgentDefinition = {
-      ...configuration,
-      webSearchEnabled: configuration.webSearchEnabled === true,
-      projectTasksEnabled: configuration.projectTasksEnabled === true,
-      agentRecommendationEnabled: configuration.agentRecommendationEnabled === true,
-      skillCreationEnabled: configuration.skillCreationEnabled === true,
-      webFetchEnabled: configuration.webFetchEnabled === true,
-      roleIds: visibleRoleIds ?? [],
-      visibility: visibleRoleIds?.length ? `指定 ${visibleRoleIds.length} 个角色` : '未设置',
+      ...definition,
+      capabilities: normalizeCapabilityFlags(configuration),
+      visibility: _visibility ? '已设置' : '未设置',
       status: 'draft',
       version,
       updatedAt: timestamp,
@@ -252,7 +313,8 @@ export class AdminQueryService {
       summary: changeSummary.trim() || '创建初始草稿版本。',
       ...agentVersionSnapshot(agent),
     }
-    return this.repository.createAgentDraft(agent, versionRecord)
+    const created = await this.repository.createAgentDraft(agent, versionRecord)
+    return { ...created, agent: await this.withPending(created.agent) }
   }
 
   async updateAgentDraft(input: UpdateAgentDraftInput) {
@@ -265,15 +327,18 @@ export class AdminQueryService {
     const { agentId, actor: _actor, expectedRevision: _revision, changeSummary, ...submittedConfiguration } = input
     void _actor
     void _revision
+    const { webSearchEnabled: _webSearch, projectTasksEnabled: _projectTasks, agentRecommendationEnabled: _recommendation,
+      skillCreationEnabled: _skillCreation, webFetchEnabled: _webFetch, askUserEnabled: _askUser, planningEnabled: _planning, subagentsEnabled: _subagents, ...submittedDefinition } = submittedConfiguration
     const configuration = {
-      ...submittedConfiguration,
+      ...submittedDefinition,
+      capabilities: mergeCapabilityFlags(submittedConfiguration, current.capabilities),
       owner: current.owner,
       department: current.department,
       welcomeMessage: normalizeWelcomeMessage(submittedConfiguration),
       workInstructions: (submittedConfiguration.workInstructions ?? current.workInstructions ?? '').trim(),
       mcpScope: normalizeAgentMcpScope(submittedConfiguration.mcpScope ?? current.mcpScope),
     }
-    assertDraftConfiguration({ id: agentId, changeSummary, ...configuration })
+    assertDraftConfiguration({ id: agentId, changeSummary, ...configuration, ...configuration.capabilities })
     const timestamp = prototypeTimestamp()
     const agent = await this.repository.updateAgent(agentId, {
       ...configuration,
@@ -283,7 +348,7 @@ export class AdminQueryService {
       summary: changeSummary.trim() || '更新 Agent 草稿配置。',
       ...agentVersionSnapshot(agent),
     })
-    return { agent, version }
+    return { agent: await this.withPending(agent), version }
   }
 
   async setAgentStatus(input: {
@@ -311,7 +376,7 @@ export class AdminQueryService {
       status: input.status,
       ...(action === 'published' ? { publishedAt: timestamp, publishedBy: input.actor } : {}),
     })
-    return { agent }
+    return { agent: await this.withPending(agent) }
   }
 
   async rollbackAgent(input: { agentId: string; version: string; actor: string }) {
@@ -341,15 +406,11 @@ export class AdminQueryService {
       maxToolCalls: target.maxToolCalls,
       timeoutSeconds: target.timeoutSeconds,
       skills: target.skills,
-      webSearchEnabled: target.webSearchEnabled,
-      projectTasksEnabled: target.projectTasksEnabled,
-      agentRecommendationEnabled: target.agentRecommendationEnabled,
-      skillCreationEnabled: target.skillCreationEnabled,
-      webFetchEnabled: target.webFetchEnabled,
+      capabilities: target.capabilities,
       updatedAt: timestamp,
     })
     await this.repository.updateAgentVersion(input.agentId, target.version, { status: 'published' })
-    return { agent }
+    return { agent: await this.withPending(agent) }
   }
 
   getSkills() {
@@ -396,15 +457,19 @@ export class AdminQueryService {
     return this.repository.updateSkill(input.skillId, { coveredBuiltinScenarios: scenarios })
   }
 
-  /** 冒烟只校验形状并保存，不复核角色是否存在（真实规则见 PostgresSkillService.setVisibleRoles）。 */
-  async setVisibleRoles(input: { skillId: string; roleIds: unknown; reason: unknown; actor: string }) {
+  /** 冒烟只校验形状并保存，不复核部门与人员是否存在（真实规则见 PostgresSkillService.setVisibility）。 */
+  async setVisibility(input: { skillId: string; visibility: unknown; reason: unknown; actor: string }) {
     if (!input.actor.trim()) throw stateConflict('操作人不能为空')
     if (typeof input.reason !== 'string' || !input.reason.trim()) throw invalidRequest('请填写 1～500 字的调整原因')
-    const roleIds = input.roleIds
-    if (roleIds !== null && (!Array.isArray(roleIds) || !roleIds.length || roleIds.some(role => typeof role !== 'string'))) {
-      throw invalidRequest('可见角色须为非空的角色 ID 列表；全员可见时传 null')
+    const value = input.visibility as { all?: boolean; departments?: Array<{ id: string; includeDescendants?: boolean }>; userIds?: string[] } | null
+    if (!value || typeof value !== 'object') throw invalidRequest('Skill 可见范围参数无效')
+    const visibility = {
+      all: value.all === true,
+      departments: value.all ? [] : (value.departments ?? []).map(item => ({ id: item.id, name: item.id, includeDescendants: item.includeDescendants ?? true, active: true })),
+      users: value.all ? [] : (value.userIds ?? []).map(id => ({ id, name: id, active: true })),
     }
-    return this.repository.updateSkill(input.skillId, { visibleRoleIds: roleIds as string[] | null })
+    if (!visibility.all && !visibility.departments.length && !visibility.users.length) throw invalidRequest('请选择全体员工，或至少一个部门或人员')
+    return this.repository.updateSkill(input.skillId, { visibility })
   }
 
   async getBuiltinToolStatus(): Promise<BuiltinToolStatus> {
@@ -428,17 +493,24 @@ export class AdminQueryService {
   async checkMcpConnector(input: { connectorId: string; actor: string }) {
     const connector = (await this.getMcpConnectors()).find(item => item.id === input.connectorId)
     if (!connector) throw notFound(`MCP Connector 不存在：${input.connectorId}`)
+    if (connector.authType === 'user_token' || connector.authType === 'user_oauth') throw stateConflict('员工个人授权的 MCP Connector 不做检查：员工各自授权时校验自己的凭据')
     return this.checkConnector(input)
   }
 
-  /** EA-S1 冒烟：只切换开关状态，不模拟运行时的请求头（由服务层集成测试覆盖）。 */
-  async setMcpEmployeeIdentity(input: { connectorId: string; enabled: boolean; actor: string }) {
+  /** UA-S3：只改名称与上游权限说明，其余字段原样保留。 */
+  async updateMcpConnector(input: { connectorId: string; changes: Record<string, unknown>; actor: string }) {
+    if (!input.actor.trim()) throw stateConflict('操作人不能为空')
     const connector = (await this.getMcpConnectors()).find(item => item.id === input.connectorId)
-    if (!connector?.mcp) throw notFound(`MCP Connector 不存在：${input.connectorId}`)
-    if (input.enabled && !connector.mcp.employeeIdentity.available) throw stateConflict(connector.mcp.employeeIdentity.unavailableReason ?? '该连接器不能开启“发送员工身份”')
-    return this.repository.updateConnector(input.connectorId, {
-      mcp: { ...connector.mcp, employeeIdentity: { ...connector.mcp.employeeIdentity, enabled: input.enabled } },
-    })
+    if (!connector) throw notFound(`MCP Connector 不存在：${input.connectorId}`)
+    if (!input.changes || typeof input.changes !== 'object' || Array.isArray(input.changes)) throw invalidRequest('请求体必须是对象')
+    if (Object.keys(input.changes).some(key => key !== 'name' && key !== 'scopeDescription')) {
+      throw invalidRequest('只能修改名称与上游权限说明；服务地址或认证方式变了请新增连接器')
+    }
+    const name = typeof input.changes['name'] === 'string' ? input.changes['name'].trim() : ''
+    const scopeDescription = typeof input.changes['scopeDescription'] === 'string' ? input.changes['scopeDescription'].trim() : ''
+    if (!name) throw invalidRequest('连接器名称不能为空')
+    if (!scopeDescription) throw invalidRequest('上游权限说明不能为空')
+    return this.repository.updateConnector(input.connectorId, { name, scopeDescription })
   }
 
   async checkConnector(input: { connectorId: string; actor: string }) {
@@ -565,14 +637,9 @@ function assertAgentReady(agent: AgentDefinition) {
     maxToolCalls: agent.maxToolCalls,
     timeoutSeconds: agent.timeoutSeconds,
     skills: agent.skills,
-    webSearchEnabled: agent.webSearchEnabled,
-    projectTasksEnabled: agent.projectTasksEnabled,
-    agentRecommendationEnabled: agent.agentRecommendationEnabled,
-    skillCreationEnabled: agent.skillCreationEnabled,
-    webFetchEnabled: agent.webFetchEnabled,
+    ...agent.capabilities,
     changeSummary: '发布校验',
   })
-  if (!agent.roleIds.length) throw invalidRequest('发布前必须配置员工可见角色')
 }
 
 function assertSkillConfiguration(input: SkillConfiguration) {
@@ -615,6 +682,8 @@ function unique(values: string[]) {
 
 function agentVersionSnapshot(agent: AgentDefinition) {
   return {
+    name: agent.name,
+    description: agent.description,
     welcomeMessage: agent.welcomeMessage,
     examplePrompts: [...agent.examplePrompts],
     systemPrompt: agent.systemPrompt,
@@ -624,10 +693,6 @@ function agentVersionSnapshot(agent: AgentDefinition) {
     maxToolCalls: agent.maxToolCalls,
     timeoutSeconds: agent.timeoutSeconds,
     skills: [...agent.skills],
-    webSearchEnabled: agent.webSearchEnabled,
-    projectTasksEnabled: agent.projectTasksEnabled,
-    agentRecommendationEnabled: agent.agentRecommendationEnabled,
-    skillCreationEnabled: agent.skillCreationEnabled,
-    webFetchEnabled: agent.webFetchEnabled,
+    capabilities: { ...agent.capabilities },
   }
 }

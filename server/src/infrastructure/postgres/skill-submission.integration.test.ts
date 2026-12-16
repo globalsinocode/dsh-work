@@ -20,6 +20,8 @@ import { LocalObjectStorage } from '../storage/local-object-storage.ts'
 import type { AgentRuntimePort, RuntimeManifest } from '../../modules/runtime/runtime-types.ts'
 import type { DatabaseClient } from './database.ts'
 import { createThrowawayDatabase, type ThrowawayDatabase } from './test-database.ts'
+import { approveAgentCapabilities } from '../../testing/capability-fixture.ts'
+import { grantRoleVisibility } from '../../testing/visibility-fixture.ts'
 
 if (!process.env.DSH_WORK_TEST_DATABASE_URL) throw new Error('DSH_WORK_TEST_DATABASE_URL 未配置')
 
@@ -66,7 +68,7 @@ before(async () => {
   operations = new PostgresOperationsService(database)
   const artifactStore = new SkillArtifactStore(new LocalObjectStorage(join(scratch, 'skills')))
   skills = new PostgresSkillService(database, operations, artifactStore)
-  agents = new PostgresAgentService(database, operations, skills)
+  agents = new PostgresAgentService(database, skills)
   authorization = new PostgresAuthorizationService(database)
   submissions = new SkillSubmissionService({
     database, skills, authorization, artifactStore, pythonSandboxAvailable: true, pythonPackages: ['openpyxl'],
@@ -76,7 +78,7 @@ before(async () => {
     insert into users (id, tenant_id, external_subject, display_name, status, identity_provider, business_user)
     values (${OTHER}, ${tenantId}, ${`directory:skill-submission-${OTHER}`}, '另一位员工', 'active', 'local', true)
   `
-  await database`insert into user_roles (tenant_id, user_id, role_id, source_key) values (${tenantId}, ${OTHER}, 'role-employee', 'local')`
+  await database`insert into user_roles (tenant_id, user_id, role_id) values (${tenantId}, ${OTHER}, 'role-employee') on conflict do nothing`
   // 替身 Runtime 的运行不会结束；放宽 Runtime 容量，避免后续用例排在占满的容量后面。
   await database`update runtimes set capacity = 32 where tenant_id = ${tenantId}`
 })
@@ -105,10 +107,11 @@ async function publishedAgent(skillCreationEnabled: boolean) {
   })
   await database`update agent_versions set status = 'published' where tenant_id = ${tenantId} and id = ${created.version.id}`
   await database`
-    update agents set status = 'published', active_version_id = ${created.version.id}, draft_version_id = null,
-                      visible_role_ids = ${database.json(['role-employee'])}
+    update agents set status = 'published', active_version_id = ${created.version.id}, draft_version_id = null
      where tenant_id = ${tenantId} and id = ${created.agent.id}
   `
+  await grantRoleVisibility(database, 'agent', created.agent.id, ['role-employee'])
+  await approveAgentCapabilities(database, created.agent.id)
   return created.version.id
 }
 

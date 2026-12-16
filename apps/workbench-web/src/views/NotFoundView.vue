@@ -7,7 +7,7 @@ const router = useRouter()
 <template>
   <div class="page-container not-found-page">
     <el-result icon="warning" title="页面不存在" sub-title="当前地址没有对应页面。">
-      <template #extra><el-button type="primary" @click="router.push('/workbench')">返回工作台</el-button></template>
+      <template #extra><el-button type="primary" @click="router.push('/c/chats')">返回工作台</el-button></template>
     </el-result>
   </div>
 </template>

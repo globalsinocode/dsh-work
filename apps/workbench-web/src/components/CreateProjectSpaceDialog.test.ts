@@ -149,7 +149,7 @@ describe('CreateProjectSpaceDialog', () => {
     expect(wrapper.emitted('update:modelValue')?.[0]).toEqual([false])
   })
 
-  it('选了同事时一并提交，先预览数据范围影响', async () => {
+  it('选了同事时一并提交，数据范围已停用（RO-S1）不再预览或确认', async () => {
     vi.mocked(workbenchApi.createWorkspace).mockResolvedValue({ id: 'w9', name: '采购协同' } as never)
     const wrapper = mountDialog()
     await flushPromises()
@@ -158,30 +158,9 @@ describe('CreateProjectSpaceDialog', () => {
     await checkbox(wrapper, '周衡').setValue(true)
     await submitButton(wrapper).trigger('click')
     await flushPromises()
-    expect(workbenchApi.previewNewSpaceDisclosureImpact).toHaveBeenCalledWith({ agentIds: ['a1'], memberUserIds: ['u2'] })
+    expect(workbenchApi.previewNewSpaceDisclosureImpact).not.toHaveBeenCalled()
     expect(confirm).not.toHaveBeenCalled()
     expect(workbenchApi.createWorkspace).toHaveBeenCalledWith({ name: '采购协同', description: '团队共享的对话、文件与成果协作空间。', agentIds: ['a1'], memberUserIds: ['u2'] })
-  })
-
-  it('数据范围会缩小时需确认，取消则不创建', async () => {
-    vi.mocked(workbenchApi.previewNewSpaceDisclosureImpact).mockResolvedValue([{ agentId: 'a1', name: '库存助手', lostDataScopes: ['华东库存'] }])
-    confirm.mockRejectedValue('cancel')
-    const wrapper = mountDialog()
-    await flushPromises()
-    await wrapper.get('input[aria-label="群组名称"]').setValue('采购协同')
-    await checkbox(wrapper, '库存助手').setValue(true)
-    await checkbox(wrapper, '赵宁').setValue(true)
-    await submitButton(wrapper).trigger('click')
-    await flushPromises()
-    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('“库存助手”将不能再使用：华东库存'), expect.any(String), expect.any(Object))
-    expect(workbenchApi.createWorkspace).not.toHaveBeenCalled()
-    expect(isChecked(wrapper, '赵宁')).toBe(true)
-
-    confirm.mockResolvedValue('confirm')
-    vi.mocked(workbenchApi.createWorkspace).mockResolvedValue({ id: 'w9', name: '采购协同' } as never)
-    await submitButton(wrapper).trigger('click')
-    await flushPromises()
-    expect(workbenchApi.createWorkspace).toHaveBeenCalledTimes(1)
   })
 
   it('同事加载失败不影响只选 AI 同事创建', async () => {

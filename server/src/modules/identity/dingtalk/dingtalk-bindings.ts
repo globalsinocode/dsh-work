@@ -1,9 +1,9 @@
+import { tenantId } from '../../../domain/tenant.ts'
 import { randomUUID } from 'node:crypto'
 
 import type { DatabaseTransaction } from '../../../infrastructure/postgres/database.ts'
 import { hashOpaque } from '../secure-values.ts'
 
-const tenantId = 'tenant-dsh-work'
 export const DINGTALK_CHANNEL = 'dingtalk'
 
 export interface SelfBindTicket {

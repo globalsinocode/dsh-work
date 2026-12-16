@@ -10,11 +10,10 @@ import { provideAgentDraftEditor, validateAgentDraft, draftFormFromAgent, type A
 
 const agent: AgentDefinition = {
   id: 'agent-draft-ui', name: '草稿助手', description: '用于验证草稿自动保存的测试 Agent。', owner: '陈默',
-  department: 'platform', visibility: '未设置', roleIds: [], allowWorkspaceJoin: true, status: 'draft', version: '0.1.0',
+  department: 'platform', visibility: '未设置', allowWorkspaceJoin: true, status: 'draft', version: '0.1.0',
   welcomeMessage: '', examplePrompts: ['请介绍你能提供哪些帮助'], systemPrompt: '你是测试 Agent，只处理当前输入并说明依据。',
   workInstructions: '', maxOutputBytes: 65536, maxToolCalls: 20, timeoutSeconds: 300,
-  skills: [], webSearchEnabled: false,
-    projectTasksEnabled: false, mcpScope: { mode: 'none', connectorIds: [] }, updatedAt: '2026-10-16 08:00', revision: 'rev-1',
+  skills: [], capabilities: { webSearchEnabled: false, projectTasksEnabled: false }, mcpScope: { mode: 'none', connectorIds: [] }, updatedAt: '2026-10-16 08:00', revision: 'rev-1',
 }
 
 beforeEach(() => {
@@ -122,10 +121,10 @@ it('校验覆盖示例问题、MCP 选定与运行限制', () => {
 it('“可推荐其他 AI 同事”开关随草稿自动保存，读取时按 Agent 当前设置回显', async () => {
   const content = useContentStore()
   const save = vi.spyOn(content, 'updateAgentDraft').mockImplementation(async input => ({ ...agent, ...input, revision: 'rev-2' }))
-  expect(draftFormFromAgent({ ...agent, agentRecommendationEnabled: true }).agentRecommendationEnabled).toBe(true)
-  expect(draftFormFromAgent(agent).agentRecommendationEnabled).toBe(false)
+  expect(draftFormFromAgent({ ...agent, capabilities: { agentRecommendationEnabled: true } }).capabilities.agentRecommendationEnabled).toBe(true)
+  expect(draftFormFromAgent(agent).capabilities.agentRecommendationEnabled).not.toBe(true)
   const { editor } = mountEditor()
-  editor().form.agentRecommendationEnabled = true
+  editor().form.capabilities = { ...editor().form.capabilities, agentRecommendationEnabled: true }
   await nextTick()
   await vi.advanceTimersByTimeAsync(500)
   await flushPromises()

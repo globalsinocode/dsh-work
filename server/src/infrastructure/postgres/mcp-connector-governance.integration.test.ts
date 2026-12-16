@@ -4,9 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { after, before, test } from 'node:test'
 
 import { PostgresMcpConnectorService } from '../../modules/tool/postgres-mcp-connector-service.ts'
-import { mcpCapabilityDigest } from '../../modules/tool/mcp-capabilities.ts'
 import type { ConnectorDefinition } from '../../domain/types.ts'
-import { adminModulePermission } from '../../domain/admin-permissions.ts'
 import { PostgresEncryptedCredentialStore } from '../../modules/tool/postgres-encrypted-credential-store.ts'
 import { MAX_MCP_CONNECTIONS_PER_ATTEMPT, type AgentRuntimePort, type McpInspectionResult, type McpRuntimeConnection, type RuntimeManifest } from '../../modules/runtime/runtime-types.ts'
 import type { DatabaseClient } from './database.ts'
@@ -85,36 +83,6 @@ async function waitForBlockedConnectorCheck(sql: DatabaseClient) {
     await new Promise(resolve => setTimeout(resolve, 10))
   }
   throw new Error('等待中的 Connector 检查未进入行锁竞争')
-}
-
-/** 直接落一条历史连接器（如 user_oauth）：批准清单与摘要一致，但认证方式已不受支持。 */
-async function insertLegacyConnector(input: { id: string; name: string; authType: string; serverName: string; status?: string }) {
-  const capabilities = [{
-    name: `${input.serverName}_read`, description: 'Read legacy data.',
-    inputSchema: { type: 'object', properties: {} },
-  }]
-  const digest = mcpCapabilityDigest(capabilities)
-  await database`
-    insert into connectors (
-      id, tenant_id, key, name, connector_type, status, system, protocol, endpoint,
-      auth_type, scope_description, updated_at, created_by
-    ) values (
-      ${input.id}, 'tenant-dsh-work', ${input.serverName}, ${input.name}, 'mcp', ${input.status ?? 'healthy'},
-      'MCP', 'mcp', ${`https://${input.serverName}.example.test/mcp`}, ${input.authType}, '历史认证方式', now(), 'U00008'
-    )
-  `
-  await database`
-    insert into mcp_connector_profiles (
-      tenant_id, connector_id, server_name, approval_status,
-      capability_digest, capability_snapshot, approved_digest, approved_snapshot,
-      reviewed_by, reviewed_at, discovered_at, updated_at
-    ) values (
-      'tenant-dsh-work', ${input.id}, ${input.serverName}, 'approved',
-      ${digest}, ${database.json(capabilities)}, ${digest}, ${database.json(capabilities)},
-      'U00008', now(), now(), now()
-    )
-  `
-  return { capabilities, digest }
 }
 
 async function latestHealth(connectorId: string) {
@@ -910,213 +878,158 @@ test('PF-03 enable validates auth type, status and credential refs without writi
   } finally {
     await database`update credential_refs set status = 'configured' where tenant_id = 'tenant-dsh-work' and id = ${credential!.id}`
   }
-
-  // 历史 user_oauth 认证方式：启用返回 422 且消息含连接器名；停用仍立即生效（便于运营清理）。
-  const legacyId = `connector-mcp-oauth-${suffix}`
-  const legacyName = `历史 OAuth MCP ${suffix}`
-  await insertLegacyConnector({ id: legacyId, name: legacyName, authType: 'user_oauth', serverName: `legacy_oauth_${suffix}`, status: 'disabled' })
-  await assert.rejects(
-    service.setMcpConnectorStatus({ connectorId: legacyId, status: 'enabled', actor: 'U00008' }),
-    (error: Error & { status?: number }) => {
-      assert.equal(error.status, 422)
-      assert.match(error.message, new RegExp(legacyName))
-      assert.match(error.message, /user_oauth/)
-      assert.match(error.message, /已不受支持/)
-      return true
-    },
-  )
-  assert.equal((await connectorStatus(legacyId))?.status, 'disabled')
-  assert.equal((await service.setMcpConnectorStatus({ connectorId: legacyId, status: 'disabled', actor: 'U00008' })).status, 'disabled')
 })
 
-test('PF-03 rejects historical user_oauth connectors at runtime with 422 before the generic unusable 403', async () => {
+test('UA-S0 Bearer Connectors carry only their credential; new audits have no call context and earlier ones keep theirs', async () => {
   const suffix = randomUUID().slice(0, 8)
-  const id = `connector-mcp-oauth-runtime-${suffix}`
-  const serverName = `oauth_runtime_${suffix}`
-  const { digest } = await insertLegacyConnector({
-    id, name: `历史 OAuth 运行 MCP ${suffix}`, authType: 'user_oauth', serverName,
-  })
-  await assert.rejects(
-    service.resolveConnections({ mode: 'selected', connectorIds: [id] }),
-    (error: Error & { status?: number }) => {
-      assert.equal(error.status, 422)
-      assert.match(error.message, /历史 OAuth 运行 MCP/)
-      assert.match(error.message, /user_oauth/)
-      assert.match(error.message, /已不受支持/)
-      return true
-    },
-  )
-  // isUsable 的认证方式守卫是纵深防御：固定清单路径按既有的通用不可用 403 收口。
-  await assert.rejects(
-    service.assertPinnedConnections([{
-      connector_id: id,
-      server_name: serverName,
-      transport: 'streamable-http',
-      endpoint: `https://${serverName}.example.test/mcp`,
-      auth_type: 'user_oauth' as never,
-      capability_digest: digest,
-    }]),
-    { status: 403 },
-  )
-})
-
-test('EA-S1 sends employee identity only to enabled, Bearer, exclusive Connectors and audits the call context', async () => {
-  const suffix = randomUUID().slice(0, 8)
-  discovered = [{ name: 'receivables_list', description: 'List my receivables.', inputSchema: { type: 'object', properties: {} } }]
+  discovered = [{ name: 'receivables_list', description: 'List receivables.', inputSchema: { type: 'object', properties: {} } }]
   const bearer = await service.registerMcpConnector({
     name: `应收 MCP ${suffix}`, endpoint: `https://ar-${suffix}.example.test/mcp`, authType: 'bearer',
-    bearerToken: `ar-token-${suffix}`, scopeDescription: '按员工权限返回应收', actor: 'U00008',
+    bearerToken: `ar-token-${suffix}`, scopeDescription: '应收查询', actor: 'U00008',
   })
-  const open = await service.registerMcpConnector({
-    name: `公开 MCP ${suffix}`, endpoint: `https://open-${suffix}.example.test/mcp`, authType: 'none',
-    scopeDescription: '公开查询', actor: 'U00008',
-  })
-  assert.deepEqual(bearer.mcp?.employeeIdentity, { enabled: false, available: true })
-  assert.equal(open.mcp?.employeeIdentity.available, false)
-  await assert.rejects(service.setMcpEmployeeIdentity({ connectorId: open.id, enabled: true, actor: 'U00008' }), { status: 409 },
-    'a Connector without credentials could be impersonated by anyone')
-  const enabled = await service.setMcpEmployeeIdentity({ connectorId: bearer.id, enabled: true, actor: 'U00008' })
-  assert.deepEqual(enabled.mcp?.employeeIdentity, { enabled: true, available: true })
+  assert.equal('employeeIdentity' in (bearer.mcp ?? {}), false)
 
-  // 员工：手机号登录（带 +86 保存）并已绑定钉钉。
-  await database`
-    insert into local_user_credentials (tenant_id, user_id, username, password_hash, must_change_password)
-    values ('tenant-dsh-work', 'U00008', '+8613800138008', 'test-hash', false)
-    on conflict (tenant_id, user_id) do update set username = excluded.username
-  `
-  await database`
-    insert into external_account_bindings (id, tenant_id, channel, user_id, external_user_id, bound_by, status)
-    values (${`binding-${suffix}`}, 'tenant-dsh-work', 'dingtalk', 'U00008', ${`ding-${suffix}`}, 'self', 'valid')
-    on conflict do nothing
-  `
   const [personal] = await database<{ id: string }[]>`
     select id from workspaces where tenant_id = 'tenant-dsh-work' and workspace_type = 'personal' and created_by = 'U00008' limit 1
   `
-  const [team] = await database<{ id: string }[]>`
-    select id from workspaces where tenant_id = 'tenant-dsh-work' and workspace_type = 'team' limit 1
+  assert.ok(personal, 'seed data has a personal workspace')
+  const runId = `run-ua0-${suffix}`
+  const taskId = `task-ua0-${suffix}`
+  const attemptId = `attempt-ua0-${suffix}`
+  await database`
+    insert into tasks (id, tenant_id, requested_by, source_type, correlation_key, budget_scope_task_id, status)
+    values (${taskId}, 'tenant-dsh-work', 'U00008', 'api', ${`ua0-${suffix}`}, ${taskId}, 'running')
   `
-  assert.ok(personal && team, 'seed data has a personal and a team workspace')
-  const pins = await service.resolveConnections({ mode: 'selected', connectorIds: [bearer.id, open.id] })
-  const [agentVersion] = await database<{ id: string; agentId: string }[]>`
-    select id, agent_id as "agentId" from agent_versions where tenant_id = 'tenant-dsh-work' limit 1
+  await database`
+    insert into runs (id, tenant_id, session_id, task_id, requested_by, idempotency_key, status)
+    values (${runId}, 'tenant-dsh-work', null, ${taskId}, 'U00008', ${`ua0-${suffix}`}, 'running')
   `
+  await database`
+    insert into run_attempts (id, tenant_id, run_id, attempt_no, runtime_id, manifest, manifest_sha256, model_route_snapshot, status)
+    values (${attemptId}, 'tenant-dsh-work', ${runId}, 1, 'runtime-local-01', '{}'::jsonb, ${'a'.repeat(64)}, '{}'::jsonb, 'running')
+  `
+  const manifest = {
+    run_id: runId, attempt_id: attemptId, workspace_id: personal!.id,
+    user_context: { user_id: 'U00008', tenant_id: 'tenant-dsh-work', role_ids: ['role-platform-admin'] },
+    principal_context: { initiated_by: 'U00008', executed_as: 'principal-x', disclosure_user_id: 'U00008', executor_authorization_version: 1 },
+    mcp_connections: await service.resolveConnections({ mode: 'selected', connectorIds: [bearer.id] }),
+  } as unknown as RuntimeManifest
+  const [connection] = await service.resolveRuntimeConnections(manifest)
+  assert.deepEqual(connection?.headers, { Authorization: `Bearer ar-token-${suffix}` })
 
-  let sequence = 0
-  async function attempt(input: { workspaceId: string; purpose?: string; disclosureUserId?: string; pins?: typeof pins }) {
-    sequence += 1
-    const runId = `run-ea-${suffix}-${sequence}`
-    const taskId = `task-ea-${suffix}-${sequence}`
-    const attemptId = `attempt-ea-${suffix}-${sequence}`
-    await database`
-      insert into tasks (id, tenant_id, requested_by, source_type, correlation_key, budget_scope_task_id, status)
-      values (${taskId}, 'tenant-dsh-work', 'U00008', 'api', ${`ea-${suffix}-${sequence}`}, ${taskId}, 'running')
-    `
-    await database`
-      insert into runs (id, tenant_id, session_id, task_id, requested_by, idempotency_key, status)
-      values (${runId}, 'tenant-dsh-work', null, ${taskId}, 'U00008', ${`ea-${suffix}-${sequence}`}, 'running')
-    `
-    await database`
-      insert into run_attempts (id, tenant_id, run_id, attempt_no, runtime_id, manifest, manifest_sha256, model_route_snapshot, status)
-      values (${attemptId}, 'tenant-dsh-work', ${runId}, 1, 'runtime-local-01', '{}'::jsonb, ${'a'.repeat(64)}, '{}'::jsonb, 'running')
-    `
-    const manifest = {
-      run_id: runId, attempt_id: attemptId, workspace_id: input.workspaceId,
-      agent_version_id: agentVersion?.id ?? null,
-      ...(input.purpose ? { purpose: input.purpose } : {}),
-      user_context: { user_id: 'U00008', tenant_id: 'tenant-dsh-work', role_ids: ['role-platform-admin'] },
-      principal_context: { initiated_by: 'U00008', executed_as: 'principal-x', disclosure_user_id: input.disclosureUserId ?? 'U00008', executor_authorization_version: 1 },
-      mcp_connections: input.pins ?? pins,
-    } as unknown as RuntimeManifest
-    const connections = await service.resolveRuntimeConnections(manifest)
-    const byConnector = (id: string) => connections.find(item => item.snapshot.connector_id === id)?.headers ?? {}
-    return { manifest, bearerHeaders: byConnector(bearer.id), openHeaders: byConnector(open.id), attemptId }
-  }
-
-  // 个人空间：personal，带员工标识；未开启的连接器什么都不带。
-  const own = await attempt({ workspaceId: personal!.id })
-  assert.match(own.bearerHeaders['Authorization'] ?? '', /^Bearer /)
-  assert.equal(own.bearerHeaders['X-DSH-Work-Visibility'], 'personal')
-  assert.equal(own.bearerHeaders['X-DSH-Work-Viewer-User-Id'], 'U00008')
-  assert.equal(own.bearerHeaders['X-DSH-Work-Viewer-Mobile'], '13800138008')
-  assert.equal(own.bearerHeaders['X-DSH-Work-Viewer-Dingtalk-Userid'], `ding-${suffix}`)
-  assert.equal(own.bearerHeaders['X-DSH-Work-Attempt-Id'], own.attemptId)
-  if (agentVersion) assert.equal(own.bearerHeaders['X-DSH-Work-Agent-Id'], agentVersion.agentId)
-  assert.deepEqual(Object.keys(own.openHeaders).filter(name => name.startsWith('X-DSH-Work-')), [])
-  await service.recordMcpInvocation(own.manifest, {
-    serverName: bearer.mcp!.serverName, callId: 'call-ea-1', capabilityName: 'receivables_list', parameterDigest: 'd'.repeat(64), result: 'success',
+  await service.recordMcpInvocation(manifest, {
+    serverName: bearer.mcp!.serverName, callId: 'call-ua0-1', capabilityName: 'receivables_list', parameterDigest: 'd'.repeat(64), result: 'success',
   })
-  await service.recordMcpInvocation(own.manifest, {
-    serverName: open.mcp!.serverName, callId: 'call-ea-2', capabilityName: 'receivables_list', parameterDigest: 'e'.repeat(64), result: 'success',
+  // 取消前留下的历史记录：照旧列出调用上下文；同一调用再次记录只更新结果，不清掉它。
+  await database`
+    insert into mcp_invocation_audits (
+      id, tenant_id, run_id, attempt_id, connector_id, actor_user_id, call_id, capability_name, parameter_digest, result, call_context
+    ) values (
+      ${`mcp-audit-legacy-${suffix}`}, 'tenant-dsh-work', ${runId}, ${attemptId}, ${bearer.id}, 'U00008',
+      'call-ua0-legacy', 'receivables_list', ${'e'.repeat(64)}, 'unknown', 'personal'
+    )
+  `
+  await service.recordMcpInvocation(manifest, {
+    serverName: bearer.mcp!.serverName, callId: 'call-ua0-legacy', capabilityName: 'receivables_list', parameterDigest: 'e'.repeat(64), result: 'success',
   })
-  const audits = await service.listMcpInvocationAudits(bearer.id)
-  assert.equal(audits.find(item => item.attemptId === own.attemptId)?.callContext, 'personal')
-  assert.equal((await service.listMcpInvocationAudits(open.id)).find(item => item.attemptId === own.attemptId)?.callContext, null)
+  const audits = (await service.listMcpInvocationAudits(bearer.id)).filter(item => item.attemptId === attemptId)
+  assert.equal(audits.find(item => item.parameterDigest === 'd'.repeat(64))?.callContext, null)
+  const legacy = audits.find(item => item.parameterDigest === 'e'.repeat(64))
+  assert.equal(legacy?.callContext, 'personal')
+  assert.equal(legacy?.result, 'success')
 
-  // 项目空间：shared，不带任何员工标识。
-  const shared = await attempt({ workspaceId: team!.id })
-  assert.equal(shared.bearerHeaders['X-DSH-Work-Visibility'], 'shared')
-  assert.deepEqual(Object.keys(shared.bearerHeaders).filter(name => name.startsWith('X-DSH-Work-Viewer-')), [])
-
-  // 放在项目空间的主动任务只给接收人：personal，员工标识为接收人。
-  const routine = await attempt({ workspaceId: team!.id, purpose: 'agent-routine', disclosureUserId: 'U00008' })
-  assert.equal(routine.bearerHeaders['X-DSH-Work-Visibility'], 'personal')
-  assert.equal(routine.bearerHeaders['X-DSH-Work-Viewer-User-Id'], 'U00008')
-
-  // 发布验证不发送，以免把发起验证的管理员标识发给外部应用。
-  const trial = await attempt({ workspaceId: personal!.id, purpose: 'agent-release-trial' })
-  assert.deepEqual(Object.keys(trial.bearerHeaders).filter(name => name.startsWith('X-DSH-Work-')), [])
-
-  // 凭据与其他连接器共用：不能开启，已开启的本次运行不发送员工身份。
-  const [credential] = await database<{ id: string }[]>`select credential_ref_id as id from connectors where tenant_id = 'tenant-dsh-work' and id = ${bearer.id}`
-  await database`update connectors set credential_ref_id = ${credential!.id}, auth_type = 'bearer' where tenant_id = 'tenant-dsh-work' and id = ${open.id}`
-  const [listed] = (await service.getMcpConnectors()).filter(item => item.id === bearer.id)
-  assert.deepEqual(listed?.mcp?.employeeIdentity.enabled, true)
-  assert.equal(listed?.mcp?.employeeIdentity.available, false)
-  // 改动后的连接器快照变了，本次只固定应收连接器。
-  const afterSharing = await attempt({ workspaceId: personal!.id, pins: await service.resolveConnections({ mode: 'selected', connectorIds: [bearer.id] }) })
-  assert.deepEqual(Object.keys(afterSharing.bearerHeaders).filter(name => name.startsWith('X-DSH-Work-')), [])
-  // 已开启时重复开启不做任何事；关闭后在凭据共用时不能再开启。
-  assert.equal((await service.setMcpEmployeeIdentity({ connectorId: bearer.id, enabled: false, actor: 'U00008' })).mcp?.employeeIdentity.enabled, false)
-  await assert.rejects(service.setMcpEmployeeIdentity({ connectorId: bearer.id, enabled: true, actor: 'U00008' }), { status: 409 })
+  const [schema] = await database<{ column: number; contexts: number }[]>`
+    select (select count(*)::int from information_schema.columns
+             where table_name = 'mcp_connector_profiles' and column_name = 'employee_identity_enabled') as column,
+           (select count(*)::int from information_schema.tables where table_name = 'mcp_attempt_call_contexts') as contexts
+  `
+  assert.deepEqual(schema, { column: 0, contexts: 0 })
 })
 
-test('EA-S1 switch changes are audited once, and read-only connector administrators cannot change them', async () => {
+test('UA-S3 editing changes only name and description; credentials, capabilities and runtime snapshots stay', async () => {
   const suffix = randomUUID().slice(0, 8)
-  const audits: Array<{ actor: string; action: string; objectId: string }> = []
-  const audited = new PostgresMcpConnectorService(database, runtime, {
-    async appendAudit(actor, action, objectId) { audits.push({ actor, action, objectId }) },
-  } as ConstructorParameters<typeof PostgresMcpConnectorService>[2], credentialSecrets)
-  discovered = [{ name: 'orders_list', description: 'List orders.', inputSchema: { type: 'object', properties: {} } }]
-  const connector = await audited.registerMcpConnector({
-    name: `订单 MCP ${suffix}`, endpoint: `https://orders-${suffix}.example.test/mcp`, authType: 'bearer',
-    bearerToken: `orders-token-${suffix}`, scopeDescription: '订单', actor: 'U00008',
+  const audits: Array<{ action: string; objectId: string; detail: string }> = []
+  const editor = new PostgresMcpConnectorService(database, runtime, {
+    async appendAudit(_actor: string, action: string, objectId: string, _result: string, _traceId: string, detail: string) {
+      audits.push({ action, objectId, detail })
+    },
+  } as never, credentialSecrets)
+  discovered = [{ name: 'edit_read', description: 'Read edit fixture.', inputSchema: { type: 'object', properties: {} } }]
+  const bearer = await service.registerMcpConnector({
+    name: `编辑前 ${suffix}`, endpoint: 'https://edit-mcp.example.test/rpc', authType: 'bearer',
+    bearerToken: `edit-token-${suffix}`, scopeDescription: '编辑前说明', actor: 'U00008',
   })
-  audits.length = 0
+  const personal = await service.registerMcpConnector({
+    name: `个人 ${suffix}`, endpoint: 'https://edit-personal.example.test/mcp', authType: 'user_token',
+    scopeDescription: '按员工本人权限', actor: 'U00008',
+  })
+  const selected = { mode: 'selected' as const, connectorIds: [bearer.id] }
+  const pinned = await service.resolveConnections(selected)
+  const readRow = async (id: string) => (await database<{
+    name: string; scopeDescription: string; endpoint: string; authType: string; status: string; credentialRefId: string | null;
+    serverName: string; approvedDigest: string | null; healthCount: number; capabilityDigest: string | null; approvedSnapshot: string | null; approvalStatus: string; authorizations: unknown[] | null
+  }[]>`
+    select c.name, c.scope_description as "scopeDescription", c.endpoint, c.auth_type as "authType", c.status,
+           c.credential_ref_id as "credentialRefId", p.server_name as "serverName", p.approved_digest as "approvedDigest",
+           (select count(*)::int from connector_health_checks h where h.tenant_id = c.tenant_id and h.connector_id = c.id) as "healthCount",
+           p.capability_digest as "capabilityDigest", p.approved_snapshot::text as "approvedSnapshot", p.approval_status as "approvalStatus",
+           (select json_agg(json_build_object('userId', a.user_id, 'status', a.status, 'credentialRefId', a.credential_ref_id, 'authorizedAt', a.authorized_at) order by a.user_id)
+              from mcp_user_authorizations a where a.tenant_id = c.tenant_id and a.connector_id = c.id) as "authorizations"
+      from connectors c join mcp_connector_profiles p on p.tenant_id = c.tenant_id and p.connector_id = c.id
+     where c.tenant_id = 'tenant-dsh-work' and c.id = ${id}
+  `)[0]!
+  const before = await readRow(bearer.id)
 
-  await audited.setMcpEmployeeIdentity({ connectorId: connector.id, enabled: true, actor: 'U00008' })
-  await audited.setMcpEmployeeIdentity({ connectorId: connector.id, enabled: true, actor: 'U00008' })
-  await audited.setMcpEmployeeIdentity({ connectorId: connector.id, enabled: false, actor: 'U00008' })
-  assert.deepEqual(audits.map(item => [item.actor, item.action, item.objectId]), [
-    ['U00008', 'connector.mcp.employee_identity.enable', connector.id],
-    ['U00008', 'connector.mcp.employee_identity.disable', connector.id],
-  ], 'repeating the current value changes nothing and is not audited')
+  const updated = await editor.updateMcpConnector({
+    connectorId: bearer.id, changes: { name: `  编辑后 ${suffix} `, scopeDescription: ' 编辑后说明 ' }, actor: 'U00008',
+  })
+  assert.equal(updated.name, `编辑后 ${suffix}`)
+  assert.equal(updated.scopeDescription, '编辑后说明')
+  const after = await readRow(bearer.id)
+  assert.deepEqual({ ...after, name: before.name, scopeDescription: before.scopeDescription }, before)
+  assert.equal(after.name, `编辑后 ${suffix}`)
+  // 运行快照不含名称与说明：已固定的 Attempt 复核照常通过。
+  await service.assertPinnedConnections(pinned)
+  assert.deepEqual(await service.resolveConnections(selected), pinned)
+  assert.deepEqual(audits, [{ action: 'connector.mcp.update', objectId: bearer.id, detail: `编辑 MCP Connector；名称：编辑前 ${suffix} → 编辑后 ${suffix}；上游权限说明已修改` }])
 
-  // 只读的连接器管理员只能查看。
-  const roleId = `role-connector-reader-${suffix}`
-  const readerId = `user-connector-reader-${suffix}`
-  await database`
-    insert into roles (id, tenant_id, code, name, permissions)
-    values (${roleId}, 'tenant-dsh-work', ${roleId.replaceAll('-', '_')}, ${roleId}, ${database.json([adminModulePermission('connector', 'read')])})
-  `
-  await database`
-    insert into users (id, tenant_id, external_subject, display_name, status, identity_provider, business_user)
-    values (${readerId}, 'tenant-dsh-work', ${`directory:${readerId}`}, '只读管理员', 'active', 'local', true)
-  `
-  await database`insert into user_roles (tenant_id, user_id, role_id, source_key) values ('tenant-dsh-work', ${readerId}, ${roleId}, 'local')`
-  await assert.rejects(audited.setMcpEmployeeIdentity({ connectorId: connector.id, enabled: true, actor: readerId }), { status: 403 })
-  const [state] = await database<{ enabled: boolean }[]>`
-    select employee_identity_enabled as enabled from mcp_connector_profiles where tenant_id = 'tenant-dsh-work' and connector_id = ${connector.id}
-  `
-  assert.equal(state?.enabled, false)
-  assert.equal(audits.length, 2)
+  // 未改动时不写审计；个人授权的 Connector 同样可改。
+  await editor.updateMcpConnector({ connectorId: bearer.id, changes: { name: `编辑后 ${suffix}`, scopeDescription: '编辑后说明' }, actor: 'U00008' })
+  assert.equal(audits.length, 1)
+  const employeeCredential = `credential-mcp-user-${suffix}`
+  await database.begin(async transaction => {
+    await transaction`
+      insert into credential_refs (id, tenant_id, backend, external_ref, status, last_verified_at, updated_by)
+      values (${employeeCredential}, 'tenant-dsh-work', 'postgres-encrypted', ${employeeCredential}, 'configured', now(), 'U00001')
+    `
+    await credentialSecrets.create(transaction, { tenantId: 'tenant-dsh-work', credentialRefId: employeeCredential, bearerToken: `employee-${suffix}`, actorId: 'U00001' })
+    await transaction`
+      insert into mcp_user_authorizations (tenant_id, connector_id, user_id, status, credential_ref_id)
+      values ('tenant-dsh-work', ${personal.id}, 'U00001', 'active', ${employeeCredential})
+    `
+  })
+  const personalBefore = await readRow(personal.id)
+  assert.equal(personalBefore.authorizations?.length, 1)
+  await editor.updateMcpConnector({ connectorId: personal.id, changes: { name: `个人改名 ${suffix}`, scopeDescription: '按员工本人权限' }, actor: 'U00008' })
+  assert.deepEqual({ ...(await readRow(personal.id)), name: personalBefore.name }, personalBefore)
+  assert.match(audits[1]!.detail, /名称：/)
+  assert.doesNotMatch(audits[1]!.detail, /说明已修改/)
+  const open = await service.registerMcpConnector({
+    name: `无认证 ${suffix}`, endpoint: 'https://edit-open.example.test/rpc', authType: 'none',
+    scopeDescription: '只读公开数据', actor: 'U00008',
+  })
+  const openBefore = await readRow(open.id)
+  await editor.updateMcpConnector({ connectorId: open.id, changes: { name: `无认证 ${suffix}`, scopeDescription: '只读公开数据（已核对）' }, actor: 'U00008' })
+  assert.deepEqual({ ...(await readRow(open.id)), scopeDescription: openBefore.scopeDescription }, openBefore)
+  assert.equal(audits[2]!.detail, '编辑 MCP Connector；上游权限说明已修改')
+
+  await assert.rejects(editor.updateMcpConnector({ connectorId: bearer.id, changes: { name: 'x', scopeDescription: 'y', endpoint: 'https://other.example.test/mcp' }, actor: 'U00008' }), /只能修改名称与上游权限说明/)
+  await assert.rejects(editor.updateMcpConnector({ connectorId: bearer.id, changes: { name: 'x', scopeDescription: 'y', authType: 'none' }, actor: 'U00008' }), /只能修改名称与上游权限说明/)
+  await assert.rejects(editor.updateMcpConnector({ connectorId: bearer.id, changes: { name: '  ', scopeDescription: 'y' }, actor: 'U00008' }), /名称不能为空/)
+  await assert.rejects(editor.updateMcpConnector({ connectorId: bearer.id, changes: { name: 'x', scopeDescription: '' }, actor: 'U00008' }), /说明不能为空/)
+  await assert.rejects(editor.updateMcpConnector({ connectorId: bearer.id, changes: { name: 'x', scopeDescription: 'y' }, actor: 'U00001' }), { code: 'permission_denied' })
+  await service.deleteMcpConnector({ connectorId: personal.id, actor: 'U00008' })
+  await assert.rejects(editor.updateMcpConnector({ connectorId: personal.id, changes: { name: 'x', scopeDescription: 'y' }, actor: 'U00008' }), /不存在或已删除/)
+  assert.equal(audits.length, 3)
+  assert.equal((await readRow(bearer.id)).name, `编辑后 ${suffix}`)
 })

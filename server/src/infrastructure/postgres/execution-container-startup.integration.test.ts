@@ -11,7 +11,7 @@ import { createThrowawayDatabase, type ThrowawayDatabase } from './test-database
 
 /**
  * 执行隔离阶段 3（方案 4.9）：执行容器为必需，服务启动时检查。需要真实 DSH 与 Docker，
- * 并用 DSH_WORK_EXECUTION_E2E_IMAGE 指定能通过工具链检查（bash、rg、LibreOffice、pdftoppm）、按摘要或本地镜像 ID
+ * 并用 DSH_WORK_EXECUTION_E2E_IMAGE 指定能通过工具链检查（bash、rg、LibreOffice、curl、pdftoppm）、按摘要或本地镜像 ID
  * 锁定的执行镜像（执行镜像工作流产出的镜像即可）；缺少任一项则跳过。
  */
 const image = process.env.DSH_WORK_EXECUTION_E2E_IMAGE?.trim()
@@ -33,7 +33,7 @@ test('a usable image: every DSH process gets the overlay, and the removed switch
     assert.equal(health.data.executionCapabilities.executionContainer.status, 'available', app.output())
     assert.equal(health.data.executionCapabilities.python.status, 'available')
     assert.notEqual(health.data.dshRuntime.status, 'offline')
-    assert.match(app.output(), /execution container toolchain: bash [\d.]+, rg [\d.]+, soffice [\d.]+, pdftoppm [\d.]+/)
+    assert.match(app.output(), /execution container toolchain: bash [\d.]+, rg [\d.]+, soffice [\d.]+, curl [\d.]+, pdftoppm [\d.]+/)
     assert.match(app.output(), /DSH_WORK_EXECUTION_CONTAINER is removed and ignored/)
     const overlay = await readFile(join(app.root, 'dsh-config/execution-container.cordis.patch.yml'), 'utf8')
     assert.match(overlay, /dsh-work-remote-subprocess\.js/)

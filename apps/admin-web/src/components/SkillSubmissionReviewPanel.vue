@@ -6,7 +6,9 @@ import { Refresh, View } from '@element-plus/icons-vue'
 import { StatusTag } from '@dsh-work/ui-core'
 import { adminApi } from '@/api/client'
 import { useAuthStore } from '@/stores/auth'
-import type { IdentityRoleSummary, SkillSubmissionReviewDetail, SkillSubmissionReviewItem, SkillTestRunProgress } from '@/types/domain'
+import type { SkillSubmissionReviewDetail, SkillSubmissionReviewItem, SkillTestRunProgress, VisibilityInput } from '@/types/domain'
+import VisibilityPicker from '@/components/VisibilityPicker.vue'
+import { isEmptyVisibility, toVisibilityInput } from '@/utils/visibility'
 
 /**
  * 管理员审核员工 Skill 提交（功能规则 5.6）：看提交内容与严格试运行结果，
@@ -34,8 +36,7 @@ let pollEpoch = 0
 
 const approveOpen = ref(false)
 const approving = ref(false)
-const roleOptions = ref<IdentityRoleSummary[]>([])
-const approveForm = reactive({ scope: 'all' as 'all' | 'roles', roleIds: [] as string[] })
+const approveForm = reactive({ visibility: { all: true, departments: [], userIds: [] } as VisibilityInput })
 const rejectOpen = ref(false)
 const rejecting = ref(false)
 const rejectNote = ref('')
@@ -66,12 +67,7 @@ const approveBlockedReason = computed(() => {
   if (trialStatus.value === 'unconfirmed') return '上一次试运行已结束，结果待发起的管理员查看；也可以重新试运行'
   return '先完成一次严格试运行，通过后才能发布'
 })
-const approveInvalid = computed(() => approveForm.scope === 'roles' && !approveForm.roleIds.length)
-const currentVisibility = computed(() => {
-  if (!detail.value?.publishedSkillId) return ''
-  const roles = detail.value.publishedVisibleRoleIds
-  return roles ? roles.map(id => roleOptions.value.find(role => role.id === id)?.name ?? id).join('、') : '全员'
-})
+const approveInvalid = computed(() => isEmptyVisibility(approveForm.visibility))
 
 function formatTime(value: string) {
   return new Date(value).toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
@@ -180,15 +176,11 @@ async function refreshDetail() {
   if (index >= 0) items.value[index] = { ...items.value[index]!, trial: updated.trial }
 }
 
-async function openApprove() {
-  // 已发布 Skill 的修订默认沿用当前可见范围，避免一次确认就放宽到全员。
-  const current = detail.value?.publishedSkillId ? detail.value.publishedVisibleRoleIds ?? null : null
-  approveForm.scope = current ? 'roles' : 'all'
-  approveForm.roleIds = [...(current ?? [])]
+function openApprove() {
+  // 已发布 Skill 的修订默认沿用当前可见范围，避免一次确认就放宽到全体员工。
+  const current = detail.value?.publishedSkillId ? detail.value.publishedVisibility : undefined
+  approveForm.visibility = current ? toVisibilityInput(current) : { all: true, departments: [], userIds: [] }
   approveOpen.value = true
-  if (!roleOptions.value.length) {
-    try { roleOptions.value = (await adminApi.getIdentityRoles()).filter(role => role.status !== 'disabled') } catch { roleOptions.value = [] }
-  }
 }
 
 async function confirmApprove() {
@@ -197,7 +189,7 @@ async function confirmApprove() {
   try {
     await adminApi.approveSkillSubmission(detail.value.id, {
       versionId: detail.value.versionId,
-      visibleRoleIds: approveForm.scope === 'all' ? null : [...approveForm.roleIds],
+      visibility: approveForm.visibility,
     })
     ElMessage.success(`“${detail.value.name}”已发布，提交人会在草稿卡片上看到结果`)
     approveOpen.value = false
@@ -338,16 +330,8 @@ defineExpose({ load })
     </el-drawer>
 
     <el-dialog v-model="approveOpen" title="通过并发布" width="min(520px, calc(100vw - 32px))" destroy-on-close>
-      <p class="submission-review__hint">选择哪些员工能在 Skill 广场选用这个 Skill，发布后可在 Skill 详情中调整。</p>
-      <p v-if="currentVisibility" class="submission-review__hint">这是已发布 Skill 的修订，当前可见范围：{{ currentVisibility }}。</p>
-      <el-radio-group v-model="approveForm.scope" aria-label="可见范围">
-        <el-radio value="all">全员</el-radio>
-        <el-radio value="roles">指定角色</el-radio>
-      </el-radio-group>
-      <el-checkbox-group v-if="approveForm.scope === 'roles'" v-model="approveForm.roleIds" class="submission-review__roles" aria-label="可见角色">
-        <el-checkbox v-for="role in roleOptions" :key="role.id" :value="role.id">{{ role.name }}</el-checkbox>
-      </el-checkbox-group>
-      <p v-if="approveInvalid" class="submission-review__blocked" role="note">请至少选择一个角色</p>
+      <VisibilityPicker v-model="approveForm.visibility" :saved="detail?.publishedVisibility" label="可见范围" />
+      <p v-if="approveInvalid" class="submission-review__blocked" role="note">请至少选择一个部门或人员</p>
       <template #footer>
         <el-button @click="approveOpen = false">取消</el-button>
         <el-button type="primary" :disabled="approveInvalid" :loading="approving" @click="confirmApprove">确认发布</el-button>
@@ -382,6 +366,5 @@ defineExpose({ load })
 .submission-review__file { max-height: 360px; margin: 0 0 12px; padding: 12px; overflow: auto; border-radius: var(--dsh-radius-sm); background: var(--dsh-color-canvas); font-size: var(--dsh-font-size-caption); white-space: pre-wrap; word-break: break-word; }
 .submission-review__issues { margin: 4px 0 0; padding-left: 18px; }
 .submission-review__blocked { margin-right: auto; color: var(--dsh-color-muted); font-size: var(--dsh-font-size-caption); }
-.submission-review__roles { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 12px; }
 :deep(.el-drawer__footer) { display: flex; align-items: center; gap: 8px; }
 </style>

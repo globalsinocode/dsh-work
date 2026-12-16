@@ -64,7 +64,7 @@ test('a disabled model makes its route unavailable instead of falling back', asy
     assert.equal(error.code, 'MODEL_ROUTE_NOT_READY')
     assert.equal(error.status, 503)
     assert.match(error.message, /模型路由目标已停用：默认路由“平台默认模型路由”指向的模型.*（deepseek-v4-pro）已停用/)
-    assert.match(error.suggestion ?? '', /模型配置 → 模型路由/)
+    assert.match(error.suggestion ?? '', /模型治理 → 模型路由/)
     assert.doesNotMatch(error.suggestion ?? '', /运行时或连接器/)
     return true
   })

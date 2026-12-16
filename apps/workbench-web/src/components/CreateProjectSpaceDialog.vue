@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
 
 import { workbenchApi } from '@/api/client'
 import MemberPicker, { type MemberPickerItem, type MemberPickerLoader } from '@/components/MemberPicker.vue'
@@ -10,8 +10,7 @@ import { notifyActionFailure } from '@/utils/feedback'
 
 /**
  * 创建项目空间 / 新建群组（A、B 共用，方案 12.8 #4）：至少选择一位 AI 同事，同事可一并选入。
- * 成员选择器与群组“添加成员”共用（MemberPicker）。选了同事时提交前预览数据范围影响，
- * 与创建后邀请同事同一口径。
+ * 成员选择器与群组“添加成员”共用（MemberPicker）。
  */
 const props = defineProps<{ modelValue: boolean; mode: 'work' | 'collab' }>()
 const emit = defineEmits<{
@@ -84,24 +83,6 @@ watch(() => props.modelValue, open => {
   agentsReady.value = false
 }, { immediate: true })
 
-/** 选了同事时先预览数据范围影响；有影响需确认，取消则不创建。 */
-async function confirmDisclosureImpact(agentIds: string[], memberUserIds: string[]) {
-  if (!memberUserIds.length) return true
-  const impacts = await workbenchApi.previewNewSpaceDisclosureImpact({ agentIds, memberUserIds })
-  if (!impacts.length) return true
-  const lines = impacts.map(item => `“${item.name}”将不能再使用：${item.lostDataScopes.join('、')}`)
-  try {
-    await ElMessageBox.confirm(
-      `Agent 在本${noun.value}只能使用全体成员共同拥有的数据范围。加入所选同事后：\n${lines.join('\n')}`,
-      '加入后 Agent 的可用数据范围会缩小',
-      { confirmButtonText: `仍然创建`, cancelButtonText: '返回修改', type: 'warning', customStyle: { whiteSpace: 'pre-line' } },
-    )
-    return true
-  } catch {
-    return false
-  }
-}
-
 async function submit() {
   if (!canSubmit.value || submitting.value) return
   submitting.value = true
@@ -109,7 +90,6 @@ async function submit() {
   const agentIds = selectedAgents.value.map(agent => agent.id)
   const memberUserIds = selectedPeople.value.map(person => person.id)
   try {
-    if (!(await confirmDisclosureImpact(agentIds, memberUserIds))) return
     const workspace = await contentStore.createTeamWorkspace({
       name: finalName,
       description: description.value.trim(),

@@ -1,7 +1,7 @@
 {
   "name": "@dsh-work/server",
   "version": "0.1.1",
-  "releaseVersion": "2026.12.15-03",
+  "releaseVersion": "2026.12.16-01",
   "private": true,
   "type": "module",
   "scripts": {
@@ -12,19 +12,22 @@
     "db:migrate:skill-files": "node --env-file-if-exists=../.env --experimental-strip-types src/infrastructure/postgres/migrate-skill-files.ts",
     "test:m2:integration": "node --env-file-if-exists=../.env --experimental-strip-types --test src/infrastructure/postgres/postgres-repositories.integration.test.ts src/infrastructure/postgres/migration-runner.integration.test.ts src/infrastructure/postgres/task-budget-upgrade.integration.test.ts",
     "test:m3:integration": "node --env-file-if-exists=../.env --experimental-strip-types --test src/infrastructure/postgres/m3-orchestration.integration.test.ts",
-    "test:mcp:integration": "node --env-file-if-exists=../.env --experimental-strip-types --test src/infrastructure/postgres/mcp-connector-governance.integration.test.ts src/infrastructure/postgres/mcp-auto-activation-upgrade.integration.test.ts",
+    "test:mcp:integration": "node --env-file-if-exists=../.env --experimental-strip-types --test src/infrastructure/postgres/mcp-connector-governance.integration.test.ts src/infrastructure/postgres/mcp-auto-activation-upgrade.integration.test.ts src/infrastructure/postgres/mcp-user-authorization.integration.test.ts src/infrastructure/postgres/mcp-oauth.integration.test.ts",
     "test:pf05:integration": "node --env-file-if-exists=../.env --experimental-strip-types --test src/infrastructure/postgres/pf05-controlled-memory.integration.test.ts",
     "test:runtime": "node --env-file-if-exists=../.env --experimental-strip-types --test src/modules/runtime/runtime-adapter.test.ts src/modules/runtime/runtime-manifest-schema.test.ts src/modules/runtime/platform-tool-bridge.test.ts src/modules/runtime/python-sandbox.test.ts src/modules/runtime/container-executor.test.ts src/modules/runtime/execution-container.test.ts src/infrastructure/storage/workspace-directory.test.ts config/dsh/dsh-work-tool-policy.test.js config/dsh/dsh-work-remote-subprocess.test.js",
     "start": "node dist/main.js",
     "auth:bootstrap": "node --env-file-if-exists=../.env --experimental-strip-types src/modules/identity/local-bootstrap.ts",
-    "test:ea:e2e": "DSH_WORK_EA_P1_E2E=1 node --env-file-if-exists=../.env --experimental-strip-types --test --test-concurrency=1 src/modules/tool/mcp-employee-identity-dsh.e2e.integration.test.ts",
+    "auth:setup-code": "node --env-file-if-exists=../.env --experimental-strip-types src/modules/identity/setup-code.ts",
+    "test:ua:e2e": "DSH_WORK_UA_P1_E2E=1 node --env-file-if-exists=../.env --experimental-strip-types --test --test-concurrency=1 src/modules/tool/mcp-user-authorization-dsh.e2e.integration.test.ts",
     "test:model-gateway:e2e": "DSH_WORK_MODEL_GATEWAY_E2E=1 node --env-file-if-exists=../.env --experimental-strip-types --test src/modules/runtime/model-gateway-dsh.e2e.test.ts",
     "test:model-usage:e2e": "DSH_WORK_MODEL_USAGE_E2E=1 node --env-file-if-exists=../.env --experimental-strip-types --test --test-concurrency=1 src/modules/model-gateway/model-usage-dsh.e2e.integration.test.ts",
     "test:web-fetch:e2e": "DSH_WORK_WEB_FETCH_E2E=1 node --env-file-if-exists=../.env --experimental-strip-types --test --test-concurrency=1 src/modules/runtime/web-fetch-dsh.e2e.integration.test.ts",
+    "test:egress:e2e": "node --env-file-if-exists=../.env --experimental-strip-types --test --test-concurrency=1 src/modules/runtime/execution-egress.e2e.test.ts",
     "test:execution-container:e2e": "node --env-file-if-exists=../.env --experimental-strip-types --test src/modules/runtime/execution-container.e2e.test.ts src/infrastructure/postgres/execution-container-startup.integration.test.ts"
   },
   "devDependencies": {
     "@types/node": "^24.7.2",
+    "@types/ws": "8.18.1",
     "typescript": "~5.9.3"
   },
   "dependencies": {
@@ -32,6 +35,7 @@
     "cron-parser": "5.10.1",
     "fflate": "^0.8.3",
     "postgres": "^3.4.9",
+    "ws": "8.21.3",
     "yaml": "^2.9.0"
   }
 }

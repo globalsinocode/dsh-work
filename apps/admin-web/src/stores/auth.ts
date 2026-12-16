@@ -9,7 +9,6 @@ import { ADMIN_MODULES, emptyModuleLevels, moduleLevelsOf, type AdminModule, typ
 export const roleLabels: Record<AdminRole, string> = {
   business_admin: '业务管理员',
   platform_admin: '平台管理员',
-  auditor: '安全审计员',
 }
 
 const loadingUser: AdminUserProfile = {
@@ -18,8 +17,7 @@ const loadingUser: AdminUserProfile = {
   title: '',
   department: '—',
   avatarText: '…',
-  role: 'auditor',
-  dataScopes: [],
+  role: 'business_admin',
 }
 
 export const useAuthStore = defineStore('admin-auth', () => {

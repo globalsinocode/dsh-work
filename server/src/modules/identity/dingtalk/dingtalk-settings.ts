@@ -1,3 +1,4 @@
+import { tenantId } from '../../../domain/tenant.ts'
 import { randomUUID } from 'node:crypto'
 
 import type { DatabaseClient, DatabaseTransaction } from '../../../infrastructure/postgres/database.ts'
@@ -8,7 +9,6 @@ import { DingTalkDirectoryError, type DingTalkDirectory } from './dingtalk-direc
 import { DingTalkOpenApiDirectory } from './dingtalk-open-api.ts'
 import { invalidateAllBindingsForCorpChange } from './dingtalk-bindings.ts'
 
-const tenantId = 'tenant-dsh-work'
 export const dingtalkCredentialRefId = 'credential-dingtalk-app-secret'
 
 /**

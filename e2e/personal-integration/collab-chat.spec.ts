@@ -2,14 +2,8 @@ import { expect, test, type Page } from '@playwright/test'
 
 // MODE-E2E-07（P1）：协作模式单聊的续写与自动开启会话。真实 PostgreSQL 与 HTTP 接口，
 // 合成 Runtime（不调用模型）；发送经既有 createSession / startRun 与 Run/Attempt 链路。
-// 偏好按账号持久化，用例结束时切回工作模式，不影响同一夹具上的其他旅程。
-
-test.afterEach(async ({ page }) => {
-  await page.request.put('/api/workbench/v1/me/preferences', { data: { uiMode: 'work' } })
-})
 
 async function openAgentChat(page: Page) {
-  await page.request.put('/api/workbench/v1/me/preferences', { data: { uiMode: 'collab' } })
   const agents = (await (await page.request.get('/api/workbench/v1/agents')).json()).data as Array<{ id: string; name: string }>
   const agent = agents[0]!
   await page.goto(`/c/chats/agent/${agent.id}`)
@@ -60,9 +54,4 @@ test('P1: a message continues the latest session, and a stale Agent version open
   const row = page.getByRole('list', { name: '对话' }).getByRole('button', { name: new RegExp(`^${agent.name}`) })
   await expect(row).toHaveCount(1)
   await expect(row).toContainText('受控测试运行已完成')
-
-  // 工作模式中同一会话仍是独立的对话详情：链接按模式映射，不改数据。
-  await page.getByRole('button', { name: '切换模式' }).click()
-  await page.getByRole('menuitem', { name: /工作模式/ }).click()
-  await expect(page).toHaveURL(/\/workbench\?agent=/)
 })

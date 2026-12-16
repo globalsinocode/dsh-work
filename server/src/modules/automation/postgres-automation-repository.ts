@@ -1,3 +1,4 @@
+import { tenantId } from '../../domain/tenant.ts'
 import { randomUUID } from 'node:crypto'
 
 import type { DatabaseClient, DatabaseTransaction } from '../../infrastructure/postgres/database.ts'
@@ -15,8 +16,8 @@ import type {
 } from './automation-types.ts'
 import { AutomationReasonCodes } from './automation-types.ts'
 import { recordAutomationOutcomeNotification } from '../notification/user-notification-writer.ts'
+import { interruptedByRestartSql, noRecordedExternalEffectsSql } from '../../domain/restart-retry.ts'
 
-const tenantId = 'tenant-dsh-work'
 
 /**
  * 站内通知 NC-S3：定时执行被跳过时只为所有者无从知晓的原因通知。因所有者自己暂停、停用或改了
@@ -79,6 +80,7 @@ interface ExecutionRow {
   runId: string | null
   admissionStatus: AutomationAdmissionStatus
   reasonCode: string | null
+  retryOfExecutionId: string | null
   createdAt: Date
   updatedAt: Date
   runStatus?: string | null
@@ -118,6 +120,7 @@ const EXECUTION_BASE_COLUMNS = `
   execution_config as "executionConfig",
   session_id as "sessionId", run_id as "runId",
   admission_status as "admissionStatus", reason_code as "reasonCode",
+  retry_of_execution_id as "retryOfExecutionId",
   created_at as "createdAt", updated_at as "updatedAt"
 `
 
@@ -131,6 +134,7 @@ const EXECUTION_COLUMNS = `
   e.execution_config as "executionConfig",
   e.session_id as "sessionId", e.run_id as "runId",
   e.admission_status as "admissionStatus", e.reason_code as "reasonCode",
+  e.retry_of_execution_id as "retryOfExecutionId",
   e.created_at as "createdAt", e.updated_at as "updatedAt"
 `
 
@@ -410,6 +414,7 @@ export class PostgresAutomationRepository {
       runId?: string | null
       admissionStatus: AutomationAdmissionStatus
       reasonCode?: string | null
+      retryOfExecutionId?: string | null
     },
   ): Promise<AutomationExecutionRecord | null> {
     const [row] = await tx<ExecutionRow[]>`
@@ -417,14 +422,14 @@ export class PostgresAutomationRepository {
         id, tenant_id, automation_id, trigger_id, kind,
         planned_slot_utc, missed_from_utc, missed_to_utc,
         task_revision, schedule_revision, request_fingerprint,
-        execution_config, session_id, run_id, admission_status, reason_code
+        execution_config, session_id, run_id, admission_status, reason_code, retry_of_execution_id
       ) values (
         ${`autexec-${randomUUID()}`}, ${tenantId}, ${input.automationId}, ${input.triggerId}, ${input.kind},
         ${input.plannedSlotUtc}, ${input.missedFromUtc ?? null}, ${input.missedToUtc ?? null},
         ${input.taskRevision}, ${input.scheduleRevision}, ${input.requestFingerprint ?? null},
         ${tx.json((input.executionConfig ?? {}) as JsonObject)},
         ${input.sessionId ?? null}, ${input.runId ?? null},
-        ${input.admissionStatus}, ${input.reasonCode ?? null}
+        ${input.admissionStatus}, ${input.reasonCode ?? null}, ${input.retryOfExecutionId ?? null}
       )
       on conflict (tenant_id, automation_id, trigger_id) do nothing
       returning ${tx.unsafe(EXECUTION_BASE_COLUMNS)}
@@ -557,6 +562,30 @@ export class PostgresAutomationRepository {
         join runs r on r.tenant_id = e.tenant_id and r.id = e.run_id
        where e.tenant_id = ${tenantId} and e.admission_status = 'accepted'
          and r.status = 'queued' and r.current_attempt_id is null
+    `
+    return rows.map(mapExecution)
+  }
+
+  /**
+   * 无人值守重试候选（见 domain/restart-retry.ts）：最近被服务重启中断、或受理后未开始就中断的
+   * 定时执行，原运行没有外部操作，且还没有重试过。
+   */
+  async listRestartRetryCandidates(windowMs: number): Promise<AutomationExecutionRecord[]> {
+    const since = new Date(Date.now() - windowMs)
+    const rows = await this.database<ExecutionRow[]>`
+      select ${this.database.unsafe(EXECUTION_COLUMNS)}, r.status as "runStatus"
+        from automation_executions e
+        join runs r on r.tenant_id = e.tenant_id and r.id = e.run_id
+       where e.tenant_id = ${tenantId} and e.kind = 'scheduled'
+         and (e.admission_status = 'accepted'
+           or (e.admission_status = 'interrupted' and e.reason_code = ${AutomationReasonCodes.dispatchInterrupted}))
+         and r.created_at >= ${since}
+         and ${this.database.unsafe(interruptedByRestartSql('r'))}
+         and ${this.database.unsafe(noRecordedExternalEffectsSql('r'))}
+         and not exists (
+           select 1 from automation_executions x
+            where x.tenant_id = e.tenant_id and x.retry_of_execution_id = e.id)
+       order by e.created_at asc
     `
     return rows.map(mapExecution)
   }

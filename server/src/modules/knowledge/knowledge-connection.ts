@@ -1,9 +1,9 @@
+import { tenantId } from '../../domain/tenant.ts'
 import type { DatabaseClient, DatabaseTransaction } from '../../infrastructure/postgres/database.ts'
 import type { PostgresEncryptedCredentialStore } from '../tool/postgres-encrypted-credential-store.ts'
 import { invalidRequest } from '../../domain/request-errors.ts'
 import { WeKnoraClient, weknoraServiceRoot } from './weknora-client.ts'
 
-const tenantId = 'tenant-dsh-work'
 export const knowledgeConnectionId = 'knowledge-connection-weknora'
 export const knowledgeCredentialRefId = 'credential-weknora-api-key'
 

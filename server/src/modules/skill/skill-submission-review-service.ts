@@ -1,3 +1,4 @@
+import { tenantId } from '../../domain/tenant.ts'
 import { randomUUID } from 'node:crypto'
 
 import type { DatabaseClient, DatabaseTransaction } from '../../infrastructure/postgres/database.ts'
@@ -15,11 +16,10 @@ import { skillConflict, skillInvalid } from './skill-errors.ts'
 import { recordUserNotification } from '../notification/user-notification-writer.ts'
 import { DEFAULT_SKILL_TEST_PROMPT, installationKey, lockInstallationKey, nextInstalledVersion } from './skill-identity.ts'
 import { normalizeSkillCategory } from './skill-categories.ts'
-
-const tenantId = 'tenant-dsh-work'
+import { describeVisibility, readOneVisibility, readVisibility, replaceVisibility, type Visibility } from '../authorization/resource-visibility.ts'
 
 type SkillService = Pick<PostgresSkillService,
-  'requireSkillAdmin' | 'normalizeVisibleRoles' | 'startSkillTest' | 'getSkillTestProgress' | 'publishSubmissionDraft'>
+  'requireSkillAdmin' | 'normalizeSkillVisibility' | 'startSkillTest' | 'getSkillTestProgress' | 'publishSubmissionDraft'>
 
 interface ReviewRow {
   id: string
@@ -38,7 +38,6 @@ interface ReviewRow {
   compatibility: SkillCompatibility
   skillVersionId: string | null
   publishedSkillId: string | null
-  publishedVisibleRoleIds: string[] | null
 }
 
 /**
@@ -68,15 +67,17 @@ export class SkillSubmissionReviewService {
   /** 待审核列表：按提交时间先后。 */
   async listPending(): Promise<SkillSubmissionReviewItem[]> {
     const rows = await this.readRows({})
-    return Promise.all(rows.map(async row => ({ ...toItem(row), trial: await this.trialState(row.skillVersionId) })))
+    const visibility = await readVisibility(this.database, 'skill', rows.flatMap(row => row.publishedSkillId ? [row.publishedSkillId] : []))
+    return Promise.all(rows.map(async row => ({ ...toItem(row, visibility), trial: await this.trialState(row.skillVersionId) })))
   }
 
   async getDetail(submissionId: string): Promise<SkillSubmissionReviewDetail> {
     const [row] = await this.readRows({ submissionId })
     if (!row) throw notFound('提交不存在或已撤回')
     const trial = await this.trialState(row.skillVersionId)
+    const visibility = await readVisibility(this.database, 'skill', row.publishedSkillId ? [row.publishedSkillId] : [])
     return {
-      ...toItem(row),
+      ...toItem(row, visibility),
       category: normalizeSkillCategory(row.artifact.category),
       files: row.artifact.files.map(file => ({ path: file.path, size: file.size, script: file.path.endsWith('.py') })),
       compatibility: row.compatibility,
@@ -135,12 +136,12 @@ export class SkillSubmissionReviewService {
     return this.skills.getSkillTestProgress({ skillId: row.skillId, runId, actor: actorId })
   }
 
-  /** 通过并发布：可见范围为 null（全员）或非空角色列表。 */
-  async approve(actorId: string, submissionId: string, input: { versionId?: unknown; visibleRoleIds?: unknown }) {
+  /** 通过并发布：可见范围为全体员工或非空的部门与人员（RO-S2）。 */
+  async approve(actorId: string, submissionId: string, input: { versionId?: unknown; visibility?: unknown }) {
     const actor = await this.skills.requireSkillAdmin(actorId)
     if (typeof input.versionId !== 'string' || !input.versionId) throw skillInvalid('versionId 必须是非空字符串')
     const versionId = input.versionId
-    const roleIds = await this.skills.normalizeVisibleRoles(input.visibleRoleIds)
+    const visibility = await this.skills.normalizeSkillVisibility(input.visibility)
     const [row] = await this.database<{ status: string; skillId: string | null; skillVersionId: string | null }[]>`
       select s.status, s.skill_id as "skillId", v.skill_version_id as "skillVersionId"
         from skill_submissions s
@@ -179,10 +180,10 @@ export class SkillSubmissionReviewService {
         `
         if (taken) throw skillConflict(`已有同名 Skill“${lockedName}”，不能发布；请拒绝并说明需要换一个名称`, 'skill_name_conflict')
         await transaction`
-          update skills set visible_role_ids = ${roleIds ? transaction.json(roleIds) : null},
-                            installation_key = ${key}, updated_at = now()
+          update skills set installation_key = ${key}, updated_at = now()
            where tenant_id = ${tenantId} and id = ${row.skillId}
         `
+        await replaceVisibility(transaction, 'skill', row.skillId!, visibility, actor.id)
         await transaction`
           update skill_submissions
              set status = 'approved', reviewed_by = ${actor.id}, reviewed_at = now(), reviewed_version_id = ${versionId},
@@ -192,8 +193,9 @@ export class SkillSubmissionReviewService {
         await notifyReviewResult(transaction, { submissionId, versionId, submitterUserId, reviewerId: actor.id, result: 'approved' })
       },
     })
+    const savedVisibility = await readOneVisibility(this.database, 'skill', row.skillId)
     await this.audit?.appendAudit(actor.id, 'skill.submission.approve', submissionId, 'success', `trace-skill-${randomUUID()}`,
-      `发布为 Skill ${row.skillId} v${result.release.version}；可见范围：${roleIds ? roleIds.join('、') : '全员'}`, 'skill_submission')
+      `发布为 Skill ${row.skillId} v${result.release.version}；可见范围：${describeVisibility(savedVisibility)}`, 'skill_submission')
     return { ...(await this.getDetail(submissionId)), skill: result.skill }
   }
 
@@ -332,8 +334,7 @@ export class SkillSubmissionReviewService {
              s.submitter_user_id as "submitterId", u.display_name as "submitterName", s.submitted_at as "submittedAt",
              v.id as "versionId", v.version_number as "versionNumber", v.script_count as "scriptCount",
              v.artifact, v.compatibility, v.skill_version_id as "skillVersionId",
-             case when skill.active_version_id is not null then skill.id end as "publishedSkillId",
-             skill.visible_role_ids as "publishedVisibleRoleIds"
+             case when skill.active_version_id is not null then skill.id end as "publishedSkillId"
         from skill_submissions s
         join users u on u.tenant_id = s.tenant_id and u.id = s.submitter_user_id
         join skill_submission_versions v on v.tenant_id = s.tenant_id and v.id = s.current_version_id
@@ -413,7 +414,7 @@ export async function releaseSubmissionDraft(transaction: DatabaseTransaction, s
   `
 }
 
-function toItem(row: ReviewRow): SkillSubmissionReviewItem {
+function toItem(row: ReviewRow, visibility: Map<string, Visibility>): SkillSubmissionReviewItem {
   return {
     id: row.id,
     name: row.name,
@@ -425,7 +426,7 @@ function toItem(row: ReviewRow): SkillSubmissionReviewItem {
     versionId: row.versionId,
     versionNumber: row.versionNumber,
     scriptCount: row.scriptCount,
-    ...(row.publishedSkillId ? { publishedSkillId: row.publishedSkillId, publishedVisibleRoleIds: row.publishedVisibleRoleIds } : {}),
+    ...(row.publishedSkillId ? { publishedSkillId: row.publishedSkillId, publishedVisibility: visibility.get(row.publishedSkillId) } : {}),
     trial: { status: 'not_started' },
     submittedAt: (row.submittedAt ?? new Date(0)).toISOString(),
   }

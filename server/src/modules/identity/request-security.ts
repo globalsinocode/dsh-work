@@ -30,7 +30,7 @@ export class IdentityAccessError extends Error {
 export function assertAudienceAccess(audience: ApiAudience, permissions: string[], unsafe: boolean) {
   const granted = new Set(permissions)
   if (audience === 'workbench') {
-    if (!granted.has(LOCAL_PERMISSIONS.workbenchUse) && !granted.has(LOCAL_PERMISSIONS.workbenchManage)) {
+    if (!granted.has(LOCAL_PERMISSIONS.workbenchUse)) {
       throw new IdentityAccessError(403, 'permission_denied', '当前用户没有员工工作台访问权限')
     }
     return
@@ -65,6 +65,21 @@ export function validateRequestOrigin(
   if (!isUnsafeMethod(request.method)) return
   const origin = request.headers.origin
   const requestOrigin = resolveRequestOrigin(request, settings)
+  if (!origin || normalizeHeaderOrigin(origin) !== requestOrigin) {
+    throw new IdentityAccessError(403, 'csrf_check_failed', '请求来源校验失败')
+  }
+}
+
+/**
+ * WebSocket 握手（语音输入方案 3.2）：升级请求是 GET，不能沿用跳过 GET 的 `validateRequestOrigin`。
+ * 入口不在允许列表时沿用 421；`Origin` 缺失、不合法或与请求入口不一致时 403。
+ */
+export function validateWebSocketOrigin(
+  request: IncomingMessage,
+  settings: Pick<LocalAudienceConfiguration, 'allowedOrigins'>,
+) {
+  const requestOrigin = resolveRequestOrigin(request, settings)
+  const origin = request.headers.origin
   if (!origin || normalizeHeaderOrigin(origin) !== requestOrigin) {
     throw new IdentityAccessError(403, 'csrf_check_failed', '请求来源校验失败')
   }

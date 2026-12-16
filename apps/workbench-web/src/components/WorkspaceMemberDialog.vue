@@ -9,17 +9,13 @@ import type {
   WorkspaceMember,
 } from '@/types/domain'
 import { notifyActionFailure } from '@/utils/feedback'
-import { memberRoleCapabilities } from '@/utils/member-roles'
 
 const props = withDefaults(
   defineProps<{
     open: boolean
     workspaceId: string
     workspaceName?: string
-    /**
-     * 当前操作人在该团队的员工角色。服务端契约尚未返回该字段（见 T6 报告
-     * 缺口），父级无法判定时传 `null`，此时员工段只读、不渲染写入口。
-     */
+    /** 当前操作人的空间身份；无法判定时传 `null`，此时员工段只读、不渲染写入口。 */
     currentUserRole?: TeamMemberRole | null
     /** 员工成员列表：需要 `GET /workspaces/:id/members`（T6 报告的后端缺口）。 */
     members?: WorkspaceMember[]
@@ -28,7 +24,7 @@ const props = withDefaults(
     /**
      * 空间是否已归档。归档属执行轨（3-T1/3-T2）：成员的**所有写入口**
      * 必须隐藏——服务端会 403，渲染出来只是让用户走进死路（design §2.7/§3）。
-     * 例外：移除成员（紧急收权）与转交负责人仍可用，服务端显式 allowArchived。
+     * 例外：移除成员（紧急收权）仍可用，服务端显式 allowArchived。
      */
     archived?: boolean
   }>(),
@@ -44,16 +40,7 @@ const props = withDefaults(
 const emit = defineEmits<{
   'update:open': [value: boolean]
   refresh: []
-  'role-changed': []
 }>()
-
-const roleLabels: Record<TeamMemberRole, string> = {
-  owner: '负责人',
-  admin: '管理员',
-  member: '成员',
-  viewer: '只读成员',
-}
-const roleValues: TeamMemberRole[] = ['owner', 'admin', 'member', 'viewer']
 
 const employeeSearch = ref<{
   open: boolean
@@ -64,61 +51,15 @@ const employeeSearch = ref<{
 }>({ open: false, loading: false, query: '', items: [], nextCursor: null })
 const addingEmployee = ref('')
 
-const isOwner = computed(() => props.currentUserRole === 'owner')
 /**
- * 归档空间只保留治理动作：可移除成员、可转交负责人，其余写入口一律不渲染。
- * `canManageEmployees` 继续表示「有成员管理权限」，最终是否渲染写入口再与归档相与。
+ * 空间身份只有创建人与成员两类，成员权限相同（方案 14.6）：任一成员都可添加同事、
+ * 移除除创建人以外的成员。归档空间不渲染添加入口；移除仍保留（紧急收权）。
  */
-const canManageEmployees = computed(() =>
-  !props.archived && (isOwner.value || props.currentUserRole === 'admin'),
-)
-/**
- * 归档空间仍可移除成员（紧急收权）：`canRemove` 只依赖操作人角色与成员行，
- * 不受 `archived` 影响，因此移除按钮在归档态保持可见——这是刻意保留的治理例外。
- */
-const ownerCount = computed(() => props.members.filter(member => member.role === 'owner').length)
+const isMember = computed(() => props.currentUserRole !== null)
+const canManageEmployees = computed(() => !props.archived && isMember.value)
 
-/**
- * 严格照 plan 第 5 节权限矩阵推导员工段可写动作（实现见 utils/member-roles）：
- * 负责人可改全员；管理员只能改「成员／只读成员」，且不能改自己和其他管理员；
- * 最后负责人锁定。
- */
-function editableRoles(member: WorkspaceMember): TeamMemberRole[] {
-  return memberRoleCapabilities({
-    actorRole: props.currentUserRole,
-    member,
-    ownerCount: ownerCount.value,
-  }).editableRoles
-}
-
-/**
- * 当前操作人身份暂不可从服务端契约判定（见 T6 报告缺口）：无法确认「自己」
- * 是哪一行，因此管理员行一律按不可管理处理，绝不会误改或误移除自己。
- */
-function isSelf(member: WorkspaceMember) {
-  void member
-  return false
-}
-
-/** 权限矩阵：负责人可移除全员；管理员只能移除「成员／只读成员」。 */
 function canRemove(member: WorkspaceMember) {
-  return memberRoleCapabilities({
-    actorRole: props.currentUserRole,
-    member,
-    ownerCount: ownerCount.value,
-  }).removable
-}
-
-function roleSelectValue(member: WorkspaceMember) {
-  return roleValues.includes(member.role) ? member.role : 'member'
-}
-
-function isLastOwner(member: WorkspaceMember) {
-  return memberRoleCapabilities({
-    actorRole: props.currentUserRole,
-    member,
-    ownerCount: ownerCount.value,
-  }).lastOwner
+  return isMember.value && member.role !== 'owner'
 }
 
 watch(() => props.members, () => {
@@ -196,22 +137,6 @@ async function addEmployee(candidateUserId: string) {
   const gen = dialogGeneration
   addingEmployee.value = candidateUserId
   try {
-    // 项目空间 S0：Agent 交付数据范围取全体成员交集，加入范围更小的员工会收紧它，确认前先提示。
-    const impacts = await workbenchApi.previewMemberDisclosureImpact(workspaceId, candidateUserId)
-    if (!generationAlive(gen) || props.workspaceId !== workspaceId) return
-    if (impacts.length) {
-      const lines = impacts.map(item => `“${item.name}”将不能再使用：${item.lostDataScopes.join('、')}`)
-      try {
-        await ElMessageBox.confirm(
-          `Agent 在本空间只能使用全体成员共同拥有的数据范围。加入后：\n${lines.join('\n')}`,
-          '加入后 Agent 的可用数据范围会缩小',
-          { confirmButtonText: '仍然添加', cancelButtonText: '取消', type: 'warning', customStyle: { whiteSpace: 'pre-line' } },
-        )
-      } catch {
-        return
-      }
-      if (!generationAlive(gen) || props.workspaceId !== workspaceId) return
-    }
     await workbenchApi.addWorkspaceMember(workspaceId, { userId: candidateUserId, role: 'member' })
     if (!generationAlive(gen) || props.workspaceId !== workspaceId) return
     ElMessage.success('已添加员工成员')
@@ -226,23 +151,8 @@ async function addEmployee(candidateUserId: string) {
   }
 }
 
-async function changeMemberRole(member: WorkspaceMember, role: TeamMemberRole) {
-  if (!editableRoles(member).includes(role) || role === member.role) return
-  const workspaceId = props.workspaceId
-  const gen = dialogGeneration
-  try {
-    await workbenchApi.updateMemberRole(workspaceId, member.userId, { role })
-    if (!generationAlive(gen) || props.workspaceId !== workspaceId) return
-    ElMessage.success(`已将“${member.displayName}”调整为${roleLabels[role]}`)
-    emit('role-changed')
-  } catch (error) {
-    if (!generationAlive(gen) || props.workspaceId !== workspaceId) return
-    notifyActionFailure('调整角色', `成员“${member.displayName}”`, error, '确认你仍拥有该角色的任免权限后重试。')
-  }
-}
-
 async function removeMember(member: WorkspaceMember) {
-  if (!canRemove(member) || isLastOwner(member)) return
+  if (!canRemove(member)) return
   // 评审中6+M-R5：确认框打开前捕获空间、目标与世代——确认等待期间
   // 切团队、关闭弹窗或 A→B→A 往返后按「确认」，旧操作一律作废。
   const workspaceId = props.workspaceId
@@ -265,7 +175,7 @@ async function removeMember(member: WorkspaceMember) {
     emit('refresh')
   } catch (error) {
     if (!generationAlive(gen) || props.workspaceId !== workspaceId) return
-    notifyActionFailure('移除成员', `成员“${member.displayName}”`, error, '确认你不是在移除最后一位负责人后重试。')
+    notifyActionFailure('移除成员', `成员“${member.displayName}”`, error, '刷新成员列表后重试。')
   }
 }
 
@@ -293,10 +203,6 @@ defineExpose({ ensureEmployeeCandidates })
     @update:model-value="emit('update:open', $event)"
   >
     <div class="member-dialog__body">
-      <p class="member-dialog__hint">
-        员工按负责人／管理员／成员／只读成员授权；Agent 成员请在「管理 Agent」中维护。
-      </p>
-
       <section data-testid="member-section-employee" class="member-dialog__section">
         <header class="member-dialog__section-heading">
           <h3>员工</h3>
@@ -316,46 +222,13 @@ defineExpose({ ensureEmployeeCandidates })
             <div class="member-dialog__copy">
               <strong>{{ member.displayName }}</strong>
               <span v-if="member.department">· {{ member.department }}</span>
-              <span v-if="isSelf(member)">本人</span>
             </div>
 
-            <template v-if="canManageEmployees">
-              <span v-if="isLastOwner(member)" data-testid="member-role-unique" class="member-dialog__role-unique">
-                负责人（唯一）
-              </span>
-              <el-select
-                v-else
-                data-testid="member-role-select"
-                class="member-dialog__role"
-                :model-value="roleSelectValue(member)"
-                :disabled="editableRoles(member).length === 0"
-                :aria-label="`调整“${member.displayName}”的角色`"
-                @change="changeMemberRole(member, $event)"
-              >
-                <el-option
-                  v-for="role in roleValues"
-                  :key="role"
-                  :label="roleLabels[role]"
-                  :value="role"
-                  :disabled="!editableRoles(member).includes(role)"
-                />
-              </el-select>
-            </template>
+            <span v-if="member.role === 'owner'" data-testid="member-role-owner" class="member-dialog__role-owner">创建人</span>
+            <span v-else />
 
-            <span
-              v-else
-              data-testid="member-role-readonly"
-              class="member-dialog__role-readonly"
-            >
-              {{ roleLabels[member.role] }}
-            </span>
-
-            <!--
-              移除成员不在 canManageEmployees 之内：归档空间的紧急撤权是刻意保留的
-              治理例外（3-T1/3-T2 服务端显式 allowArchived），只由权限矩阵 canRemove 决定。
-            -->
             <el-button
-              v-if="canRemove(member) && !isLastOwner(member)"
+              v-if="canRemove(member)"
               data-testid="member-remove"
               plain
               @click="removeMember(member)"
@@ -427,13 +300,6 @@ defineExpose({ ensureEmployeeCandidates })
   gap: 18px;
   max-height: 62vh;
   overflow-y: auto;
-}
-
-.member-dialog__hint {
-  margin: 0;
-  color: #8b918c;
-  font-size: var(--dsh-font-size-micro);
-  line-height: 1.6;
 }
 
 .member-dialog__section {
@@ -516,12 +382,7 @@ defineExpose({ ensureEmployeeCandidates })
   white-space: nowrap;
 }
 
-.member-dialog__role {
-  width: 118px;
-}
-
-.member-dialog__role-unique,
-.member-dialog__role-readonly {
+.member-dialog__role-owner {
   color: #6f756f;
   font-size: var(--dsh-font-size-micro);
 }
@@ -579,9 +440,7 @@ defineExpose({ ensureEmployeeCandidates })
     grid-template-columns: 32px minmax(0, 1fr);
   }
 
-  .member-dialog__role,
-  .member-dialog__role-unique,
-  .member-dialog__role-readonly {
+  .member-dialog__role-owner {
     grid-column: 2 / -1;
   }
 }

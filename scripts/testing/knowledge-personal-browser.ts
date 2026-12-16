@@ -46,8 +46,8 @@ const sql = fixture.db.client
 // 补充知识库权限与第二个员工；根部门由 0113 迁移预置。
 await sql`
   insert into roles (id, tenant_id, code, name, permissions) values
-    ('role-kb-bases', ${tenantId}, 'kb_bases', '知识库管理', '["workbench:use","knowledge:bases"]'),
-    ('role-kb-view', ${tenantId}, 'kb_view', '知识库查看', '["workbench:use","knowledge:view"]')
+    ('role-kb-bases', ${tenantId}, 'kb_bases', '知识库模块管理员', '["workbench:use","admin:knowledge:write"]'),
+    ('role-kb-view', ${tenantId}, 'kb_view', '员工', '["workbench:use"]')
   on conflict (id) do nothing
 `
 await sql`insert into user_roles (tenant_id, user_id, role_id) values (${tenantId}, ${EMPLOYEE}, 'role-kb-bases') on conflict do nothing`

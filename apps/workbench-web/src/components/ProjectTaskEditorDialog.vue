@@ -43,9 +43,8 @@ const editor = ref<{
 }>({ open: false, taskId: null, title: '', description: '', assignee: '', inputFileIds: [], dueDate: null, schedule: defaultScheduleDraft() })
 const saving = ref(false)
 
-/** 负责人选项：非只读员工成员 + 可用 Agent 成员；值编码为 `employee:<id>` / `agent:<id>`。 */
+/** 负责人选项：员工成员 + 可用 Agent 成员；值编码为 `employee:<id>` / `agent:<id>`。 */
 const employeeOptions = computed(() => props.members
-  .filter(member => member.role !== 'viewer')
   .map(member => ({ value: `employee:${member.userId}`, label: member.displayName })))
 const agentOptions = computed(() => props.agentMembers
   .filter(member => member.status === 'available')

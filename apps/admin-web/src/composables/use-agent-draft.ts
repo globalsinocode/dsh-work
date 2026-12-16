@@ -1,20 +1,38 @@
 import { computed, inject, onBeforeUnmount, provide, reactive, ref, watch, type InjectionKey, type Ref } from 'vue'
 
-import { AdminApiError } from '@/api/client'
+import { AdminApiError, adminApi } from '@/api/client'
 import { useContentStore } from '@/stores/content'
-import type { AgentDefinition, AgentMcpScope } from '@/types/domain'
+import type { AgentCapabilityFlags, AgentDefinition, AgentLimits, AgentMcpScope } from '@/types/domain'
 
-/** 与服务端 AGENT_SPEC_BOUNDS 一致；服务端仍是最终校验。 */
-export const AGENT_DRAFT_BOUNDS = {
+/**
+ * 定义字段边界：启动时为服务端当前取值的副本，`ensureAgentLimits()` 读取 GET /agent-limits 后覆盖，
+ * 服务端调整边界时前端不必同步修改。服务端仍是最终校验。
+ */
+export const AGENT_DRAFT_BOUNDS = reactive<AgentLimits['spec']>({
   name: { min: 2, max: 40 },
   description: { min: 10, max: 200 },
   instructions: { min: 20, max: 20000 },
   welcomeMessage: { max: 120 },
   examplePrompts: { max: 8, itemMax: 200 },
+  capabilities: { max: 64 },
   timeoutSeconds: { min: 30, max: 600 },
   maxToolCalls: { min: 1, max: 100 },
   maxOutputBytes: { min: 1024, max: 1048576 },
-} as const
+})
+
+/** 验证案例与判定备注的上限，同样以 GET /agent-limits 为准。 */
+export const AGENT_RELEASE_LIMITS = reactive<AgentLimits['release']>({ maxTestCases: 20, maxTestCaseChars: 2000, maxNoteChars: 2000 })
+
+let limitsRequest: Promise<void> | undefined
+
+/** 读取一次服务端边界；失败时保留内置取值，不影响编辑（保存时服务端仍会校验）。 */
+export function ensureAgentLimits(): Promise<void> {
+  limitsRequest ??= adminApi.getAgentLimits().then(limits => {
+    Object.assign(AGENT_DRAFT_BOUNDS, limits.spec)
+    Object.assign(AGENT_RELEASE_LIMITS, limits.release)
+  }).catch(() => { limitsRequest = undefined })
+  return limitsRequest
+}
 
 export interface AgentDraftForm {
   name: string
@@ -24,11 +42,8 @@ export interface AgentDraftForm {
   systemPrompt: string
   workInstructions: string
   skills: string[]
-  webSearchEnabled: boolean
-  projectTasksEnabled: boolean
-  agentRecommendationEnabled: boolean
-  skillCreationEnabled: boolean
-  webFetchEnabled: boolean
+  /** 能力开关（API 字段名 → 是否开启）；能力页按注册表渲染，未出现的字段即关闭。 */
+  capabilities: AgentCapabilityFlags
   mcpScope: AgentMcpScope
   timeoutSeconds: number
   maxToolCalls: number
@@ -57,10 +72,27 @@ export interface AgentDraftEditor {
 
 const editorKey: InjectionKey<AgentDraftEditor> = Symbol('agent-draft-editor')
 
+/**
+ * 创建时只填名称与说明；SOUL.md 先按两者生成一份初稿，在草稿编辑流程第一步修改。
+ * 初稿满足长度要求，验证与发布前管理员仍会在第一步看到并改写它。
+ */
+export function initialSoul(name: string, description: string) {
+  return [
+    `# ${name.trim()}`,
+    '',
+    description.trim(),
+    '',
+    '## 工作原则',
+    '- 先确认问题和所需信息，再给出回答。',
+    '- 只依据已获授权的资料作答，不编造事实。',
+    '- 超出职责或无法确定时，说明原因并建议转人工处理。',
+  ].join('\n')
+}
+
 export function emptyAgentDraftForm(): AgentDraftForm {
   return {
     name: '', description: '', welcomeMessage: '', examplePrompts: ['请介绍你能提供哪些帮助'],
-    systemPrompt: '', workInstructions: '', skills: [], webSearchEnabled: false, projectTasksEnabled: false, agentRecommendationEnabled: false, skillCreationEnabled: false, webFetchEnabled: false,
+    systemPrompt: '', workInstructions: '', skills: [], capabilities: {},
     mcpScope: { mode: 'none', connectorIds: [] },
     timeoutSeconds: 300, maxToolCalls: 20, maxOutputBytes: 65536,
   }
@@ -75,11 +107,7 @@ export function draftFormFromAgent(agent: AgentDefinition): AgentDraftForm {
     systemPrompt: agent.systemPrompt,
     workInstructions: agent.workInstructions ?? '',
     skills: [...agent.skills],
-    webSearchEnabled: agent.webSearchEnabled,
-    projectTasksEnabled: agent.projectTasksEnabled,
-    agentRecommendationEnabled: agent.agentRecommendationEnabled === true,
-    skillCreationEnabled: agent.skillCreationEnabled === true,
-    webFetchEnabled: agent.webFetchEnabled === true,
+    capabilities: { ...agent.capabilities },
     mcpScope: agent.mcpScope?.mode === 'selected'
       ? { mode: 'selected', connectorIds: [...agent.mcpScope.connectorIds] }
       : { mode: 'none', connectorIds: [] },
@@ -88,6 +116,14 @@ export function draftFormFromAgent(agent: AgentDefinition): AgentDraftForm {
     maxOutputBytes: agent.maxOutputBytes,
   }
 }
+
+/** 新建 Agent 的能力开关默认全部开启（按服务端注册表）。 */
+export function allCapabilitiesOn(registry: Array<{ apiField: string }>): AgentCapabilityFlags {
+  return Object.fromEntries(registry.map(item => [item.apiField, true])) as AgentCapabilityFlags
+}
+
+/** 第一步（基本信息）的字段：新建时离开这一步前只校验这些。 */
+export const BASIC_FIELDS: AgentDraftField[] = ['name', 'description', 'welcomeMessage', 'examplePrompts']
 
 /** 返回每个字段的第一条校验错误；空对象表示可以保存。 */
 export function validateAgentDraft(form: AgentDraftForm): Partial<Record<AgentDraftField, string>> {
@@ -133,6 +169,7 @@ export function provideAgentDraftEditor(agent: Ref<AgentDefinition | undefined>,
   delayMs?: number
 }): AgentDraftEditor {
   const contentStore = useContentStore()
+  void ensureAgentLimits()
   const form = reactive<AgentDraftForm>(emptyAgentDraftForm())
   const errors = reactive<Partial<Record<AgentDraftField, string>>>({})
   const state = ref<AgentDraftSaveState>('saved')
@@ -156,6 +193,18 @@ export function provideAgentDraftEditor(agent: Ref<AgentDefinition | undefined>,
     snapshot = serialize(form)
     revision = source.revision
     loadedId = source.id
+    state.value = 'saved'
+    message.value = ''
+  }
+
+  function reset() {
+    if (timer) clearTimeout(timer)
+    timer = undefined
+    Object.assign(form, emptyAgentDraftForm())
+    for (const key of Object.keys(errors) as AgentDraftField[]) delete errors[key]
+    snapshot = serialize(form)
+    revision = undefined
+    loadedId = ''
     state.value = 'saved'
     message.value = ''
   }
@@ -203,11 +252,7 @@ export function provideAgentDraftEditor(agent: Ref<AgentDefinition | undefined>,
           systemPrompt: value.systemPrompt,
           workInstructions: value.workInstructions,
           skills: value.skills,
-          webSearchEnabled: value.webSearchEnabled,
-          projectTasksEnabled: value.projectTasksEnabled,
-          agentRecommendationEnabled: value.agentRecommendationEnabled,
-          skillCreationEnabled: value.skillCreationEnabled,
-          webFetchEnabled: value.webFetchEnabled,
+          ...value.capabilities,
           mcpScope: value.mcpScope.mode === 'selected' ? value.mcpScope : { mode: value.mcpScope.mode, connectorIds: [] },
           timeoutSeconds: value.timeoutSeconds,
           maxToolCalls: value.maxToolCalls,
@@ -244,12 +289,17 @@ export function provideAgentDraftEditor(agent: Ref<AgentDefinition | undefined>,
 
   // 切换 Agent 时载入；没有本地修改时跟随服务端的新修订（例如发布、验证冻结、其他页面保存）。
   watch(agent, value => {
-    if (!value) return
+    if (!value) {
+      // 从某个 Agent 切到新建：清空表单，不带上一个 Agent 的内容。
+      if (loadedId) reset()
+      return
+    }
     if (value.id !== loadedId || (state.value === 'saved' && !running && value.revision !== revision)) load(value)
   }, { immediate: true })
 
   watch(form, () => {
-    if (!options.canEdit.value || state.value === 'conflict') return
+    // 新建时还没有 Agent：表单只在本地，创建后才开始自动保存。
+    if (!agent.value || !options.canEdit.value || state.value === 'conflict') return
     const changed = serialize(form) !== snapshot
     if (!changed) {
       if (state.value !== 'saving') state.value = 'saved'

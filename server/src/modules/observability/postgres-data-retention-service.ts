@@ -1,7 +1,7 @@
+import { tenantId } from '../../domain/tenant.ts'
 import type { DatabaseClient } from '../../infrastructure/postgres/database.ts'
 import { defaultPlatformSettings, type PlatformSettingKey, type PlatformSettingsReader } from '../../domain/platform-settings.ts'
 
-const tenantId = 'tenant-dsh-work'
 const PURGE_BATCH = 5_000
 
 export interface DataRetentionResult {
@@ -9,6 +9,8 @@ export interface DataRetentionResult {
   modelRequests: number
   dataProtectionEvents: number
   runtimeAudit: number
+  mcpAuthorizationRequests: number
+  speechSessions: number
 }
 
 /**
@@ -59,7 +61,23 @@ export class PostgresDataRetentionService {
          limit ${PURGE_BATCH}
       )
     `)
-    return { loginSessions, modelRequests, dataProtectionEvents, runtimeAudit }
+    // 员工 OAuth 的授权请求过期后只剩结果可查，多留一天供原页面读取，不设运行参数。
+    const mcpAuthorizationRequests = await this.purge(() => sql`
+      delete from mcp_oauth_authorization_requests where id in (
+        select id from mcp_oauth_authorization_requests
+         where tenant_id = ${tenantId} and expires_at < now() - interval '1 day'
+         limit ${PURGE_BATCH}
+      )
+    `)
+    // 语音用量记录（语音输入方案 4.3）：只有时长与结束原因，按运行参数清理。
+    const speechSessions = await this.purge(() => sql`
+      delete from speech_sessions where id in (
+        select id from speech_sessions
+         where tenant_id = ${tenantId} and created_at < ${cutoff('speech_sessions.retention_days')}
+         limit ${PURGE_BATCH}
+      )
+    `)
+    return { loginSessions, modelRequests, dataProtectionEvents, runtimeAudit, mcpAuthorizationRequests, speechSessions }
   }
 
   private async purge(batch: () => Promise<{ count: number }>): Promise<number> {

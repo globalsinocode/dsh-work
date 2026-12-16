@@ -11,9 +11,9 @@ import type { ApiAuthenticator } from '../modules/identity/types.ts'
  * P0 冒烟的管理端模块权限测试身份（功能规则第 13 节）：浏览器带 `dsh_test_admin_identity`
  * Cookie 时切换为模块管理员或只读管理员，用于验证菜单、落地页与只读提示。只存在于测试代码。
  */
-const TEST_ADMIN_VARIANTS: Record<string, { name: string; avatarText: string; title: string; role: 'business_admin' | 'auditor'; permissions: string[] }> = {
-  'knowledge-admin': { name: '周宁', avatarText: '周', title: '知识库管理员', role: 'business_admin', permissions: ['admin:knowledge:write', 'workbench:use', 'knowledge:bases'] },
-  reader: { name: '王悦', avatarText: '王', title: '安全审计员', role: 'auditor', permissions: ['admin:read', 'audit:read'] },
+const TEST_ADMIN_VARIANTS: Record<string, { name: string; avatarText: string; title: string; role: 'business_admin'; permissions: string[] }> = {
+  'knowledge-admin': { name: '周宁', avatarText: '周', title: '知识库管理员', role: 'business_admin', permissions: ['admin:knowledge:write', 'workbench:use'] },
+  reader: { name: '王悦', avatarText: '王', title: '只读管理员', role: 'business_admin', permissions: ['admin:read', 'audit:read'] },
   'config-admin': { name: '郑凯', avatarText: '郑', title: '运维管理员', role: 'business_admin', permissions: ['admin:config:write'] },
 }
 

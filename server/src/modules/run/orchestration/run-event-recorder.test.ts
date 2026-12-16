@@ -28,8 +28,8 @@ function event(sequence: number, eventType: string, displayMessage = ''): Runtim
   } as RuntimeEvent
 }
 
-test('任务线程的成果交给档案员时不带平台追加的知识与记忆引用页脚（人工验收 6.2）', async () => {
-  const archived: string[] = []
+test('任务线程的执行结果交给项目任务（当前进展）时不带平台追加的知识与记忆引用页脚（人工验收 6.2）', async () => {
+  const noted: string[] = []
   const messages: string[] = []
   const deps = permissive<OrchestrationDependencies>({
     runs: permissive({
@@ -45,7 +45,9 @@ test('任务线程的成果交给档案员时不带平台追加的知识与记�
     operations: undefined,
     sessionSummaries: undefined,
     persistentWait: undefined,
-    projectArchivist: permissive({ afterTaskRun: async (_run: RunRecord, output: string) => { archived.push(output) } }),
+    projectTasks: permissive({
+      noteTaskRunTerminal: async (_session: string, _status: string, result: { output: string }) => { noted.push(result.output) },
+    }),
   })
   const recorder = new RunEventRecorder(deps, permissive<AttemptBudget>())
 
@@ -55,7 +57,7 @@ test('任务线程的成果交给档案员时不带平台追加的知识与记�
 
   assert.match(messages[0]!, /受控记忆参考/, '读者看到的回复仍带引用页脚')
   assert.match(messages[0]!, /知识引用/)
-  assert.deepEqual(archived, ['缺货集中在饮料类目。'])
+  assert.deepEqual(noted, ['缺货集中在饮料类目。'])
 })
 
 test('模型照抄在回答末尾的资料页脚先去掉，平台只追加一份（KO8/KO9 对比中的重复页脚）', async () => {
@@ -165,7 +167,6 @@ test('MR-S3：网关计量同时交给预算与用量；取消的运行有网关
     } },
     sessionSummaries: undefined,
     persistentWait: undefined,
-    projectArchivist: undefined,
   })
   const budget = permissive<AttemptBudget>({ settle: async (...args: unknown[]) => { settled.push(args[3]) } })
   const recorder = new RunEventRecorder(deps, budget)
@@ -192,7 +193,6 @@ test('MR-S3：有请求成功却都没带回用量时退回会话日志或估算
     modelUsage: { summarizeAttempt: async () => lines },
     sessionSummaries: undefined,
     persistentWait: undefined,
-    projectArchivist: undefined,
   })
   const recorder = new RunEventRecorder(deps, permissive<AttemptBudget>())
   const base = { endpoint: 'chat', providerKey: 'p', modelKey: 'm', cacheReadTokens: null, cacheWriteTokens: null, inputTokens: 0, outputTokens: 0 }

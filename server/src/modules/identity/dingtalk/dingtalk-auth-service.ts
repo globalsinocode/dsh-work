@@ -1,3 +1,4 @@
+import { tenantId } from '../../../domain/tenant.ts'
 import { randomUUID } from 'node:crypto'
 import type { IncomingMessage } from 'node:http'
 
@@ -15,7 +16,6 @@ import type { DingTalkConfiguration } from './dingtalk-config.ts'
 import { DingTalkDirectoryError, type DingTalkDirectory } from './dingtalk-directory.ts'
 import type { DingTalkSettingsProvider } from './dingtalk-settings.ts'
 
-const tenantId = 'tenant-dsh-work'
 
 export type DingTalkLoginResult =
   | { status: 'signed_in'; location: string; sessionCookie: string }

@@ -1,11 +1,11 @@
+import { tenantId } from '../../../domain/tenant.ts'
 import type { DatabaseTransaction } from '../../../infrastructure/postgres/database.ts'
 import { bumpTeamAuthRevision } from '../../authorization/postgres-workspace-grant-source-service.ts'
 import { recordWorkspaceActivity } from './workspace-activity-writer.ts'
 import { recordUserNotification } from '../../notification/user-notification-writer.ts'
 
-const tenantId = 'tenant-dsh-work'
 
-/** 新建团队空间的两行：空间本身与创建人负责人身份。调用方负责事务与后续成员写入。 */
+/** 新建团队空间的两行：空间本身与创建人身份。调用方负责事务与后续成员写入。 */
 export async function insertTeamWorkspaceRows(
   transaction: DatabaseTransaction,
   workspaceId: string,

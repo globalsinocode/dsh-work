@@ -24,7 +24,7 @@ const errorDescription = computed(() => ({
           <p>请重新验证登录身份，完成后返回当前应用。</p>
           <el-button type="primary" @click="authStore.switchAccount()">切换账号</el-button>
         </template>
-        <el-button v-else type="primary" @click="authStore.login('/workbench')">重新登录</el-button>
+        <el-button v-else type="primary" @click="authStore.login('/c/chats')">重新登录</el-button>
       </template>
     </el-result>
   </main>

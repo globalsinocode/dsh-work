@@ -32,7 +32,7 @@ before(async () => {
   artifactStore = new SkillArtifactStore(new LocalObjectStorage(artifactRoot, { fileMode: 0o400 }))
   skills = new PostgresSkillService(database, new PostgresOperationsService(database), artifactStore)
   useSyntheticSkillTrials(database, skills)
-  agents = new PostgresAgentService(database, undefined, skills)
+  agents = new PostgresAgentService(database, skills)
 })
 
 after(async () => {
@@ -69,7 +69,7 @@ test('Skill 发布需通过测试，新草稿不影响已固定的引用，回�
     description: '验证 Agent 能够锁定并执行已发布的 Skill Version。',
     owner: '客户端占位',
     department: '客户端占位',
-    visibleRoleIds: ['role-employee'],
+    visibility: { all: true },
     welcomeMessage: '',
     examplePrompts: ['分析当前订单风险'],
     systemPrompt: '你是 Skill 集成验证助手，只能依据已授权输入和固定 Skill 指令生成可验证结论。',

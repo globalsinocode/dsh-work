@@ -7,6 +7,8 @@ umask 077
 
 script_directory=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 source "${script_directory}/release-version.sh"
+# shellcheck source=launchd-job.sh
+source "${script_directory}/launchd-job.sh"
 require_supported_release_version "${version}"
 control_root=$(cd "${script_directory}/../.." && pwd)
 deploy_root=${2:-${DSH_WORK_DEPLOY_ROOT:-${control_root}}}
@@ -196,9 +198,7 @@ run_compose() {
 
 restart_old_release() {
   if [[ -z "${old_release}" || ! -d "${old_release}" ]]; then
-    if launchctl print "${service_target}" >/dev/null 2>&1; then
-      launchctl bootout "${service_target}"
-    fi
+    stop_launchd_job "${service_target}" || true
     run_compose "${compose_file}" stop web >/dev/null 2>&1 || true
     echo "no previous release is available; the failed first deployment was stopped" >&2
     return
@@ -216,8 +216,9 @@ mark_attempted() {
 }
 
 if [[ -n "${old_release}" && -d "${old_release}" ]]; then
-  if launchctl print "${service_target}" >/dev/null 2>&1; then
-    launchctl bootout "${service_target}"
+  if ! stop_launchd_job "${service_target}"; then
+    echo "the running service did not stop; release aborted before the backup" >&2
+    exit 1
   fi
   if ! "${old_release}/scripts/deploy/backup.sh" "${deploy_root}" "${old_release}"; then
     echo "pre-release backup failed" >&2
@@ -255,9 +256,7 @@ fail_after_migration() {
     restart_old_release
     return
   fi
-  if launchctl print "${service_target}" >/dev/null 2>&1; then
-    launchctl bootout "${service_target}" || true
-  fi
+  stop_launchd_job "${service_target}" || true
   run_compose "${compose_file}" stop web >/dev/null 2>&1 || true
   ln -sfn "${release_dir}" "${deploy_root}/current"
   echo "database migrations were applied, so the previous release was NOT restarted on the new schema; the service stays stopped" >&2

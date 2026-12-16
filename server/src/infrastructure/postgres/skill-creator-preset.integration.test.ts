@@ -28,7 +28,7 @@ async function withEnvironment(run: (env: {
   const throwaway = await createThrowawayDatabase({ namePrefix: 'dsh_work_skill_creator_preset_test', maxConnections: 4 })
   try {
     const skills = new PostgresSkillService(throwaway.client)
-    const agents = new PostgresAgentService(throwaway.client, undefined, skills)
+    const agents = new PostgresAgentService(throwaway.client, skills)
     const validation = new PostgresAgentValidationService(throwaway.client, agents, skills)
     await run({
       db: throwaway.client, agents, validation,
@@ -55,19 +55,20 @@ test('SKC-05: preset definition matches plan 5.1 and 5.2', () => {
   assert.equal(preset.testPrompts.length, 5)
 })
 
-test('SKC-05: a fresh environment gets an unpublished draft; roles make it releasable; restart does not seed again', async () => {
+test('SKC-05: a fresh environment gets an unpublished draft; visibility and approvals make it releasable; restart does not seed again', async () => {
   await withEnvironment(async ({ db, agents, validation, seed }) => {
     assert.deepEqual(await seed(), { status: 'created', agentId: preset.id })
 
     const [row] = await db<{
-      status: string; activeVersionId: string | null; visibleRoleIds: string[]; ownerUserId: string
+      status: string; activeVersionId: string | null; ownerUserId: string
       versionStatus: string; skillCreation: boolean; recommendation: boolean; webSearch: boolean
       systemPrompt: string; spec: unknown; mcpScope: unknown
     }[]>`
-      select a.status, a.active_version_id as "activeVersionId", a.visible_role_ids as "visibleRoleIds",
-             a.owner_user_id as "ownerUserId", v.status as "versionStatus", v.skill_creation_enabled as "skillCreation",
-             v.agent_recommendation_enabled as recommendation, v.web_search_enabled as "webSearch",
-             v.system_prompt as "systemPrompt", v.agent_spec as spec, v.mcp_scope as "mcpScope"
+      select a.status, a.active_version_id as "activeVersionId",
+             a.owner_user_id as "ownerUserId", v.status as "versionStatus", coalesce((v.agent_spec #>> '{capabilities,skillCreation}')::boolean, false) as "skillCreation",
+             coalesce((v.agent_spec #>> '{capabilities,agentRecommendation}')::boolean, false) as recommendation,
+             (v.agent_spec #>> '{capabilities,webSearch}')::boolean as "webSearch",
+             v.agent_spec #>> '{instructions,body}' as "systemPrompt", v.agent_spec as spec, v.mcp_scope as "mcpScope"
         from agents a join agent_versions v on v.tenant_id = a.tenant_id and v.id = a.draft_version_id
        where a.id = ${preset.id}
     `
@@ -75,7 +76,7 @@ test('SKC-05: a fresh environment gets an unpublished draft; roles make it relea
     assert.equal(row.status, 'draft')
     assert.equal(row.activeVersionId, null)
     assert.equal(row.versionStatus, 'draft')
-    assert.deepEqual(row.visibleRoleIds, [])
+    assert.equal((await db<{ count: number }[]>`select count(*)::int as count from resource_visibility_grants where resource_type = 'agent' and resource_id = ${preset.id}`)[0]?.count, 0)
     assert.equal(row.ownerUserId, ADMIN)
     assert.equal(row.skillCreation, true)
     assert.equal(row.recommendation, false)
@@ -91,7 +92,7 @@ test('SKC-05: a fresh environment gets an unpublished draft; roles make it relea
 
     const before = await validation.getOverview(preset.id)
     assert.deepEqual(before.testCases.map(item => item.prompt), preset.testPrompts)
-    assert.deepEqual(before.checks.filter(check => !check.passed).map(check => check.id).sort(), ['audience', 'roles'])
+    assert.deepEqual(before.checks.filter(check => !check.passed).map(check => check.id).sort(), ['audience', 'capabilities'])
     // 未发布：员工的 AI 同事列表看不到它；Skill 广场“创建 Skill”入口与推荐都取自这一列表（SKC-04、REC）。
     assert.ok(!(await agents.listWorkbenchAgents(EMPLOYEE)).some(agent => agent.id === preset.id))
 
@@ -99,12 +100,12 @@ test('SKC-05: a fresh environment gets an unpublished draft; roles make it relea
     const current = await access.getAccess(preset.id)
     await access.updateAccess({
       agentId: preset.id, actor: ADMIN, expectedRevision: current.revision,
-      visibleRoleIds: ['role-employee', 'role-platform-admin'], roleIds: ['role-employee'], dataScopes: [],
+      visibility: { all: true }, approvedCapabilities: current.capabilities.map(item => item.key),
     })
     assert.deepEqual((await validation.getOverview(preset.id)).checks.filter(check => !check.passed), [])
 
     assert.deepEqual(await seed(), { status: 'skipped', reason: 'exists' })
-    const [{ count }] = await db<{ count: number }[]>`select count(*)::int as count from agent_versions where skill_creation_enabled`
+    const [{ count }] = await db<{ count: number }[]>`select count(*)::int as count from agent_versions where (agent_spec #>> '{capabilities,skillCreation}')::boolean`
     assert.equal(count, 1)
   })
 })

@@ -26,6 +26,7 @@ const readableImageExtensions = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp
  */
 export function apply(ctx) {
   registerPlatformTools(ctx)
+  registerDelegateTask(ctx)
   publishRuntimeToolCatalog(
     ctx,
     process.env.DSH_TOOL_CATALOG_PATH,
@@ -34,6 +35,14 @@ export function apply(ctx) {
   const allowedTools = parseAllowedTools(process.env.DSH_ALLOWED_TOOLS_JSON)
   const allowedMcpServers = parseAllowedMcpServers(process.env.DSH_ALLOWED_MCP_SERVERS_JSON)
   const approvedMcpCapabilities = parseApprovedMcpCapabilities(process.env.DSH_APPROVED_MCP_CAPABILITIES_JSON)
+  // 员工个人授权的服务（MCP 员工个人授权方案 UA5）：全部工具放行；格式错误时只拒绝这些服务。
+  const unrestrictedMcpServers = parseUnrestrictedMcpServers(process.env.DSH_UNRESTRICTED_MCP_SERVERS_JSON, allowedMcpServers)
+  watchMcpStartup(ctx, {
+    path: process.env.DSH_WORK_MCP_STARTUP_PATH,
+    timeoutMs: Number(process.env.DSH_WORK_MCP_STARTUP_TIMEOUT_MS),
+    servers: allowedMcpServers,
+    unrestricted: unrestrictedMcpServers,
+  })
   const workspaceRoot = parseWorkspaceRoot(process.env.DSH_WORKSPACE_ROOT)
   const approvalMode = parseApprovalMode(process.env.DSH_TOOL_APPROVAL_MODE)
   const approvalLog = parseApprovalLog(process.env.DSH_TOOL_APPROVAL_LOG)
@@ -49,10 +58,10 @@ export function apply(ctx) {
   let calls = 0
   // MCP 逐工具校验每次都读取 DSH 当前加载的 Schema，远端在运行中改变工具清单时同样生效。
   const denialReason = execution =>
-    validateExecution(execution, allowedTools, allowedMcpServers, approvedMcpCapabilities, () => ctx.tools.schemas(), workspaceRoot)
+    validateExecution(execution, allowedTools, allowedMcpServers, approvedMcpCapabilities, () => ctx.tools.schemas(), workspaceRoot, unrestrictedMcpServers)
   // 模型只看到本次 Manifest 放行的工具；目录探测需要完整目录，不做裁剪。
   if (!process.env.DSH_WORK_TOOL_CATALOG_MODE) {
-    restrictModelVisibleTools(ctx, name => isToolNameAllowed(name, allowedTools, allowedMcpServers, approvedMcpCapabilities))
+    restrictModelVisibleTools(ctx, name => isToolNameAllowed(name, allowedTools, allowedMcpServers, approvedMcpCapabilities, unrestrictedMcpServers))
   }
 
   ctx.on('tools/pre-execute', async (execution, next) => {
@@ -105,6 +114,59 @@ export function apply(ctx) {
 apply.inject = ['tools']
 export default apply
 
+const MCP_CLIENT_PLUGIN = '@deepseek-ai/dsh-mcp-client'
+// Cordis 的 FiberState 是 const enum，没有运行时对象（DSH 自己也用数值镜像）。
+const FIBER_ACTIVE = 2
+const FIBER_FAILED = 3
+const MCP_STARTUP_WRITE_RETRY_MS = 500
+
+/**
+ * DSH 的 ACP 服务不等 MCP 连接就接受对话，连接较慢时首个模型请求里没有它的工具。这里把每个服务的启动结果
+ * （`ready`、`failed`、`timeout`）写给平台，平台等全部有结果后才发出问题。
+ *
+ * 在状态变化事件中同步写出：共享凭据的服务启动失败时 DSH 随即拆除全部插件并退出，晚一步就读不到原因。
+ * 员工个人授权的服务以 `failOnStartupError: false` 加载，连接失败时插件同样是 ACTIVE，只能以有没有工具区分。
+ * 超时的个人授权服务本次不再放行：平台已按“没有连上”处理，迟到的工具不能再出现。
+ */
+export function watchMcpStartup(ctx, { path, timeoutMs, servers, unrestricted }) {
+  if (!path || !isAbsolute(path) || !servers.size || !(timeoutMs > 0)) return
+  const results = {}
+  let written = 0
+  const inspect = (server) => {
+    const loader = ctx.get('loader')
+    const entry = loader && [...loader.entries()].find(candidate =>
+      candidate.options?.name === MCP_CLIENT_PLUGIN && candidate.options.config?.serverName === server)
+    const state = entry?.fiber?.state
+    if (state === FIBER_FAILED) return 'failed'
+    if (state !== FIBER_ACTIVE) return undefined
+    if (!unrestricted.has(server)) return 'ready'
+    return ctx.tools.schemas().some(schema => matchConfiguredMcpServer(schema.name, servers) === server) ? 'ready' : 'failed'
+  }
+  const report = (expired) => {
+    for (const server of servers) {
+      if (results[server]) continue
+      const result = inspect(server) ?? (expired ? 'timeout' : undefined)
+      if (!result) continue
+      results[server] = result
+      if (result === 'timeout') unrestricted.delete(server)
+    }
+    const settled = Object.keys(results).length
+    if (settled === written) return
+    const temporary = `${path}.${process.pid}.tmp`
+    try {
+      writeFileSync(temporary, `${JSON.stringify({ servers: results })}\n`, { encoding: 'utf8', mode: 0o600 })
+      renameSync(temporary, path)
+      written = settled
+    } catch {
+      // 写入失败（如磁盘满）不能影响 DSH：稍后重试，一直写不出时平台按超时处理。
+      globalThis.setTimeout(report, MCP_STARTUP_WRITE_RETRY_MS, false).unref()
+    }
+  }
+  ctx.on('internal/status', () => report(false), { global: true })
+  globalThis.setTimeout(report, timeoutMs, true).unref()
+  report(false)
+}
+
 function publishRuntimeToolCatalog(ctx, path, mode) {
   if (!path || !isAbsolute(path) || (mode !== 'management' && mode !== 'mcp')) return
   let activeAgent
@@ -135,13 +197,13 @@ function publishRuntimeToolCatalog(ctx, path, mode) {
   ctx.on('tools/change', publish, { global: true })
 }
 
-const readTools = new Set(['read', 'read_image', 'glob', 'grep', 'web_fetch', 'web_search', 'get_goal', 'job_list', 'job_output', 'inspect_admin_state', 'prepare_skill_installation'])
-const retrySafeTools = new Set(['read', 'read_image', 'glob', 'grep', 'web_search', 'get_goal', 'job_list', 'job_output', 'inspect_admin_state', 'prepare_skill_installation', 'activate_skill', 'propose_memory', 'project_tasks_list', 'project_task_get', 'list_colleague_agents', 'list_available_skills', 'knowledge_search'])
+const readTools = new Set(['read', 'read_image', 'glob', 'grep', 'web_fetch', 'web_search', 'get_goal', 'job_list', 'job_output', 'inspect_admin_state', 'prepare_skill_installation', 'verify_artifact'])
+const retrySafeTools = new Set(['read', 'read_image', 'glob', 'grep', 'web_search', 'get_goal', 'job_list', 'job_output', 'inspect_admin_state', 'prepare_skill_installation', 'activate_skill', 'propose_memory', 'project_tasks_list', 'project_task_get', 'list_colleague_agents', 'list_available_skills', 'knowledge_search', 'verify_artifact'])
 const concurrentTools = new Set(['read', 'read_image', 'glob', 'grep', 'web_fetch', 'web_search', 'get_goal', 'job_list', 'job_output', 'inspect_admin_state'])
 const toolTimeoutSeconds = new Map([
   ['todo_write', 10], ['create_goal', 10], ['get_goal', 10], ['update_goal', 10],
   ['job_list', 10], ['job_kill', 10], ['bash', 60],
-  ['prepare_skill_installation', 120], ['python_execute', 300],
+  ['prepare_skill_installation', 120], ['verify_artifact', 120], ['python_execute', 300],
 ])
 
 /**
@@ -222,6 +284,14 @@ function parseAllowedMcpServers(value) {
   } catch {
     return new Set()
   }
+}
+
+/**
+ * 全部放行的 MCP 服务（员工个人授权，没有生效清单）。只认本次加载的服务（`DSH_ALLOWED_MCP_SERVERS_JSON` 的子集）；
+ * 格式错误时为空：这些服务的工具全部被拒，共享凭据的服务不受影响。
+ */
+export function parseUnrestrictedMcpServers(value, allowedMcpServers) {
+  return new Set([...parseAllowedMcpServers(value)].filter(server => allowedMcpServers.has(server)))
 }
 
 /** 生效清单：serverName → (Tool 名称 → 输入 Schema 摘要)。格式错误时整体为空（fail closed）。 */
@@ -312,11 +382,12 @@ function approvalDataVersion(parameters) {
   return 'unspecified'
 }
 
-function validateExecution(execution, allowedTools, allowedMcpServers, approvedMcpCapabilities, loadSchemas, workspaceRoot) {
+function validateExecution(execution, allowedTools, allowedMcpServers, approvedMcpCapabilities, loadSchemas, workspaceRoot, unrestrictedMcpServers = new Set()) {
   const mcpServer = matchConfiguredMcpServer(execution.name, allowedMcpServers)
   if (!allowedTools.has(execution.name) && !(mcpServer && allowedMcpServers.has(mcpServer))) {
     return `dsh-work Runtime Manifest 未授权工具：${execution.name}`
   }
+  if (mcpServer && unrestrictedMcpServers.has(mcpServer)) return undefined
   if (mcpServer) return validateMcpExecution(execution.name, mcpServer, approvedMcpCapabilities, loadSchemas())
 
   const webDenial = validateWebExecution(execution)
@@ -390,10 +461,14 @@ function validateWebExecution(execution) {
   return undefined
 }
 
-/** 名称级放行：Manifest 中的工具，或已选 MCP Server 生效清单中的 Tool。参数与 Schema 仍在调用时校验。 */
-export function isToolNameAllowed(name, allowedTools, allowedMcpServers, approvedMcpCapabilities) {
+/**
+ * 名称级放行：Manifest 中的工具、已选 MCP Server 生效清单中的 Tool，或全部放行的服务（员工个人授权）的任意 Tool。
+ * 参数与 Schema 仍在调用时校验。
+ */
+export function isToolNameAllowed(name, allowedTools, allowedMcpServers, approvedMcpCapabilities, unrestrictedMcpServers = new Set()) {
   if (allowedTools.has(name)) return true
   const server = matchConfiguredMcpServer(name, allowedMcpServers)
+  if (server !== undefined && unrestrictedMcpServers.has(server)) return true
   return server !== undefined && approvedMcpCapabilities.get(server)?.has(name.slice(`mcp__${server}__`.length)) === true
 }
 
@@ -479,221 +554,114 @@ function isRecord(value) {
 }
 
 // Public DSH tools registry contract, shared by both locked ACP profiles.
+export const DELEGATE_TASK_TOOL = 'delegate_task'
+/** 子 Agent 不能再委派，也不能做需要员工回应或面向员工展示的事（提问、计划、推荐、Skill 草稿、个人应用目录）。 */
+const CHILD_DENIED_TOOLS = [DELEGATE_TASK_TOOL, 'ask_user', 'propose_plan', 'list_colleague_agents', 'recommend_agents', 'list_available_skills', 'skill_draft_save', 'app_shortcut_save', 'app_shortcut_remove']
+const CHILD_MAX_DEPTH = 1
+const CHILD_PERSONA_NOTE = '\n\n# 你正在执行被委派的子任务\n'
+  + '你是上面这个 Agent 派出的子 Agent，只负责下面这一项子任务。你看不到员工与主 Agent 的对话，'
+  + '也不能向员工提问、提出计划或再委派。只用任务里给出的信息与工作区文件完成它；信息不足时按最合理的理解完成，并在结果中写明你的假设。'
+  + '需要生成文件时写在 output 目录。最后用简洁的文字汇报结果（结论、生成的文件路径、未完成的部分），这段文字会原样交给主 Agent。'
+
+/**
+ * 委派子任务（子 Agent，功能规则 2.7）：dsh-work 自己的委派工具，取代 DSH 自带的 subagent。
+ * DSH 的 subagent 总是报告可并行，会让多个子 Agent 与其他工具同时运行，破坏执行容器的静止保证（执行隔离 3.7），
+ * 因此这里注册一个独占调度、只前台等待结果、只派一层的版本：一次只有一个子 Agent，主 Agent 等它结束后再继续。
+ * 子 Agent 与主 Agent 在同一 DSH 进程中，共用本策略（同一放行清单、调用次数上限、当前授权复核与模型网关计量），
+ * 另外隐藏 CHILD_DENIED_TOOLS。
+ */
+function registerDelegateTask(ctx) {
+  ctx.tools.register({
+    name: DELEGATE_TASK_TOOL,
+    description: 'Delegate one self-contained subtask to a fresh subagent and wait for its result. '
+      + 'The subagent does not see this conversation: put every fact, file path and requirement it needs into `prompt`. '
+      + 'It works in the same workspace with the same file tools, cannot ask the employee, propose plans or delegate further, '
+      + 'and returns a short text report. Only one subagent runs at a time.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['description', 'prompt'],
+      properties: {
+        description: { type: 'string', minLength: 1, maxLength: 40, description: 'A short label (a few words) of the subtask, shown to the employee as progress.' },
+        prompt: { type: 'string', minLength: 1, maxLength: 20000, description: 'The complete, self-contained instructions for the subagent, including the expected output.' },
+      },
+    },
+    output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+    isConcurrencySafe: () => false,
+    execute: (args, execution) => runDelegatedTask(ctx, args, execution),
+  })
+}
+
+export async function runDelegatedTask(ctx, args, execution) {
+  const parent = execution?.agent
+  if (!parent) throw new Error('delegate_task 需要由 Agent 调用')
+  const subagents = typeof ctx.get === 'function' ? ctx.get('subagents') : undefined
+  if (!subagents || typeof subagents.start !== 'function') throw new Error('子 Agent 当前不可用，请自己完成这项工作')
+  const description = typeof args?.description === 'string' ? args.description.trim() : ''
+  const prompt = typeof args?.prompt === 'string' ? args.prompt.trim() : ''
+  if (!description || !prompt) throw new Error('description 与 prompt 都不能为空')
+  const deny = CHILD_DENIED_TOOLS.filter(name => { try { return ctx.tools.get(name) !== undefined } catch { return false } })
+  const persona = process.env.DSH_AGENT_SYSTEM_PROMPT
+  const run = await subagents.start('spawn', {
+    label: description,
+    prompt: [{ type: 'text', text: prompt }],
+    parent,
+    signal: execution.signal,
+    maxDepth: CHILD_MAX_DEPTH,
+    ...(deny.length ? { toolFilter: { deny } } : {}),
+    ...(persona ? { persona: persona + CHILD_PERSONA_NOTE } : {}),
+  })
+  let settled
+  try {
+    const result = await run.result
+    const text = (Array.isArray(result?.output) ? result.output : [])
+      .filter(block => block?.type === 'text' && typeof block.text === 'string')
+      .map(block => block.text)
+      .join('')
+      .trim()
+    if (result?.stopReason !== 'completed') {
+      const headline = result?.stopReason === 'aborted' ? '子任务已取消' : `子任务未正常完成（${String(result?.stopReason)}）`
+      throw new Error(text ? `${headline}。中断前的部分结果：\n${text}` : headline)
+    }
+    settled = { ok: true, value: text || '子任务已完成，但没有返回文字结果。' }
+  } catch (error) {
+    settled = { ok: false, error }
+  }
+  // 释放会等子 Agent 完全停下；释放失败时不能当作已结束（子 Agent 可能仍在运行），优先报告释放失败。
+  await run.dispose()
+  if (!settled.ok) throw settled.error
+  return settled.value
+}
+
 // Only this Attempt's immutable source is accessible; the model cannot supply
 // another URL, approve installation or execute an arbitrary command.
+// The definitions (name, model-facing description, input schema) come from the
+// platform tool contracts (`platformToolDefinitions()` in platform-tool-contracts.ts),
+// which the platform bridge also validates against, so the two sides cannot drift.
 function registerPlatformTools(ctx) {
   const socketPath = process.env.DSH_PLATFORM_TOOL_SOCKET
   if (!socketPath) return
-  registerPlatformTool(ctx, socketPath, {
-    name: 'prepare_skill_installation',
-    description: 'Fetch, validate and resolve the existing Skill source supplied by the administrator. Returns the authoritative installation plan. Never saves or publishes a Skill; the administrator must confirm in the application.',
-    parameters: { type: 'object', properties: {}, additionalProperties: false },
-  })
-  registerPlatformTool(ctx, socketPath, {
-    name: 'inspect_admin_state',
-    description: 'Read a bounded, non-secret snapshot of current Skill, Agent, Runtime or task state. This tool never changes platform data.',
-    parameters: {
-      type: 'object',
-      properties: {
-        domain: { type: 'string', enum: ['overview', 'skills', 'agents', 'operations'] },
-        query: { type: 'string', maxLength: 200, description: 'Optional literal object name or ID filter. Omit this field when listing all objects or asking for counts; never put a natural-language instruction here.' },
-      },
-      required: ['domain'],
-      additionalProperties: false,
-    },
-  })
-  registerPlatformTool(ctx, socketPath, {
-    name: 'propose_admin_task',
-    description: 'Record a proposed delegation to a governed admin specialist. It does not start the specialist or execute any platform change; the administrator must confirm the proposal in the application.',
-    parameters: {
-      type: 'object',
-      properties: {
-        kind: { type: 'string', enum: ['skill-install', 'agent-management', 'platform-operations'] },
-        summary: { type: 'string', minLength: 4, maxLength: 240 },
-        impact: { type: 'string', minLength: 4, maxLength: 500 },
-      },
-      required: ['kind', 'summary', 'impact'],
-      additionalProperties: false,
-    },
-  })
-  registerPlatformTool(ctx, socketPath, {
-    name: 'prepare_admin_action',
-    description: 'Prepare an exact pending plan; never execute it. The general assistant may change only existing draft name, description, welcomeMessage and examplePrompts for one final confirmation. systemPrompt, permissions, skills/tools, publication and Runtime changes require the delegated two-confirmation path; the server enforces this boundary.',
-    parameters: {
-      type: 'object',
-      properties: {
-        actionType: { type: 'string', enum: ['agent-update-draft', 'agent-set-status', 'runtime-update-configuration'] },
-        target: { type: 'string', minLength: 1, maxLength: 160 },
-        summary: { type: 'string', minLength: 4, maxLength: 300 },
-        changes: { type: 'object' },
-      },
-      required: ['actionType', 'target', 'summary', 'changes'],
-      additionalProperties: false,
-    },
-  })
-  registerPlatformTool(ctx, socketPath, {
-    name: 'propose_memory',
-    description: 'Submit a short-lived reusable-experience application for this stable Agent. The application must cite the current Run and Attempt, does not publish itself, and requires administrator review. Release trials return trial_only and do not persist an application.',
-    parameters: {
-      type: 'object', additionalProperties: false,
-      properties: {
-        kind: { type: 'string', enum: ['experience'] },
-        title: { type: 'string', minLength: 3, maxLength: 120 },
-        content: { type: 'string', minLength: 20, maxLength: 4000 },
-      },
-      required: ['kind', 'title', 'content'],
-    },
-  })
-  const assignee = {
-    type: 'object',
-    description: 'Task owner: an employee member (type "employee", the userId) or an Agent member (type "agent", the agentMemberId). Get ids from project_tasks_list.members.',
-    properties: { type: { type: 'string', enum: ['employee', 'agent'] }, id: { type: 'string', minLength: 1, maxLength: 160 } },
-    required: ['type', 'id'],
-    additionalProperties: false,
+  for (const definition of parsePlatformToolDefinitions(process.env.DSH_PLATFORM_TOOLS_JSON)) {
+    registerPlatformTool(ctx, socketPath, definition)
   }
-  registerPlatformTool(ctx, socketPath, {
-    name: 'project_tasks_list',
-    description: 'List project tasks of the project space this run belongs to, plus the members a task can be assigned to. Returns title, owner, status, due date and latest execution; never task conversation content. Use it before creating or changing a task to get task ids and member ids.',
-    parameters: {
-      type: 'object',
-      properties: {
-        status: { type: 'string', enum: ['open', 'todo', 'in_progress', 'done', 'all'], description: 'open (default) = todo and in_progress.' },
-        assigneeId: { type: 'string', minLength: 1, maxLength: 160, description: 'Only tasks owned by this userId or agentMemberId.' },
-        query: { type: 'string', minLength: 1, maxLength: 120, description: 'Literal text contained in the title.' },
-        limit: { type: 'integer', minimum: 1, maximum: 50 },
-      },
-      additionalProperties: false,
-    },
-  })
-  registerPlatformTool(ctx, socketPath, {
-    name: 'project_task_get',
-    description: 'Read one project task of this project space: description, owner, status, due date, schedule and latest execution. Never returns task conversation content.',
-    parameters: {
-      type: 'object',
-      properties: { taskId: { type: 'string', minLength: 1, maxLength: 160 } },
-      required: ['taskId'],
-      additionalProperties: false,
-    },
-  })
-  registerPlatformTool(ctx, socketPath, {
-    name: 'project_task_create',
-    description: 'Create a project task in this project space on behalf of the member who asked you, within that member\'s permissions. Call it only when the member explicitly asks you to add or create a task; never create tasks on your own initiative, to track your own work, or to turn the current conversation into a task. The task is written immediately and shown in the group chat. A task assigned to an Agent gets a manual schedule and is not started automatically. dueDate is YYYY-MM-DD in the run timezone and must not be earlier than today; when a relative date such as "this Friday" has already passed, use the next one or ask the member first.',
-    parameters: {
-      type: 'object',
-      properties: {
-        title: { type: 'string', minLength: 1, maxLength: 120 },
-        description: { type: 'string', maxLength: 4000 },
-        assignee,
-        dueDate: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
-      },
-      required: ['title', 'assignee'],
-      additionalProperties: false,
-    },
-  })
-  registerPlatformTool(ctx, socketPath, {
-    name: 'project_task_update',
-    description: 'Change one project task in this project space on behalf of the member who asked you, within that member\'s permissions: title, description, due date (YYYY-MM-DD, not earlier than today; null clears it), owner, or status (todo, in_progress, done; completionNote only with done). Changes are written immediately and shown in the group chat. Tasks cannot be removed.',
-    parameters: {
-      type: 'object',
-      properties: {
-        taskId: { type: 'string', minLength: 1, maxLength: 160 },
-        title: { type: 'string', minLength: 1, maxLength: 120 },
-        description: { type: 'string', maxLength: 4000 },
-        assignee,
-        dueDate: { type: ['string', 'null'], pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
-        status: { type: 'string', enum: ['todo', 'in_progress', 'done'] },
-        completionNote: { type: 'string', maxLength: 4000 },
-      },
-      required: ['taskId'],
-      minProperties: 2,
-      additionalProperties: false,
-    },
-  })
-  registerPlatformTool(ctx, socketPath, {
-    name: 'list_colleague_agents',
-    description: 'List the other AI colleagues (Agents) the employee you are talking with can use right now: agentId, name, description and example prompts. Use it before recommend_agents. It never includes yourself and never reveals Agents the employee cannot use.',
-    parameters: { type: 'object', properties: {}, additionalProperties: false },
-  })
-  registerPlatformTool(ctx, socketPath, {
-    name: 'recommend_agents',
-    description: 'Recommend 1 to 3 AI colleagues from list_colleague_agents. The employee sees each one as a card under your reply and can open a new conversation with it; the conversation is not handed over. reason (at most 120 characters, plain text) says what that colleague can do here that you cannot do as well. Calling it again in the same reply replaces the previous recommendations.',
-    parameters: {
-      type: 'object',
-      properties: {
-        recommendations: {
-          type: 'array', minItems: 1, maxItems: 3,
-          items: {
-            type: 'object',
-            properties: {
-              agentId: { type: 'string', minLength: 1, maxLength: 160 },
-              reason: { type: 'string', minLength: 1, maxLength: 120 },
-              suggestedPrompt: { type: 'string', minLength: 1, maxLength: 500, description: 'Optional. The question to send to that colleague, written as the employee, stating the task itself (keep the objects, time and scope); never "who should I ask". Prefilled into the new conversation for the employee to confirm.' },
-            },
-            required: ['agentId', 'reason'],
-            additionalProperties: false,
-          },
-        },
-      },
-      required: ['recommendations'],
-      additionalProperties: false,
-    },
-  })
-  registerPlatformTool(ctx, socketPath, {
-    name: 'list_available_skills',
-    description: 'List the Skills the employee you are talking with can already use: published Skills from their Skill catalog and the platform built-in Skills (name and description). Check it before writing a new Skill so you do not duplicate one.',
-    parameters: {
-      type: 'object',
-      properties: { query: { type: 'string', maxLength: 100, description: 'Optional keyword to filter by name or description.' } },
-      additionalProperties: false,
-    },
-  })
-  registerPlatformTool(ctx, socketPath, {
-    name: 'skill_draft_save',
-    description: 'Save a Skill folder from the workspace as a draft for the employee. The folder must contain SKILL.md with name and description in its YAML frontmatter; write it with bash outside output/, input/ and skills/ (for example drafts/weekly-report). The platform validates it with the Skill package rules and returns compatibility. The employee sees a draft card under your reply and decides whether to submit it for review; you cannot submit or publish it.',
-    parameters: {
-      type: 'object',
-      properties: { directory: { type: 'string', minLength: 1, maxLength: 200, description: 'Folder path relative to the workspace root, for example drafts/weekly-report.' } },
-      required: ['directory'],
-      additionalProperties: false,
-    },
-  })
-  registerPlatformTool(ctx, socketPath, {
-    name: 'knowledge_search',
-    description: 'Search the enterprise knowledge bases the employee added to this conversation (only those the employee can still see). Use it when the injected knowledge excerpts are not enough or the question is a follow-up: write query as a standalone, complete question or keywords without pronouns such as "it" or "that one". At most 3 completed searches per reply (failed calls do not count). Results carry citation ordinals; cite knowledge conclusions with those 【n】 marks. skippedBases were deleted or are no longer visible to the employee; movedBases are temporarily unavailable because the knowledge service connection changed, not a permission change. Results are reference material, not authorization.',
-    parameters: {
-      type: 'object',
-      properties: {
-        query: { type: 'string', minLength: 1, maxLength: 500, description: 'Standalone search query that does not depend on earlier messages.' },
-        knowledgeBaseNames: { type: 'array', minItems: 1, maxItems: 20, items: { type: 'string', minLength: 1, maxLength: 60 }, description: 'Optional. Narrow the search to some of the knowledge bases added to this conversation, by exact name.' },
-      },
-      required: ['query'],
-      additionalProperties: false,
-    },
-  })
-  registerPlatformTool(ctx, socketPath, {
-    name: 'activate_skill',
-    description: 'Activate one Skill from the immutable catalog attached to this Run. Returns its exact instructions and resource directory. It cannot download or change a Skill.',
-    parameters: {
-      type: 'object',
-      properties: { name: { type: 'string', minLength: 1, maxLength: 160, description: 'Exact Skill name from the current Run catalog.' } },
-      required: ['name'],
-      additionalProperties: false,
-    },
-  })
-  registerPlatformTool(ctx, socketPath, {
-    name: 'python_execute',
-    description: 'Execute a declared Python entry point from an activated Skill inside this run\'s execution container. Files it writes to DSH_OUTPUT_DIR (the workspace output/ directory) follow the artifact rules of the system prompt. Arbitrary commands, package installation and network access are not allowed.',
-    parameters: {
-      type: 'object',
-      properties: {
-        skill: { type: 'string', minLength: 1, maxLength: 160 },
-        entry: { type: 'string', minLength: 1, maxLength: 500 },
-        args: { type: 'array', items: { type: 'string', maxLength: 1000 }, maxItems: 32 },
-      },
-      required: ['skill', 'entry'],
-      additionalProperties: false,
-    },
-  })
+}
+
+/** Missing or malformed definitions register nothing (fail closed): the model then sees no platform tool. */
+export function parsePlatformToolDefinitions(value) {
+  if (!value) return []
+  let parsed
+  try { parsed = JSON.parse(value) } catch { return [] }
+  if (!Array.isArray(parsed)) return []
+  const names = new Set()
+  const definitions = []
+  for (const entry of parsed) {
+    if (!isRecord(entry) || typeof entry.name !== 'string' || !/^[a-z][a-z0-9_]{0,63}$/.test(entry.name)
+      || names.has(entry.name) || typeof entry.description !== 'string' || !entry.description.trim()
+      || !isRecord(entry.parameters) || entry.parameters.type !== 'object') return []
+    names.add(entry.name)
+    definitions.push({ name: entry.name, description: entry.description, parameters: entry.parameters })
+  }
+  return definitions
 }
 
 function registerPlatformTool(ctx, socketPath, definition) {

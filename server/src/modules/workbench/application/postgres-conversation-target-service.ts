@@ -1,3 +1,4 @@
+import { tenantId } from '../../../domain/tenant.ts'
 import type { DatabaseClient } from '../../../infrastructure/postgres/database.ts'
 import { notFound } from '../../../domain/request-errors.ts'
 import {
@@ -18,7 +19,6 @@ import {
 import { readableWorkspacePredicate } from './postgres-workspace-service.ts'
 import { markMentionNotificationsRead } from '../../notification/user-notification-writer.ts'
 
-const tenantId = 'tenant-dsh-work'
 
 /** 当前员工可用的 AI 同事（与 AI 同事页、新对话同一口径：已发布、角色可见、执行身份有效）。 */
 export interface WorkbenchAgentDirectory {
@@ -97,7 +97,7 @@ export class PostgresConversationTargetService implements ConversationTargetStor
       ),
       targets as (
         select t.type, t.id, t.last_active_at,
-               coalesce(cur.name, ag.name) as name, coalesce(cur.description, ag.description, '') as description
+               coalesce(cur.agent_spec #>> '{metadata,name}', ag.name) as name, coalesce(cur.agent_spec #>> '{metadata,description}', ag.description, '') as description
           from agent_targets t
           join agents ag on ag.tenant_id = ${tenantId} and ag.id = t.id
           left join agent_versions cur on cur.tenant_id = ag.tenant_id and cur.id = ag.active_version_id
@@ -111,7 +111,7 @@ export class PostgresConversationTargetService implements ConversationTargetStor
              case when t.type = 'group' then (
                select array_agg(member.display_name order by member.rank, member.joined_at, member.user_id)
                  from (select u.display_name, m.joined_at, m.user_id,
-                              case m.member_role when 'owner' then 0 when 'admin' then 1 else 2 end as rank
+                              case m.member_role when 'owner' then 0 else 1 end as rank
                          from workspace_members m
                          join users u on u.tenant_id = m.tenant_id and u.id = m.user_id
                         where m.tenant_id = ${tenantId} and m.workspace_id = t.id
@@ -199,7 +199,7 @@ export class PostgresConversationTargetService implements ConversationTargetStor
     const cursor = input.cursor ? decodeTargetCursor(input.cursor) : null
     const sql = this.database
     const [agent] = await sql<Array<{ id: string; name: string; description: string; activeVersionId: string | null; version: string | null }>>`
-      select ag.id, coalesce(cur.name, ag.name) as name, coalesce(cur.description, ag.description, '') as description,
+      select ag.id, coalesce(cur.agent_spec #>> '{metadata,name}', ag.name) as name, coalesce(cur.agent_spec #>> '{metadata,description}', ag.description, '') as description,
              ag.active_version_id as "activeVersionId", cur.version
         from agents ag
         left join agent_versions cur on cur.tenant_id = ag.tenant_id and cur.id = ag.active_version_id
