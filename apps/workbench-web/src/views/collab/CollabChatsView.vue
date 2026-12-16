@@ -37,6 +37,14 @@ function openAgentSession(id: string, sessionId: string) {
   void router.replace({ name: 'collab-agent-chat', params: { agentId: id }, query: { session: sessionId } })
 }
 
+/** 链接定位的那段对话被移除后去掉定位参数，刷新页面时不再去找它。 */
+function clearFocusedSession(sessionId: string) {
+  if (focusSessionId.value !== sessionId) return
+  const query = { ...route.query }
+  delete query.session
+  void router.replace({ query })
+}
+
 function clearSkill() {
   const query = { ...route.query }
   delete query.skill
@@ -169,6 +177,7 @@ onBeforeUnmount(() => {
         :skill-id="skillId"
         @skill-cleared="clearSkill"
         @open-agent="openAgentSession"
+        @session-removed="clearFocusedSession"
         @back="router.push({ name: 'collab-chats' })"
       />
       <CollabGroupPage

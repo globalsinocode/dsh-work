@@ -9,6 +9,7 @@ import { useContentStore } from '@/stores/content'
 import { useTaskStore } from '@/stores/tasks'
 import type { AgentConversation, AgentConversationSegment, TaskResult, TaskRun } from '@/types/domain'
 import TaskComposer from '@/components/TaskComposer.vue'
+import { notifyActionFailure } from '@/utils/feedback'
 import CollabAgentChat from './CollabAgentChat.vue'
 
 const api = vi.hoisted(() => ({
@@ -21,7 +22,13 @@ const api = vi.hoisted(() => ({
   getKnowledgeStatus: vi.fn(),
   getSessionKnowledgeBases: vi.fn(),
   listAppShortcuts: vi.fn(),
+  deleteSession: vi.fn(),
 }))
+const messageBox = vi.hoisted(() => ({ confirm: vi.fn() }))
+vi.mock('element-plus', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('element-plus')>()
+  return { ...actual, ElMessageBox: { ...actual.ElMessageBox, confirm: messageBox.confirm } }
+})
 vi.mock('@/api/client', () => ({ workbenchApi: api }))
 vi.mock('@/utils/feedback', () => ({ notifyActionFailure: vi.fn(), downloadArtifactFile: vi.fn() }))
 
@@ -82,6 +89,8 @@ describe('CollabAgentChat (S5c 单聊)', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     Object.values(api).forEach(fn => fn.mockReset())
+    messageBox.confirm.mockReset().mockResolvedValue('confirm')
+    vi.mocked(notifyActionFailure).mockReset()
     api.listConversationTargets.mockResolvedValue({ items: [], nextCursor: null })
     api.getRun.mockImplementation(async (id: string) => run(id, id === 'r-new' ? 's-new' : 's-old', id === 'r-new' ? '本周' : '上周'))
     const auth = useAuthStore()
@@ -158,6 +167,114 @@ describe('CollabAgentChat (S5c 单聊)', () => {
     expect(create).not.toHaveBeenCalled()
     expect(confirm).toHaveBeenCalled()
     expect(api.getAgentConversation).toHaveBeenCalledTimes(2)
+  })
+
+  it('removes one session from its divider after confirmation and refetches the continue target', async () => {
+    api.getAgentConversation
+      .mockResolvedValueOnce(conversation())
+      .mockResolvedValueOnce(conversation({ items: [segment('s-old', 'r-old', '上周库存', '2026-10-15T09:00:00.000Z')], continueSessionId: null }))
+    api.deleteSession.mockResolvedValue({ sessionId: 's-new', title: '本周库存', archived: true })
+    const wrapper = await mountChat()
+    await wrapper.get('[aria-label="移除对话：本周库存"]').trigger('click')
+    await flushPromises()
+    expect(messageBox.confirm).toHaveBeenCalledWith(expect.stringContaining('不是物理删除'), '移除对话？', expect.anything())
+    expect(api.deleteSession).toHaveBeenCalledWith('s-new')
+    expect(wrapper.findAll('.collab-segment').map(item => item.attributes('data-session-id'))).toEqual(['s-old'])
+    expect(api.getAgentConversation).toHaveBeenCalledTimes(2)
+    expect(api.listConversationTargets).toHaveBeenCalled()
+    expect(wrapper.emitted('session-removed')).toEqual([['s-new']])
+    // 移除的是续写目标：下一条消息开启新会话，不再续写已移除的会话。
+    const store = useTaskStore()
+    const create = vi.spyOn(store, 'createTask').mockResolvedValue(run('r-first', 's-first', '你好'))
+    const start = vi.spyOn(store, 'startRunWithSessionFiles')
+    await submit(wrapper, '你好')
+    expect(create).toHaveBeenCalled()
+    expect(start).not.toHaveBeenCalled()
+  })
+
+  it('stops continuing a removed session even when the refresh after removal fails', async () => {
+    api.getAgentConversation.mockResolvedValueOnce(conversation()).mockRejectedValueOnce(new Error('网络失败'))
+    api.deleteSession.mockResolvedValue({ sessionId: 's-new', title: '本周库存', archived: true })
+    const wrapper = await mountChat()
+    await wrapper.get('[aria-label="移除对话：本周库存"]').trigger('click')
+    await flushPromises()
+    expect(notifyActionFailure).toHaveBeenCalledWith('刷新对话', expect.any(String), expect.any(Error), expect.any(String))
+    const store = useTaskStore()
+    const create = vi.spyOn(store, 'createTask').mockResolvedValue(run('r-first', 's-first', '你好'))
+    const start = vi.spyOn(store, 'startRunWithSessionFiles')
+    api.getAgentConversation.mockResolvedValue(conversation({ items: [segment('s-old', 'r-old', '上周库存', '2026-10-15T09:00:00.000Z')], continueSessionId: null }))
+    await submit(wrapper, '你好')
+    expect(create).toHaveBeenCalled()
+    expect(start).not.toHaveBeenCalled()
+  })
+
+  it('does not bring a removed session back when an earlier refresh arrives late', async () => {
+    let resolveStale: (value: AgentConversation) => void = () => undefined
+    api.getAgentConversation
+      .mockResolvedValueOnce(conversation())
+      // 移除第一段后的刷新迟迟不回，期间又移除了第二段。
+      .mockReturnValueOnce(new Promise<AgentConversation>(resolve => { resolveStale = resolve }))
+      .mockResolvedValueOnce(conversation({ items: [], continueSessionId: null }))
+    api.deleteSession.mockImplementation(async (sessionId: string) => ({ sessionId, title: '', archived: true }))
+    const wrapper = await mountChat()
+    await wrapper.get('[aria-label="移除对话：本周库存"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[aria-label="移除对话：上周库存"]').trigger('click')
+    await flushPromises()
+    resolveStale(conversation({ items: [segment('s-old', 'r-old', '上周库存', '2026-10-15T09:00:00.000Z')], continueSessionId: 's-old' }))
+    await flushPromises()
+    expect(wrapper.findAll('.collab-segment')).toHaveLength(0)
+    const store = useTaskStore()
+    const create = vi.spyOn(store, 'createTask').mockResolvedValue(run('r-first', 's-first', '你好'))
+    const start = vi.spyOn(store, 'startRunWithSessionFiles')
+    await submit(wrapper, '你好')
+    expect(create).toHaveBeenCalled()
+    expect(start).not.toHaveBeenCalled()
+  })
+
+  it('does not offer removal while a message is being sent', async () => {
+    api.getAgentConversation.mockResolvedValue(conversation())
+    const store = useTaskStore()
+    let finish: (task: TaskRun) => void = () => undefined
+    vi.spyOn(store, 'startRunWithSessionFiles').mockReturnValue(new Promise<TaskRun>(resolve => { finish = resolve }))
+    vi.spyOn(store, 'subscribe').mockImplementation(() => undefined)
+    const wrapper = await mountChat()
+    wrapper.findComponent(TaskComposer).vm.$emit('submit', { prompt: '再看看', files: [], workspaceId: '', mentions: [], confirm: vi.fn() })
+    await flushPromises()
+    expect(wrapper.get('[aria-label="移除对话：本周库存"]').attributes('disabled')).toBeDefined()
+    finish(run('r-next', 's-new', '再看看'))
+    await flushPromises()
+    expect(wrapper.get('[aria-label="移除对话：本周库存"]').attributes('disabled')).toBeUndefined()
+  })
+
+  it('keeps the session when the removal is not confirmed', async () => {
+    api.getAgentConversation.mockResolvedValue(conversation())
+    messageBox.confirm.mockRejectedValue('cancel')
+    const wrapper = await mountChat()
+    await wrapper.get('[aria-label="移除对话：上周库存"]').trigger('click')
+    await flushPromises()
+    expect(api.deleteSession).not.toHaveBeenCalled()
+    expect(wrapper.findAll('.collab-segment')).toHaveLength(2)
+  })
+
+  it('reports a failed removal and keeps the session', async () => {
+    api.getAgentConversation.mockResolvedValue(conversation())
+    api.deleteSession.mockRejectedValue(new Error('仍有运行正在执行'))
+    const wrapper = await mountChat()
+    await wrapper.get('[aria-label="移除对话：上周库存"]').trigger('click')
+    await flushPromises()
+    expect(notifyActionFailure).toHaveBeenCalledWith('移除对话', '上周库存', expect.any(Error))
+    expect(wrapper.findAll('.collab-segment')).toHaveLength(2)
+  })
+
+  it('does not offer removal while a run of the session is still active', async () => {
+    api.getAgentConversation.mockResolvedValue(conversation())
+    api.getRun.mockImplementation(async (id: string) => ({
+      ...run(id, id === 'r-new' ? 's-new' : 's-old', id), status: id === 'r-new' ? 'running' : 'succeeded',
+    }))
+    const wrapper = await mountChat()
+    expect(wrapper.get('[aria-label="移除对话：本周库存"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('[aria-label="移除对话：上周库存"]').attributes('disabled')).toBeUndefined()
   })
 
   it('opens a new session when nothing can be continued', async () => {
