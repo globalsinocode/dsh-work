@@ -251,6 +251,8 @@ Run 和 Attempt 的普通状态转换不能从终态回退。只有失败或取�
 
 ## 迁移入口
 
+**下游占用的编号：** `0183`～`0187` 已由下游 fork `globalsinocode/dsh-work` 使用（2026-12-16 同步：下游原 0150～0153 改号为 0183～0186，另加 0187），上游不得使用，下一个上游迁移从 `0188` 开始。
+
 - [基础模型](../../server/migrations/0001_m2_platform.sql) 与后续运行、能力和文件迁移。
 - [对象授权](../../server/migrations/0010_m4_authorization.sql)、[个人空间](../../server/migrations/0013_m5_personal_workspaces.sql)、[团队空间授权](../../server/migrations/0022_team_workspace_authorization.sql)。
 - [服务端 Session](../../server/migrations/0014_m6_ai_hub_sso.sql)、[本地授权](../../server/migrations/0016_identity_owned_authorization.sql)、[业务员工](../../server/migrations/0017_business_user_directory.sql)、[升级对账](../../server/migrations/0018_fail_closed_directory_reconciliation.sql)、[独立账号](../../server/migrations/0077_local_identity.sql)。
