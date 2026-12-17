@@ -77,7 +77,7 @@ onMounted(async () => {
   <section v-if="visible || error" ref="section" class="panel settings-section dingtalk-settings" aria-label="钉钉">
     <div class="settings-section__heading">
       <span><el-icon><Iphone /></el-icon></span>
-      <div><h2>钉钉</h2><p>绑定钉钉后，可以在钉钉中收到 dsh-work 的提醒，并在钉钉内打开 dsh-work 时无需登录。</p></div>
+      <h2>钉钉</h2>
     </div>
     <div class="dingtalk-settings__body">
       <p v-if="error" role="alert" class="dingtalk-settings__error">{{ error }} <el-button link type="primary" @click="load">重试</el-button></p>
@@ -125,7 +125,6 @@ onMounted(async () => {
 .settings-section__heading { display: flex; align-items: center; gap: 11px; padding: 16px 18px; border-bottom: 1px solid var(--dsh-color-border); }
 .settings-section__heading > span { display: grid; width: 34px; height: 34px; flex: 0 0 auto; place-items: center; border-radius: 9px; color: #315dc4; background: #edf3ff; }
 .settings-section__heading h2 { margin: 0; color: var(--dsh-color-ink); font-size: var(--dsh-font-size-body); }
-.settings-section__heading p { margin: 4px 0 0; color: var(--dsh-color-muted); font-size: var(--dsh-font-size-badge); }
 .dingtalk-settings__body { display: grid; gap: 12px; padding: 16px 18px 18px; font-size: var(--dsh-font-size-caption); color: #344054; line-height: 1.7; }
 .dingtalk-settings__body p, .dingtalk-settings__body h3, .dingtalk-settings__body ol { margin: 0; }
 .dingtalk-settings__body h3 { font-size: var(--dsh-font-size-body); color: var(--dsh-color-ink); }

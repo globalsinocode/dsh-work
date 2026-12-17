@@ -2,7 +2,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 
-import { DEEPSEEK_WEB_SEARCH_MODEL, deepSeekSearchEndpoint, isDeepSeekOfficialBaseUrl } from '../../domain/deepseek-official.ts'
+import { DEEPSEEK_WEB_SEARCH_MODEL, deepSeekSearchEndpoint, supportsDeepSeekWebSearch } from '../../domain/deepseek-official.ts'
 import { classifyAttemptModelFailure, type ModelFailureCode } from './model-gateway-failure.ts'
 import { SseResponseRestorer, applyRequestTexts, collectRequestTexts, requestHasImage, restoreJsonResponse } from './model-gateway-redaction.ts'
 import { UsageAccumulator } from './model-gateway-usage.ts'
@@ -267,8 +267,8 @@ export class ModelGateway {
       await rejectRecorded(403, 'MODEL_ROUTE_UNAVAILABLE', '请求的模型与本次运行的模型路由不符', modelKey)
       return
     }
-    // 数据防护方案 D12：只为 DeepSeek 官方的这一个搜索接口透传，且只放行插件的搜索模型。
-    if (endpoint === 'search' && (!isDeepSeekOfficialBaseUrl(binding.route.baseUrl) || requestedModel !== DEEPSEEK_WEB_SEARCH_MODEL)) {
+    // 数据防护方案 D12：只为 DeepSeek 官方或 DeepSeek 模型路由的这一个搜索接口透传，且只放行插件的搜索模型。
+    if (endpoint === 'search' && (!supportsDeepSeekWebSearch(binding.route) || requestedModel !== DEEPSEEK_WEB_SEARCH_MODEL)) {
       await rejectRecorded(403, 'MODEL_ROUTE_UNAVAILABLE', '本次运行的模型路由不支持联网搜索', modelKey)
       return
     }

@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>dsh-work 员工编号与历史对话跳转原型</title>
+  <style>
+    :root {
+      --bg: #f4f5f7; --surface: #fff; --border: #e4e8ef; --ink: #172033; --text: #344054;
+      --muted: #667085; --subtle: #98a2b3; --brand: #3564e8; --brand-soft: #edf2ff; --hl: #fff7e0;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif; background: var(--bg); color: var(--text); -webkit-font-smoothing: antialiased; }
+    button { font: inherit; }
+
+    .proto-bar { position: sticky; top: 0; z-index: 50; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; padding: 10px 18px; background: #1d2026; color: #eef0f3; font-size: 13px; }
+    .proto-bar strong { font-weight: 650; margin-right: auto; }
+    .seg { display: inline-flex; gap: 2px; padding: 3px; border-radius: 10px; background: rgb(255 255 255 / 8%); }
+    .seg button { border: 0; border-radius: 8px; padding: 6px 12px; background: transparent; color: #c3c8d0; cursor: pointer; }
+    .seg button[aria-pressed="true"] { background: #fff; color: #1d2026; }
+    .seg-label { color: #8b919b; }
+
+    .stage { display: flex; justify-content: center; padding: 28px 16px 60px; }
+    .device { position: relative; display: flex; overflow: hidden; background: var(--surface); border: 1px solid var(--border); border-radius: 14px; }
+    .device--desktop { width: min(1100px, 100%); height: 660px; }
+    .device--mobile { flex-direction: column-reverse; width: 375px; height: 760px; border-radius: 32px; border: 8px solid #1d2026; }
+
+    .rail { width: 56px; flex: none; display: flex; flex-direction: column; align-items: center; gap: 14px; padding: 14px 0; border-right: 1px solid var(--border); background: #f7f8fa; }
+    .rail i { width: 22px; height: 22px; border-radius: 6px; background: #d9dde5; }
+    .rail i:first-child { background: var(--brand); border-radius: 8px; margin-bottom: 8px; }
+    .tabbar { display: flex; justify-content: space-around; padding: 8px 0 14px; border-top: 1px solid var(--border); background: #f7f8fa; font-size: 11px; color: var(--muted); }
+    .tabbar span.on { color: var(--ink); font-weight: 600; }
+
+    .main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+    .head { display: flex; align-items: center; gap: 10px; height: 52px; flex: none; padding: 0 24px; border-bottom: 1px solid var(--border); }
+    .head h1 { margin: 0; font-size: 16px; color: var(--ink); }
+    .back { border: 0; background: none; padding: 4px 6px 4px 0; color: var(--muted); font-size: 18px; cursor: pointer; }
+    .body { flex: 1; overflow-y: auto; padding: 20px 24px; }
+    .device--mobile .head, .device--mobile .body { padding-left: 16px; padding-right: 16px; }
+
+    /* 用户中心 */
+    .card { border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
+    .card__head { display: flex; align-items: center; gap: 11px; padding: 14px 18px; border-bottom: 1px solid var(--border); }
+    .card__icon { display: grid; width: 32px; height: 32px; place-items: center; border-radius: 9px; background: var(--brand-soft); color: #315dc4; font-size: 15px; }
+    .card__head h2 { margin: 0; font-size: 14px; color: var(--ink); }
+    .card__head a { margin-left: auto; color: var(--brand); font-size: 13px; font-weight: 600; text-decoration: none; }
+    dl { display: grid; grid-template-columns: repeat(2, 1fr); gap: 0 24px; margin: 0; padding: 8px 18px 16px; }
+    .device--mobile dl { grid-template-columns: 1fr; }
+    dl div { padding: 11px 0; border-bottom: 1px solid #eef0f4; }
+    dt { color: var(--muted); font-size: 12px; }
+    dd { margin: 5px 0 0; color: var(--text); font-size: 13px; font-weight: 600; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-weight: 500; }
+    .uuid { color: #9aa1ad; font-size: 12px; word-break: break-all; }
+
+    /* 历史对话 */
+    .filters { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; }
+    .filters span { height: 32px; padding: 0 10px; border: 1px solid var(--border); border-radius: 6px; display: inline-flex; align-items: center; color: var(--subtle); font-size: 13px; }
+    .filters span:first-child { width: 240px; }
+    .device--mobile .filters span:first-child { width: 100%; }
+    .hist { margin: 0; padding: 0; list-style: none; }
+    .hist li { display: flex; align-items: center; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--border); }
+    .hist button.open { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; padding: 0; border: 0; background: none; text-align: left; cursor: pointer; color: inherit; }
+    .hist button.open:hover strong { color: var(--brand); }
+    .avatar { width: 36px; height: 36px; flex: none; display: grid; place-items: center; border-radius: 50%; color: #fff; font-size: 14px; font-weight: 600; }
+    .avatar--group { border-radius: 10px; }
+    .hist .copy { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+    .hist strong { color: var(--ink); font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .hist small { color: var(--muted); font-size: 12px; }
+    .hist small b { color: var(--text); font-weight: 600; }
+    .btn { height: 30px; padding: 0 12px; border: 1px solid var(--border); border-radius: 6px; background: #fff; color: var(--text); font-size: 13px; cursor: pointer; flex: none; }
+    .device--mobile .hist .avatar { display: none; }
+
+    /* 对话页（落地） */
+    .chat-head { display: flex; align-items: center; gap: 10px; }
+    .chat-head .avatar { width: 28px; height: 28px; font-size: 12px; }
+    .chat { display: flex; flex-direction: column; gap: 6px; }
+    .divider { display: flex; align-items: center; gap: 10px; margin: 14px 0 6px; color: var(--subtle); font-size: 12px; }
+    .divider::before, .divider::after { content: ""; flex: 1; height: 1px; background: var(--border); }
+    .segment { border-radius: 12px; padding: 6px 8px; transition: background 900ms ease; }
+    .segment.is-focus { background: var(--hl); }
+    .bubble { max-width: 76%; margin: 6px 0; padding: 10px 14px; border-radius: 14px; font-size: 13px; line-height: 1.6; }
+    .bubble--me { margin-left: auto; background: #eef1fd; }
+    .bubble--ai { background: #f5f6f8; }
+    .sender { margin: 2px 0 -2px; color: var(--muted); font-size: 12px; }
+    .composer { flex: none; margin: 0 24px 18px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 14px; color: var(--subtle); font-size: 13px; }
+    .device--mobile .composer { margin: 0 12px 12px; }
+    .ro { flex: none; margin: 0 24px 18px; padding: 10px 14px; border-radius: 10px; background: #f5f6f8; color: var(--muted); font-size: 13px; text-align: center; }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+  <div class="proto-bar">
+    <strong>员工编号与历史对话跳转</strong>
+    <span class="seg-label">页面</span>
+    <span class="seg" id="page-tabs"><button data-page="settings" aria-pressed="true">用户中心</button><button data-page="history" aria-pressed="false">历史对话</button></span>
+    <span class="seg-label" id="id-label">员工编号</span>
+    <span class="seg" id="id-tabs"><button data-id="now" aria-pressed="false">现状</button><button data-id="account" aria-pressed="true">A 登录账号</button><button data-id="none" aria-pressed="false">B 不显示</button></span>
+    <span class="seg-label">设备</span>
+    <span class="seg" id="device-tabs"><button data-device="desktop" aria-pressed="true">电脑</button><button data-device="mobile" aria-pressed="false">手机</button></span>
+  </div>
+
+  <div class="stage">
+    <div class="device device--desktop" id="device">
+      <nav class="rail" id="rail"><i></i><i></i><i></i><i></i><i></i><i></i></nav>
+      <div class="tabbar" id="tabbar" hidden><span>对话</span><span>通讯录</span><span>知识库</span><span class="on">我的</span></div>
+      <main class="main" id="main"></main>
+    </div>
+  </div>
+
+<script>
+const AGENTS = {
+  general: { name: '通用助手', color: '#3564e8' },
+  sales: { name: '销售分析师', color: '#16825d' },
+  travel: { name: '差旅审核', color: '#b54708' },
+}
+const SESSIONS = [
+  { id: 's1', title: 'hello', type: 'agent', agent: 'general', time: '5 分钟前', rounds: 3 },
+  { id: 's2', title: 'hello', type: 'agent', agent: 'sales', time: '1 小时前', rounds: 1 },
+  { id: 's3', title: '请分析附件里 2026 年前三季度的销售数据，按区域、产品、季度汇总销售额并计算…', type: 'group', group: '华东销售项目组', archived: true, time: '1 天前', rounds: 12 },
+  { id: 's4', title: '按差旅标准检查这批报销，列出有问题的记录和原因', type: 'agent', agent: 'travel', time: '3 天前', rounds: 2 },
+  { id: 's5', title: '周报：本周华东大区签约情况', type: 'group', group: '华东销售项目组', archived: true, time: '2026-12-08', rounds: 4 },
+]
+const state = { page: 'settings', id: 'account', device: 'desktop', open: null }
+const main = document.getElementById('main')
+
+function esc(text) { return String(text).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]) }
+function avatar(s) {
+  if (s.type === 'group') return `<span class="avatar avatar--group" style="background:#7a5af8">${esc(s.group[0])}</span>`
+  const a = AGENTS[s.agent]; return `<span class="avatar" style="background:${a.color}">${esc(a.name[0])}</span>`
+}
+function owner(s) { return s.type === 'group' ? `${s.group}${s.archived ? '（已归档）' : ''}` : AGENTS[s.agent].name }
+
+function renderSettings() {
+  const idRow = {
+    now: `<div><dt>员工编号</dt><dd class="mono uuid">user-af4795c0-0db5-47f7-a34c-60f4c6d3192c</dd></div>`,
+    account: `<div><dt>登录账号</dt><dd class="mono">13100000000</dd></div>`,
+    none: '',
+  }[state.id]
+  main.innerHTML = `
+    <header class="head"><h1>用户中心</h1></header>
+    <div class="body">
+      <section class="card">
+        <div class="card__head"><span class="card__icon">👤</span><h2>企业身份</h2><a href="#" onclick="return false">修改密码</a></div>
+        <dl>
+          <div><dt>姓名</dt><dd>Ethan Cole</dd></div>
+          ${idRow}
+          <div><dt>部门</dt><dd>供应链中心</dd></div>
+          <div><dt>角色</dt><dd>普通员工</dd></div>
+        </dl>
+      </section>
+    </div>`
+}
+
+function renderHistory() {
+  main.innerHTML = `
+    <header class="head"><h1>历史对话</h1></header>
+    <div class="body">
+      <div class="filters"><span>搜索对话标题</span><span>全部对话 ⌄</span></div>
+      <ul class="hist">
+        ${SESSIONS.map(s => `
+          <li>
+            <button class="open" data-open="${s.id}">${avatar(s)}
+              <span class="copy"><strong>${esc(s.title)}</strong><small><b>${esc(owner(s))}</b> · ${s.time} · ${s.rounds} 轮</small></span>
+            </button>
+            <button class="btn">移除</button>
+          </li>`).join('')}
+      </ul>
+    </div>`
+  main.querySelectorAll('[data-open]').forEach(b => b.addEventListener('click', () => { state.open = b.dataset.open; render() }))
+}
+
+function renderChat() {
+  const s = SESSIONS.find(x => x.id === state.open)
+  const name = owner(s)
+  const peers = s.type === 'group' ? SESSIONS.filter(x => x.type === 'group' && x.group === s.group) : SESSIONS.filter(x => x.type === 'agent' && x.agent === s.agent)
+  const earlier = { id: 'x', title: '上个月的问题', time: '2026-11-20' }
+  const segments = [earlier, ...peers.slice().reverse()]
+  main.innerHTML = `
+    <header class="head"><button class="back" aria-label="返回历史对话">‹</button><span class="chat-head">${avatar(s)}<h1>${esc(name)}</h1></span></header>
+    <div class="body" id="chat-body"><div class="chat">
+      ${segments.map(seg => `
+        <div class="divider">${seg.time}</div>
+        <section class="segment" data-seg="${seg.id}">
+          ${s.type === 'group' ? '<p class="sender">林岚</p>' : ''}
+          <div class="bubble bubble--me">${esc(seg.title)}</div>
+          <div class="bubble bubble--ai">${seg.id === 'x' ? '……' : '已按要求完成，详见下方结果。'}</div>
+        </section>`).join('')}
+    </div></div>
+    ${s.archived ? '<div class="ro">群组已归档</div>' : '<div class="composer">发消息…</div>'}`
+  main.querySelector('.back').addEventListener('click', () => { state.open = null; render() })
+  const target = main.querySelector(`[data-seg="${s.id}"]`)
+  requestAnimationFrame(() => {
+    const body = main.querySelector('#chat-body')
+    body.scrollTop = target.offsetTop - body.offsetTop - (body.clientHeight - target.offsetHeight) / 2
+    target.classList.add('is-focus')
+    setTimeout(() => target.classList.remove('is-focus'), 1600)
+  })
+}
+
+function render() {
+  const device = document.getElementById('device')
+  device.className = `device device--${state.device}`
+  document.getElementById('rail').hidden = state.device === 'mobile'
+  document.getElementById('tabbar').hidden = state.device !== 'mobile'
+  document.getElementById('id-tabs').hidden = document.getElementById('id-label').hidden = state.page !== 'settings'
+  for (const [group, key] of [['page-tabs', 'page'], ['id-tabs', 'id'], ['device-tabs', 'device']]) {
+    document.querySelectorAll(`#${group} button`).forEach(b => b.setAttribute('aria-pressed', String(b.dataset[key] === state[key])))
+  }
+  if (state.page === 'settings') renderSettings()
+  else if (state.open) renderChat()
+  else renderHistory()
+}
+document.querySelectorAll('#page-tabs button').forEach(b => b.addEventListener('click', () => { state.page = b.dataset.page; state.open = null; render() }))
+document.querySelectorAll('#id-tabs button').forEach(b => b.addEventListener('click', () => { state.id = b.dataset.id; render() }))
+document.querySelectorAll('#device-tabs button').forEach(b => b.addEventListener('click', () => { state.device = b.dataset.device; render() }))
+render()
+</script>
+</body>
+</html>

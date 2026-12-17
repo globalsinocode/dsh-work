@@ -30,6 +30,8 @@ interface ValidatedSession {
   subject: string
   mustChangePassword: boolean
   provider: 'local-password' | 'dingtalk' | 'mobile-app'
+  /** 本人的登录账号（手机号或邮箱）；只有钉钉身份、没有密码凭据时为 null。 */
+  loginAccount: string | null
   /** 会话行上记录的授权版本；与当前版本不同时立即回写。 */
   sessionAuthorizationVersion: number
   /** `last_seen_at` 已超过节流间隔，需要回写。 */
@@ -310,6 +312,7 @@ export class LocalAuthService {
       audience, applicationId: settings.applicationId, sessionHash,
       userId: session.userId, subject: session.subject, ...authorization,
       identityProvider: session.provider,
+      loginAccount: session.loginAccount,
     }
     markVerifiedIdentity(identity, {
       userId: identity.userId,
@@ -330,6 +333,7 @@ export class LocalAuthService {
     const [session] = await this.database<AuthenticatedSessionRow[]>`
       select s.user_id as "userId", u.external_subject as subject,
              coalesce(c.must_change_password, false) as "mustChangePassword",
+             c.username as "loginAccount",
              s.authentication_provider as provider,
              s.authorization_version as "sessionAuthorizationVersion",
              s.last_seen_at < now() - make_interval(secs => ${lastSeenThrottleSeconds}) as "lastSeenStale",

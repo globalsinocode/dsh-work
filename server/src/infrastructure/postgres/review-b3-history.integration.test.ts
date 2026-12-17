@@ -38,7 +38,9 @@ test('current membership is filtered before paging, including archived read acce
   assert.equal(all.status, 200)
   assert.deepEqual(new Set(all.body.data.items.map((s: {sessionId:string}) => s.sessionId)), new Set([p.id,t.id]))
   const team = all.body.data.items.find((s:{sessionId:string}) => s.sessionId === t.id)
-  assert.equal(team.workspaceType, 'team'); assert.equal(team.canContinue, false)
+  assert.equal(team.workspaceType, 'team'); assert.equal(team.canContinue, false); assert.equal(team.agent, null)
+  const personal = all.body.data.items.find((s:{sessionId:string}) => s.sessionId === p.id)
+  assert.equal(personal.agent.id, 'agent-dsh-work-assistant'); assert.equal(typeof personal.agent.name, 'string')
   await f.db.client`delete from workspace_members where workspace_id = ${teamId} and user_id = 'U00001'`
   const removed = await f.api(`/sessions?scope=all&query=${encodeURIComponent('B3边界')}&limit=1`)
   assert.equal(removed.status, 200)

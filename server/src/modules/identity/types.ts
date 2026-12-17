@@ -27,6 +27,8 @@ export interface RequestIdentity {
   dataScopes: string[]
   authorizationVersion: number
   identityProvider: IdentityProvider
+  /** 本人的登录账号，用户中心展示；测试身份与只有钉钉身份的账号没有。 */
+  loginAccount?: string | null
 }
 
 export type ApiAuthenticator = (

@@ -203,7 +203,7 @@ Commit 为 `76fda729799fe9b3848dbe2c211d4b231032b81e`；第 8 节会用目标发
 进行严格比对和真实 ACP 握手。“已经安装 DSH”不等于版本一定兼容；不一致时先停止并按
 [Runtime 交付基线](dsh-runtime-delivery.md)安排独立升级，不能在现有目录直接拉取最新版。
 模型厂商密钥不再放在 `DSH_HOME`：部署后由管理员在管理端“模型管理”为默认路由的 Provider 录入
-API Key（以 `DSH_CREDENTIAL_MASTER_KEY` 加密保存），模型请求经平台模型网关转发；录入前所有 Agent 运行以 `MODEL_CREDENTIAL_INVALID` 失败。联网搜索只在默认路由的 Provider 为 DeepSeek 官方时可用。不要复制其他人员的
+API Key（以 `DSH_CREDENTIAL_MASTER_KEY` 加密保存），模型请求经平台模型网关转发；录入前所有 Agent 运行以 `MODEL_CREDENTIAL_INVALID` 失败。联网搜索只在默认路由为 DeepSeek 官方或 DeepSeek 模型时可用；经中转站接入时，中转站须转发 `/anthropic/v1/messages` 并接受模型 `deepseek-v4-flash`，Provider 须登记为外部厂商（登记为内部部署时搜索词不经遮盖）。按模型名判断：百炼、硅基流动等平台托管的 DeepSeek 模型不支持该接口，设为默认路由时联网搜索会失败。不要复制其他人员的
 整个 DSH 配置目录，也不能把仅通过握手的环境记录为业务验收通过。
 
 备份目录必须确实位于 NAS/另一台机器。可在已有的异机挂载卷中准备 dsh-work
