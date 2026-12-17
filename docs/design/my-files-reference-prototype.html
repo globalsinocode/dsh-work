@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>dsh-work 从我的文件选择原型</title>
+  <style>
+    :root {
+      --bg: #f4f5f7; --surface: #fff; --border: #e4e8ef; --ink: #172033; --text: #344054;
+      --muted: #667085; --subtle: #98a2b3; --brand: #3564e8; --brand-soft: #edf2ff; --danger: #c4323f;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif; background: var(--bg); color: var(--text); -webkit-font-smoothing: antialiased; }
+    button { font: inherit; color: inherit; }
+
+    .proto-bar { position: sticky; top: 0; z-index: 50; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; padding: 10px 18px; background: #1d2026; color: #eef0f3; font-size: 13px; }
+    .proto-bar strong { font-weight: 650; margin-right: auto; }
+    .seg { display: inline-flex; gap: 2px; padding: 3px; border-radius: 10px; background: rgb(255 255 255 / 8%); }
+    .seg button { border: 0; border-radius: 8px; padding: 6px 12px; background: transparent; color: #c3c8d0; cursor: pointer; }
+    .seg button[aria-pressed="true"] { background: #fff; color: #1d2026; }
+    .seg-label { color: #8b919b; }
+    .proto-reset { border: 1px solid rgb(255 255 255 / 18%); border-radius: 8px; padding: 6px 12px; background: transparent; color: #c3c8d0; cursor: pointer; }
+
+    .stage { display: flex; justify-content: center; padding: 28px 16px 60px; }
+    .device { position: relative; display: flex; overflow: hidden; background: var(--surface); border: 1px solid var(--border); border-radius: 14px; }
+    .device--desktop { width: min(1100px, 100%); height: 680px; }
+    .device--mobile { width: 375px; height: 760px; border-radius: 32px; border: 8px solid #1d2026; }
+    .rail { width: 56px; flex: none; display: flex; flex-direction: column; align-items: center; gap: 14px; padding: 14px 0; border-right: 1px solid var(--border); background: #f7f8fa; }
+    .rail i { width: 22px; height: 22px; border-radius: 6px; background: #d9dde5; }
+    .rail i:first-child { background: var(--brand); border-radius: 8px; margin-bottom: 8px; }
+    .device--mobile .rail { display: none; }
+
+    .main { flex: 1; min-width: 0; display: flex; flex-direction: column; position: relative; }
+    .head { display: flex; align-items: center; gap: 10px; height: 52px; flex: none; padding: 0 24px; border-bottom: 1px solid var(--border); }
+    .head h1 { margin: 0; font-size: 15px; color: var(--ink); }
+    .agent-av { width: 28px; height: 28px; display: grid; place-items: center; border-radius: 50%; background: var(--brand-soft); color: var(--brand); font-size: 14px; }
+    .thread { flex: 1; overflow-y: auto; padding: 20px 24px; display: flex; flex-direction: column; gap: 8px; }
+    .device--mobile .thread, .device--mobile .head { padding-left: 14px; padding-right: 14px; }
+    .bubble { max-width: 76%; padding: 10px 14px; border-radius: 14px; font-size: 13px; line-height: 1.6; }
+    .bubble--me { margin-left: auto; background: #eef1fd; }
+    .bubble--ai { background: #f5f6f8; }
+    .sent-files { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; margin-left: auto; max-width: 76%; }
+
+    .dock { flex: none; padding: 0 24px 16px; }
+    .device--mobile .dock { padding: 0 10px 12px; }
+    .refs { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 8px; }
+    .chip { display: inline-flex; align-items: center; gap: 6px; max-width: 260px; height: 28px; padding: 0 6px 0 10px; border: 1px solid var(--border); border-radius: 8px; background: #fff; font-size: 12px; color: var(--text); }
+    .chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .chip button { width: 18px; height: 18px; border: 0; border-radius: 50%; background: transparent; color: var(--subtle); cursor: pointer; line-height: 1; }
+    .chip button:hover { background: #f0f2f5; color: var(--ink); }
+    .chip--sent { background: #fff; padding-right: 10px; }
+    .composer { border: 1px solid var(--border); border-radius: 16px; background: #fff; box-shadow: 0 2px 10px rgb(20 24 31 / 5%); }
+    .composer textarea { display: block; width: 100%; min-height: 54px; padding: 12px 14px 4px; border: 0; outline: none; resize: none; font: inherit; font-size: 13px; color: var(--ink); background: transparent; }
+    .composer textarea::placeholder { color: var(--subtle); }
+    .actions { display: flex; align-items: center; gap: 8px; padding: 6px 10px 10px; position: relative; }
+    .icon-btn { width: 30px; height: 30px; display: grid; place-items: center; border: 1px solid var(--border); border-radius: 50%; background: #fff; cursor: pointer; font-size: 17px; color: var(--text); }
+    .icon-btn[aria-expanded="true"] { background: #f0f2f5; }
+    .kb { height: 30px; display: inline-flex; align-items: center; gap: 5px; padding: 0 10px; border: 1px solid var(--border); border-radius: 15px; background: #fff; font-size: 12px; color: var(--muted); }
+    .device--mobile .kb span { display: none; }
+    .send { margin-left: auto; width: 32px; height: 32px; border: 0; border-radius: 50%; background: var(--brand); color: #fff; cursor: pointer; font-size: 15px; }
+    .send:disabled { background: #c9d4f5; cursor: default; }
+
+    .menu { position: absolute; left: 10px; bottom: 44px; z-index: 5; min-width: 168px; padding: 6px; border: 1px solid var(--border); border-radius: 12px; background: #fff; box-shadow: 0 12px 32px rgb(20 24 31 / 14%); }
+    .menu button { display: flex; align-items: center; gap: 10px; width: 100%; padding: 9px 10px; border: 0; border-radius: 8px; background: none; text-align: left; font-size: 13px; cursor: pointer; }
+    .menu button:hover { background: #f3f5f8; }
+    .menu i { font-style: normal; width: 18px; text-align: center; color: var(--muted); }
+
+    /* 选择对话框 */
+    .scrim { position: absolute; inset: 0; z-index: 20; display: grid; place-items: center; background: rgb(20 24 31 / 36%); }
+    .dialog { width: min(560px, calc(100% - 32px)); max-height: calc(100% - 48px); display: flex; flex-direction: column; border-radius: 14px; background: #fff; box-shadow: 0 20px 48px rgb(20 24 31 / 22%); }
+    .device--mobile .scrim { place-items: end stretch; }
+    .device--mobile .dialog { width: 100%; max-height: 86%; border-radius: 18px 18px 0 0; }
+    .dialog__head { display: flex; align-items: center; justify-content: space-between; padding: 16px 18px 10px; }
+    .dialog__head h2 { margin: 0; font-size: 15px; color: var(--ink); }
+    .x { width: 28px; height: 28px; border: 0; border-radius: 50%; background: none; cursor: pointer; color: var(--muted); font-size: 16px; }
+    .tools { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 18px 10px; }
+    .tools input { flex: 1 1 200px; height: 32px; padding: 0 10px; border: 1px solid var(--border); border-radius: 8px; font: inherit; font-size: 13px; outline: none; }
+    .tabs { display: inline-flex; gap: 2px; padding: 3px; border-radius: 9px; background: #f2f4f7; }
+    .tabs button { border: 0; border-radius: 7px; padding: 4px 10px; background: none; font-size: 12px; color: var(--muted); cursor: pointer; }
+    .tabs button[aria-pressed="true"] { background: #fff; color: var(--ink); box-shadow: 0 1px 2px rgb(0 0 0 / 8%); }
+    .list { flex: 1; overflow-y: auto; margin: 0; padding: 0 10px; list-style: none; border-top: 1px solid var(--border); }
+    .list li label { display: flex; align-items: center; gap: 12px; padding: 10px 8px; border-bottom: 1px solid #f0f2f5; cursor: pointer; }
+    .list li label:hover { background: #fafbfc; }
+    .list li.is-off label { cursor: default; opacity: .5; }
+    .list input { width: 16px; height: 16px; accent-color: var(--brand); flex: none; }
+    .ficon { width: 30px; height: 34px; flex: none; display: grid; place-items: center; border-radius: 6px; color: #fff; font-size: 9px; font-weight: 700; }
+    .fcopy { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+    .fcopy strong { font-size: 13px; color: var(--ink); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .fcopy small { font-size: 12px; color: var(--muted); }
+    .fcopy small em { font-style: normal; color: var(--danger); }
+    .empty { padding: 40px 0; text-align: center; color: var(--subtle); font-size: 13px; }
+    .dialog__foot { display: flex; align-items: center; gap: 10px; padding: 12px 18px; border-top: 1px solid var(--border); }
+    .dialog__foot .count { margin-right: auto; color: var(--muted); font-size: 12px; }
+    .btn { height: 32px; padding: 0 14px; border: 1px solid var(--border); border-radius: 8px; background: #fff; font-size: 13px; cursor: pointer; }
+    .btn--primary { border-color: var(--brand); background: var(--brand); color: #fff; }
+    .btn--primary:disabled { opacity: .45; cursor: default; }
+    .toast { position: absolute; left: 50%; bottom: 120px; transform: translateX(-50%); padding: 8px 14px; border-radius: 8px; background: #1d2026; color: #fff; font-size: 12px; z-index: 30; }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+  <div class="proto-bar">
+    <strong>从我的文件选择</strong>
+    <span class="seg-label">设备</span>
+    <span class="seg" id="device-tabs"><button data-device="desktop" aria-pressed="true">电脑</button><button data-device="mobile" aria-pressed="false">手机</button></span>
+    <button class="proto-reset" id="reset">重置</button>
+  </div>
+  <div class="stage">
+    <div class="device device--desktop" id="device">
+      <nav class="rail"><i></i><i></i><i></i><i></i><i></i></nav>
+      <main class="main" id="main"></main>
+    </div>
+  </div>
+
+<script>
+const LIMIT = 5
+const FILES = [
+  { id: 'm1', name: '2026 差旅报销制度.pdf', source: 'material', size: '820 KB', time: '3 天前', ok: true },
+  { id: 'm2', name: '周报模板.docx', source: 'material', size: '36 KB', time: '2026-11-28', ok: true },
+  { id: 'a1', name: '2026Q3销售分析报告.xlsx', source: 'artifact', version: 2, size: '48 KB', time: '5 分钟前', ok: true },
+  { id: 't1', name: '销售明细-华东区-2026年1月至9月.xlsx', source: 'attachment', size: '1.3 MB', time: '30 分钟前', ok: true },
+  { id: 'a2', name: '差旅报销检查结果.md', source: 'artifact', version: 1, size: '3 KB', time: '10 小时前', ok: true },
+  { id: 'm3', name: '合同扫描件.pdf', source: 'material', size: '5.8 MB', time: '2026-11-26', ok: false, why: '解析失败' },
+  { id: 't2', name: '供应商名单.csv', source: 'attachment', size: '12 KB', time: '2026-11-20', ok: true },
+]
+const SOURCE = { material: '个人材料', attachment: '对话附件', artifact: '生成成果' }
+const COLORS = { pdf: '#d64545', docx: '#2f6fdf', xlsx: '#1f8a5b', csv: '#1f8a5b', md: '#667085', txt: '#667085' }
+const state = { device: 'desktop', menu: false, dialog: false, tab: 'all', q: '', checked: new Set(), refs: [], sent: [], toast: '' }
+const main = document.getElementById('main')
+const esc = t => String(t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c])
+const ext = n => n.split('.').pop().toLowerCase()
+const byId = id => FILES.find(f => f.id === id)
+
+function chip(f, removable) {
+  return `<span class="chip ${removable ? '' : 'chip--sent'}"><span>📎 ${esc(f.name)}${f.version ? ` · V${f.version}` : ''}</span>${removable ? `<button data-unref="${f.id}" aria-label="移除 ${esc(f.name)}">×</button>` : ''}</span>`
+}
+
+function render() {
+  document.getElementById('device').className = `device device--${state.device}`
+  document.querySelectorAll('#device-tabs button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.device === state.device)))
+  const refs = state.refs.map(byId)
+  main.innerHTML = `
+    <header class="head"><span class="agent-av">⌂</span><h1>差旅审核</h1></header>
+    <div class="thread">
+      <div class="bubble bubble--me">帮我看看这周的报销有没有问题</div>
+      <div class="bubble bubble--ai">好的，请把报销明细和适用的差旅制度发给我。</div>
+      ${state.sent.map(s => `
+        ${s.files.length ? `<div class="sent-files">${s.files.map(id => chip(byId(id), false)).join('')}</div>` : ''}
+        <div class="bubble bubble--me">${esc(s.text)}</div>
+        <div class="bubble bubble--ai">已读取 ${s.files.map(id => `“${esc(byId(id).name)}”`).join('、')}，正在核对…</div>`).join('')}
+    </div>
+    <div class="dock">
+      ${refs.length ? `<div class="refs">${refs.map(f => chip(f, true)).join('')}</div>` : ''}
+      <div class="composer">
+        <textarea id="prompt" placeholder="发消息给 差旅审核"></textarea>
+        <div class="actions">
+          <button class="icon-btn" id="plus" aria-label="添加文件" aria-expanded="${state.menu}">＋</button>
+          <span class="kb">📓 <span>添加知识库</span></span>
+          <button class="send" id="send" aria-label="发送">↑</button>
+          ${state.menu ? `<div class="menu" role="menu">
+            <button role="menuitem" id="m-local"><i>⤒</i>上传本地文件</button>
+            <button role="menuitem" id="m-mine"><i>🗂</i>从我的文件选择</button>
+          </div>` : ''}
+        </div>
+      </div>
+    </div>
+    ${state.dialog ? dialog() : ''}
+    ${state.toast ? `<div class="toast">${esc(state.toast)}</div>` : ''}`
+  bind()
+}
+
+function dialog() {
+  const q = state.q.trim().toLowerCase()
+  const rows = FILES.filter(f => (state.tab === 'all' || f.source === state.tab) && (!q || f.name.toLowerCase().includes(q)))
+  const taken = new Set(state.refs)
+  const full = state.checked.size + taken.size >= LIMIT
+  return `
+    <div class="scrim" id="scrim">
+      <div class="dialog" role="dialog" aria-label="从我的文件选择">
+        <div class="dialog__head"><h2>从我的文件选择</h2><button class="x" id="close" aria-label="关闭">✕</button></div>
+        <div class="tools">
+          <input id="q" type="search" placeholder="搜索文件名" value="${esc(state.q)}" />
+          <span class="tabs">${[['all', '全部'], ['material', '个人材料'], ['attachment', '对话附件'], ['artifact', '生成成果']].map(([k, l]) => `<button data-tab="${k}" aria-pressed="${state.tab === k}">${l}</button>`).join('')}</span>
+        </div>
+        <ul class="list">
+          ${rows.length ? rows.map(f => {
+            const on = state.checked.has(f.id) || taken.has(f.id)
+            const off = !f.ok || taken.has(f.id) || (!on && full)
+            return `<li class="${off && !on ? 'is-off' : ''}"><label>
+              <input type="checkbox" data-pick="${f.id}" ${on ? 'checked' : ''} ${off ? 'disabled' : ''} />
+              <span class="ficon" style="background:${COLORS[ext(f.name)] || '#98a2b3'}">${ext(f.name).toUpperCase()}</span>
+              <span class="fcopy"><strong>${esc(f.name)}</strong><small>${SOURCE[f.source]}${f.version ? ` · V${f.version}` : ''} · ${f.size} · ${f.time}${f.ok ? '' : ` · <em>${f.why}</em>`}</small></span>
+            </label></li>`
+          }).join('') : '<li class="empty">没有匹配的文件</li>'}
+        </ul>
+        <div class="dialog__foot">
+          <span class="count">${state.checked.size + taken.size} / ${LIMIT}</span>
+          <button class="btn" id="cancel">取消</button>
+          <button class="btn btn--primary" id="ok" ${state.checked.size ? '' : 'disabled'}>添加</button>
+        </div>
+      </div>
+    </div>`
+}
+
+function flash(text) { state.toast = text; render(); setTimeout(() => { state.toast = ''; render() }, 1400) }
+
+function bind() {
+  const $ = id => main.querySelector('#' + id)
+  $('plus').onclick = () => { state.menu = !state.menu; render() }
+  if ($('m-local')) $('m-local').onclick = () => { state.menu = false; flash('打开本机文件选择（与现在相同）') }
+  if ($('m-mine')) $('m-mine').onclick = () => { state.menu = false; state.dialog = true; state.checked = new Set(); state.q = ''; state.tab = 'all'; render(); main.querySelector('#q').focus() }
+  main.querySelectorAll('[data-unref]').forEach(b => b.onclick = () => { state.refs = state.refs.filter(id => id !== b.dataset.unref); render() })
+  $('send').onclick = () => {
+    const text = $('prompt').value.trim() || '按这份制度检查附件里的报销'
+    if (!state.refs.length && !$('prompt').value.trim()) return
+    state.sent.push({ text, files: state.refs.slice() }); state.refs = []; render()
+    const thread = main.querySelector('.thread'); thread.scrollTop = thread.scrollHeight
+  }
+  if (!state.dialog) return
+  const close = () => { state.dialog = false; render() }
+  $('close').onclick = close; $('cancel').onclick = close
+  $('scrim').onclick = e => { if (e.target.id === 'scrim') close() }
+  $('ok').onclick = () => { state.refs = [...state.refs, ...state.checked]; state.dialog = false; render() }
+  $('q').oninput = e => { state.q = e.target.value; const pos = e.target.selectionStart; render(); const q = main.querySelector('#q'); q.focus(); q.setSelectionRange(pos, pos) }
+  main.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => { state.tab = b.dataset.tab; render() })
+  main.querySelectorAll('[data-pick]').forEach(c => c.onchange = () => { c.checked ? state.checked.add(c.dataset.pick) : state.checked.delete(c.dataset.pick); render() })
+}
+
+document.querySelectorAll('#device-tabs button').forEach(b => b.onclick = () => { state.device = b.dataset.device; render() })
+document.getElementById('reset').onclick = () => { Object.assign(state, { menu: false, dialog: false, tab: 'all', q: '', checked: new Set(), refs: [], sent: [], toast: '' }); render() }
+render()
+</script>
+</body>
+</html>

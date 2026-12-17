@@ -359,6 +359,28 @@ describe('TaskComposer', () => {
     expect(wrapper.text()).toContain('库存计划.xlsx')
   })
 
+  it('offers 从我的文件选择 from the + menu in single chats and counts referenced files toward the 5-file limit', async () => {
+    const warning = vi.spyOn(ElMessage, 'warning').mockImplementation(() => ({ close: vi.fn() }) as never)
+    const wrapper = mountComposer({ compact: true, canPickMyFiles: true, reservedFileCount: 4 })
+    expect(wrapper.find('button[aria-label="上传本地文件"]').exists()).toBe(false)
+    const dropdown = wrapper.getComponent({ name: 'ElDropdown' })
+
+    const fileInput = wrapper.get<HTMLInputElement>('input[type="file"]')
+    const clickSpy = vi.spyOn(fileInput.element, 'click').mockImplementation(() => undefined)
+    dropdown.vm.$emit('command', 'local')
+    expect(clickSpy).toHaveBeenCalledTimes(1)
+
+    const files = ['一.pdf', '二.pdf'].map(name => new File(['x'], name, { type: 'application/pdf' }))
+    Object.defineProperty(fileInput.element, 'files', { configurable: true, value: files })
+    await fileInput.trigger('change')
+    expect(wrapper.text()).toContain('一.pdf')
+    expect(wrapper.text()).not.toContain('二.pdf')
+    expect(warning).toHaveBeenCalledWith('每次对话最多添加 5 个文件')
+
+    dropdown.vm.$emit('command', 'mine')
+    expect(wrapper.emitted('pick-my-files')).toEqual([[1]])
+  })
+
   it('shows the selected Skill as an @ reference without its version and can remove it', async () => {
     const wrapper = mountComposer({ selectedSkillName: '文档处理' })
 

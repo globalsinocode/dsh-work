@@ -13,6 +13,7 @@ import { notifyActionFailure } from '@/utils/feedback'
 import CollabAgentChat from './CollabAgentChat.vue'
 import RunMessageList from '@/components/conversation/RunMessageList.vue'
 import DeleteMoreMenu from '@/components/conversation/DeleteMoreMenu.vue'
+import MyFilesPicker from '@/components/MyFilesPicker.vue'
 
 const api = vi.hoisted(() => ({
   getAgentConversation: vi.fn(),
@@ -170,6 +171,28 @@ describe('CollabAgentChat (S5c 单聊)', () => {
     expect(create).not.toHaveBeenCalled()
     expect(confirm).toHaveBeenCalled()
     expect(api.getAgentConversation).toHaveBeenCalledTimes(2)
+  })
+
+  it('sends files picked from 我的文件 as references, within the 5-file limit together with uploads', async () => {
+    api.getAgentConversation.mockResolvedValue(conversation())
+    const wrapper = await mountChat()
+    const store = useTaskStore()
+    const start = vi.spyOn(store, 'startRunWithSessionFiles').mockResolvedValue(run('r-next', 's-new', '继续'))
+    vi.spyOn(store, 'subscribe').mockImplementation(() => undefined)
+
+    const composer = wrapper.findComponent(TaskComposer)
+    composer.vm.$emit('pick-my-files', 2)
+    await flushPromises()
+    const picker = wrapper.findComponent(MyFilesPicker)
+    expect(picker.props()).toMatchObject({ open: true, remaining: 3, referencedIds: [] })
+    picker.vm.$emit('confirm', [{ fileId: 'f-1', name: '差旅制度.pdf', version: null }])
+    await flushPromises()
+    expect(wrapper.get('[data-testid="referenced-artifacts"]').text()).toContain('差旅制度.pdf')
+    expect(composer.props('reservedFileCount')).toBe(1)
+
+    await submit(wrapper, '按制度检查')
+    expect(start).toHaveBeenCalledWith('s-new', { prompt: '按制度检查', attachments: [], referencedFileIds: ['f-1'] })
+    expect(wrapper.find('[data-testid="referenced-artifacts"]').exists()).toBe(false)
   })
 
   function list(wrapper: Awaited<ReturnType<typeof mountChat>>, sessionId: string) {

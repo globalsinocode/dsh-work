@@ -204,7 +204,7 @@ P1/P2 的执行结果须单独记录数据库、身份、Runtime/DSH 版本和�
 **前置数据：** `personalWorkbenchFixture` 一次性库；两份合成 CSV 文件<br>
 **spec：** `e2e/personal-integration/message-attachments.spec.ts`、`apps/workbench-web/src/components/conversation/conversation-components.test.ts`、`server/src/infrastructure/postgres/m4-file-analysis.integration.test.ts`（含审批恢复后的新 Attempt）、`server/src/http/workspace-timeline-api.integration.test.ts`（群组时间线）
 
-1. 员工在新对话中点击「上传本地文件」选择一个文件并发送。
+1. 员工在新对话中点「＋」→「上传本地文件」（单聊的「＋」是菜单，另有「从我的文件选择」；群组的「＋」直接上传本地文件）选择一个文件并发送。
 2. 对话列表中该条消息下方列出所附文件名；文件随消息进入本轮输入（上传附件与引用的文件、成果都按本轮实际输入列出）。
 3. 在同一对话中再附一个文件追问；本轮只以新附的文件作为输入，不混入上一轮的文件；两轮消息各自列出自己的文件，较早一轮的文件不因追问消失。
 4. 刷新页面后两轮的文件仍在各自的消息下。协作模式的单聊与群组对话使用同一消息组件，行为一致。

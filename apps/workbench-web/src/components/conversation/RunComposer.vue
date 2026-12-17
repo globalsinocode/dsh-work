@@ -5,7 +5,8 @@ import type { ReferencedArtifact } from '@/composables/useRunActions'
 import '@/styles/conversation-thread.css'
 
 /**
- * 续写一次执行的输入区（S5b 从 ConversationView 拆出）：引用成果标签 + 输入框（执行中可停止）。
+ * 续写一次执行的输入区（S5b 从 ConversationView 拆出）：引用文件标签 + 输入框（执行中可停止）。
+ * 引用文件来自成果的“继续修改”或单聊的“从我的文件选择”，与本次上传的文件合计每轮最多 5 个。
  * 提示文案由调用方放在 `notices` 插槽，位于引用标签与输入框之间。
  */
 withDefaults(defineProps<{
@@ -22,6 +23,8 @@ withDefaults(defineProps<{
   selectedSkillName?: string
   /** 窄屏胶囊保持展开（已添加知识库等收起后看不到、但会随提问生效的内容）。 */
   pinExpanded?: boolean
+  /** 单聊：“＋”菜单提供“从我的文件选择”。 */
+  canPickMyFiles?: boolean
 }>(), {
   referencedArtifacts: () => [],
   running: false,
@@ -33,6 +36,7 @@ withDefaults(defineProps<{
   initialPrompt: '',
   selectedSkillName: undefined,
   pinExpanded: false,
+  canPickMyFiles: false,
 })
 
 const emit = defineEmits<{
@@ -40,6 +44,7 @@ const emit = defineEmits<{
   stop: []
   'remove-reference': [fileId: string]
   'clear-skill': []
+  'pick-my-files': [localFileCount: number]
 }>()
 </script>
 
@@ -49,7 +54,7 @@ const emit = defineEmits<{
     class="referenced-artifacts"
     data-testid="referenced-artifacts"
   >
-    <span>引用成果</span>
+    <span>引用文件</span>
     <el-tag
       v-for="item in referencedArtifacts"
       :key="item.fileId"
@@ -57,7 +62,7 @@ const emit = defineEmits<{
       effect="plain"
       @close="emit('remove-reference', item.fileId)"
     >
-      {{ item.name }} · V{{ item.version }}
+      {{ item.name }}<template v-if="item.version"> · V{{ item.version }}</template>
     </el-tag>
   </div>
   <slot name="notices" />
@@ -72,7 +77,10 @@ const emit = defineEmits<{
     :initial-prompt="initialPrompt"
     :selected-skill-name="selectedSkillName"
     :pin-expanded="pinExpanded"
+    :can-pick-my-files="canPickMyFiles"
+    :reserved-file-count="referencedArtifacts.length"
     @clear-skill="emit('clear-skill')"
+    @pick-my-files="emit('pick-my-files', $event)"
     @submit="emit('submit', $event)"
     @stop="emit('stop')"
   >

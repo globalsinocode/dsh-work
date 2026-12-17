@@ -23,6 +23,7 @@ import { notifyActionFailure } from '@/utils/feedback'
 import '@/styles/conversation-thread.css'
 import KnowledgeBaseChips from '@/components/knowledge/KnowledgeBaseChips.vue'
 import KnowledgeBasePicker from '@/components/knowledge/KnowledgeBasePicker.vue'
+import MyFilesPicker from '@/components/MyFilesPicker.vue'
 import { useKnowledgeStore } from '@/stores/knowledge'
 import type { SessionKnowledgeBase } from '@/types/knowledge'
 
@@ -138,6 +139,7 @@ const {
   download,
   referencedArtifacts,
   continueEditing,
+  addReferences,
   removeReferencedArtifact,
 } = useRunActions(latestTask, {
   canOperate,
@@ -145,6 +147,20 @@ const {
 })
 // 模板里内联 .map 每次渲染都会给成果卡片一个新数组；缓存成 computed。
 const referencedArtifactFileIds = computed(() => referencedArtifacts.value.map(item => item.fileId))
+
+/** “从我的文件选择”：每轮上传与引用合计最多 5 个文件（服务端按合计校验）。 */
+const maxFilesPerRound = 5
+const myFilesOpen = ref(false)
+const myFilesRemaining = ref(0)
+function openMyFiles(localFileCount: number) {
+  const remaining = maxFilesPerRound - localFileCount - referencedArtifacts.value.length
+  if (remaining <= 0) {
+    ElMessage.warning(`每次对话最多添加 ${maxFilesPerRound} 个文件`)
+    return
+  }
+  myFilesRemaining.value = remaining
+  myFilesOpen.value = true
+}
 
 /** EX-ARTIFACT-08：点击成果在右栏预览；宽屏（≥1280px）作为第三栏，否则为抽屉。换 AI 同事时关闭。 */
 const previewArtifact = ref<Artifact | null>(null)
@@ -394,6 +410,10 @@ async function scrollToBottom(behavior: 'auto' | 'smooth' = 'smooth') {
 
 async function submit(payload: { prompt: string; files: File[]; workspaceId: string; mentions: string[]; confirm: () => void }) {
   if (!canSend.value) return
+  if (payload.files.length + referencedArtifacts.value.length > maxFilesPerRound) {
+    ElMessage.warning(`每次对话最多添加 ${maxFilesPerRound} 个文件，请移除一些后再发送`)
+    return
+  }
   recommendationPrefill.value = ''
   skillPrefill.value = ''
   const references = referencedArtifacts.value.map(item => item.fileId)
@@ -575,6 +595,8 @@ watch(() => latestTask.value?.messages.at(-1)?.content.length, (length, previous
             :initial-prompt="recommendationPrefill || skillPrefill"
             :selected-skill-name="selectedSkill?.name"
             :pin-expanded="showKnowledge && selectedKnowledge.length > 0"
+            can-pick-my-files
+            @pick-my-files="openMyFiles"
             @clear-skill="emit('skill-cleared')"
             @remove-reference="removeReferencedArtifact"
             @submit="submit"
@@ -602,6 +624,7 @@ watch(() => latestTask.value?.messages.at(-1)?.content.length, (length, previous
             该 AI 同事当前不可用，历史对话仍可查看；如需继续，请联系管理员或选择其他 AI 同事。
           </p>
           <p class="collab-agent-chat__disclaimer"><span class="collab-agent-chat__disclaimer-full">AI 生成内容可能存在误差，重要业务结论请结合来源与企业制度确认。</span><span class="collab-agent-chat__disclaimer-short">AI 内容可能有误，重要结论请核实来源与制度。</span></p>
+          <MyFilesPicker v-model:open="myFilesOpen" :remaining="myFilesRemaining" :referenced-ids="referencedArtifactFileIds" @confirm="addReferences" />
         </div>
       </div>
     </section>

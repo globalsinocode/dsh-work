@@ -12,6 +12,7 @@ import {
   Lock,
   Paperclip,
   Plus,
+  Upload,
   User,
   VideoPause,
 } from '@element-plus/icons-vue'
@@ -34,6 +35,10 @@ const props = withDefaults(
     stopping?: boolean
     selectedSkillName?: string
     selectedAgentName?: string
+    /** 单聊：“＋”改为菜单，多出“从我的文件选择”（由调用方打开选择框）。 */
+    canPickMyFiles?: boolean
+    /** 已引用的文件数：与本次上传的文件合计不超过每轮 5 个（服务端按合计校验）。 */
+    reservedFileCount?: number
     /**
      * 团队空间尚未选中可用 Agent 成员时阻止提交（TW-02）：后端只接受带
      * workspaceAgentMemberId 的团队会话，前端先行拦住无意义的失败请求。
@@ -69,6 +74,8 @@ const props = withDefaults(
     stopping: false,
     selectedSkillName: '',
     selectedAgentName: '',
+    canPickMyFiles: false,
+    reservedFileCount: 0,
     blockedReason: '',
     mentionOptions: () => [],
     filesRequireMention: false,
@@ -91,6 +98,8 @@ const emit = defineEmits<{
   stop: []
   'clear-skill': []
   'clear-agent': []
+  /** 打开“从我的文件选择”；参数为本次已选的本地文件数，用于计算还能选几个。 */
+  'pick-my-files': [localFileCount: number]
 }>()
 
 const prompt = ref(props.initialPrompt)
@@ -339,6 +348,11 @@ function openFilePicker() {
   fileInput.value?.click()
 }
 
+function onUploadCommand(command: 'local' | 'mine') {
+  if (command === 'local') openFilePicker()
+  else emit('pick-my-files', files.value.length)
+}
+
 function acceptFiles(fileList: FileList | File[]) {
   const incoming = Array.from(fileList)
   const allowedExtensions = ['pdf', 'docx', 'xlsx', 'csv', 'txt', 'md']
@@ -352,7 +366,7 @@ function acceptFiles(fileList: FileList | File[]) {
       ElMessage.warning(`${file.name} 超过 20 MB 的单文件限制`)
       continue
     }
-    if (files.value.length >= 5) {
+    if (files.value.length + props.reservedFileCount >= 5) {
       ElMessage.warning('每次对话最多添加 5 个文件')
       break
     }
@@ -676,7 +690,19 @@ defineExpose({ setDraft })
             accept=".pdf,.docx,.xlsx,.csv,.txt,.md"
             @change="onFileChange"
           />
+          <el-dropdown v-if="canPickMyFiles" class="composer__upload" trigger="click" placement="top-start" @command="onUploadCommand">
+            <button class="composer__icon-action" type="button" aria-label="添加文件" title="添加文件">
+              <el-icon><Plus /></el-icon>
+            </button>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item command="local" :icon="Upload">上传本地文件</el-dropdown-item>
+                <el-dropdown-item command="mine" :icon="FolderOpened">从我的文件选择</el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
           <button
+            v-else
             class="composer__icon-action composer__upload"
             type="button"
             aria-label="上传本地文件"

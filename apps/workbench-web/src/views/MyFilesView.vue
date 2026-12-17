@@ -13,13 +13,14 @@ import { fileRemovalNotice } from '@/utils/content-lifecycle'
 import { notifyActionFailure } from '@/utils/feedback'
 import { saveBlobAsFile } from '@/utils/save-file'
 import { formatActivityTime } from '@/utils/activity-time'
+import { personalFileSourceNames } from '@/utils/personal-files'
 let mounted = true
 onBeforeUnmount(() => { mounted = false })
 const route = useRoute(), router = useRouter(), auth = useAuthStore()
 const query = computed(() => typeof route.query.q === 'string' ? route.query.q : '')
 const source = computed(() => ['material','attachment','artifact'].includes(String(route.query.source)) ? route.query.source as PersonalFile['source'] : 'all')
 const keyword = ref(query.value), fileInput = ref<HTMLInputElement>(), uploading = ref(false), busy = ref('')
-const sourceNames = { material: '个人材料', attachment: '对话附件', artifact: '生成成果' }
+const sourceNames = personalFileSourceNames
 const { items, nextCursor, loading, error, reload, loadMore } = usePagedQuery(
   () => [query.value, source.value, auth.user.id],
   cursor => workbenchApi.listPersonalFiles({ query: query.value, source: source.value, cursor, limit: 20 }),

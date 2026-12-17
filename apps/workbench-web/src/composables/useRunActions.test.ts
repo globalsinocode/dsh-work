@@ -82,4 +82,15 @@ describe('useRunActions', () => {
     await nextTick()
     expect(actions.referencedArtifacts.value).toEqual([])
   })
+
+  it('keeps files picked before the newest round has loaded, and adds picks once each', async () => {
+    const { task, actions } = setup()
+    task.value = undefined
+    await nextTick()
+    actions.addReferences([{ fileId: 'f-1', name: '制度.pdf', version: null }])
+    actions.addReferences([{ fileId: 'f-1', name: '制度.pdf', version: null }, { fileId: 'f-2', name: '明细.xlsx', version: null }])
+    task.value = run({ sessionId: 'session-1' })
+    await nextTick()
+    expect(actions.referencedArtifacts.value.map(item => item.fileId)).toEqual(['f-1', 'f-2'])
+  })
 })
