@@ -12,13 +12,14 @@ import { personalFilePreview } from '@/utils/artifact-preview'
 import { fileRemovalNotice } from '@/utils/content-lifecycle'
 import { notifyActionFailure } from '@/utils/feedback'
 import { saveBlobAsFile } from '@/utils/save-file'
+import { formatActivityTime } from '@/utils/activity-time'
 let mounted = true
 onBeforeUnmount(() => { mounted = false })
 const route = useRoute(), router = useRouter(), auth = useAuthStore()
 const query = computed(() => typeof route.query.q === 'string' ? route.query.q : '')
 const source = computed(() => ['material','attachment','artifact'].includes(String(route.query.source)) ? route.query.source as PersonalFile['source'] : 'all')
 const keyword = ref(query.value), fileInput = ref<HTMLInputElement>(), uploading = ref(false), busy = ref('')
-const sourceNames = { material: '个人材料', attachment: '会话附件', artifact: '生成成果' }
+const sourceNames = { material: '个人材料', attachment: '对话附件', artifact: '生成成果' }
 const { items, nextCursor, loading, error, reload, loadMore } = usePagedQuery(
   () => [query.value, source.value, auth.user.id],
   cursor => workbenchApi.listPersonalFiles({ query: query.value, source: source.value, cursor, limit: 20 }),
@@ -66,8 +67,8 @@ async function remove(file: PersonalFile) {
   <section class="my-files-page page-container">
     <input ref="fileInput" class="visually-hidden" type="file" aria-label="上传个人材料" accept=".pdf,.docx,.xlsx,.csv,.txt,.md" @change="upload" />
     <form class="file-filters" @submit.prevent="search">
-      <label>搜索文件名称<input v-model="keyword" type="search" maxlength="200" placeholder="输入文件名" /></label>
-      <label>文件来源<select :value="source" @change="filter"><option value="all">全部文件</option><option value="material">个人材料</option><option value="attachment">会话附件</option><option value="artifact">生成成果</option></select></label>
+      <input v-model="keyword" type="search" maxlength="200" aria-label="搜索文件名称" placeholder="搜索文件名" />
+      <select :value="source" aria-label="文件来源" @change="filter"><option value="all">全部文件</option><option value="material">个人材料</option><option value="attachment">对话附件</option><option value="artifact">生成成果</option></select>
       <el-button native-type="submit">搜索</el-button>
     </form>
     <p v-if="error" role="alert">{{ error }} <el-button @click="reload">重试</el-button></p>
@@ -75,9 +76,10 @@ async function remove(file: PersonalFile) {
     <el-empty v-else-if="!items.length && !error" :description="query || source !== 'all' ? '没有匹配的文件' : '暂无个人文件'" />
     <ul aria-label="我的文件列表">
       <li v-for="file in items" :key="file.id">
-        <div class="file-copy"><strong>{{ file.name }}</strong><small>{{ sourceNames[file.source] }} · {{ file.type }} · {{ file.size }}<span v-if="file.version"> · V{{ file.version }}</span></small>
-          <span v-if="file.scanStatus !== 'clean'">文件安全检查未通过</span><span v-else-if="file.parseStatus === 'failed'">解析失败，原文件仍可下载</span><span v-else-if="file.parseStatus !== 'succeeded'">当前未提供可引用解析结果</span>
-          <router-link v-if="file.sessionId && file.sourceSessionState === 'active'" :to="`/sessions/${file.sessionId}`">来源对话</router-link><span v-else-if="file.sourceSessionState === 'removed'">原对话已移除，文件独立保留</span>
+        <div class="file-copy"><strong>{{ file.name }}</strong>
+          <small>{{ sourceNames[file.source] }}<span v-if="file.version"> · V{{ file.version }}</span> · {{ file.size }} · {{ formatActivityTime(file.createdAt) }}<template v-if="file.sessionId && file.sourceSessionState === 'active'"> · <router-link :to="`/sessions/${file.sessionId}`">来源对话</router-link></template><template v-else-if="file.sourceSessionState === 'removed'"> · 原对话已移除</template><template v-if="file.scanStatus === 'clean' && file.parseStatus === 'failed'"> · 解析失败</template></small>
+          <small v-if="file.scanStatus === 'blocked'" class="file-copy__warning">未通过安全检查</small>
+          <small v-else-if="file.scanStatus !== 'clean'">安全检查中</small>
         </div>
         <div class="file-actions"><el-button v-if="personalFilePreview(file)" :aria-label="`预览 ${file.name}`" @click="openPreview(file)">预览</el-button><el-button v-if="file.canDownload" :disabled="busy === file.id" @click="download(file)">下载</el-button><el-button v-if="file.removable" :disabled="busy === file.id" @click="remove(file)">移除</el-button></div>
       </li>
@@ -90,14 +92,18 @@ async function remove(file: PersonalFile) {
 .my-files-page { min-width: 0; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .file-filters, li { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
-small, .file-copy>span { color: var(--dsh-color-muted); }
+small { color: var(--dsh-color-muted); }
+small a { color: var(--dsh-color-brand); text-decoration: none; }
+small a:hover { text-decoration: underline; }
+.file-copy__warning { color: var(--dsh-color-danger); }
 .file-filters { justify-content: flex-start; flex-wrap: wrap; margin: 0 0 20px; }
-label, .file-copy { display: flex; flex-direction: column; gap: 4px; }
-input, select { max-width: 100%; padding: 8px; border: 1px solid var(--dsh-color-border); border-radius: var(--dsh-radius-sm); background: var(--dsh-color-panel); color: inherit; }
+.file-copy { display: flex; flex-direction: column; gap: 4px; }
+.file-filters input { width: 240px; }
+input, select { box-sizing: border-box; height: 32px; max-width: 100%; padding: 0 8px; border: 1px solid var(--dsh-color-border); border-radius: var(--dsh-radius-sm); background: var(--dsh-color-panel); color: inherit; }
 ul { padding: 0; list-style: none; }
 li { padding: 16px 0; border-bottom: 1px solid var(--dsh-color-border); }
 .file-copy { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .file-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 @media(max-width: 700px) { li { align-items: flex-start; flex-direction: column; } }
-@media(max-width: 700px) { .history-filters, .file-filters { gap: 12px; } }
+@media(max-width: 700px) { .file-filters { gap: 12px; } .file-filters input { flex: 1 1 100%; width: auto; } }
 </style>

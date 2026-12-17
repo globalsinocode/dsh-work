@@ -28,7 +28,7 @@ describe('SettingsView', () => {
     await flushPromises()
 
     expect(wrapper.text()).toContain('企业身份')
-    expect(wrapper.text()).toContain('内容保留与账号停用')
+    expect(wrapper.text()).toContain('内容保留')
     expect(wrapper.text()).toContain('保留规则')
     expect(wrapper.text()).not.toContain('已连接的应用')
     expect(wrapper.text()).not.toContain('受控记忆')

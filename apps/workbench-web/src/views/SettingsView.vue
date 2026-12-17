@@ -4,7 +4,7 @@ import { workbenchApi } from '@/api/client'
 import PageHeader from '@/components/PageHeader.vue'
 import DingTalkSettingsSection from '@/components/DingTalkSettingsSection.vue'
 import McpConnectionsSection from '@/components/McpConnectionsSection.vue'
-import { User } from '@element-plus/icons-vue'
+import { Lock, User } from '@element-plus/icons-vue'
 
 import { roleLabels, useAuthStore } from '@/stores/auth'
 
@@ -26,9 +26,9 @@ onMounted(() => { void loadPolicy() })
       <section class="panel settings-section">
         <div class="settings-section__heading">
           <span><el-icon><User /></el-icon></span>
-          <div><h2>企业身份</h2><p>账号由管理员开通和维护</p></div>
+          <h2>企业身份</h2>
+          <el-button v-if="authStore.identityProvider === 'local-password' && !authStore.inAndroidApp" class="settings-section__action" tag="a" href="/change-password" type="primary" link>修改密码</el-button>
         </div>
-        <el-button v-if="authStore.identityProvider === 'local-password' && !authStore.inAndroidApp" tag="a" href="/change-password" type="primary" link>修改密码</el-button>
         <dl class="identity-grid">
           <div><dt>姓名</dt><dd>{{ authStore.user.name }}</dd></div>
           <div><dt>员工编号</dt><dd class="mono">{{ authStore.user.id }}</dd></div>
@@ -42,10 +42,15 @@ onMounted(() => { void loadPolicy() })
       <DingTalkSettingsSection v-if="!authStore.inAndroidApp" />
 
       <section class="panel settings-section retention-notice">
-        <h2>内容保留与账号停用</h2>
-        <p v-if="policy">{{ policy }}</p>
-        <p v-if="policyError" role="alert">{{ policyError }} <el-button @click="loadPolicy">重试</el-button></p>
-        <p>默认仅本人在员工工作台访问个人内容；企业授权审计、运维和备份按公司规则执行，不因个人入口而豁免。</p>
+        <div class="settings-section__heading">
+          <span><el-icon><Lock /></el-icon></span>
+          <h2>内容保留</h2>
+        </div>
+        <div class="retention-notice__body">
+          <p v-if="policy">{{ policy }}</p>
+          <p v-if="policyError" role="alert">{{ policyError }} <el-button link type="primary" @click="loadPolicy">重试</el-button></p>
+          <p>个人内容默认只有本人可见；企业审计、运维和备份按公司规则执行。</p>
+        </div>
       </section>
 
     </div>
@@ -53,7 +58,10 @@ onMounted(() => { void loadPolicy() })
 </template>
 
 <style scoped>
-.retention-notice { margin-top: 20px; padding: 20px; }
+.retention-notice { margin-top: 20px; }
+.retention-notice__body { padding: 6px 18px 10px; }
+.retention-notice__body p { margin: 10px 0; color: var(--dsh-color-muted); font-size: var(--dsh-font-size-caption); line-height: 1.7; }
+.settings-section__action { margin-left: auto; }
 .settings-layout {
   display: block;
 }
@@ -87,11 +95,6 @@ onMounted(() => { void loadPolicy() })
   font-size: var(--dsh-font-size-body);
 }
 
-.settings-section__heading p {
-  margin: 4px 0 0;
-  color: var(--dsh-color-muted);
-  font-size: var(--dsh-font-size-badge);
-}
 
 .identity-grid {
   display: grid;

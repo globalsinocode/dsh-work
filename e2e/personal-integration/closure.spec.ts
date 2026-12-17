@@ -62,7 +62,7 @@ test('P1: removing a conversation retains attachments and marks the removed sour
   await expect(page.getByText('没有匹配的对话',{exact:true})).toBeVisible()
   await page.goto(`/files?q=${encodeURIComponent(name)}`)
   const row=page.getByRole('listitem').filter({hasText:name})
-  await expect(row).toContainText('会话附件');await expect(row).toContainText('原对话已移除，文件独立保留')
+  await expect(row).toContainText('对话附件');await expect(row).toContainText('原对话已移除')
   await expect(row.getByRole('link',{name:'来源对话'})).toHaveCount(0)
   const policy=await page.request.get('/api/workbench/v1/content-policy')
   expect((await policy.json()).data.physicalDeletion).toBe(false)
