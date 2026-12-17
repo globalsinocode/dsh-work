@@ -9,7 +9,10 @@ import { useContentStore } from '@/stores/content'
 import { useTaskStore } from '@/stores/tasks'
 import type { AgentConversation, AgentConversationSegment, TaskResult, TaskRun } from '@/types/domain'
 import TaskComposer from '@/components/TaskComposer.vue'
+import { notifyActionFailure } from '@/utils/feedback'
 import CollabAgentChat from './CollabAgentChat.vue'
+import RunMessageList from '@/components/conversation/RunMessageList.vue'
+import DeleteMoreMenu from '@/components/conversation/DeleteMoreMenu.vue'
 
 const api = vi.hoisted(() => ({
   getAgentConversation: vi.fn(),
@@ -21,7 +24,14 @@ const api = vi.hoisted(() => ({
   getKnowledgeStatus: vi.fn(),
   getSessionKnowledgeBases: vi.fn(),
   listAppShortcuts: vi.fn(),
+  deleteSession: vi.fn(),
+  removeConversationRound: vi.fn(),
 }))
+const messageBox = vi.hoisted(() => ({ confirm: vi.fn() }))
+vi.mock('element-plus', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('element-plus')>()
+  return { ...actual, ElMessageBox: { ...actual.ElMessageBox, confirm: messageBox.confirm } }
+})
 vi.mock('@/api/client', () => ({ workbenchApi: api }))
 vi.mock('@/utils/feedback', () => ({ notifyActionFailure: vi.fn(), downloadArtifactFile: vi.fn() }))
 
@@ -82,6 +92,8 @@ describe('CollabAgentChat (S5c 单聊)', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     Object.values(api).forEach(fn => fn.mockReset())
+    messageBox.confirm.mockReset().mockResolvedValue('confirm')
+    vi.mocked(notifyActionFailure).mockReset()
     api.listConversationTargets.mockResolvedValue({ items: [], nextCursor: null })
     api.getRun.mockImplementation(async (id: string) => run(id, id === 'r-new' ? 's-new' : 's-old', id === 'r-new' ? '本周' : '上周'))
     const auth = useAuthStore()
@@ -158,6 +170,152 @@ describe('CollabAgentChat (S5c 单聊)', () => {
     expect(create).not.toHaveBeenCalled()
     expect(confirm).toHaveBeenCalled()
     expect(api.getAgentConversation).toHaveBeenCalledTimes(2)
+  })
+
+  function list(wrapper: Awaited<ReturnType<typeof mountChat>>, sessionId: string) {
+    const index = wrapper.findAll('.collab-segment').findIndex(item => item.attributes('data-session-id') === sessionId)
+    return wrapper.findAllComponents(RunMessageList)[index]!
+  }
+
+  async function removeRound(wrapper: Awaited<ReturnType<typeof mountChat>>, sessionId: string, messageId: string) {
+    const messages = list(wrapper, sessionId)
+    const message = (messages.props('task') as TaskRun).messages.find(item => item.id === messageId)!
+    messages.vm.$emit('remove-round', message)
+    await flushPromises()
+  }
+
+  it('offers “⋯ → 删除” under questions and answers instead of a remove icon on the divider', async () => {
+    api.getAgentConversation.mockResolvedValue(conversation())
+    const wrapper = await mountChat()
+    expect(wrapper.find('.collab-segment__remove').exists()).toBe(false)
+    expect(wrapper.findAll('[aria-label="更多：提问"]')).toHaveLength(2)
+    expect(wrapper.findAll('[aria-label="更多：回答"]')).toHaveLength(2)
+  })
+
+  it('deletes one round after confirmation and rereads the rest of that session', async () => {
+    api.getAgentConversation.mockResolvedValue(conversation())
+    api.removeConversationRound.mockResolvedValue({ sessionId: 's-old', runId: 'r-old', removedMessageIds: ['r-old-q', 'r-old-a'], title: '上周库存', sessionArchived: false })
+    const wrapper = await mountChat()
+    api.getRun.mockClear()
+    await removeRound(wrapper, 's-old', 'r-old-a')
+    expect(messageBox.confirm).toHaveBeenCalledWith(expect.stringContaining('提问和回答会一起删除'), '删除这轮对话？', expect.objectContaining({ confirmButtonText: '删除' }))
+    expect(api.removeConversationRound).toHaveBeenCalledWith('s-old', 'r-old-a')
+    expect(api.listConversationTargets).toHaveBeenCalled()
+    expect(wrapper.emitted('session-removed')).toBeUndefined()
+    expect(wrapper.findAll('.collab-segment')).toHaveLength(2)
+  })
+
+  it('shows the previous round when the newest round of a session is deleted', async () => {
+    api.getAgentConversation.mockResolvedValue(conversation({ items: [segment('s-new', 'r-new', '本周库存', '2026-10-22T09:00:00.000Z')] }))
+    api.getRun.mockImplementation(async (id: string) => ({
+      ...run(id, 's-new', id),
+      threadRuns: [{ runId: 'r-earlier', status: 'succeeded', stoppedBy: null }, { runId: 'r-new', status: 'failed', stoppedBy: null }],
+    }))
+    api.removeConversationRound.mockResolvedValue({ sessionId: 's-new', runId: 'r-new', removedMessageIds: ['r-new-q'], title: '本周库存', sessionArchived: false })
+    const wrapper = await mountChat()
+    await removeRound(wrapper, 's-new', 'r-new-q')
+    expect(api.getRun).toHaveBeenLastCalledWith('r-earlier')
+    expect((list(wrapper, 's-new').props('task') as TaskRun).id).toBe('r-earlier')
+  })
+
+  it('rereads the conversation when the newest round goes and no earlier round is listed', async () => {
+    api.getAgentConversation.mockResolvedValue(conversation())
+    api.removeConversationRound.mockResolvedValue({ sessionId: 's-new', runId: 'r-new', removedMessageIds: ['r-new-q'], title: '本周库存', sessionArchived: false })
+    const wrapper = await mountChat()
+    api.getAgentConversation.mockClear()
+    await removeRound(wrapper, 's-new', 'r-new-q')
+    expect(api.getAgentConversation).toHaveBeenCalledTimes(1)
+  })
+
+  it('removes the session once its last round is deleted and stops continuing it', async () => {
+    api.getAgentConversation
+      .mockResolvedValueOnce(conversation())
+      .mockResolvedValueOnce(conversation({ items: [segment('s-old', 'r-old', '上周库存', '2026-10-15T09:00:00.000Z')], continueSessionId: null }))
+    api.removeConversationRound.mockResolvedValue({ sessionId: 's-new', runId: 'r-new', removedMessageIds: ['r-new-q', 'r-new-a'], title: '本周库存', sessionArchived: true })
+    const wrapper = await mountChat()
+    await removeRound(wrapper, 's-new', 'r-new-q')
+    expect(wrapper.findAll('.collab-segment').map(item => item.attributes('data-session-id'))).toEqual(['s-old'])
+    expect(wrapper.emitted('session-removed')).toEqual([['s-new']])
+    const store = useTaskStore()
+    const create = vi.spyOn(store, 'createTask').mockResolvedValue(run('r-first', 's-first', '你好'))
+    const start = vi.spyOn(store, 'startRunWithSessionFiles')
+    await submit(wrapper, '你好')
+    expect(create).toHaveBeenCalled()
+    expect(start).not.toHaveBeenCalled()
+  })
+
+  it('stops continuing an emptied session even when the refresh afterwards fails', async () => {
+    api.getAgentConversation.mockResolvedValueOnce(conversation()).mockRejectedValueOnce(new Error('网络失败'))
+    api.removeConversationRound.mockResolvedValue({ sessionId: 's-new', runId: 'r-new', removedMessageIds: ['r-new-q'], title: '', sessionArchived: true })
+    const wrapper = await mountChat()
+    await removeRound(wrapper, 's-new', 'r-new-q')
+    expect(notifyActionFailure).toHaveBeenCalledWith('刷新对话', expect.any(String), expect.any(Error), expect.any(String))
+    const store = useTaskStore()
+    const create = vi.spyOn(store, 'createTask').mockResolvedValue(run('r-first', 's-first', '你好'))
+    const start = vi.spyOn(store, 'startRunWithSessionFiles')
+    api.getAgentConversation.mockResolvedValue(conversation({ items: [segment('s-old', 'r-old', '上周库存', '2026-10-15T09:00:00.000Z')], continueSessionId: null }))
+    await submit(wrapper, '你好')
+    expect(create).toHaveBeenCalled()
+    expect(start).not.toHaveBeenCalled()
+  })
+
+  it('does not bring an emptied session back when an earlier refresh arrives late', async () => {
+    let resolveStale: (value: AgentConversation) => void = () => undefined
+    api.getAgentConversation
+      .mockResolvedValueOnce(conversation())
+      .mockReturnValueOnce(new Promise<AgentConversation>(resolve => { resolveStale = resolve }))
+      .mockResolvedValueOnce(conversation({ items: [], continueSessionId: null }))
+    api.removeConversationRound.mockImplementation(async (sessionId: string) => ({ sessionId, runId: null, removedMessageIds: ['x'], title: '', sessionArchived: true }))
+    const wrapper = await mountChat()
+    void removeRound(wrapper, 's-new', 'r-new-q')
+    await flushPromises()
+    await removeRound(wrapper, 's-old', 'r-old-q')
+    resolveStale(conversation({ items: [segment('s-old', 'r-old', '上周库存', '2026-10-15T09:00:00.000Z')], continueSessionId: 's-old' }))
+    await flushPromises()
+    expect(wrapper.findAll('.collab-segment')).toHaveLength(0)
+  })
+
+  it('greys out deleting while a message is being sent', async () => {
+    api.getAgentConversation.mockResolvedValue(conversation())
+    const store = useTaskStore()
+    let finish: (task: TaskRun) => void = () => undefined
+    vi.spyOn(store, 'startRunWithSessionFiles').mockReturnValue(new Promise<TaskRun>(resolve => { finish = resolve }))
+    vi.spyOn(store, 'subscribe').mockImplementation(() => undefined)
+    const wrapper = await mountChat()
+    wrapper.findComponent(TaskComposer).vm.$emit('submit', { prompt: '再看看', files: [], workspaceId: '', mentions: [], confirm: vi.fn() })
+    await flushPromises()
+    expect(list(wrapper, 's-old').props('removing')).toBe(true)
+    finish(run('r-next', 's-new', '再看看'))
+    await flushPromises()
+    expect(list(wrapper, 's-old').props('removing')).toBe(false)
+  })
+
+  it('keeps the round when the deletion is not confirmed', async () => {
+    api.getAgentConversation.mockResolvedValue(conversation())
+    messageBox.confirm.mockRejectedValue('cancel')
+    const wrapper = await mountChat()
+    await removeRound(wrapper, 's-old', 'r-old-q')
+    expect(api.removeConversationRound).not.toHaveBeenCalled()
+  })
+
+  it('reports a failed deletion and keeps the session', async () => {
+    api.getAgentConversation.mockResolvedValue(conversation())
+    api.removeConversationRound.mockRejectedValue(new Error('这一轮还在运行，请先停止'))
+    const wrapper = await mountChat()
+    await removeRound(wrapper, 's-old', 'r-old-q')
+    expect(notifyActionFailure).toHaveBeenCalledWith('删除', '这轮对话', expect.any(Error))
+    expect(wrapper.findAll('.collab-segment')).toHaveLength(2)
+  })
+
+  it('greys out only the running round, with the reason', async () => {
+    api.getAgentConversation.mockResolvedValue(conversation())
+    api.getRun.mockImplementation(async (id: string) => ({
+      ...run(id, id === 'r-new' ? 's-new' : 's-old', id), status: id === 'r-new' ? 'running' : 'succeeded',
+    }))
+    const wrapper = await mountChat()
+    const menus = (sessionId: string) => list(wrapper, sessionId).findAllComponents(DeleteMoreMenu)
+    expect(menus('s-new').every(menu => menu.props('disabled') && menu.props('disabledReason') === '运行中')).toBe(true)
+    expect(menus('s-old').every(menu => !menu.props('disabled'))).toBe(true)
   })
 
   it('opens a new session when nothing can be continued', async () => {

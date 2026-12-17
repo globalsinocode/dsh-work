@@ -26,6 +26,8 @@ import { MemoryMcpConnectionStore } from './memory-mcp-connections.ts'
 import { registerMcpConnectionRoutes } from '../../http/workbench/mcp-connection-routes.ts'
 import { registerDingTalkBindingRoutes } from '../../http/workbench/dingtalk-binding-routes.ts'
 import { MemoryConversationTargetStore } from './memory-conversation-targets.ts'
+import { MemoryConversationDeletionStore, registerMemorySessionArchiveRoute } from './memory-conversation-deletion.ts'
+import { registerConversationDeletionRoutes } from '../../http/workbench/conversation-deletion-routes.ts'
 import { MemoryOrganizationStore } from './memory-organization.ts'
 import { MemoryUserNotificationStore } from './memory-user-notifications.ts'
 import { MemoryAppShortcutStore } from './memory-app-shortcuts.ts'
@@ -73,7 +75,11 @@ export function createSmokeRouter() {
   registerDingTalkBindingRoutes(router, new MemoryDingTalkBindingStore(), 'prototype-memory')
   const mcpConnections = new MemoryMcpConnectionStore()
   registerMcpConnectionRoutes(router, mcpConnections, mcpConnections, 'prototype-memory')
-  registerConversationTargetRoutes(router, new MemoryConversationTargetStore(repository), undefined, 'prototype-memory')
+  const conversationTargets = new MemoryConversationTargetStore(repository)
+  registerConversationTargetRoutes(router, conversationTargets, undefined, 'prototype-memory')
+  const conversationDeletion = new MemoryConversationDeletionStore(repository, conversationTargets)
+  registerMemorySessionArchiveRoute(router, conversationDeletion)
+  registerConversationDeletionRoutes(router, conversationDeletion, { adapter: 'prototype-memory' })
   registerUserNotificationRoutes(router, new MemoryUserNotificationStore(), undefined, 'prototype-memory')
   registerAppShortcutRoutes(router, new MemoryAppShortcutStore(), undefined, 'prototype-memory')
   const knowledge = new MemoryKnowledgeBaseStore()

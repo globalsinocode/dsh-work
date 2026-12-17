@@ -7,6 +7,8 @@ export const ENDPOINT_NAMES: Readonly<Record<string, string>> = {
   'GET /api/workbench/v1/sessions': '对话列表',
   'GET /api/workbench/v1/sessions/:sessionId': '打开对话',
   'DELETE /api/workbench/v1/sessions/:sessionId': '删除对话',
+  'DELETE /api/workbench/v1/sessions/:sessionId/messages/:messageId': '删除一轮对话',
+  'DELETE /api/workbench/v1/me/conversation-targets/agent/:agentId/sessions': '删除 AI 同事全部对话',
   'GET /api/workbench/v1/workspaces/:workspaceId/sessions': '项目空间对话列表',
   'POST /api/workbench/v1/sessions/:sessionId/messages': '发送消息',
   'POST /api/workbench/v1/sessions/:sessionId/runs': '发起运行',

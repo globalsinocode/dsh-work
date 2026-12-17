@@ -295,8 +295,10 @@ export class PostgresRunRepository implements RunRepository {
         taskId: string
         budgetScopeTaskId: string
         currentAttemptId: string | null
+        removed: boolean
       }[]>`
         select r.status, r.session_id as "sessionId", t.workspace_id as "workspaceId", r.current_attempt_id as "currentAttemptId",
+               r.removed_at is not null as removed,
                r.requested_by as "requestedBy", r.task_id as "taskId",
                t.budget_scope_task_id as "budgetScopeTaskId"
           from runs r
@@ -307,6 +309,8 @@ export class PostgresRunRepository implements RunRepository {
         for update of r
       `
       if (!run) throw notFound(`Run 不存在或所属 Session 已归档：${input.runId}`)
+      // 对话删除：这一轮已被删除时不能重试（按轮删除在同一把 Run 锁下标记）。
+      if (run.removed) throw stateConflict('这一轮对话已删除，不能重试')
       if (!['queued', 'waiting', 'failed', 'cancelled'].includes(run.status)) {
         throw stateConflict(`Run 当前状态不能创建 Attempt：${run.status}`)
       }
