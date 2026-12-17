@@ -289,8 +289,18 @@ describe('模型网关（DLP-S1 最小链路）', () => {
     assert.equal(clocked.searchResultUrls('attempt-crashed').size, 0)
   })
 
-  it('联网搜索：默认路由不是 DeepSeek 官方，或搜索模型不符时拒绝', async () => {
-    const other = gateway.issueToken(deepSeekBinding({ attemptId: 'attempt-other', route: { ...deepSeekBinding().route, baseUrl: 'https://llm.acme.example/v1' } }))
+  it('联网搜索：DeepSeek 模型经中转站时透传到中转站地址下的搜索接口', async () => {
+    const relay = gateway.issueToken(deepSeekBinding({ attemptId: 'attempt-relay', route: { ...deepSeekBinding().route, providerKey: 'relay', baseUrl: 'https://relay.corp.example/deepseek/v1/' } }))
+    respond = () => streamResponse(sse([{ type: 'message_start', message: { usage: { input_tokens: 1, output_tokens: 1 } } }]))
+    const response = await post('/anthropic/v1/messages', relay, { model: 'deepseek-v4-flash', messages: [] }, { 'anthropic-version': '2023-06-01' })
+    assert.equal(response.status, 200)
+    await response.text()
+    assert.equal(calls[0]!.url, 'https://relay.corp.example/deepseek/anthropic/v1/messages')
+    assert.equal(calls[0]!.headers['x-api-key'], 'sk-vendor-secret')
+  })
+
+  it('联网搜索：默认路由既不是 DeepSeek 官方、模型也不是 DeepSeek 模型，或搜索模型不符时拒绝', async () => {
+    const other = gateway.issueToken(deepSeekBinding({ attemptId: 'attempt-other', route: { ...deepSeekBinding().route, baseUrl: 'https://llm.acme.example/v1', modelKey: 'qwen3.8-flash' } }))
     assert.equal((await post('/anthropic/v1/messages', other, { model: 'deepseek-v4-flash' })).status, 403)
     const deepSeek = gateway.issueToken(deepSeekBinding())
     assert.equal((await post('/anthropic/v1/messages', deepSeek, { model: 'deepseek-v4-pro' })).status, 403)

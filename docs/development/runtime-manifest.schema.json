@@ -464,7 +464,7 @@
     },
     "unavailable_tools": {
       "type": "array",
-      "description": "本次未装配的平台工具及原因，运行说明告知模型：默认路由不是 DeepSeek 官方时联网搜索不可用（数据防护方案 D12 补充）；DSH 有代理配置时读取网页不可用（读取网页方案 6.3）。",
+      "description": "本次未装配的平台工具及原因，运行说明告知模型：默认路由既不是 DeepSeek 官方、模型也不是 DeepSeek 模型时联网搜索不可用（数据防护方案 D12 补充）；DSH 有代理配置时读取网页不可用（读取网页方案 6.3）。",
       "minItems": 1,
       "maxItems": 8,
       "items": {

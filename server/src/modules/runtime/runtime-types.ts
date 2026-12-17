@@ -101,7 +101,7 @@ export interface RuntimeManifest {
     missing: string[]
   }>
   /**
-   * 平台工具本次未装配的原因（数据防护方案 D12 补充）：默认路由不是 DeepSeek 官方时联网搜索不可用。
+   * 平台工具本次未装配的原因（数据防护方案 D12 补充）：默认路由既不是 DeepSeek 官方、模型也不是 DeepSeek 模型时联网搜索不可用。
    * 运行说明告知模型，避免假装已经搜索。
    */
   /**

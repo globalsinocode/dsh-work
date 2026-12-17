@@ -4,7 +4,7 @@ import type { AdminRunPurpose, RuntimeManifest } from '../../runtime/runtime-typ
 import type { TaskBudgetLimits } from '../../task/task-budget-types.ts'
 import type { ModelRouteSnapshot } from '../../model/model-types.ts'
 import { dependencyUnavailable } from '../../../domain/request-errors.ts'
-import { isDeepSeekOfficialBaseUrl } from '../../../domain/deepseek-official.ts'
+import { supportsDeepSeekWebSearch } from '../../../domain/deepseek-official.ts'
 import { platformToolsForPurpose } from '../../runtime/platform-tool-contracts.ts'
 import { requestInvalid } from '../../../domain/authorization-errors.ts'
 
@@ -108,8 +108,8 @@ export function toRuntimeModelRoute(route: ModelRouteSnapshot): NonNullable<Runt
 }
 
 /**
- * 数据防护方案 D12 补充：联网搜索经网关透传 DeepSeek 官方的搜索接口，并使用默认路由 Provider 的密钥。
- * 默认路由不是 DeepSeek 官方时本轮不装配 web_search（就地移除），返回写入 Manifest 的不可用说明。
+ * 数据防护方案 D12 补充：联网搜索经网关透传 DeepSeek 官方或 DeepSeek 模型路由的搜索接口，并使用默认路由 Provider 的密钥。
+ * 默认路由既不是 DeepSeek 官方、模型也不是 DeepSeek 模型时本轮不装配 web_search（就地移除），返回写入 Manifest 的不可用说明。
  */
 /**
  * 读取网页方案 6.3：DSH 有代理配置时 `web_fetch` 对域名不做公网地址校验，本次不装配并记入 unavailable_tools。
@@ -127,10 +127,10 @@ export function removeProxiedWebFetch(
 
 export function removeUnsupportedWebSearch(
   toolNames: string[],
-  route: Pick<ModelRouteSnapshot, 'baseUrl'>,
+  route: Pick<ModelRouteSnapshot, 'baseUrl' | 'modelKey'>,
 ): NonNullable<RuntimeManifest['unavailable_tools']> {
   const index = toolNames.indexOf('web_search')
-  if (index < 0 || isDeepSeekOfficialBaseUrl(route.baseUrl)) return []
+  if (index < 0 || supportsDeepSeekWebSearch(route)) return []
   toolNames.splice(index, 1)
   return [{ tool: 'web_search', reason: 'model_route_unsupported' }]
 }

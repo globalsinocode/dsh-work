@@ -43,16 +43,24 @@ describe('联网搜索随默认路由装配（数据防护方案 D12 补充）',
     assert.deepEqual(tools, ['read', 'web_search'])
   })
 
-  it('默认路由不是 DeepSeek 官方时移除 web_search 并说明原因', () => {
+  it('默认路由的模型是 DeepSeek 模型时（如内部中转站）保留 web_search', () => {
+    for (const modelKey of ['deepseek-v4-pro', 'DeepSeek-V4-Flash']) {
+      const tools = ['read', 'web_search']
+      assert.deepEqual(removeUnsupportedWebSearch(tools, { baseUrl: 'http://relay.corp.example/v1', modelKey }), [], modelKey)
+      assert.deepEqual(tools, ['read', 'web_search'])
+    }
+  })
+
+  it('默认路由既不是 DeepSeek 官方、模型也不是 DeepSeek 模型时移除 web_search 并说明原因', () => {
     for (const baseUrl of ['https://llm.acme.example/v1', 'http://api.deepseek.com', 'https://api.deepseek.com.evil.example']) {
       const tools = ['read', 'web_search', 'bash']
-      assert.deepEqual(removeUnsupportedWebSearch(tools, { baseUrl }), [{ tool: 'web_search', reason: 'model_route_unsupported' }], baseUrl)
+      assert.deepEqual(removeUnsupportedWebSearch(tools, { baseUrl, modelKey: 'qwen3.8-flash' }), [{ tool: 'web_search', reason: 'model_route_unsupported' }], baseUrl)
       assert.deepEqual(tools, ['read', 'bash'])
     }
   })
 
   it('没有开启联网搜索时不写说明', () => {
     const tools = ['read']
-    assert.deepEqual(removeUnsupportedWebSearch(tools, { baseUrl: 'https://llm.acme.example/v1' }), [])
+    assert.deepEqual(removeUnsupportedWebSearch(tools, { baseUrl: 'https://llm.acme.example/v1', modelKey: 'qwen3.8-flash' }), [])
   })
 })
