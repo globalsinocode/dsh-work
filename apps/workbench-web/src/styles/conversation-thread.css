@@ -51,19 +51,58 @@
 }
 
 .message-time {
-  margin-top: 4px;
   color: #646a65;
   font-size: var(--dsh-font-size-badge);
+}
+
+/* 自己的消息下方：时间，单聊里还有复制与“⋯”。悬停或聚焦时出现；键盘焦点进入对话区时一并显示所有时间。 */
+.own-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-height: 27px;
+  margin-top: 4px;
+  color: #888d88;
   opacity: 0;
   transition: opacity 0.15s;
 }
 
-/* 自己的消息没有可聚焦的元素：键盘焦点进入对话区（如回复的复制按钮）时一并显示所有时间。 */
-.conversation-message--compact:hover .message-time,
-.conversation-message--compact:focus-within .message-time,
-.conversation-thread:focus-within .conversation-message--compact .message-time,
-.collab-agent-chat__thread:focus-within .conversation-message--compact .message-time {
+.own-actions .message-time {
+  margin-right: 4px;
+}
+
+.conversation-message--compact:hover .own-actions,
+.conversation-message--compact:focus-within .own-actions,
+.conversation-thread:focus-within .conversation-message--compact .own-actions,
+.collab-agent-chat__thread:focus-within .conversation-message--compact .own-actions {
   opacity: 1;
+}
+
+.assistant-actions .delete-more-menu__trigger,
+.own-actions button {
+  display: grid;
+  width: 27px;
+  height: 27px;
+  padding: 0;
+  place-items: center;
+  border: 0;
+  border-radius: 7px;
+  color: #7e837e;
+  background: transparent;
+  cursor: pointer;
+}
+
+.own-actions button:hover {
+  color: #175e4d;
+  background: #eff6f3;
+}
+
+/* 悬停“删除”时把将被删除的整轮（提问与回答）标浅红。 */
+.conversation-message--doomed .message-bubble,
+.conversation-message--doomed .assistant-answer,
+.conversation-message--doomed.conversation-message--own .assistant-answer.message-bubble {
+  background: var(--dsh-color-danger-soft);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--dsh-color-danger) 25%, transparent);
 }
 
 .message-badge {
@@ -309,7 +348,7 @@
 
 @media (hover: none) {
   .assistant-actions,
-  .message-time {
+  .own-actions {
     opacity: 1;
   }
 }

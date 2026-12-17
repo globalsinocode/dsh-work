@@ -120,6 +120,20 @@ export class SmokeRepository {
     return copy(connector)
   }
 
+  /**
+   * 对话删除（CD-S1）：从内存夹具里去掉一组 Run（冒烟夹具一轮即一个 Run）。仍在执行的 Run 不能删除；
+   * 返回去掉的 Run。
+   */
+  async removeTasks(predicate: (task: PrototypeData['tasks'][number]) => boolean) {
+    await simulateIo()
+    const matched = this.data.tasks.filter(predicate)
+    if (matched.some(task => ['queued', 'running', 'awaiting_approval'].includes(task.status))) {
+      throw stateConflict('这一轮还在运行，请先停止')
+    }
+    this.data.tasks = this.data.tasks.filter(task => !matched.includes(task))
+    return copy(matched)
+  }
+
   async updateRuntime(
     runtimeId: string,
     patch: Partial<Omit<RuntimeDefinition, 'id'>>,

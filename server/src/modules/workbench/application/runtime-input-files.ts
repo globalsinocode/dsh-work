@@ -272,6 +272,7 @@ export class RuntimeInputFiles {
         select r.id from runs r
          where r.tenant_id = ${tenantId} and r.session_id = ${input.sessionId}
            and r.requested_by = ${input.userId}
+           and r.removed_at is null
            and exists (
              select 1 from run_input_files any_input
               where any_input.tenant_id = r.tenant_id and any_input.run_id = r.id

@@ -1,7 +1,7 @@
 ---
 name: 应用开发（平台内置）
 description: 员工要求新建、修改或发布网页小应用（报名表、登记表、审批单、台账、看板等）时，先激活本方法再动手：从 Ferry 模板开始改，按约定处理访问者身份、数据库和密钥，打包上传并跟踪发布结果。
-version: 1.1.0
+version: 1.2.0
 allowed-tools: [read, glob, grep]
 ---
 
@@ -11,14 +11,15 @@ allowed-tools: [read, glob, grep]
 
 ## 写代码
 
-1. **从模板开始。** 用 `list_templates` 选模板，用 `get_template` 取文件写到新目录。要保存数据用 `node-postgres`，只有页面、文档或浏览器内小工具用 `static`。不要从零写，不要换语言或框架；不要改 Dockerfile，入口保持 `src/server.ts`。
+1. **从模板开始。** 用 `list_templates` 选模板，用 `get_template` 取文件写到新目录。要保存数据或上传文件用 `node-postgres`，只有页面、文档或浏览器内小工具用 `static`。不要从零写，不要换语言或框架；不要改 Dockerfile，入口保持 `src/server.ts`。
 2. **app.yaml。** `name` 改成应用名（小写字母、数字、连字符），`visibility` 填员工选定的范围：`self` 仅自己，`department` 本部门，`company` 全公司。
-3. **访问者身份。** 不做注册登录。Ferry 把访问者放在请求头 `X-Ferry-User-Id` 和 `X-Ferry-User-Name`（UTF-8 百分号编码），按模板的 `visitor()` 读取；`static` 模板用 `fetch("/whoami")`。`/__ferry/` 开头的路径留给 Ferry。
+3. **访问者身份。** 不做注册登录。Ferry 把访问者放在请求头 `X-Ferry-User-Id` 和 `X-Ferry-User-Name`（UTF-8 百分号编码），应用负责人的 ID 在 `X-Ferry-App-Owner-Id`，按模板的 `visitor()` 读取；`static` 模板用 `fetch("/whoami")`。`/__ferry/` 开头的路径留给 Ferry。
 4. **数据权限在服务端判断。** “只能看或改自己的”要在查询、修改、删除接口里按用户 ID 过滤，只在页面隐藏没有用。记录提交人时存用户 ID，姓名另存一列，不用姓名判断是不是本人。
-5. **管理者名单。** Ferry 没有“审批人”角色，需要时在应用里按用户 ID 维护名单，只有名单里的人能改。不要用“谁先打开谁就是管理者”；先发布一个显示访问者 ID 的页面，请员工把 ID 告诉你，再写入初始名单。
+5. **成员和角色。** Ferry 没有“审批人”这类角色，需要时由应用在自己的数据库里按用户 ID 定义，在 `node-postgres` 模板的示例上改（`migrations/002_members.sql`、`roleOf()` 和 `/members` 页面）。负责人默认是应用管理员：`X-Ferry-App-Owner-Id` 和 `X-Ferry-User-Id` 相同就是负责人本人，转交后自动换人，不要把任何人的 ID 写死在代码里。不向员工要同事的 ID：管理员在成员页搜人，页面用 `fetch` 调用 `GET /__ferry/users?q=姓名`（可加 `department`（部门 ID）、`page`、`pageSize`，每页最多 50），按 ID 批量查用 `ids=ID1,ID2`，返回 `unavailable: true` 的是离职或不能打开应用的人，提示管理员移除。`/__ferry/` 接口只能在页面里调用，应用后端调不到。修改角色的接口只有管理员能调用。做好后告诉员工成员页在哪里、怎么用。
 6. **数据库。** 连接串只读 `DATABASE_URL`，端口只读 `PORT`，都不写死。改表结构在 `migrations/` 下新增文件，不改已发布过的迁移文件；给已有的表加字段时设默认值，保留旧数据。迁移在新代码启动之后才执行，所以启动时不要查询业务表。
-7. **第三方密钥。** 代码从 `process.env.<名称>` 读取（大写字母、数字、下划线，例如 `LLM_API_KEY`），读不到就只关闭这项功能。告诉员工在 Ferry 控制台该应用的“密钥”里填写，填好后再发布一次。不要把密钥写进代码，也不要运行 `env` 或读取 `.env`。
-8. **表单。** 员工再次打开自己填过的表单时，自动带出已填的内容，避免重新提交时清空。提交后给出成功或失败的提示。
+7. **上传文件。** 附件、图片、表格等存进数据库，不写本地磁盘：每次发布、回滚、重启都会换新容器，磁盘上的文件会丢失。新建附件表，`bytea` 存内容，另存文件名、类型、大小和上传人 ID；页面把文件读成 base64 放在 JSON 里提交（修改数据的请求只接受 JSON），服务端解码后写库。单个文件不超过 10 MB，页面和服务端都检查，超过时提示；要存更大或大量文件时，告诉员工 Ferry 目前不支持。下载走应用自己的接口，按访问者身份检查权限，都带 `X-Content-Type-Options: nosniff`。只有 `image/png`、`image/jpeg`、`image/gif`、`image/webp` 能在页面里直接显示，Content-Type 由服务端从这四个里取；其他文件（包括 SVG、HTML）一律 `Content-Disposition: attachment`、Content-Type 用 `application/octet-stream`。中文文件名写成 `attachment; filename*=UTF-8''${encodeURIComponent(文件名)}`，直接写 `filename="中文名"` 会让接口报错。
+8. **第三方密钥。** 代码从 `process.env.<名称>` 读取（大写字母、数字、下划线，例如 `LLM_API_KEY`），读不到就只关闭这项功能。告诉员工在 Ferry 控制台该应用的“密钥”里填写，填好后再发布一次。不要把密钥写进代码，也不要运行 `env` 或读取 `.env`。
+9. **表单。** 员工再次打开自己填过的表单时，自动带出已填的内容，避免重新提交时清空。提交后给出成功或失败的提示。
 
 ## 发布
 

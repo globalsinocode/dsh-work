@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import { ArrowLeft } from '@element-plus/icons-vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
 
 import ArtifactPreviewPanel from '@/components/conversation/ArtifactPreviewPanel.vue'
 import RunComposer from '@/components/conversation/RunComposer.vue'
@@ -17,6 +18,7 @@ import { useCollabConversationStore } from '@/stores/collab-conversations'
 import { useContentStore } from '@/stores/content'
 import { useTaskStore } from '@/stores/tasks'
 import type { Artifact, AgentConversation, AgentConversationSegment, ChatMessage, TaskRun } from '@/types/domain'
+import { roundDeletionNotice } from '@/utils/content-lifecycle'
 import { notifyActionFailure } from '@/utils/feedback'
 import '@/styles/conversation-thread.css'
 import KnowledgeBaseChips from '@/components/knowledge/KnowledgeBaseChips.vue'
@@ -37,7 +39,7 @@ const props = defineProps<{
   /** 从 Skill 广场“去对话”带来的 Skill（MODE-E2E-18）：发送时随新会话一起选用。 */
   skillId?: string
 }>()
-const emit = defineEmits<{ back: []; 'skill-cleared': []; 'open-agent': [agentId: string, sessionId: string] }>()
+const emit = defineEmits<{ back: []; 'skill-cleared': []; 'open-agent': [agentId: string, sessionId: string]; 'session-removed': [sessionId: string] }>()
 
 const taskStore = useTaskStore()
 const authStore = useAuthStore()
@@ -69,7 +71,12 @@ const agentProfile = computed(() => contentStore.agents.find(item => item.id ===
 useContainerPageTitle(() => agent.value?.name ?? agentProfile.value?.name)
 const displaySegments = computed(() => [...segments.value].reverse())
 const newestSegment = computed(() => segments.value[0])
-const continueSessionId = computed(() => conversation.value?.continueSessionId ?? null)
+/** 本页删光了轮次的会话：先于服务端刷新生效，较早发出的刷新晚到时也不会把它们带回来或当作续写目标。 */
+const removedSessionIds = ref(new Set<string>())
+const continueSessionId = computed(() => {
+  const sessionId = conversation.value?.continueSessionId ?? null
+  return sessionId && !removedSessionIds.value.has(sessionId) ? sessionId : null
+})
 /**
  * 选用的 Skill 只在新会话创建时固定（与工作模式“新对话”同一入口），所以选用后发送总是开始新会话；
  * 员工可见的 Skill 中找不到时视为未选用。
@@ -158,6 +165,8 @@ async function answerQuestions(prompt: string) {
   }
 }
 
+/** 预览中成果所在的会话：移除那段对话时一并关闭预览。 */
+const previewSessionId = ref<string | null>(null)
 watch(() => props.agentId, () => { previewArtifact.value = null })
 
 /** 只有续写目标那一段可以“继续修改”：引用只在同一会话内有效。 */
@@ -176,6 +185,66 @@ function canRetry(segment: AgentConversationSegment) {
 /** 复制的链接沿用 A 的对话地址（与模式无关，12.5），协作模式打开时再映射回单聊。 */
 function segmentLink(segment: AgentConversationSegment) {
   return new URL(`/conversations/${segment.latestRun?.id ?? segment.sessionId}`, window.location.origin).toString()
+}
+
+/** 删除在途：一次只删一轮，期间“删除”置灰。 */
+const removing = ref(false)
+/** 发送请求在途：新一轮尚未进入列表，这时不允许删除（否则可能删光正在续写的会话）。 */
+const sending = ref(false)
+
+/**
+ * 删除一轮（对话删除方案 4.1）：这条消息所在的提问与回答一起删除。删的是这一段最近一轮时，这一段改为显示
+ * 剩下的最近一轮；一轮不剩时这一段随之移除，删光全部对话时停留在欢迎页。
+ */
+async function removeRound(segment: AgentConversationSegment, message: ChatMessage) {
+  try {
+    await ElMessageBox.confirm(roundDeletionNotice, '删除这轮对话？', {
+      confirmButtonText: '删除', cancelButtonText: '取消', confirmButtonClass: 'el-button--danger',
+    })
+  } catch {
+    return
+  }
+  const current = generation
+  const task = segmentTask(segment)
+  removing.value = true
+  let result: Awaited<ReturnType<typeof taskStore.removeRound>>
+  try {
+    result = await taskStore.removeRound(segment.sessionId, message.id)
+  } catch (cause) {
+    notifyActionFailure('删除', '这轮对话', cause)
+    return
+  } finally {
+    removing.value = false
+  }
+  if (current !== generation) return
+  ElMessage.success('已删除')
+  void conversations.refresh()
+  if (result.sessionArchived) {
+    removedSessionIds.value = new Set([...removedSessionIds.value, segment.sessionId])
+    segments.value = segments.value.filter(item => item.sessionId !== segment.sessionId)
+    if (previewSessionId.value === segment.sessionId) previewArtifact.value = null
+    emit('session-removed', segment.sessionId)
+  } else if (result.runId && segment.latestRun?.id === result.runId) {
+    // 删的是这一段最近一轮：改为显示剩下的最近一轮（多轮详情按时间列出各轮）。
+    const previous = task?.threadRuns?.filter(run => run.runId !== result.runId).at(-1)
+    segments.value = segments.value.map(item => item.sessionId === segment.sessionId
+      ? { ...item, latestRun: previous ? { id: previous.runId, status: previous.status } : null }
+      : item)
+  }
+  const latestRunId = segments.value.find(item => item.sessionId === segment.sessionId)?.latestRun?.id
+  // 只有多轮对话带各轮列表：找不到剩下的一轮时（如只剩被拦下的提问）按服务端重取这一段。
+  const lostLatest = !result.sessionArchived && result.runId && segment.latestRun?.id === result.runId && !latestRunId
+  try {
+    if (lostLatest) await reloadNewest()
+    else if (latestRunId) {
+      detailedRuns.delete(latestRunId)
+      await taskStore.refreshRun(latestRunId)
+    }
+    // 续写目标由服务端按仍有效的会话重新给出：这一段移除后下一条消息不再续写它。
+    if (result.sessionArchived) await reloadNewest()
+  } catch (cause) {
+    notifyActionFailure('刷新对话', `与“${agent.value?.name ?? 'AI 同事'}”的对话`, cause, '稍后重试。')
+  }
 }
 
 function isOwn(message: ChatMessage) {
@@ -256,10 +325,16 @@ async function load() {
   }
 }
 
+/** 去掉本页已移除的会话：移除前发出的请求可能晚到。 */
+function withoutRemoved(page: AgentConversation): AgentConversation {
+  if (!removedSessionIds.value.size) return page
+  return { ...page, items: page.items.filter(item => !removedSessionIds.value.has(item.sessionId)) }
+}
+
 /** 发送或重试后重取第一页：新会话与新执行出现在末尾，已展开的更早分段保留。 */
 async function reloadNewest() {
   const current = generation
-  const page = await workbenchApi.getAgentConversation(props.agentId)
+  const page = withoutRemoved(await workbenchApi.getAgentConversation(props.agentId))
   if (current !== generation) return
   const fresh = new Set(page.items.map(item => item.sessionId))
   const oldestFresh = page.items.at(-1)
@@ -279,7 +354,7 @@ async function loadEarlier() {
   const previousHeight = target?.scrollHeight ?? 0
   loadingEarlier.value = true
   try {
-    const page = await workbenchApi.getAgentConversation(props.agentId, nextCursor.value)
+    const page = withoutRemoved(await workbenchApi.getAgentConversation(props.agentId, nextCursor.value))
     if (current !== generation) return
     const known = new Set(segments.value.map(item => item.sessionId))
     const added = page.items.filter(item => !known.has(item.sessionId))
@@ -324,6 +399,7 @@ async function submit(payload: { prompt: string; files: File[]; workspaceId: str
   recommendationPrefill.value = ''
   skillPrefill.value = ''
   const references = referencedArtifacts.value.map(item => item.fileId)
+  sending.value = true
   try {
     const skill = selectedSkill.value
     const sessionId = skill ? null : continueSessionId.value
@@ -365,6 +441,8 @@ async function submit(payload: { prompt: string; files: File[]; workspaceId: str
   } catch (cause) {
     if ((cause as { code?: string }).code === 'DATA_POLICY_BLOCKED') await reloadNewest().catch(() => undefined)
     notifyActionFailure('发送消息', `与“${agent.value?.name ?? 'AI 同事'}”的对话`, cause, '检查输入和附件后重试；已有对话内容不会丢失。')
+  } finally {
+    sending.value = false
   }
 }
 
@@ -467,7 +545,7 @@ watch(() => latestTask.value?.messages.at(-1)?.content.length, (length, previous
                 :retrying-knowledge="retryingKnowledge"
                 :referenced-file-ids="referencedArtifactFileIds"
                 :preview-key="previewKey"
-                @preview="previewArtifact = $event"
+                @preview="previewArtifact = $event; previewSessionId = segment.sessionId"
                 @download="download"
                 @continue-editing="continueEditing"
                 @copy-answer="copyAnswer"
@@ -476,7 +554,10 @@ watch(() => latestTask.value?.messages.at(-1)?.content.length, (length, previous
             @retry-knowledge="retryKnowledge"
                 @open-recommended-agent="openRecommendedAgent"
                 :answering-questions="answeringQuestions"
+                removable-rounds
+                :removing="removing || sending"
                 @answer-questions="answerQuestions"
+                @remove-round="removeRound(segment, $event)"
               />
               <p v-else-if="segmentErrors[segment.sessionId]" class="collab-segment__empty" role="alert">
                 这段对话暂时无法读取：{{ segmentErrors[segment.sessionId] }}

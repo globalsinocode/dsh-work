@@ -19,6 +19,7 @@
 | 平台基线真实验收（PF-07） | [PF-07 验收手册](../development/pf07-platform-acceptance.md) |
 | 进行中：执行观测、上下文延续与性能 | [Runtime 执行架构渐进优化方案](../design/runtime-execution-optimization-plan.md) |
 | 项目空间产品决策与切片背景（S0～S6、2026-12 改进与 TK-S1～TK-S3 已实现；现行规则以功能规则为准，部分 P2 仍开放） | [项目空间方案](../design/project-space-plan.md) |
+| 方案与原型已确认（CD1～CD9），未实施：对话删除（单聊按轮删除、删除与 AI 同事的全部对话、群聊从列表移除） | [对话删除方案](../design/chat-delete-plan.md)、[交互原型](../design/chat-delete-prototype.html) |
 | 方案、原型与开发计划已确认，未实施：员工端流式语音输入（云端 ASR，音频不经数据防护、结束自动发送、总开关默认开启） | [语音输入方案](../design/voice-input-plan.md)、[开发计划](../design/voice-input-dev-plan.md)、[交互原型](../design/voice-input-prototype.html) |
 | 独立账号登录 | [独立登录](../release/local-authentication.md) |
 | 安装、验证与升级执行内核 | [DSH Runtime](../release/dsh-runtime-delivery.md) |

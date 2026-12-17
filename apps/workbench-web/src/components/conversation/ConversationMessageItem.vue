@@ -79,7 +79,10 @@ const compact = computed(() => props.compactOwn && props.own && isUser.value)
         <strong>未发送给模型</strong>：这条消息包含 <strong>密钥</strong>，按公司数据防护策略未发送给模型。请删除后重新发送。
       </p>
     </div>
-    <span v-if="compact" class="message-time">{{ message.createdAt }}</span>
+    <div v-if="compact" class="own-actions">
+      <span class="message-time">{{ message.createdAt }}</span>
+      <slot name="own-actions" />
+    </div>
     <div v-else-if="!isUser" class="assistant-answer assistant-reply">
       <AssistantMessageContent :text="message.content" />
       <slot />

@@ -93,5 +93,44 @@ export const useCollabConversationStore = defineStore('workbench-collab-conversa
     loaded.value = false
   }
 
-  return { targets, nextCursor, query, loading, loadingMore, error, loaded, hasMention, load, loadMore, refresh, markRead, reset }
+  /** 对话删除：删除与 AI 同事的全部对话，或把群组从本人列表移除；成功后从列表去掉这一行并刷新。 */
+  async function removeTarget(type: ConversationTarget['type'], id: string) {
+    if (type === 'agent') await workbenchApi.removeAgentConversations(id)
+    else await workbenchApi.setGroupHidden(id, true)
+    targets.value = targets.value.filter(item => !(item.type === type && item.id === id))
+    void refresh()
+  }
+
+  /** 打开不在列表里的群组时让它回到列表（CD6）；已在列表或没有移除记录时服务端不做改动。 */
+  /**
+   * 只核对一位 AI 同事是否仍有运行在途：按名称查出这一行，只更新这一行的 hasActiveRun，不替换已加载的
+   * 列表、不改加载与错误状态。运行结束事件可能先于状态落库，仍在运行时稍后再核对一次。失败时保持原样。
+   */
+  async function recheckActiveRun(agentId: string, retryDelayMs = 1500) {
+    const current = generation
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      if (attempt) await new Promise(resolve => setTimeout(resolve, retryDelayMs))
+      const row = targets.value.find(item => item.type === 'agent' && item.id === agentId)
+      if (!row?.hasActiveRun || current !== generation) return
+      let fresh: ConversationTarget | undefined
+      try {
+        const page = await workbenchApi.listConversationTargets({ query: row.name })
+        fresh = page.items.find(item => item.type === 'agent' && item.id === agentId)
+      } catch {
+        return
+      }
+      if (current !== generation || !fresh) return
+      targets.value = targets.value.map(item => item.type === 'agent' && item.id === agentId
+        ? { ...item, hasActiveRun: fresh.hasActiveRun }
+        : item)
+      if (!fresh.hasActiveRun) return
+    }
+  }
+
+  async function restoreGroup(id: string) {
+    await workbenchApi.setGroupHidden(id, false)
+    void refresh()
+  }
+
+  return { targets, nextCursor, query, loading, loadingMore, error, loaded, hasMention, load, loadMore, refresh, markRead, reset, removeTarget, restoreGroup, recheckActiveRun }
 })

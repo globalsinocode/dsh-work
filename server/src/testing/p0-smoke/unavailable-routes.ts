@@ -17,8 +17,6 @@ export function registerUnavailableWorkbenchCommandRoutes(router: Router) {
   router.post(`${basePath}/files`, () => unavailable('个人文件上传'))
   router.delete(`${basePath}/files/:fileId`, () => unavailable('个人文件移除'))
   router.post(`${basePath}/sessions`, async () => unavailable('对话'))
-  router.delete(`${basePath}/sessions/:sessionId`, async (_request, context) =>
-    unavailable(`对话 ${context.params['sessionId'] ?? ''}`))
   router.get(`${basePath}/sessions/:sessionId`, async (_request, context) =>
     unavailable(`对话 ${context.params['sessionId'] ?? ''}`))
   router.post(`${basePath}/sessions/:sessionId/messages`, async (_request, context) =>

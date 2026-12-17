@@ -311,6 +311,18 @@ export const useTaskStore = defineStore('tasks', () => {
     tasks.value = tasks.value.filter((task) => task.sessionId !== sessionId)
   }
 
+  /** 对话删除：删除一轮后去掉这一轮的执行；对话随之移除时去掉整段。 */
+  async function removeRound(sessionId: string, messageId: string) {
+    const current = generation
+    const result = await workbenchApi.removeConversationRound(sessionId, messageId)
+    // 服务端已删除：账号在途中切换时不再改动新账号的列表，也不把成功报成失败。
+    if (current !== generation) return result
+    const gone = (task: TaskRun) => task.sessionId === sessionId && (result.sessionArchived || task.id === result.runId)
+    for (const task of tasks.value.filter(gone)) closeStream(task.id)
+    tasks.value = tasks.value.filter(task => !gone(task))
+    return result
+  }
+
   function subscribe(runId: string, replace = false) {
     if (replace) closeStream(runId)
     if (streams.has(runId)) return
@@ -569,7 +581,7 @@ export const useTaskStore = defineStore('tasks', () => {
   return {
     tasks, loading, initialized, activeTasks, recentTasks, sessionActivity, workspaceActivity, reset, load, getTask, loadTask,
     createTask, sendMessage, postSessionMessage, loadSessionThread, loadEarlierThreadMessages, uploadSessionFiles,
-    startRunWithSessionFiles, cancelTask, retryTask, deleteConversation, refreshRun,
+    startRunWithSessionFiles, cancelTask, retryTask, deleteConversation, removeRound, refreshRun,
     upsert, subscribe, subscribeWorkspaceSessions, unsubscribeWorkspaceSessions,
   }
 })

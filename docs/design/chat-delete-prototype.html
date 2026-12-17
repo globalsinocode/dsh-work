@@ -1,0 +1,465 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>dsh-work 对话删除交互原型</title>
+  <style>
+    :root {
+      --bg: #f4f5f7;
+      --surface: #ffffff;
+      --canvas: #f5f6f8;
+      --border: #e4e6eb;
+      --text: #1f2329;
+      --muted: #8a8f99;
+      --brand: #3f5fe0;
+      --danger: #e5484d;
+      --danger-soft: #fff3f3;
+      --user-bubble: #eef1fd;
+      --shadow-float: 0 12px 32px rgb(20 24 31 / 14%), 0 2px 8px rgb(20 24 31 / 6%);
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      -webkit-font-smoothing: antialiased;
+    }
+    button { font: inherit; }
+
+    .proto-bar {
+      position: sticky; top: 0; z-index: 80;
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      padding: 10px 18px; background: #1d2026; color: #eef0f3; font-size: 13px;
+    }
+    .proto-bar strong { font-weight: 650; }
+    .proto-tabs { display: inline-flex; gap: 2px; padding: 3px; border-radius: 10px; background: rgb(255 255 255 / 8%); }
+    .proto-tabs button, .proto-reset { border: 0; border-radius: 8px; padding: 6px 12px; background: transparent; color: #c3c8d0; cursor: pointer; }
+    .proto-tabs button[aria-pressed="true"] { background: #fff; color: #1d2026; }
+    .proto-reset { border: 1px solid rgb(255 255 255 / 18%); }
+
+    .stage { display: flex; justify-content: center; padding: 28px 16px 60px; }
+    .device { position: relative; display: flex; overflow: hidden; background: var(--surface); border: 1px solid var(--border); border-radius: 14px; }
+    .device--desktop { width: min(1180px, 100%); height: 700px; }
+    .device--mobile { width: 375px; height: 760px; border-radius: 32px; border-width: 8px; border-color: #1d2026; }
+
+    /* 对话列表 */
+    .list { width: 280px; flex: none; display: flex; flex-direction: column; border-right: 1px solid var(--border); background: #fafbfc; }
+    .list__head { display: flex; align-items: center; gap: 10px; padding: 14px 14px 8px; }
+    .search { flex: 1; padding: 8px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); color: var(--muted); font-size: 13px; }
+    .plus { width: 32px; height: 32px; border: 0; border-radius: 50%; background: var(--brand); color: #fff; font-size: 20px; line-height: 1; }
+    .list__count { margin: 4px 16px 6px; color: var(--muted); font-size: 12px; }
+    .rows { flex: 1; overflow-y: auto; padding: 0 8px 8px; }
+    .row {
+      position: relative; display: flex; align-items: center; gap: 10px; padding: 10px 8px; border-radius: 10px; cursor: pointer;
+      transition: background 140ms ease, opacity 220ms ease, transform 220ms ease;
+    }
+    .row:hover { background: #f0f2f5; }
+    .row.is-active { background: #e9ecf2; }
+    .row.is-target { background: var(--danger-soft); }
+    .row.is-leaving { opacity: 0; transform: translateX(-8px); }
+    .row__body { flex: 1; min-width: 0; }
+    .row__title { display: flex; justify-content: space-between; gap: 8px; font-size: 14px; font-weight: 600; }
+    .row__title time { color: var(--muted); font-size: 12px; font-weight: 400; flex: none; }
+    .row__preview { margin-top: 2px; color: var(--muted); font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .row .row-more { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); opacity: 0; background: var(--surface); box-shadow: 0 0 0 1px var(--border); }
+    .row:hover .row-more, .row .row-more[aria-expanded="true"], .row .row-more:focus-visible { opacity: 1; }
+    .device--mobile .row .row-more { opacity: 1; background: transparent; box-shadow: none; }
+    .device--mobile .row:has(.row-more) time { margin-right: 30px; }
+    .device--desktop .row:hover:has(.row-more) time { visibility: hidden; }
+    .avatar { width: 36px; height: 36px; border-radius: 50%; background: var(--brand); color: #fff; display: grid; place-items: center; font-weight: 600; flex: none; font-size: 14px; }
+    .avatar--group { background: #e8ebf2; color: #4b5563; font-size: 11px; }
+    .avatar--teal { background: #1f8a70; }
+    .avatar--sm { width: 28px; height: 28px; border-radius: 8px; background: #3d4a43; font-size: 13px; }
+
+    /* 聊天 */
+    .pane { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+    .chat-header { display: flex; align-items: center; gap: 12px; padding: 14px 20px; border-bottom: 1px solid var(--border); }
+    .chat-header h1 { margin: 0; font-size: 17px; }
+    .chat-header p { margin: 2px 0 0; color: var(--muted); font-size: 12px; }
+    .back { display: none; border: 0; background: transparent; font-size: 20px; color: var(--text); padding: 0 4px; cursor: pointer; }
+    .empty { flex: 1; display: grid; place-items: center; color: var(--muted); font-size: 14px; }
+    .scroll { flex: 1; overflow-y: auto; padding: 8px 28px 24px; }
+    .thread { max-width: 760px; margin: 0 auto; display: flex; flex-direction: column; gap: 18px; }
+    .segment { display: flex; flex-direction: column; gap: 18px; }
+    .divider { display: flex; align-items: center; gap: 12px; margin: 10px 0 0; color: var(--muted); font-size: 12px; }
+    .divider::before, .divider::after { content: ""; flex: 1; height: 1px; background: var(--border); }
+    .round { display: flex; flex-direction: column; gap: 18px; border-radius: 14px; transition: background 140ms ease, opacity 220ms ease, transform 220ms ease; }
+    .round.is-target { background: var(--danger-soft); box-shadow: 0 0 0 8px var(--danger-soft); }
+    .round.is-leaving { opacity: 0; transform: translateY(-6px); }
+    .user { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+    .user-msg { max-width: 78%; padding: 10px 16px; border-radius: 16px; background: var(--user-bubble); font-size: 15px; line-height: 1.6; }
+    .assistant { display: flex; flex-direction: column; gap: 8px; }
+    .assistant__who { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+    .assistant__who span { color: var(--muted); font-size: 12px; }
+    .assistant__body { font-size: 15px; line-height: 1.75; }
+    .running { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border: 1px solid var(--border); border-radius: 12px; color: var(--muted); font-size: 13px; width: fit-content; }
+    .running i { width: 8px; height: 8px; border-radius: 50%; background: var(--brand); animation: pulse 1s ease-in-out infinite; }
+    @keyframes pulse { 50% { opacity: .3; } }
+    .failed { padding: 10px 14px; border: 1px solid #f3c7c9; border-radius: 12px; background: #fff6f6; color: #b4373c; font-size: 13px; width: fit-content; }
+    .composer { margin: 0 20px 18px; border: 1px solid var(--border); border-radius: 16px; padding: 12px 14px; color: var(--muted); font-size: 14px; display: flex; justify-content: space-between; }
+    .notice { margin: 0 20px 8px; color: var(--muted); font-size: 12px; }
+
+    .actions { position: relative; display: flex; align-items: center; gap: 2px; margin-left: -6px; }
+    .user .actions { margin: 0 -6px 0 0; }
+    .user .actions time { color: var(--muted); font-size: 12px; margin-right: 4px; }
+    .device--desktop .user .actions { opacity: 0; transition: opacity 120ms ease; }
+    .device--desktop .user:hover .actions, .device--desktop .user .actions:focus-within, .device--desktop .user .actions.is-open { opacity: 1; }
+    .icon-btn { width: 30px; height: 30px; border: 0; border-radius: 8px; background: transparent; color: var(--muted); display: grid; place-items: center; cursor: pointer; }
+    .icon-btn:hover, .icon-btn[aria-expanded="true"] { background: var(--canvas); color: var(--text); }
+    .icon-btn svg { width: 17px; height: 17px; }
+
+    .menu {
+      position: absolute; z-index: 60; min-width: 168px; padding: 6px;
+      background: var(--surface); border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow-float);
+    }
+    .menu[hidden] { display: none; }
+    .menu-item { width: 100%; display: flex; align-items: center; gap: 10px; padding: 9px 10px; border: 0; border-radius: 8px; background: transparent; color: var(--text); font-size: 14px; text-align: left; cursor: pointer; }
+    .menu-item svg { width: 17px; height: 17px; flex: none; }
+    .menu-item:hover:not(:disabled) { background: var(--canvas); }
+    .menu-item--danger { color: var(--danger); }
+    .menu-item:disabled { color: var(--muted); cursor: not-allowed; }
+    .menu-item small { margin-left: auto; color: var(--muted); font-size: 12px; }
+
+    /* 手机：列表与聊天分两屏 */
+    .device--mobile .list { width: 100%; border-right: 0; background: var(--surface); }
+    .device--mobile .pane { display: none; }
+    .device--mobile.is-chat .list { display: none; }
+    .device--mobile.is-chat .pane { display: flex; }
+    .device--mobile .back { display: block; }
+    .device--mobile .scroll { padding: 4px 16px 20px; }
+    .device--mobile .composer { margin: 0 12px 14px; border-radius: 22px; }
+    .device--mobile .notice { margin: 0 16px 8px; }
+
+    .mask { position: absolute; inset: 0; z-index: 70; display: grid; place-items: center; background: rgb(20 24 31 / 36%); }
+    .mask[hidden] { display: none; }
+    .dialog { width: min(420px, calc(100% - 32px)); background: var(--surface); border-radius: 14px; padding: 18px 20px 16px; box-shadow: var(--shadow-float); }
+    .dialog h2 { margin: 0 0 10px; font-size: 16px; }
+    .dialog p { margin: 0 0 18px; color: #4b5059; font-size: 14px; line-height: 1.65; }
+    .dialog footer { display: flex; justify-content: flex-end; gap: 10px; }
+    .btn { border: 1px solid var(--border); border-radius: 8px; padding: 7px 16px; background: var(--surface); cursor: pointer; font-size: 14px; }
+    .btn--danger { border-color: var(--danger); background: var(--danger); color: #fff; }
+    .toast { position: absolute; left: 50%; top: 18px; transform: translateX(-50%); z-index: 75; padding: 8px 16px; border-radius: 10px; background: #1f2329; color: #fff; font-size: 13px; }
+    .toast[hidden] { display: none; }
+  </style>
+</head>
+<body>
+  <div class="proto-bar">
+    <strong>对话删除 · 原型</strong>
+    <div class="proto-tabs" role="group" aria-label="设备">
+      <button type="button" data-device="desktop" aria-pressed="true">电脑</button>
+      <button type="button" data-device="mobile" aria-pressed="false">手机</button>
+    </div>
+    <div style="display:flex;gap:8px">
+      <button type="button" class="proto-reset" id="incoming">模拟群里来新消息</button>
+      <button type="button" class="proto-reset" id="reset">重置</button>
+    </div>
+  </div>
+
+  <div class="stage">
+    <section class="device device--desktop" id="device">
+      <aside class="list" aria-label="对话列表">
+        <div class="list__head"><span class="search">搜索</span><button type="button" class="plus" aria-label="发起对话">+</button></div>
+        <p class="list__count" id="count"></p>
+        <div class="rows" id="rows"></div>
+      </aside>
+      <section class="pane" id="pane"></section>
+
+      <div class="mask" id="mask" hidden>
+        <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="dialog-title">
+          <h2 id="dialog-title"></h2>
+          <p id="dialog-text"></p>
+          <footer>
+            <button type="button" class="btn" id="cancel">取消</button>
+            <button type="button" class="btn btn--danger" id="confirm">删除</button>
+          </footer>
+        </div>
+      </div>
+      <div class="toast" id="toast" role="status" hidden>已删除</div>
+    </section>
+  </div>
+
+  <template id="icons">
+    <svg data-icon="copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="12" rx="2.5"/><path d="M16 8V6.5A2.5 2.5 0 0 0 13.5 4h-7A2.5 2.5 0 0 0 4 6.5v7A2.5 2.5 0 0 0 6.5 16H8"/></svg>
+    <svg data-icon="share" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5.5" r="2.5"/><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="18.5" r="2.5"/><path d="m8.3 10.8 7.4-4.1M8.3 13.2l7.4 4.1"/></svg>
+    <svg data-icon="more" viewBox="0 0 24 24" fill="currentColor"><circle cx="5.5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="18.5" cy="12" r="1.7"/></svg>
+    <svg data-icon="trash" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9.5 7V5.5A1.5 1.5 0 0 1 11 4h2a1.5 1.5 0 0 1 1.5 1.5V7M6.5 7l.9 11.2A2 2 0 0 0 9.4 20h5.2a2 2 0 0 0 2-1.8L17.5 7M10 11v5M14 11v5"/></svg>
+  </template>
+
+  <script>
+    const roundNotice = '提问和回答会一起删除，AI 同事之后也不再参考这轮内容。生成的文件仍在“我的文件”中。当前不提供恢复。'
+    const allNotice = () => '与它的全部对话都会删除，AI 同事之后也不再参考这些内容。生成的文件仍在“我的文件”中。当前不提供恢复。'
+
+    const initial = () => [
+      { id: 'g-1', type: 'group', name: '供应链经营分析', avatar: '周林', preview: '[有人@我] 正在核对订单、生产工单和库存…', time: '08-28' },
+      {
+        id: 'a-1', type: 'agent', name: 'dsh-work Assistant', avatar: 'd', desc: '员工统一 AI 对话入口，可处理企业知识、业务查询和文件分析。', time: '09:14',
+        segments: [
+          { id: 's-1', title: '查询委外加工发料制度', time: '8/28 15:00', rounds: [
+            { id: 'r-1', q: '公司的委外加工业务应该如何处理发料和库存扣减？', qAt: '8/28 15:00', a: '委外加工发料应依据已审核的委外订单执行，仓库按委外领料单出库，材料仍计入企业委外库存。供应商报工或收货后，系统按 BOM 定额与允许损耗进行扣减。', at: '8/28 15:01' },
+          ] },
+          { id: 's-2', title: '本周库存周转分析', time: '昨天 10:20', rounds: [
+            { id: 'r-2', q: '帮我看下本周华东仓的库存周转。', qAt: '昨天 10:20', a: '本周华东仓库存周转天数为 23.4 天，较上周增加 2.1 天，主要来自包材类库存积压。', at: '昨天 10:21' },
+            { id: 'r-3', q: '顺便对比一下华南仓。', qAt: '昨天 10:25', failed: true },
+          ] },
+          { id: 's-3', title: '整理供应商到货计划', time: '今天 09:12', rounds: [
+            { id: 'r-4', q: '列出下周到货的供应商。', qAt: '今天 09:12', a: '下周共有 6 家供应商安排到货，其中 2 家存在延期风险。', at: '今天 09:13' },
+            { id: 'r-5', q: '把延期风险的两家整理成表格。', qAt: '今天 09:14', running: true },
+          ] },
+        ],
+      },
+      {
+        id: 'a-2', type: 'agent', name: '库存助手', avatar: '库', teal: true, desc: '库存查询与周转分析。', time: '昨天',
+        segments: [
+          { id: 's-4', title: '安全库存设置', time: '12/14 16:02', rounds: [
+            { id: 'r-6', q: '包材的安全库存怎么设？', qAt: '12/14 16:02', a: '建议按过去 8 周日均消耗乘以采购提前期，再加 20% 波动余量。', at: '12/14 16:03' },
+          ] },
+          { id: 's-5', title: '呆滞料清单', time: '昨天 17:40', rounds: [
+            { id: 'r-7', q: '列出超过 180 天未动的物料。', qAt: '昨天 17:40', a: '共 14 项超过 180 天未动，金额合计 12.6 万元，已按仓库分组。', at: '昨天 17:41' },
+          ] },
+        ],
+      },
+      { id: 'g-2', type: 'group', name: '月度经营复盘', avatar: '周孙', preview: '部门经营指标、异常事项和月度分析成果归档。', time: '08-28' },
+    ]
+
+    let targets = initial()
+    let activeId = 'a-1'
+    let openMenu = null
+    let pending = null
+
+    const device = document.getElementById('device')
+    const rowsEl = document.getElementById('rows')
+    const pane = document.getElementById('pane')
+    const icon = name => document.getElementById('icons').content.querySelector(`[data-icon="${name}"]`).outerHTML
+    const allRounds = agent => agent.segments.flatMap(segment => segment.rounds)
+    const isRunning = agent => allRounds(agent).some(round => round.running)
+    const lastText = agent => {
+      const round = allRounds(agent).at(-1)
+      return round ? (round.a ?? round.q) : ''
+    }
+
+    function deleteItem(kind, id, disabled) {
+      return `<button type="button" class="menu-item menu-item--danger" role="menuitem" data-delete-${kind}="${id}" ${disabled ? 'disabled' : ''}>
+        ${icon('trash')}删除${disabled ? '<small>运行中</small>' : ''}</button>`
+    }
+    function moreButton(menuId, label = '更多', extra = '') {
+      return `<button type="button" class="icon-btn ${extra}" aria-label="${label}" aria-haspopup="menu" aria-expanded="false" data-menu="${menuId}">${icon('more')}</button>`
+    }
+
+    function renderList() {
+      // 没有对话的 AI 同事不在列表中（对话列表只聚合仍有效的会话）。
+      // 群组从本人列表移除后不显示，群里有新消息时回来；本人仍是成员。
+      const listed = targets.filter(target => target.type === 'group' ? !target.hidden : target.segments.length)
+      document.getElementById('count').textContent = `对话 · ${listed.length}`
+      rowsEl.innerHTML = listed.map(target => {
+        const agent = target.type === 'agent'
+        return `<div class="row ${target.id === activeId ? 'is-active' : ''}" data-row="${target.id}" role="button" tabindex="0">
+          <span class="avatar ${agent ? (target.teal ? 'avatar--teal' : '') : 'avatar--group'}" aria-hidden="true">${target.avatar}</span>
+          <div class="row__body">
+            <div class="row__title"><span>${target.name}${target.unread ? ` <b style="display:inline-grid;place-items:center;min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:var(--danger);color:#fff;font-size:11px">${target.unread}</b>` : ''}</span><time>${target.time}</time></div>
+            <div class="row__preview">${agent ? lastText(target) : target.preview}</div>
+          </div>
+          ${moreButton(`m-${target.id}`, `更多：${target.name}`, 'row-more')}
+          <div class="menu" role="menu" id="m-${target.id}" hidden>${agent ? deleteItem('agent', target.id, isRunning(target)) : deleteItem('group', target.id, false)}</div>
+        </div>`
+      }).join('')
+    }
+
+    function renderPane() {
+      const target = targets.find(item => item.id === activeId)
+      if (!target) {
+        pane.innerHTML = '<div class="empty">选择一个对话，或点“＋”发起与 AI 同事的对话</div>'
+        return
+      }
+      if (target.type === 'group') {
+        pane.innerHTML = `<header class="chat-header"><button type="button" class="back" data-back aria-label="返回">‹</button><h1>${target.name}</h1></header><div class="empty">群聊不在本原型范围内</div>`
+        return
+      }
+      const thread = target.segments.map(segment => `
+        <section class="segment"><p class="divider">${segment.title} · ${segment.time}</p>
+        ${segment.rounds.map(round => {
+          let answer
+          if (round.running) answer = '<div class="running"><i></i>正在整理表格…</div>'
+          else if (round.failed) answer = '<div class="failed">这一轮执行失败，可以重试。</div>'
+          else answer = `<div class="assistant">
+              <div class="assistant__who"><span class="avatar avatar--sm" aria-hidden="true">${target.avatar}</span><strong>${target.name}</strong><span>${round.at}</span></div>
+              <div class="assistant__body">${round.a}</div>
+              <div class="actions">
+                <button type="button" class="icon-btn" aria-label="复制回答">${icon('copy')}</button>
+                <button type="button" class="icon-btn" aria-label="复制对话链接">${icon('share')}</button>
+                ${moreButton(`${round.id}-a`)}
+                <div class="menu" role="menu" id="${round.id}-a" hidden>${deleteItem('round', round.id, round.running)}</div>
+              </div></div>`
+          return `<div class="round" data-round-id="${round.id}">
+            <div class="user"><div class="user-msg">${round.q}</div>
+              <div class="actions"><time>${round.qAt}</time>
+                <button type="button" class="icon-btn" aria-label="复制提问">${icon('copy')}</button>
+                ${moreButton(`${round.id}-q`)}
+                <div class="menu" role="menu" id="${round.id}-q" hidden>${deleteItem('round', round.id, round.running)}</div>
+              </div></div>
+            ${answer}</div>`
+        }).join('')}</section>`).join('')
+      pane.innerHTML = `
+        <header class="chat-header">
+          <button type="button" class="back" data-back aria-label="返回">‹</button>
+          <span class="avatar ${target.teal ? 'avatar--teal' : ''}" aria-hidden="true">${target.avatar}</span>
+          <div><h1>${target.name}</h1><p>${target.desc}</p></div>
+        </header>
+        <div class="scroll"><div class="thread">${thread || `<p style="text-align:center;color:var(--muted);margin-top:120px">开始与 ${target.name} 对话</p>`}</div></div>
+        ${target.segments.length ? '' : '<p class="notice">发送后将开始新的对话。</p>'}
+        <div class="composer"><span>发消息给 ${target.name}</span><span>⤴</span></div>`
+    }
+
+    function render() { renderList(); renderPane() }
+
+    function placeMenu(trigger, menu) {
+      const box = device.getBoundingClientRect()
+      const rect = trigger.getBoundingClientRect()
+      menu.style.left = `${Math.min(rect.left - box.left, box.width - 184)}px`
+      const below = box.bottom - rect.bottom > 150
+      menu.style.top = below ? `${rect.bottom - box.top + 4}px` : ''
+      menu.style.bottom = below ? '' : `${box.bottom - rect.top + 4}px`
+      device.appendChild(menu)
+    }
+
+    function setTarget(selector, on) { document.querySelector(selector)?.classList.toggle('is-target', on) }
+    function clearTargets() { device.querySelectorAll('.is-target').forEach(node => node.classList.remove('is-target')) }
+
+    function closeMenu() {
+      if (!openMenu) return
+      openMenu.hidden = true
+      const trigger = device.querySelector(`[data-menu="${openMenu.id}"]`)
+      trigger?.setAttribute('aria-expanded', 'false')
+      trigger?.closest('.actions')?.classList.remove('is-open')
+      openMenu.remove()
+      if (!pending) clearTargets()
+      openMenu = null
+    }
+
+    function selectorFor(item) {
+      if (item.dataset.deleteRound) return `[data-round-id="${item.dataset.deleteRound}"]`
+      return `[data-row="${item.dataset.deleteAgent ?? item.dataset.deleteGroup}"]`
+    }
+
+    device.addEventListener('click', event => {
+      const trigger = event.target.closest('[data-menu]')
+      if (trigger) {
+        event.stopPropagation()
+        const wasOpen = openMenu?.id === trigger.dataset.menu
+        closeMenu()
+        if (wasOpen) return
+        const template = trigger.parentElement.querySelector(`#${CSS.escape(trigger.dataset.menu)}`)
+        const menu = template.cloneNode(true)
+        menu.hidden = false
+        placeMenu(trigger, menu)
+        trigger.setAttribute('aria-expanded', 'true')
+        trigger.closest('.actions')?.classList.add('is-open')
+        openMenu = menu
+        return
+      }
+      const item = event.target.closest('[data-delete-round], [data-delete-agent], [data-delete-group]')
+      if (item) {
+        event.stopPropagation()
+        if (item.disabled) return
+        if (item.dataset.deleteRound) {
+          pending = { kind: 'round', id: item.dataset.deleteRound }
+          document.getElementById('dialog-title').textContent = '删除这轮对话？'
+          document.getElementById('dialog-text').textContent = roundNotice
+        } else if (item.dataset.deleteGroup) {
+          const group = targets.find(target => target.id === item.dataset.deleteGroup)
+          pending = { kind: 'group', id: group.id }
+          document.getElementById('dialog-title').textContent = `从对话列表移除“${group.name}”？`
+          document.getElementById('dialog-text').textContent = '你仍是群成员，群里有新消息时它会回到列表，也可以在“群组”中找到它。'
+        } else {
+          const agent = targets.find(target => target.id === item.dataset.deleteAgent)
+          pending = { kind: 'agent', id: agent.id }
+          document.getElementById('dialog-title').textContent = `删除与“${agent.name}”的全部对话？`
+          document.getElementById('dialog-text').textContent = allNotice()
+        }
+        document.getElementById('confirm').textContent = pending.kind === 'group' ? '移除' : '删除'
+        setTarget(selectorFor(item), true)
+        closeMenu()
+        document.getElementById('mask').hidden = false
+        return
+      }
+      if (event.target.closest('[data-back]')) { device.classList.remove('is-chat'); return }
+      const row = event.target.closest('[data-row]')
+      if (row) {
+        activeId = row.dataset.row
+        device.classList.add('is-chat')
+        closeMenu()
+        render()
+      }
+    })
+    device.addEventListener('mouseover', event => {
+      const item = event.target.closest('[data-delete-round], [data-delete-agent], [data-delete-group]')
+      if (item && !item.disabled) setTarget(selectorFor(item), true)
+    })
+    device.addEventListener('mouseout', event => {
+      const item = event.target.closest('[data-delete-round], [data-delete-agent], [data-delete-group]')
+      if (item && !pending && !item.contains(event.relatedTarget)) clearTargets()
+    })
+    document.addEventListener('click', closeMenu)
+
+    function cancel() {
+      document.getElementById('mask').hidden = true
+      pending = null
+      clearTargets()
+    }
+    document.addEventListener('keydown', event => { if (event.key === 'Escape') { closeMenu(); cancel() } })
+    document.getElementById('cancel').addEventListener('click', cancel)
+    document.getElementById('confirm').addEventListener('click', () => {
+      document.getElementById('mask').hidden = true
+      const job = pending
+      pending = null
+      const node = document.querySelector(job.kind === 'round' ? `[data-round-id="${job.id}"]` : `[data-row="${job.id}"]`)
+      node?.classList.remove('is-target')
+      node?.classList.add('is-leaving')
+      setTimeout(() => {
+        if (job.kind === 'round') {
+          // 一段里的轮次删完，这段对话一起消失；全部删完，这位 AI 同事也离开对话列表。
+          targets = targets.map(target => target.type !== 'agent' ? target : {
+            ...target,
+            segments: target.segments
+              .map(segment => ({ ...segment, rounds: segment.rounds.filter(round => round.id !== job.id) }))
+              .filter(segment => segment.rounds.length),
+          })
+        } else if (job.kind === 'group') {
+          targets = targets.map(target => target.id === job.id ? { ...target, hidden: true, unread: 0 } : target)
+          if (activeId === job.id) { activeId = null; device.classList.remove('is-chat') }
+        } else {
+          targets = targets.filter(target => target.id !== job.id)
+          if (activeId === job.id) { activeId = null; device.classList.remove('is-chat') }
+        }
+        render()
+        const toast = document.getElementById('toast')
+        toast.textContent = job.kind === 'group' ? '已从对话列表移除' : '已删除'
+        toast.hidden = false
+        setTimeout(() => { toast.hidden = true }, 1400)
+      }, 220)
+    })
+
+    document.querySelectorAll('[data-device]').forEach(button => button.addEventListener('click', () => {
+      document.querySelectorAll('[data-device]').forEach(other => other.setAttribute('aria-pressed', String(other === button)))
+      device.className = `device device--${button.dataset.device}`
+      closeMenu()
+    }))
+    // 模拟：已移除的群组收到新消息，回到列表顶部并带未读。
+    document.getElementById('incoming').addEventListener('click', () => {
+      const hidden = targets.filter(target => target.type === 'group' && target.hidden)
+      if (!hidden.length) return
+      targets = [
+        ...hidden.map(target => ({ ...target, hidden: false, unread: 1, time: '刚刚', preview: '周敏：月度复盘材料已更新，请大家看一下。' })),
+        ...targets.filter(target => !hidden.includes(target)),
+      ]
+      render()
+    })
+    document.getElementById('reset').addEventListener('click', () => {
+      targets = initial(); activeId = 'a-1'; closeMenu(); device.classList.remove('is-chat'); render()
+    })
+
+    render()
+  </script>
+</body>
+</html>
