@@ -139,6 +139,7 @@ test('first password changes return directly with a fresh session and revoke bot
   assert.equal(continued.response.status, 200)
   assert.equal(continued.body.data.userId, userId)
   assert.equal(continued.body.data.identityProvider, 'local-password')
+  assert.equal(continued.body.data.loginAccount, 'password.employee@example.invalid')
   assert.equal((await call('/api/workbench/v1/session', { cookie: first.cookie })).response.status, 401)
   assert.equal((await call('/api/admin/v1/session', { cookie: firstAdmin.cookie })).response.status, 401)
   assert.equal((await call('/api/admin/v1/session', { cookie: changed.cookie })).response.status, 401)

@@ -11,7 +11,9 @@ function ownMessage(page: Page, prompt: string) {
 
 async function attach(page: Page, name: string, content: string) {
   const chooser = page.waitForEvent('filechooser')
-  await page.getByRole('button', { name: '上传本地文件' }).click()
+  // 单聊的“＋”是菜单：上传本地文件 / 从我的文件选择。
+  await page.getByRole('button', { name: '添加文件' }).click()
+  await page.getByRole('menuitem', { name: '上传本地文件' }).click()
   await (await chooser).setFiles({ name, mimeType: 'text/csv', buffer: Buffer.from(content) })
   await expect(page.getByLabel('已选择文件').getByText(name)).toBeVisible()
 }

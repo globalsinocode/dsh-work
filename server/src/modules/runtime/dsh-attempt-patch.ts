@@ -162,7 +162,7 @@ function modelRouteRows(input: AttemptModelRoutePatch): string[] {
     `    model: ${q(route.model_key)}`,
     '',
     // 数据防护方案 D12：联网搜索也经网关，凭据只用本 Attempt 令牌；DSH_HOME 中的厂商密钥不再被使用。
-    // 默认路由不是 DeepSeek 官方时平台不装配 web_search，网关也拒绝搜索请求。
+    // 默认路由既不是 DeepSeek 官方、模型也不是 DeepSeek 模型时平台不装配 web_search，网关也拒绝搜索请求。
     '- id: web-search-deepseek',
     "  name: '@deepseek-ai/dsh-web-search-deepseek'",
     '  config:',

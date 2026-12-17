@@ -29,6 +29,8 @@ export const useAuthStore = defineStore('workbench-auth', () => {
   const loading = ref(false)
   const error = ref('')
   const identityProvider = ref<WorkbenchSession['identityProvider'] | null>(null)
+  /** 本人的登录账号，用户中心展示；旧服务端或没有密码凭据时为 null。 */
+  const loginAccount = ref<string | null>(null)
   const user = computed(() => sessionUser.value ?? loadingUser)
   /** Android App 内不提供管理后台入口与退出登录（移动端方案 M0：管理后台不进入移动端，退出由原生处理）。 */
   const inAndroidApp = isAndroidAppContainer()
@@ -50,10 +52,12 @@ export const useAuthStore = defineStore('workbench-auth', () => {
         const session = await workbenchApi.getSession()
         sessionUser.value = session.user
         identityProvider.value = session.identityProvider
+        loginAccount.value = session.loginAccount ?? null
         initialized.value = true
       } catch (cause) {
         sessionUser.value = null
         identityProvider.value = null
+        loginAccount.value = null
         error.value = cause instanceof Error ? cause.message : '登录会话加载失败'
         throw cause
       } finally {
@@ -95,6 +99,7 @@ export const useAuthStore = defineStore('workbench-auth', () => {
     loading,
     error,
     identityProvider,
+    loginAccount,
     load,
     login,
     logout,

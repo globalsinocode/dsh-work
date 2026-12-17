@@ -8,7 +8,8 @@ import { downloadArtifactFile, notifyActionFailure } from '@/utils/feedback'
 export interface ReferencedArtifact {
   fileId: string
   name: string
-  version: number
+  /** 成果版本；从“我的文件”选的个人材料与对话附件没有版本。 */
+  version: number | null
 }
 
 const maxReferencedFiles = 5
@@ -123,13 +124,20 @@ export function useRunActions(task: Ref<TaskRun | undefined>, options: {
     ElMessage.success(`已引用 ${artifact.name}，在下方说明要怎么修改`)
   }
 
+  /** “从我的文件选择”：追加选中的文件，跳过已引用的；选择框已按剩余名额限制数量。 */
+  function addReferences(items: ReferencedArtifact[]) {
+    const added = items.filter(item => !referencedArtifacts.value.some(existing => existing.fileId === item.fileId))
+    referencedArtifacts.value = [...referencedArtifacts.value, ...added].slice(0, maxReferencedFiles)
+  }
+
   function removeReferencedArtifact(fileId: string) {
     referencedArtifacts.value = referencedArtifacts.value.filter(item => item.fileId !== fileId)
   }
 
   // 引用只在当前会话内有效：切到其他会话时清空，避免把成果带进无关对话。
+  // 首次加载出会话（之前没有）不算切换：单聊输入框先于最近一轮出现，此时选的文件要保留。
   watch(() => task.value?.sessionId, (sessionId, previous) => {
-    if (sessionId !== previous) referencedArtifacts.value = []
+    if (previous !== undefined && sessionId !== previous) referencedArtifacts.value = []
   })
 
   return {
@@ -143,6 +151,7 @@ export function useRunActions(task: Ref<TaskRun | undefined>, options: {
     download,
     referencedArtifacts,
     continueEditing,
+    addReferences,
     removeReferencedArtifact,
   }
 }

@@ -115,6 +115,8 @@ export interface UserSessionSummary extends WorkspaceSessionSummary {
   workspaceStatus: 'active' | 'archived'
   canContinue: boolean
   canRemove: boolean
+  /** 单聊对话的 AI 同事（历史对话据此显示名称并直接进入单聊）；群组对话为 null。 */
+  agent: { id: string; name: string } | null
 }
 
 /** 按轮删除的结果：removedMessageIds 为空表示这一轮此前已删除或会话已归档（幂等）。 */
@@ -1151,8 +1153,9 @@ export class PostgresConversationRepository {
     if ((input.query?.length ?? 0) > 200) throw requestInvalid('搜索关键词不能超过 200 个字符')
     const cursor = input.cursor ? decodeSessionCursor(input.cursor) : null
     const pattern = input.query?.trim() ? `%${input.query.trim().replaceAll(/[\\%_]/g, value => `\\${value}`)}%` : null
-    const rows = await this.database<Array<Omit<UserSessionSummary, 'lastActiveAt' | 'latestRun'> & {
+    const rows = await this.database<Array<Omit<UserSessionSummary, 'lastActiveAt' | 'latestRun' | 'agent'> & {
       lastActiveAt: Date; cursorTimestamp: string; latestRunId: string | null; latestRunStatus: RunState | null
+      agentId: string | null; agentName: string | null
     }>>`
       select s.id as "sessionId", s.title, s.created_by as "creatorId", u.display_name as "creatorName",
              s.last_active_at as "lastActiveAt",
@@ -1161,6 +1164,7 @@ export class PostgresConversationRepository {
              (select count(*)::integer from runs r where r.tenant_id = s.tenant_id and r.session_id = s.id
                 and r.removed_at is null) as "runCount",
              latest.id as "latestRunId", latest.status as "latestRunStatus",
+             a.id as "agentId", coalesce(cur.agent_spec #>> '{metadata,name}', a.name) as "agentName",
              (w.status = 'active' and (w.workspace_type = 'personal' or exists (
                 select 1 from workspace_members m where m.tenant_id = w.tenant_id and m.workspace_id = w.id
                   and m.user_id = ${input.actorUserId}))) as "canContinue",
@@ -1172,6 +1176,10 @@ export class PostgresConversationRepository {
         from sessions s
         join users u on u.tenant_id = s.tenant_id and u.id = s.created_by
         join workspaces w on w.tenant_id = s.tenant_id and w.id = s.workspace_id
+        left join agent_versions av on av.tenant_id = s.tenant_id and av.id = s.agent_version_id and w.workspace_type = 'personal'
+        left join agents a on a.tenant_id = av.tenant_id and a.id = av.agent_id
+        -- 与对话列表同名：当前启用版本的名称，没有时用 AI 同事的名称。
+        left join agent_versions cur on cur.tenant_id = a.tenant_id and cur.id = a.active_version_id
         left join lateral (select r.id, r.status from runs r where r.tenant_id = s.tenant_id and r.session_id = s.id
           and r.removed_at is null order by r.created_at desc, r.id desc limit 1) latest on true
        where s.tenant_id = ${tenantId} and s.audience = 'workbench' and s.status = 'active'
@@ -1189,6 +1197,7 @@ export class PostgresConversationRepository {
       workspaceStatus: row.workspaceStatus, canContinue: row.canContinue, canRemove: row.canRemove,
       lastActiveAt: row.lastActiveAt.toISOString(), runCount: Number(row.runCount),
       latestRun: row.latestRunId ? { id: row.latestRunId, status: row.latestRunStatus! } : null,
+      agent: row.agentId && row.agentName ? { id: row.agentId, name: row.agentName } : null,
     }))
     const last = items.at(-1)
     return { items, nextCursor: rows.length > limit && last ? encodeSessionCursor(rows[items.length - 1]!.cursorTimestamp, last.sessionId) : null }
