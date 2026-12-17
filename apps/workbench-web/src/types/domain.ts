@@ -994,6 +994,8 @@ export type ConversationLocation =
 export interface WorkbenchSession {
   user: UserProfile
   identityProvider: 'prototype-sso' | 'local-password' | 'dingtalk' | 'mobile-app'
+  /** 本人的登录账号（手机号或邮箱）；没有密码凭据的账号为 null，旧服务端缺省。 */
+  loginAccount?: string | null
   apiAudience: 'workbench'
 }
 
@@ -1131,6 +1133,8 @@ export interface UserSessionSummary {
   workspaceStatus: 'active' | 'archived'
   canContinue: boolean
   canRemove: boolean
+  /** 单聊对话的 AI 同事；群组对话为 null，旧服务端缺省。 */
+  agent?: { id: string; name: string } | null
 }
 export interface UserSessionQuery {
   scope?: 'personal' | 'team' | 'all'

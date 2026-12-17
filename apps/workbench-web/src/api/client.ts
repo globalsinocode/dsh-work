@@ -110,7 +110,6 @@ export const workbenchApi = {
     const params = searchParams(query)
     return request<{ items: UserSessionSummary[]; nextCursor: string | null }>(`/sessions?${params}`)
   },
-  getConversationSession: (id: string) => request<UserSessionSummary>(`/sessions/${encodeURIComponent(id)}/summary`),
 
   getSession: () => request<WorkbenchSession>('/session'),
   // 用户中心 › 钉钉（钉钉接入 DT-S1）：查看与解除本人的钉钉绑定。

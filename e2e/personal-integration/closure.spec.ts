@@ -11,7 +11,7 @@ async function fixtures(page: import('@playwright/test').Page) {
   return data
 }
 
-test('P1: complete history resolves old Runs and resumes an empty Session without moving it', async ({ page }) => {
+test('P1: complete history resolves old Runs and opens an empty Session in its agent chat', async ({ page }) => {
   const seed = await fixtures(page)
   await page.goto('/history')
   await page.getByLabel('搜索对话标题').fill('P1-旧对话')
@@ -21,14 +21,9 @@ test('P1: complete history resolves old Runs and resumes an empty Session withou
   // 旧对话落到所属 AI 同事的单聊并定位到该段会话。
   await expect(page).toHaveURL(/\/c\/chats\/agent\/[^?]+\?session=/)
   await expect(page.getByLabel('对话输入')).toBeVisible()
+  // 旧的对话地址（通知、书签）同样落到所属 AI 同事的单聊；没有运行的空对话也能定位到。
   await page.goto(`/sessions/${seed.emptySessionId}`)
-  await expect(page.getByText('这段对话尚未开始任务。继续发送会沿用原对话，不创建另一个会话。')).toBeVisible()
-  await page.getByLabel('对话输入').fill('P1-继续原空会话')
-  await page.getByRole('button', { name: '发送消息', exact: true }).click()
-  await expect(page.getByText(/受控测试运行已完成/).first()).toBeVisible()
-  const resumed = await page.request.get(`/api/workbench/v1/sessions/${seed.emptySessionId}/summary`)
-  const row = (await resumed.json()).data
-  expect(row.runCount).toBe(1); expect(row.workspaceId).toBe(seed.personalId)
+  await expect(page).toHaveURL(new RegExp(`/c/chats/agent/[^?]+\\?session=${seed.emptySessionId}$`))
 })
 
 test('P1: upload, download and logical removal retain the underlying personal ownership', async ({ page }) => {

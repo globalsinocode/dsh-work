@@ -12,6 +12,7 @@ export function registerSessionRoutes(router: Router) {
     return envelope('workbench', {
       user: identity.profile,
       identityProvider: identity.identityProvider,
+      loginAccount: identity.loginAccount ?? null,
       apiAudience: 'workbench' as const,
     }, 'postgres')
   })

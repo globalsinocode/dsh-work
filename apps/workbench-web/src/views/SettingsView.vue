@@ -31,7 +31,7 @@ onMounted(() => { void loadPolicy() })
         </div>
         <dl class="identity-grid">
           <div><dt>姓名</dt><dd>{{ authStore.user.name }}</dd></div>
-          <div><dt>员工编号</dt><dd class="mono">{{ authStore.user.id }}</dd></div>
+          <div v-if="authStore.loginAccount"><dt>登录账号</dt><dd class="mono">{{ authStore.loginAccount }}</dd></div>
           <div><dt>部门</dt><dd>{{ authStore.user.department }}</dd></div>
           <div><dt>角色</dt><dd>{{ roleLabels[authStore.user.role] }}</dd></div>
         </dl>

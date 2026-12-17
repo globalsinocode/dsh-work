@@ -77,7 +77,7 @@ async function remove(file: PersonalFile) {
     <ul aria-label="我的文件列表">
       <li v-for="file in items" :key="file.id">
         <div class="file-copy"><strong>{{ file.name }}</strong>
-          <small>{{ sourceNames[file.source] }}<span v-if="file.version"> · V{{ file.version }}</span> · {{ file.size }} · {{ formatActivityTime(file.createdAt) }}<template v-if="file.sessionId && file.sourceSessionState === 'active'"> · <router-link :to="`/sessions/${file.sessionId}`">来源对话</router-link></template><template v-else-if="file.sourceSessionState === 'removed'"> · 原对话已移除</template><template v-if="file.scanStatus === 'clean' && file.parseStatus === 'failed'"> · 解析失败</template></small>
+          <small>{{ sourceNames[file.source] }}<span v-if="file.version"> · V{{ file.version }}</span> · {{ file.size }} · {{ formatActivityTime(file.createdAt) }}<template v-if="file.sessionId && file.sourceSessionState === 'active'"> · <router-link :to="{ name: 'collab-chats', query: { conversation: file.sessionId } }">来源对话</router-link></template><template v-else-if="file.sourceSessionState === 'removed'"> · 原对话已移除</template><template v-if="file.scanStatus === 'clean' && file.parseStatus === 'failed'"> · 解析失败</template></small>
           <small v-if="file.scanStatus === 'blocked'" class="file-copy__warning">未通过安全检查</small>
           <small v-else-if="file.scanStatus !== 'clean'">安全检查中</small>
         </div>

@@ -30,7 +30,7 @@ describe('legacy work-mode links map to collaboration pages', () => {
   })
 
   it('declares the legacy addresses as redirects so no work-mode page renders', () => {
-    for (const path of ['/workbench', '/agents', '/conversations/run-1', '/workspaces', '/workspaces/ws-1', '/workspaces/ws-1/tasks/t-1']) {
+    for (const path of ['/workbench', '/agents', '/conversations/run-1', '/sessions/s-1', '/workspaces', '/workspaces/ws-1', '/workspaces/ws-1/tasks/t-1']) {
       const record = router.resolve(path).matched.at(-1)
       expect(record?.redirect, path).toBeDefined()
       expect(record?.components?.default, path).toBeUndefined()
@@ -38,7 +38,7 @@ describe('legacy work-mode links map to collaboration pages', () => {
   })
 
   it('keeps shared pages on their own address', () => {
-    for (const path of ['/automations', '/settings', '/skills', '/files?source=material', '/history', '/sessions/s-1']) {
+    for (const path of ['/automations', '/settings', '/skills', '/files?source=material', '/history']) {
       expect(router.resolve(path).matched.at(-1)?.redirect, path).toBeUndefined()
     }
   })

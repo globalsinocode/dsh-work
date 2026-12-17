@@ -46,12 +46,22 @@ it('files show source kinds and removed-source labels; logical removal calls the
   expect(workbenchApi.removePersonalFile).toHaveBeenCalledWith('f')
   expect(ElMessageBox.confirm).toHaveBeenCalledWith(expect.stringContaining('不能再下载'), '移除文件？', expect.anything());wrapper.unmount()
 })
-it('history uses Session identity, preserves team labels, and does not expose a personal space name', async () => {
-  vi.mocked(workbenchApi.listSessions).mockResolvedValue({items:[{sessionId:'s',title:'个人旧对话',runCount:65,workspaceName:'我的空间',workspaceType:'personal',lastActiveAt:'2026-09-18T00:00:00Z',canRemove:true},{sessionId:'t',title:'团队旧对话',runCount:1,workspaceType:'team',workspaceName:'团队甲',workspaceStatus:'archived',lastActiveAt:'2026-09-18T00:00:00Z',canRemove:false}] as never,nextCursor:null})
+it('history names the AI colleague or group and opens the conversation where it lives', async () => {
+  vi.mocked(workbenchApi.listSessions).mockResolvedValue({items:[
+    {sessionId:'s',title:'个人旧对话',runCount:65,workspaceId:'wp',workspaceName:'我的空间',workspaceType:'personal',agent:{id:'agent-sales',name:'销售分析师'},lastActiveAt:'2026-09-18T00:00:00Z',canRemove:true},
+    {sessionId:'t',title:'团队旧对话',runCount:1,workspaceId:'wt',workspaceType:'team',workspaceName:'团队甲',workspaceStatus:'archived',agent:null,lastActiveAt:'2026-09-18T00:00:00Z',canRemove:false},
+    {sessionId:'o',title:'旧服务端对话',runCount:1,workspaceId:'wp',workspaceName:'我的空间',workspaceType:'personal',lastActiveAt:'2026-09-18T00:00:00Z',canRemove:true},
+  ] as never,nextCursor:null})
   const wrapper=render(HistoryView);await flushPromises()
-  expect(wrapper.text()).not.toContain('我的空间');expect(wrapper.text()).toContain('团队甲（已归档）')
-  await wrapper.findAll('button').find(b=>b.text().includes('个人旧对话'))!.trigger('click')
-  expect(state.push).toHaveBeenCalledWith('/sessions/s');expect(wrapper.findAll('button[aria-label^="移除对话："]')).toHaveLength(1)
+  expect(wrapper.text()).not.toContain('我的空间');expect(wrapper.text()).toContain('销售分析师');expect(wrapper.text()).toContain('团队甲（已归档）')
+  const open=(title:string)=>wrapper.findAll('button').find(b=>b.text().includes(title))!.trigger('click')
+  await open('个人旧对话')
+  expect(state.push).toHaveBeenLastCalledWith({name:'collab-agent-chat',params:{agentId:'agent-sales'},query:{session:'s'}})
+  await open('团队旧对话')
+  expect(state.push).toHaveBeenLastCalledWith({name:'collab-group-chat',params:{id:'wt'},query:{session:'t'}})
+  await open('旧服务端对话')
+  expect(state.push).toHaveBeenLastCalledWith({name:'collab-chats',query:{conversation:'o'}})
+  expect(wrapper.findAll('button[aria-label^="移除对话："]')).toHaveLength(2)
   wrapper.unmount()
 })
 it('files distinguish parse failure, pending scan and blocked scan', async () => {
