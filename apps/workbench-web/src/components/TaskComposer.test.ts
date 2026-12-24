@@ -711,11 +711,18 @@ describe('TaskComposer', () => {
       expect(wrapper.find('[aria-label="语音输入"]').exists()).toBe(false)
     })
 
-    it('completed with an empty composer sends automatically through submit', async () => {
+    it('completed with an empty composer waits for manual submission of the edited text', async () => {
       const wrapper = mountComposer({ voiceAvailable: true })
       await wrapper.get('[aria-label="语音输入"]').trigger('click')
       voiceHarness.voice.options.onResult({ text: '帮我查一下上周的订单。', complete: true })
-      expect(submitPayload(wrapper).prompt).toBe('帮我查一下上周的订单。')
+      await wrapper.vm.$nextTick()
+      const input = wrapper.get<HTMLTextAreaElement>('[aria-label="对话输入"]')
+      expect(input.element.value).toBe('帮我查一下上周的订单。')
+      expect(wrapper.emitted('submit')).toBeUndefined()
+      await input.setValue('只查上周已完成的订单')
+      await wrapper.get('[aria-label="发送消息"]').trigger('click')
+      expect(wrapper.emitted('submit')).toHaveLength(1)
+      expect(submitPayload(wrapper).prompt).toBe('只查上周已完成的订单')
     })
 
     it('a draft present at the start: the text is appended and not sent', async () => {
@@ -859,12 +866,14 @@ describe('TaskComposer', () => {
         wrapper.unmount()
       })
 
-      it('a result that is only filled in shows the text box for now', async () => {
+      it.each([true, false])('opens an editable draft without sending (complete=%s)', async complete => {
         vi.spyOn(ElMessage, 'success').mockImplementation(() => ({ close: vi.fn() }) as never)
         const wrapper = mountComposer({ compact: true, voiceAvailable: true })
         expect(wrapper.classes()).toContain('composer--voice')
-        voiceHarness.voice.options.onResult({ text: '查订单', complete: false })
+        voiceHarness.voice.options.onResult({ text: '查订单', complete })
         await wrapper.vm.$nextTick()
+        expect(wrapper.emitted('submit')).toBeUndefined()
+        expect(wrapper.get<HTMLTextAreaElement>('[aria-label="对话输入"]').element.value).toBe('查订单')
         expect(wrapper.classes()).not.toContain('composer--voice')
         expect(wrapper.find('[aria-label="发送消息"]').attributes('disabled')).toBeUndefined()
         expect(storage.get('dsh-work.composer.input-mode')).toBe('voice')

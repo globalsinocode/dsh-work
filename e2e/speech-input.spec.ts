@@ -89,7 +89,23 @@ async function mockSpeechStream(page: Page, finalText: string, readyDelayMs = 60
 
 const isCreate = (request: { method(): string; url(): string }) => request.method() === 'POST' && /\/api\/workbench\/v1\/sessions$/.test(request.url())
 
-test('SPEECH-E2E-01: desktop click to talk, live text in the overlay, auto-send when the box was empty', async ({ page }) => {
+function watchVoiceDraft(page: Page) {
+  let creates = 0
+  page.on('request', request => { if (isCreate(request)) creates += 1 })
+  return async (transcript: string, edited: string) => {
+    const input = page.getByLabel('对话输入')
+    await expect(input).toBeEditable()
+    await expect(input).toHaveValue(transcript)
+    await input.fill(edited)
+    expect(creates).toBe(0)
+    const created = page.waitForRequest(isCreate)
+    await page.getByRole('button', { name: '发送消息', exact: true }).click()
+    expect((await created).postDataJSON()).toMatchObject({ agentId: 'dsh-work-assistant', title: edited })
+    expect(creates).toBe(1)
+  }
+}
+
+test('SPEECH-E2E-01: desktop click to talk, live text in the overlay, review and edit before sending', async ({ page }) => {
   const stream = await mockSpeechStream(page, '帮我查一下上周的订单。')
   await page.goto(chat)
   const mic = page.getByRole('button', { name: '语音输入', exact: true })
@@ -104,9 +120,9 @@ test('SPEECH-E2E-01: desktop click to talk, live text in the overlay, auto-send 
   await expect(page.getByText(/paraformer|fun-asr|百炼|DashScope|阿里云/)).toHaveCount(0)
   await expect.poll(() => stream.bytes).toBeGreaterThan(0)
 
-  const created = page.waitForRequest(isCreate)
+  const review = watchVoiceDraft(page)
   await page.getByRole('button', { name: '结束语音输入' }).click()
-  expect((await created).postDataJSON()).toMatchObject({ agentId: 'dsh-work-assistant', title: '帮我查一下上周的订单。' })
+  await review('帮我查一下上周的订单。', '只查上周已完成的订单')
   await expect(overlay).toBeHidden()
   expect(stream.started).toEqual([{ type: 'start', languageHints: ['zh', 'en'] }])
   expect(stream.bytesBeforeReady).toBe(0)
@@ -153,7 +169,7 @@ test.describe('narrow capsule', () => {
     return { hold, x: box.x + box.width / 2, y: box.y + box.height / 2 }
   }
 
-  test('SPEECH-E2E-03: hold to talk, release to send; the choice is remembered', async ({ page }) => {
+  test('SPEECH-E2E-03: hold to talk, release to review; the choice is remembered', async ({ page }) => {
     const stream = await mockSpeechStream(page, '帮我看看今天的待办。')
     const { hold, x, y } = await holdBar(page)
     await page.mouse.move(x, y)
@@ -163,9 +179,9 @@ test.describe('narrow capsule', () => {
     expect(stream.connections).toBe(0)
     await expect.poll(() => stream.connections).toBe(1)
     await expect(page.getByTestId('voice-overlay')).toContainText('帮我看')
-    const created = page.waitForRequest(isCreate)
+    const review = watchVoiceDraft(page)
     await page.mouse.up()
-    expect((await created).postDataJSON()).toMatchObject({ title: '帮我看看今天的待办。' })
+    await review('帮我看看今天的待办。', '帮我看看明天的待办。')
     expect(stream.connections).toBe(1)
 
     await page.reload()
