@@ -1104,6 +1104,8 @@ watch(
           </p>
           <RunComposer
             v-if="canWriteSession"
+            :prediction-scope="currentSessionId ?? routeTargetId"
+            :prediction-messages="sessionThread?.messages"
             :referenced-artifacts="inTaskConversation ? referencedArtifacts : []"
             :mention-options="inTaskConversation ? taskMentionOptions : isTeamSession ? mentionOptions : []"
             :files-require-mention="isTeamSession && !taskThreadAgentId && !inTaskConversation"
@@ -1253,6 +1255,8 @@ watch(
         <div v-else class="conversation-composer-dock__inner">
           <RunComposer
             v-if="canFollowUp"
+            :prediction-scope="currentSessionId ?? routeTargetId"
+            :prediction-messages="task?.messages"
             :referenced-artifacts="referencedArtifacts"
             :show-workspace-context="currentWorkspace?.type === 'team'"
             :running="canStop"
