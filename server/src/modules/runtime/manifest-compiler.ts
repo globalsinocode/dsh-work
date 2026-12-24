@@ -1,3 +1,4 @@
+import { InputTextBudget } from '../../domain/input-text-budget.ts'
 import { normalizeSkillTestScenario } from '../../domain/skill-test-scenario.ts'
 import { MODEL_KEY_PATTERN } from '../../domain/model-key.ts'
 import { MAX_SKILL_FILES, MAX_SKILL_BYTES } from '../../domain/skill-package-limits.ts'
@@ -290,7 +291,7 @@ export function compileRuntimeManifest(input: RuntimeManifest): CompiledRuntimeM
   }
 
   if (input.input.file_mounts.length > 5) throw new RangeError('input.file_mounts must contain at most 5 files')
-  let mountedBytes = 0
+  const textBudget = new InputTextBudget()
   const mountedPaths = new Set<string>()
   for (const mount of input.input.file_mounts) {
     if (!/^\/workspace\/input\/[A-Za-z0-9._-]+\.txt$/.test(mount.mount_path)) {
@@ -305,9 +306,9 @@ export function compileRuntimeManifest(input: RuntimeManifest): CompiledRuntimeM
       !/^artifact-[A-Za-z0-9-]+$/.test(mount.artifact_revision.artifact_id)
       || !Number.isSafeInteger(mount.artifact_revision.version) || mount.artifact_revision.version < 1
     )) throw new TypeError(`file mount artifact revision is invalid: ${mount.file_id}`)
-    mountedBytes += Buffer.byteLength(mount.content)
+    const reason = textBudget.admit(mount.source_name, Buffer.byteLength(mount.content))
+    if (reason) throw new RangeError(reason)
   }
-  if (mountedBytes > 1024 * 1024) throw new RangeError('mounted extracted text must not exceed 1 MB')
   assertOriginalMounts(input)
 
   if (input.knowledge_context.length > 6) throw new RangeError('knowledge_context must contain at most 6 documents')

@@ -1,3 +1,4 @@
+import { InputTextBudget } from '../../../domain/input-text-budget.ts'
 import { tenantId } from '../../../domain/tenant.ts'
 import { extname } from 'node:path'
 
@@ -14,7 +15,6 @@ import { TEXT_EXTRACTOR_VERSIONS } from './artifact-text-preview.ts'
 
 /** 每次 Run 的输入文件上限：文件数与解析文本合计字节。 */
 const maxRuntimeFiles = 5
-const maxRuntimeTextBytes = 1024 * 1024
 
 /** Originals mounted for bash: the accepted artifact formats plus the text and table uploads. */
 const ORIGINAL_MOUNT_EXTENSIONS = new Set(['.xlsx', '.docx', '.pptx', '.pdf', '.png', '.jpg', '.jpeg', '.csv', '.txt', '.md', '.html', '.htm'])
@@ -195,12 +195,12 @@ export class RuntimeInputFiles {
     const fileIds = [...new Set(input.fileIds.map(id => id.trim()).filter(Boolean))]
     if (fileIds.length > maxRuntimeFiles) throw invalidRequest('每次 Run 最多分析 5 个文件')
     const prepared: PreparedRuntimeFile[] = []
-    let totalBytes = 0
+    const budget = new InputTextBudget()
     for (const [index, fileId] of fileIds.entries()) {
       const row = await this.resolveRuntimeFile({ sessionId: input.sessionId, fileId, userId: input.userId })
       const file = await this.toPreparedRuntimeFile(row, index)
-      totalBytes += file.textBytes
-      if (totalBytes > maxRuntimeTextBytes) throw invalidRequest('本次 Run 的文件解析文本合计超过 1 MB，请减少或拆分文件')
+      const reason = budget.admit(row.originalName, file.textBytes)
+      if (reason) throw invalidRequest(reason)
       prepared.push(file.prepared)
     }
     for (const fileId of input.carriedFileIds ?? []) {
@@ -213,8 +213,7 @@ export class RuntimeInputFiles {
         })
       if (!row?.textStorageKey) continue
       const file = await this.toPreparedRuntimeFile(row, prepared.length)
-      if (totalBytes + file.textBytes > maxRuntimeTextBytes) continue
-      totalBytes += file.textBytes
+      if (budget.admit(row.originalName, file.textBytes)) continue
       prepared.push(file.prepared)
     }
     return prepared

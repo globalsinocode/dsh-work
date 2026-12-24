@@ -58,6 +58,27 @@ describe('document extractor', () => {
     assert.match(result.text, /单元格：9/)
   })
 
+  it('allows dense XLSX uploads and bounds shared string expansion before joining rows', () => {
+    const row = '<row>' + '<c t="s"><v>0</v></c>'.repeat(25) + '</row>'
+    const sheet = Buffer.from('<sheetData>' + row.repeat(1000) + '</sheetData>')
+    const book = (length: number) => createStoredZip({
+      'xl/sharedStrings.xml': Buffer.from('<sst><si><t>' + '字'.repeat(length) + '</t></si></sst>'),
+      'xl/worksheets/sheet1.xml': sheet,
+    })
+    const result = extractDocument('dense.XLSX', book(30))
+    assert.equal(result.rowCount, 1000)
+    assert.match(result.text, /单元格：25000/)
+    assert.ok(result.text.length > 750_000)
+    assert.throws(() => extractDocument('bytes.xlsx', book(300)), /20 MB/)
+    assert.throws(() => extractDocument('expanded.xlsx', book(700)), /16000000/)
+  })
+
+  it('checks declared XLSX entry size before inflation', () => {
+    const bytes = createStoredZip({ 'xl/worksheets/sheet1.xml': Buffer.from('x') })
+    bytes.writeUInt32LE(64 * 1024 * 1024 + 1, bytes.indexOf(Buffer.from('PK\x01\x02')) + 24)
+    assert.throws(() => extractDocument('large.xlsx', bytes), /64 MB/)
+  })
+
   it('rejects a sparse XLSX sheet that would expand into an enormous number of empty columns', () => {
     const row = (index: number) => `<row r="${index}"><c r="XFD${index}"><v>1</v></c></row>`
     const bytes = createStoredZip({
@@ -133,6 +154,7 @@ describe('document extractor', () => {
     const oversizedOfficeXml = Buffer.alloc(32 * 1024 * 1024 + 1, 0x41)
     const office = createZip({ 'word/document.xml': oversizedOfficeXml }, 8)
     assert.throws(() => extractDocument('bomb.docx', office), errorWithCode('ZIP_ENTRY_TOO_LARGE'))
+    assert.throws(() => extractDocument('no-sheets.xlsx', office), errorWithCode('XLSX_STRUCTURE_INVALID'))
 
     const oversizedPdfStream = deflateSync(Buffer.alloc(8 * 1024 * 1024 + 1, 0x41))
     const pdf = Buffer.concat([

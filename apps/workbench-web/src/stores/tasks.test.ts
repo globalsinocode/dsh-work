@@ -1,3 +1,4 @@
+import { ApiError } from '@dsh-work/ui-core'
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -209,13 +210,20 @@ describe('task store', () => {
     api.createSession.mockResolvedValue({ id: 'session-001' })
     api.uploadSessionFile
       .mockResolvedValueOnce({ id: 'file-001' })
-      .mockRejectedValueOnce(new Error('上传失败'))
+      .mockRejectedValueOnce(new ApiError({
+        code: 'invalid_request', message: 'Excel 单元格过多', traceId: 'trace-upload', suggestion: '拆分文件',
+      }, 422, '', ''))
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
     const store = useTaskStore()
 
     await expect(store.createTask('分析库存', [
       new File(['ok'], 'input.txt'),
       new File(['bad'], 'broken.txt'),
-    ], 'ws-supply')).rejects.toThrow('文件上传失败')
+      new File(['bad'], 'offline.xlsx'),
+    ], 'ws-supply')).rejects.toMatchObject({
+      message: '文件上传失败：「broken.txt」Excel 单元格过多；「offline.xlsx」网络连接失败，请检查网络后重试',
+      traceId: 'trace-upload', suggestion: '拆分文件', code: 'invalid_request',
+    })
 
     expect(api.deleteSessionFile).toHaveBeenCalledWith('session-001', 'file-001')
     expect(api.startRun).not.toHaveBeenCalled()
