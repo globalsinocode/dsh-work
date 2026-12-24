@@ -717,6 +717,7 @@ onBeforeUnmount(() => {
           <TaskComposer
             ref="composer"
             compact
+            prompt-enhancement-enabled
             :mention-options="composerOptions"
             :prediction-scope="`${workspaceId}:${latestSessionId}:${focusSessionId}`"
             :prediction-messages="predictionMessages"

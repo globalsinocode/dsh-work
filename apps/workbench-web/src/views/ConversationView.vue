@@ -1110,7 +1110,7 @@ watch(
             :mention-options="inTaskConversation ? taskMentionOptions : isTeamSession ? mentionOptions : []"
             :files-require-mention="isTeamSession && !taskThreadAgentId && !inTaskConversation"
             :blocked-reason="contextBlockedReason"
-            :prompt-enhancement-enabled="!isTeamSession && !inTaskConversation"
+            prompt-enhancement-enabled
             :placeholder="taskComposerPlaceholder"
             @remove-reference="removeReferencedArtifact"
             @submit="submitSessionMessage"
@@ -1264,7 +1264,7 @@ watch(
             :mention-options="isTeamSession ? mentionOptions : []"
             :files-require-mention="isTeamSession && !taskThreadAgentId"
             :blocked-reason="contextBlockedReason"
-            :prompt-enhancement-enabled="!isTeamSession && !inTaskConversation"
+            prompt-enhancement-enabled
             :pin-expanded="showKnowledge && sessionKnowledge.length > 0"
             @remove-reference="removeReferencedArtifact"
             @submit="submitFollowUp"

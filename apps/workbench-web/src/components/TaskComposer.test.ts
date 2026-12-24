@@ -1,7 +1,7 @@
 import ElementPlus, { ElMessage } from 'element-plus'
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { Ref } from 'vue'
+import { toRaw, type Ref } from 'vue'
 
 import TaskComposer from '@/components/TaskComposer.vue'
 import * as predictions from '@/utils/promptPrediction'
@@ -614,6 +614,101 @@ describe('TaskComposer', () => {
     expect(input.element.value).toBe('增强后的提问：请补充目标与交付格式')
     await wrapper.get('.composer__undo-enhance').trigger('click')
     expect(input.element.value).toBe('帮我写周报')
+  })
+
+  it('enhances only the body, keeps recipients and files, and sends edited text only on confirmation', async () => {
+    stubEnhancementFetch({ ok: true, text: '@其他助手 请列出缺货项' })
+    const wrapper = mountComposer({
+      promptEnhancementEnabled: true, filesRequireMention: true,
+      initialPrompt: '@周航 @库存助手 查库存',
+      mentionOptions: [
+        { id: 'user:U2', name: '周航', kind: 'member' },
+        { id: 'agent1', name: '库存助手' },
+        { id: 'agent2', name: '其他助手' },
+      ],
+    })
+    const file = new File(['test'], '库存.xlsx')
+    const upload = wrapper.get<HTMLInputElement>('input[type="file"]')
+    Object.defineProperty(upload.element, 'files', { value: [file] })
+    await upload.trigger('change')
+    await wrapper.get('[aria-label="增强提问"]').trigger('click')
+    await flushPromises()
+    const request = vi.mocked(fetch).mock.calls[0]![1]!
+    expect(JSON.parse(String(request.body))).toEqual({ draft: '查库存', requestId: expect.any(String) })
+    const input = wrapper.get<HTMLTextAreaElement>('[aria-label="对话输入"]')
+    expect(input.element.value).toBe('@周航 @库存助手 请列出缺货项')
+    expect(wrapper.emitted('submit')).toBeUndefined()
+    await input.setValue(input.element.value + '，按仓库分组')
+    await wrapper.get('[aria-label="发送消息"]').trigger('click')
+    expect(wrapper.emitted('submit')).toHaveLength(1)
+    expect(submitPayload(wrapper)).toMatchObject({
+      prompt: '@周航 @库存助手 请列出缺货项，按仓库分组', mentions: ['user:U2', 'agent1'],
+    })
+    expect(toRaw(submitPayload(wrapper).files[0])).toBe(file)
+  })
+
+  it.each([true, false])('preserves the selected same-name member when moved to the front (undo=%s)', async undo => {
+    stubEnhancementFetch({ ok: true, text: '请汇总本周库存' })
+    const wrapper = mountComposer({
+      promptEnhancementEnabled: true,
+      mentionOptions: [{ id: 'first', name: '助手' }, { id: 'second', name: '助手' }],
+    })
+    const input = wrapper.get<HTMLTextAreaElement>('[aria-label="对话输入"]')
+    await input.setValue('请 @')
+    await wrapper.vm.$nextTick()
+    await wrapper.findAll('.composer__mention-option')[1]!.trigger('mousedown')
+    await input.setValue('请 @助手 汇总')
+    await wrapper.get('[aria-label="增强提问"]').trigger('click')
+    await flushPromises()
+    expect(input.element.value).toBe('@助手 请汇总本周库存')
+    if (undo) {
+      await wrapper.get('.composer__undo-enhance').trigger('click')
+      expect(input.element.value).toBe('请 @助手 汇总')
+    }
+    await wrapper.get('[aria-label="发送消息"]').trigger('click')
+    expect(submitPayload(wrapper).mentions).toEqual(['second'])
+  })
+
+  it('keeps the latest recipients on explicit apply after an edit and clears stale results on send', async () => {
+    stubEnhancementFetch({ ok: true, text: '详细列出库存' })
+    const wrapper = mountComposer({
+      promptEnhancementEnabled: true, initialPrompt: '@甲 查库存',
+      mentionOptions: [{ id: 'a', name: '甲' }, { id: 'b', name: '乙' }],
+    })
+    const input = wrapper.get<HTMLTextAreaElement>('[aria-label="对话输入"]')
+    const enhance = wrapper.get('[aria-label="增强提问"]')
+    await enhance.trigger('click')
+    await input.setValue('@乙 改一下范围')
+    await flushPromises()
+    expect(input.element.value).toBe('@乙 改一下范围')
+    await wrapper.get('.composer__enhance-result button').trigger('click')
+    expect(input.element.value).toBe('@乙 详细列出库存')
+    expect(wrapper.emitted('submit')).toBeUndefined()
+    await enhance.trigger('click')
+    await input.setValue('@乙 自己编辑')
+    await flushPromises()
+    await wrapper.get('[aria-label="发送消息"]').trigger('click')
+    submitPayload(wrapper).confirm()
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find('.composer__enhance-result').exists()).toBe(false)
+    expect(submitPayload(wrapper).mentions).toEqual(['b'])
+  })
+
+  it('does not enhance mentions alone or turn an email address into a recipient', async () => {
+    stubEnhancementFetch({ ok: true, text: '联系 a@example.com' })
+    const wrapper = mountComposer({
+      promptEnhancementEnabled: true, initialPrompt: '@助手',
+      mentionOptions: [{ id: 'a', name: '助手' }, { id: 'b', name: 'example.com' }],
+    })
+    const enhance = wrapper.get('[aria-label="增强提问"]')
+    await enhance.trigger('click')
+    expect(fetch).not.toHaveBeenCalled()
+    await wrapper.get('[aria-label="对话输入"]').setValue('请联系 a@example.com')
+    await enhance.trigger('click')
+    await flushPromises()
+    expect(JSON.parse(String(vi.mocked(fetch).mock.calls[0]![1]!.body)).draft).toBe('请联系 a@example.com')
+    await wrapper.get('[aria-label="发送消息"]').trigger('click')
+    expect(submitPayload(wrapper).mentions).toEqual([])
   })
 
   it('keeps the narrow-screen capsule open while an enhancement is running', async () => {
