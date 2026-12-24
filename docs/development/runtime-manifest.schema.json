@@ -1019,8 +1019,8 @@
       "additionalProperties": false
     },
     "fileMount": {
-      "if": { "properties": { "source_name": { "pattern": "\\.[xX][lL][sS][xX]$" } } },
-      "else": { "properties": { "content": { "maxLength": 512000 } } },
+      "if": { "properties": { "source_name": { "type": "string", "pattern": "\\.[xX][lL][sS][xX]$" } } },
+      "else": { "properties": { "content": { "type": "string", "maxLength": 512000 } } },
       "type": "object",
       "required": [
         "file_id",

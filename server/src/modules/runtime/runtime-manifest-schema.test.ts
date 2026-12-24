@@ -326,6 +326,20 @@ describe('Runtime Manifest Schema / compiler boundary', () => {
     }), /不得携带 content/, 'externalized file index with inline content')
   })
 
+  it('permits large Excel text at both boundaries without extending the ordinary file allowance', () => {
+    const manifest = baseManifest()
+    const content = 'a'.repeat(1024 * 1024 + 1)
+    const mount = {
+      file_id: 'file-large', mount_path: '/workspace/input/01-book.txt', access: 'read_only' as const,
+      source_name: 'book.XLSX', media_type: 'application/octet-stream',
+      content_sha256: sha256(content), content,
+    }
+    manifest.input.file_mounts = [mount]
+    assertBothAccept(manifest, 'large spreadsheet')
+    mount.source_name = 'book.txt'
+    assertBothReject(manifest, /1 MB/, 'ordinary file')
+  })
+
   it('accepts an artifact revision on a file mount and rejects malformed ones at both boundaries', () => {
     const withRevision = (revision: unknown) => {
       const manifest = baseManifest()
