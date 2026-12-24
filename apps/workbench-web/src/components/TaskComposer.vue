@@ -63,7 +63,7 @@ const props = withDefaults(
     filesRequireMention?: boolean
     /** 输入框占位文字；缺省按 compact 使用通用提示（如项目任务对话按发送方式给出专门提示）。 */
     placeholder?: string
-    /** 是否显示“增强提问”（功能规则第 2.5 节）；默认关闭，仅个人入口显式传 true。 */
+    /** 是否显示“增强提问”（功能规则第 2.5 节）；由可写对话入口显式开启。 */
     promptEnhancementEnabled?: boolean
     /** 窄屏胶囊保持展开（如已添加知识库：收起后看不到，但每次提问仍会检索）。 */
     pinExpanded?: boolean
@@ -234,7 +234,9 @@ const mentionIndex = ref(0)
  * 保证重名 Agent 成员消歧到用户实际点击的那一项；手工输入或文本被编辑后
  * 位置漂移的提及，再由名称匹配按文本出现顺序兜底。
  */
-const appliedMentions = ref<Array<{ id: string; name: string; start: number }>>([])
+type MentionToken = { id: string; name: string; start: number }
+const appliedMentions = ref<MentionToken[]>([])
+let undoMentions: MentionToken[] = []
 
 const filteredMentions = computed(() => {
   const query = mentionQuery.value
@@ -313,13 +315,12 @@ function findMentionPositions(text: string, name: string) {
   return positions
 }
 
-function resolveMentions(text: string) {
+function mentionTokens(text: string, selections = appliedMentions.value) {
   // `@名称` 后必须紧跟空白/中英文标点或结尾，避免「@助手汇总」误命中「@助手」；
   // `@` 左侧不能紧跟单词字符，避免 `user@example.com` / `@@助手` 误判。
-  const resolved: Array<{ id: string; pos: number }> = []
-  const retained: typeof appliedMentions.value = []
+  const resolved: MentionToken[] = []
   const claimedPositions = new Set<number>()
-  for (const applied of appliedMentions.value) {
+  for (const applied of selections) {
     const option = props.mentionOptions.find(item => item.id === applied.id)
     if (!option || option.name !== applied.name) continue
     const positions = findMentionPositions(text, applied.name)
@@ -337,21 +338,30 @@ function resolveMentions(text: string) {
       pos = positions[0]
     }
     if (pos === undefined || claimedPositions.has(pos)) continue
-    resolved.push({ id: applied.id, pos })
-    retained.push({ ...applied, start: pos })
+    resolved.push({ ...applied, start: pos })
     claimedPositions.add(pos)
   }
-  appliedMentions.value = retained
   // 兜底扫描只用于未登记的提及；同名成员重名时按 mentionOptions 顺序取首个，
   // 下拉选择的提及已通过上面的位置回放/唯一位置跟随消歧到用户实际点击的成员。
   for (const option of props.mentionOptions) {
     for (const pos of findMentionPositions(text, option.name)) {
       if (claimedPositions.has(pos)) continue
-      resolved.push({ id: option.id, pos })
+      resolved.push({ id: option.id, name: option.name, start: pos })
       claimedPositions.add(pos)
     }
   }
-  return [...new Set(resolved.sort((a, b) => a.pos - b.pos).map(item => item.id))]
+  return resolved.sort((a, b) => a.start - b.start)
+}
+
+// 提及决定通知和执行对象。增强请求只带正文，生成的文字也不能凭空指定接收人。
+function withoutMentions(text: string, tokens: MentionToken[]) {
+  let body = ''
+  let offset = 0
+  for (const token of tokens) {
+    body += text.slice(offset, token.start)
+    offset = token.start + token.name.length + 1
+  }
+  return (body + text.slice(offset)).trim()
 }
 
 function escapeRegExp(value: string) {
@@ -432,7 +442,7 @@ async function enhancePrompt() {
     await cancelEnhancement()
     return
   }
-  const draft = prompt.value.trim()
+  const draft = withoutMentions(prompt.value, mentionTokens(prompt.value))
   if (!draft) {
     ElMessage.info('先输入要增强的提问')
     return
@@ -442,6 +452,7 @@ async function enhancePrompt() {
   const controller = new AbortController()
   enhancementAbort = controller
   enhancing.value = true
+  enhancementId.value = ''
   enhancementResult.value = ''
   try {
     const created = await postEnhancement({ requestId: crypto.randomUUID(), draft }, controller.signal)
@@ -469,8 +480,10 @@ async function enhancePrompt() {
     if (error instanceof DOMException && error.name === 'AbortError') return
     if (revision === enhancementRevision) ElMessage.error(error instanceof Error ? error.message : '增强失败，请稍后重试')
   } finally {
-    if (revision === enhancementRevision) enhancing.value = false
-    enhancementAbort = undefined
+    if (revision === enhancementRevision) {
+      enhancing.value = false
+      enhancementAbort = undefined
+    }
   }
 }
 
@@ -484,9 +497,23 @@ async function cancelEnhancement() {
 }
 
 function applyEnhancement(text: string) {
+  const body = withoutMentions(text, mentionTokens(text, []))
+  if (!body) {
+    ElMessage.warning('增强结果没有正文，已保留原文')
+    return
+  }
+  // 并发编辑后手动应用时以当前草稿为准。把提及按原顺序移到开头，重新登记同名成员的位置。
+  const tokens = mentionTokens(prompt.value)
   enhancementUndo.value = prompt.value
-  prompt.value = text
-  enhancementApplied.value = text
+  undoMentions = [...appliedMentions.value]
+  let prefix = ''
+  appliedMentions.value = tokens.map(token => {
+    const start = prefix.length
+    prefix += `@${token.name} `
+    return { ...token, start }
+  })
+  prompt.value = prefix + body
+  enhancementApplied.value = prompt.value
   enhancementResult.value = ''
   void nextTick(() => inputRef.value?.focus())
 }
@@ -494,6 +521,8 @@ function applyEnhancement(text: string) {
 function undoEnhancement() {
   if (!enhancementUndo.value) return
   prompt.value = enhancementUndo.value
+  appliedMentions.value = undoMentions
+  undoMentions = []
   enhancementUndo.value = ''
   enhancementApplied.value = ''
   void nextTick(() => inputRef.value?.focus())
@@ -502,6 +531,7 @@ function undoEnhancement() {
 watch(prompt, value => {
   if (enhancementUndo.value && enhancementApplied.value && value !== enhancementApplied.value) {
     enhancementUndo.value = ''
+    undoMentions = []
     enhancementApplied.value = ''
   }
 })
@@ -539,7 +569,7 @@ function wait(milliseconds: number, signal: AbortSignal) {
 function submit() {
   if (!canSubmit.value) return
   if (enhancing.value) { enhancementRevision++; enhancementAbort?.abort(); enhancing.value = false }
-  const mentions = resolveMentions(prompt.value)
+  const mentions = [...new Set(mentionTokens(prompt.value).map(token => token.id))]
   // 团队会话里带附件的消息必须 @Agent 发起执行；拦截在组件内完成，
   // 保留输入与已选文件，避免发出后才发现附件被丢弃。
   if (props.filesRequireMention && files.value.length > 0 && mentions.length === 0) {
@@ -558,6 +588,7 @@ function submit() {
 
 function clearComposer() {
   void cancelEnhancement()
+  enhancementResult.value = ''
   expanded.value = false
   textForNow.value = false
   prompt.value = ''

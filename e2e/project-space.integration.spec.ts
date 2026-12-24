@@ -41,6 +41,16 @@ async function mention(page: Page, name: string, scope: Page | Locator = page) {
   await page.getByRole('listbox', { name: /^提及 Agent/ }).getByRole('option', { name: new RegExp(`^${name}`) }).click()
 }
 
+/** 使用真实增强接口与测试 Runtime，确认正文以外的群聊状态都留在浏览器。 */
+async function enhanceDraft(page: Page, prefix: string, draft: string) {
+  const input = composerInput(page)
+  const request = page.waitForRequest(r => r.method() === 'POST' && r.url().endsWith('/prompt-enhancements'))
+  await page.getByRole('button', { name: '增强提问', exact: true }).click()
+  expect((await request).postDataJSON()).toEqual({ requestId: expect.any(String), draft })
+  await expect(input).toHaveValue(/受控测试运行已完成/, { timeout: 20_000 })
+  expect((await input.inputValue()).startsWith(prefix)).toBeTruthy()
+}
+
 async function loadSeed(page: import('@playwright/test').Page): Promise<Seed> {
   const response = await page.request.get('/api/workbench/v1/test/fixtures')
   expect(response.ok()).toBeTruthy()
@@ -86,8 +96,13 @@ test.describe('PS-E2E-03 Agent 任务执行、线程续接与成果', () => {
     // 续接：@ 承接 Agent 的回复产生同一线程的第二次运行。
     await mention(page, '项目空间助手')
     await composerInput(page).pressSequentially('继续整理进展')
+    await enhanceDraft(page, '@项目空间助手 ', '继续整理进展')
+    const beforeSend = await page.request.get(`/api/workbench/v1/sessions/${startedTask!.sessionId}`)
+    expect((await beforeSend.json()).data.runs).toHaveLength(1)
+    const edited = '@项目空间助手 继续整理进展，补充明日计划'
+    await composerInput(page).fill(edited)
     await page.getByRole('button', { name: '发送消息', exact: true }).click()
-    await expect(page.getByText('继续整理进展')).toBeVisible()
+    await expect(page.getByTestId('task-conversation-message').getByText(edited, { exact: true })).toBeVisible()
     await expect.poll(async () => {
       const threadResponse = await page.request.get(`/api/workbench/v1/sessions/${startedTask!.sessionId}`)
       if (!threadResponse.ok()) return 0
@@ -541,6 +556,8 @@ test.describe('MODE-E2E-16 群组任务详情（D37）', () => {
     const taskThread = page.locator('.project-task-detail__thread')
     await mention(page, '项目空间助手', taskThread)
     await taskThread.getByLabel('对话输入').pressSequentially('MODE-16 补充华南')
+    await enhanceDraft(page, '@项目空间助手 ', 'MODE-16 补充华南')
+    await expect(page.getByTestId('referenced-artifacts')).toContainText('P1-任务成果-')
     await taskThread.getByRole('button', { name: '发送消息', exact: true }).click()
     expect(((await runRequest).postDataJSON() as { fileIds: string[] }).fileIds).toHaveLength(1)
     await expect(page.getByTestId('referenced-artifacts')).toHaveCount(0)
@@ -697,6 +714,15 @@ test.describe('MODE-E2E-17 @ 同事站内提醒（P1）', () => {
       await mention(page, '项目空间助手')
       const ask = uniqueTitle('MODE-17 请一起看')
       await page.getByLabel('对话输入').pressSequentially(ask)
+      await page.locator('.collab-group-timeline__dock input[type="file"]').setInputFiles({
+        name: '群组附件.txt', mimeType: 'text/plain', buffer: Buffer.from('仅供附件测试'),
+      })
+      await enhanceDraft(page, '@陈默 @项目空间助手 ', ask)
+      await expect(page.getByRole('button', { name: '移除 群组附件.txt' })).toBeVisible()
+      await expect(replies).toHaveCount(repliesBefore)
+      await page.getByRole('button', { name: '撤销增强' }).click()
+      await expect(composerInput(page)).toHaveValue(`@陈默 @项目空间助手 ${ask}`)
+      await expect(page.getByRole('button', { name: '移除 群组附件.txt' })).toBeVisible()
       await page.getByRole('button', { name: '发送消息', exact: true }).click()
       await expect(replies).toHaveCount(repliesBefore + 1, { timeout: 20_000 })
       await expect(replies.last()).toContainText('由 周衡 发起')

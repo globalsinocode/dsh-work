@@ -6,6 +6,7 @@
  */
 import { randomUUID } from 'node:crypto'
 
+import { registerPromptEnhancementRoutes } from '../../server/src/http/workbench/prompt-enhancement-routes.ts'
 import { envelope } from '../../server/src/http/router.ts'
 import { personalWorkbenchFixture, testTenant } from '../../server/src/infrastructure/postgres/personal-workbench-test-fixture.ts'
 import { PersonalBrowserRuntime } from '../../server/src/infrastructure/postgres/personal-browser-runtime.ts'
@@ -19,6 +20,7 @@ const fixture = await personalWorkbenchFixture('dsh_ps_p1_browser', {
   runtime,
   browser: true,
   projectSpace: true,
+  promptEnhancementDigestKey: 'p1-project-space-digest-key',
 })
 
 // MODE-E2E-16：带 `P1-成果达成` 的执行登记一个文本成果（含 source_attempt_id），对应真实 Adapter
@@ -68,6 +70,17 @@ for (const [id, name, subject] of [
     on conflict do nothing
   `
 }
+
+// 提示词增强属于当前员工，在个人空间执行。项目对话及附件不进入系统 Run。
+await database`
+  insert into workspaces (id, tenant_id, name, description, workspace_type, created_by, status)
+  values ('ws-personal-U00002', ${tenantId}, '我的空间', '测试个人空间', 'personal', 'U00002', 'active')
+  on conflict (id) do nothing
+`
+registerPromptEnhancementRoutes(
+  fixture.router, fixture.promptEnhancementService, fixture.orchestration.promptEnhancements, fixture.auth,
+  (runId, userId) => fixture.orchestration.cancel(runId, userId),
+)
 
 const workspace = await content.createWorkspace({ name: 'P1 项目空间', description: 'P1 浏览器夹具' }, 'U00001')
 if (!workspace) throw new Error('无法创建 P1 项目空间')

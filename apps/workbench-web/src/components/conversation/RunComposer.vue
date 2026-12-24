@@ -25,7 +25,7 @@ withDefaults(defineProps<{
   predictionMessages?: readonly PredictionMessage[]
   /** 本次发送选用的 Skill（协作模式从 Skill 广场进入）：输入框上方显示可移除的标签。 */
   selectedSkillName?: string
-  /** 是否显示“增强提问”；仅个人入口显式开启。 */
+  /** 是否显示“增强提问”；由可写对话入口开启。 */
   promptEnhancementEnabled?: boolean
   /** 窄屏胶囊保持展开（已添加知识库等收起后看不到、但会随提问生效的内容）。 */
   pinExpanded?: boolean
