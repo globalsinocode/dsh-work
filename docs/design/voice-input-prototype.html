@@ -1326,8 +1326,8 @@
         <div class="field">
           <label for="simScenario">本次语音识别结果模拟</label>
           <select id="simScenario" class="select">
-            <option value="normal">正常定稿 → 自动发送给 Agent</option>
-            <option value="max_duration">达到最长时长 → 正常 completed 自动发送</option>
+            <option value="normal">正常定稿 → 回填后手动发送</option>
+            <option value="max_duration">达到最长时长 → 回填后手动发送</option>
             <option value="timeout">收尾 4.5s 超时兜底 → 只填输入框不发送</option>
             <option value="short">说话过短（&lt; 500ms）→ 拦截取消</option>
             <option value="upstream_err">上游异常 → 报错并记入错误记录</option>
@@ -1389,7 +1389,6 @@
         mobileInputMode: (() => { try { return localStorage.getItem('voiceProtoMobileMode') === 'voice' ? 'voice' : 'keyboard' } catch { return 'keyboard' } })(), // 默认文字输入，记住上次选择
         voiceStatus: 'idle', // idle | requesting_mic | connecting | recording | finalizing
         canceling: false,
-        startedWithDraftOrFiles: false,
         startedAt: 0,
         elapsedSec: 0,
         committedText: '',
@@ -1635,7 +1634,7 @@
         renderAdmin()
       }
 
-      function submitMessage(text, isVoiceAuto = false) {
+      function submitMessage(text) {
         const trimmed = text.trim()
         if (!trimmed) return
         if (state.blocked) {
@@ -1644,12 +1643,12 @@
           renderComposerStates()
           return
         }
-        state.messages.push({ role: 'user', text: trimmed, auto: isVoiceAuto })
+        state.messages.push({ role: 'user', text: trimmed })
         state.draft = ''
         state.files = []
         state.running = true
         renderAll()
-        addTrace('APP', `submit() → Run/Attempt → DSH (${isVoiceAuto ? '语音自动发送' : '手动发送'})`)
+        addTrace('APP', '手动发送 → submit() → Run/Attempt → DSH')
 
         if (state.agentReplyId) clearTimeout(state.agentReplyId)
         state.agentReplyId = setTimeout(() => {
@@ -1679,7 +1678,6 @@
           return
         }
 
-        state.startedWithDraftOrFiles = state.draft.trim().length > 0 || state.files.length > 0
         state.voiceStatus = 'connecting'
         state.canceling = false
         state.startedAt = performance.now()
@@ -1776,30 +1774,15 @@
           state.partialText = ''
 
           if (state.scenario === 'timeout') {
-            addTrace('CLI', '4.5s 收尾超时兜底 → 仅填入输入框，不自动发送')
-            state.draft = state.draft.trim() ? `${state.draft.trim()} ${finalText}` : finalText
-            toast('已填入输入框', 'warn')
-            renderAll()
-            return
+            addTrace('CLI', '4.5s 收尾超时兜底 → 仅填入输入框')
+          } else {
+            addTrace('WS ←', `{ type: "completed", reason: "${reason}", text: "${finalText}" }`)
           }
-
-          addTrace('WS ←', `{ type: "completed", reason: "${reason}", text: "${finalText}" }`)
-
-          if (state.startedWithDraftOrFiles) {
-            state.draft = state.draft.trim() ? `${state.draft.trim()} ${finalText}` : finalText
-            toast('已追加到输入框', 'ok')
-            renderAll()
-            return
-          }
-
-          if (state.blocked) {
-            state.draft = finalText
-            toast('已保留在输入框', 'warn')
-            renderAll()
-            return
-          }
-
-          submitMessage(finalText, true)
+          const draft = state.draft.trimEnd()
+          state.draft = draft ? `${draft} ${finalText}` : finalText
+          if (state.view === 'mobile') state.mobileInputMode = 'keyboard'
+          toast(draft ? '已追加到输入框' : '已填入输入框', 'ok')
+          renderAll()
         }, waitMs)
       }
 
@@ -1824,7 +1807,7 @@
       $('desktopInput').addEventListener('keydown', (e) => {
         if (e.key === 'Enter' && !e.shiftKey) {
           e.preventDefault()
-          submitMessage(state.draft, false)
+          submitMessage(state.draft)
         }
       })
       $('desktopMicBtn').addEventListener('click', () => {
@@ -1838,7 +1821,7 @@
           toast('已停止本轮执行')
           renderAll()
         } else {
-          submitMessage(state.draft, false)
+          submitMessage(state.draft)
         }
       })
 
@@ -1858,7 +1841,7 @@
       $('mobileTextInput').addEventListener('keydown', (e) => {
         if (e.key === 'Enter') {
           e.preventDefault()
-          submitMessage(state.draft, false)
+          submitMessage(state.draft)
         }
       })
       $('mobileModeToggle').addEventListener('click', () => {
@@ -1873,7 +1856,7 @@
           state.running = false
           renderAll()
         } else {
-          submitMessage(state.draft, false)
+          submitMessage(state.draft)
         }
       })
 

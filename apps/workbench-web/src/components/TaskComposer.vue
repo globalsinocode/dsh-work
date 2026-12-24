@@ -568,13 +568,11 @@ function clearComposer() {
 
 /**
  * 语音输入（语音输入方案 5.3）：桌面点按开始、再点结束，Esc 取消；窄屏胶囊按住说话，上滑取消。
- * 两端短按都从按下起算 500ms。只有正常 completed、开始时没有草稿和文件、没有拦截时才自动发送，
- * 其余只把文字填进输入框。
+ * 语音只回填可编辑的草稿。发送由员工通过原有文字入口确认。
  */
 const SHORT_PRESS_MS = 500
 const CANCEL_SWIPE_PX = 56
 const desktopVoice = computed(() => !pillCapable.value && (voiceActive.value || (voiceAvailable.value && !props.running)))
-const startedWithContent = ref(false)
 const holdCanceling = ref(false)
 let holdStartY = 0
 // 只认第一根按下的手指：第二根手指的抬起不能结束或改变这次录音。
@@ -595,14 +593,9 @@ function formatVoiceTime(ms: number) {
   return `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`
 }
 
-function beginVoice(): boolean {
-  startedWithContent.value = prompt.value.trim().length > 0 || files.value.length > 0
-  return voice.press()
-}
-
 function toggleDesktopVoice() {
   if (voiceState.value === 'idle') {
-    if (beginVoice()) voice.connect()
+    if (voice.press()) voice.connect()
     return
   }
   if (voiceState.value === 'finalizing' || voiceState.value === 'requesting_mic') return
@@ -615,7 +608,7 @@ function onHoldDown(event: PointerEvent) {
   if (holdPointer !== null) return
   holdCanceling.value = false
   const target = event.currentTarget as HTMLElement | null
-  if (!beginVoice()) return
+  if (!voice.press()) return
   // 手指移出按钮仍算按住；拿不到指针捕获（已抬起等）时照常继续。
   holdPointer = event.pointerId
   try { target?.setPointerCapture?.(event.pointerId) } catch { /* 无需捕获 */ }
@@ -655,15 +648,8 @@ function onHoldCancel(event?: PointerEvent) {
   if (voiceState.value !== 'finalizing') voice.cancel()
 }
 
-function applyVoiceResult(result: { text: string; complete: boolean }) {
-  // 开始时与此刻都没有草稿和文件（桌面录音中仍可打字、加文件）才自动发送，不覆盖员工后来写的内容。
-  const untouched = !startedWithContent.value && !prompt.value.trim() && files.value.length === 0
-  const automatic = result.complete && untouched && !props.blockedReason && !props.running && !props.submitting
-  if (automatic) {
-    prompt.value = result.text
-    submit()
-    return
-  }
+function applyVoiceResult(result: { text: string }) {
+  if (!result.text.trim()) return
   const draft = prompt.value.trimEnd()
   prompt.value = draft ? `${draft} ${result.text}` : result.text
   // 窄屏语音模式看不到输入框：本次改用文字并展开，让员工确认后发送。

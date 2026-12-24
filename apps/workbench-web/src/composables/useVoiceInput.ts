@@ -11,7 +11,7 @@ import { PCM_FRAME_BYTES, PCM_SAMPLE_RATE, startPcmCapture, type PcmCapture } fr
  * - 建连后到上游 `ready` 前的音频全部留在浏览器（实测就绪约 2 秒，加上移动端按住 500ms 会超过方案原写的 2 秒）；
  *   服务端就绪前最多收 3 秒，所以就绪前一帧都不发，就绪后按 3200 字节一帧依次发出。
  * - 松手早于 `ready` 时，等就绪、发完缓存再发 `stop`；4.5 秒兜底从真正发出 `stop` 起算。
- * - 只有正常 `completed` 才算完整结果（可自动发送）；兜底超时、连接中断都只交出已识别的文字。
+ * - `completed` 标记结果完整。所有识别文字只回填草稿，由员工编辑确认后发送。
  */
 
 export type VoiceState = 'idle' | 'requesting_mic' | 'capturing' | 'connecting' | 'recording' | 'finalizing'
