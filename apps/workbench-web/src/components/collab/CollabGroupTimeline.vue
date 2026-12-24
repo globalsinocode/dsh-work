@@ -201,6 +201,19 @@ function groupCreatedTasks(list: DisplayItem[]): DisplayItem[] {
 const latestSessionId = computed(() =>
   items.value.find(item => item.kind === 'message' || item.kind === 'run')?.sessionId as string | undefined)
 
+// 时间线按新到旧排列，只看当前讨论最近的两条发言。
+const predictionMessages = computed(() => {
+  const recent: MessageItem[] = []
+  if (loading.value || loadError.value || !latestSessionId.value) return recent
+  if (props.focusSessionId && props.focusSessionId !== latestSessionId.value) return recent
+  for (const item of items.value) {
+    if (item.kind !== 'message' || item.sessionId !== latestSessionId.value) continue
+    recent.unshift(item)
+    if (recent.length === 2) break
+  }
+  return recent
+})
+
 function formatTime(value: string) {
   const date = new Date(value)
   return Number.isNaN(date.getTime())
@@ -705,6 +718,8 @@ onBeforeUnmount(() => {
             ref="composer"
             compact
             :mention-options="composerOptions"
+            :prediction-scope="`${workspaceId}:${latestSessionId}:${focusSessionId}`"
+            :prediction-messages="predictionMessages"
             :files-require-mention="!(preselect && singleAgent)"
             placeholder="发消息，@ Agent 让它执行，@ 同事提醒对方"
             @submit="submit"

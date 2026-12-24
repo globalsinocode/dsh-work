@@ -126,6 +126,13 @@ function segmentTask(segment: AgentConversationSegment): TaskRun | undefined {
 }
 
 const latestTask = computed(() => newestSegment.value ? segmentTask(newestSegment.value) : undefined)
+// 只引用实际续写目标。选用 Skill、版本变化或查看较早分段时不借用其他会话的回复。
+const predictionMessages = computed(() => {
+  const target = continueSessionId.value
+  if (!target || loading.value || props.skillId || (props.focusSessionId && props.focusSessionId !== target)) return undefined
+  const task = latestTask.value
+  return task?.sessionId === target && task.status === 'succeeded' ? task.messages : undefined
+})
 /** 单聊都是本人的个人会话：停止与重试与 A 的个人对话同一口径（仅发起人）。 */
 const canOperate = computed(() => Boolean(latestTask.value && latestTask.value.requestedBy === authStore.user.id))
 const running = computed(() => ['queued', 'running', 'awaiting_approval'].includes(latestTask.value?.status ?? ''))
@@ -598,6 +605,8 @@ watch(() => latestTask.value?.messages.at(-1)?.content.length, (length, previous
             :stopping="stopping"
             :placeholder="`发消息给 ${agent?.name ?? 'AI 同事'}`"
             :initial-prompt="recommendationPrefill || skillPrefill"
+            :prediction-scope="`${agentId}:${continueSessionId}:${focusSessionId}:${skillId}`"
+            :prediction-messages="predictionMessages"
             :selected-skill-name="selectedSkill?.name"
             :pin-expanded="showKnowledge && selectedKnowledge.length > 0"
             prompt-enhancement-enabled

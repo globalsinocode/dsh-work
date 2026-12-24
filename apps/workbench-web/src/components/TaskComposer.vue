@@ -18,6 +18,8 @@ import {
   VideoPause,
 } from '@element-plus/icons-vue'
 
+import { usePromptPrediction } from '@/composables/usePromptPrediction'
+import type { PredictionMessage } from '@/utils/promptPrediction'
 import { useMediaQuery } from '@/composables/useMediaQuery'
 import { useSpeechConfig } from '@/composables/useSpeechConfig'
 import { useVoiceInput } from '@/composables/useVoiceInput'
@@ -25,6 +27,8 @@ import { useVoiceInput } from '@/composables/useVoiceInput'
 const props = withDefaults(
   defineProps<{
     initialPrompt?: string
+    predictionScope?: string
+    predictionMessages?: readonly PredictionMessage[]
     initialWorkspaceId?: string
     initialWorkspaceName?: string
     workspaces?: Array<{ id: string; name: string; type: 'personal' | 'team' }>
@@ -242,8 +246,23 @@ const mentionOpen = computed(() => mentionQuery.value !== null && filteredMentio
 /** 浮层面板本身只要有 `@` 片段就打开（含空态提示）；键盘导航仍按 mentionOpen 收敛。 */
 const mentionPanelOpen = computed(() => mentionQuery.value !== null && props.mentionOptions.length > 0)
 
+const prediction = usePromptPrediction(
+  inputRef, prompt,
+  () => props.predictionScope ?? workspaceId.value,
+  () => props.predictionMessages,
+  () => collapsed.value || voiceMode.value || voiceActive.value || mentionPanelOpen.value
+    || enhancing.value || !!enhancementResult.value || !!props.blockedReason
+    || props.submitting || props.running || props.stopping,
+)
+const { suggestion, composing } = prediction
+
 watch(filteredMentions, () => { mentionIndex.value = 0 })
 const hasMemberMentions = computed(() => props.mentionOptions.some(option => option.kind === 'member'))
+
+function onCaretChange() {
+  prediction.syncCaret()
+  refreshMentionState()
+}
 
 function refreshMentionState() {
   void nextTick(() => {
@@ -527,6 +546,7 @@ function submit() {
     ElMessage.warning('带附件的消息需要 @Agent 发起执行；纯讨论消息不支持附件。')
     return
   }
+  prediction.dismiss()
   emit('submit', {
     prompt: prompt.value.trim(),
     files: [...files.value],
@@ -700,6 +720,7 @@ function onKeydown(event: KeyboardEvent) {
       return
     }
   }
+  if (prediction.handleKey(event) || composing.value) return
   if (event.key !== 'Enter' || event.shiftKey || event.isComposing || event.keyCode === 229) return
   if (props.running) return
   event.preventDefault()
@@ -785,6 +806,24 @@ defineExpose({
         {{ prompt.trim() || '发消息…' }}
       </button>
 
+      <div v-if="suggestion" class="composer__prediction" @pointerdown.prevent>
+        <button
+          type="button"
+          class="composer__accept"
+          tabindex="-1"
+          :aria-label="`采纳预测：${suggestion}`"
+          aria-keyshortcuts="Tab"
+          @click="prediction.accept"
+        >
+          <span aria-live="polite">{{ suggestion }}</span>
+          <kbd v-if="!narrow">Tab</kbd>
+          <span v-else>采纳</span>
+        </button>
+        <button type="button" tabindex="-1" aria-label="忽略预测" aria-keyshortcuts="Escape" title="忽略预测 (Esc)" @click="prediction.dismiss">
+          <el-icon><Close /></el-icon>
+        </button>
+      </div>
+
       <textarea
         ref="inputRef"
         v-model="prompt"
@@ -798,9 +837,15 @@ defineExpose({
               : '今天想完成什么？可 @ 提及 Agent，或从左下角上传本地文件')
         "
         @keydown="onKeydown"
-        @input="refreshMentionState"
-        @keyup="refreshMentionState"
-        @click="refreshMentionState"
+        @focus="prediction.focus"
+        @blur="prediction.blur"
+        @compositionstart="composing = true"
+        @compositionend="composing = false; prediction.syncCaret()"
+        @selectionchange="prediction.syncCaret"
+        @select="prediction.syncCaret"
+        @input="onCaretChange"
+        @keyup="onCaretChange"
+        @click="onCaretChange"
       ></textarea>
 
       <div v-if="enhancementResult" class="composer__enhance-result" role="status">
@@ -1402,6 +1447,51 @@ defineExpose({
   background: #f3f3f1;
   cursor: pointer;
   font-size: var(--dsh-font-size-micro);
+}
+
+.composer__prediction {
+  display: flex;
+  align-items: center;
+  margin: 8px 8px 0;
+  border-radius: 8px;
+  color: var(--dsh-color-muted);
+  background: var(--dsh-color-canvas);
+  font-size: var(--dsh-font-size-caption);
+}
+
+.composer__prediction button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-width: 34px;
+  min-height: 34px;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.composer__prediction button:hover {
+  color: var(--dsh-color-text);
+  background: rgb(55 92 79 / 6%);
+}
+
+.composer__accept { flex: 1; }
+.composer__accept span:first-child {
+  flex: 1;
+  text-align: left;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.composer__accept kbd {
+  padding: 1px 5px;
+  border: 1px solid currentColor;
+  border-radius: 4px;
+  font: inherit;
 }
 
 .composer__enhance-result {

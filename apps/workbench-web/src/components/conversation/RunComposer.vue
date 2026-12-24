@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import TaskComposer from '@/components/TaskComposer.vue'
 
+import type { PredictionMessage } from '@/utils/promptPrediction'
 import type { ReferencedArtifact } from '@/composables/useRunActions'
 import '@/styles/conversation-thread.css'
 
@@ -20,6 +21,8 @@ withDefaults(defineProps<{
   placeholder?: string
   /** 输入框初始内容（推荐卡片跳转时预填的问题）；只在挂载时读取。 */
   initialPrompt?: string
+  predictionScope?: string
+  predictionMessages?: readonly PredictionMessage[]
   /** 本次发送选用的 Skill（协作模式从 Skill 广场进入）：输入框上方显示可移除的标签。 */
   selectedSkillName?: string
   /** 是否显示“增强提问”；仅个人入口显式开启。 */
@@ -81,6 +84,8 @@ const emit = defineEmits<{
     :files-require-mention="filesRequireMention"
     :placeholder="placeholder"
     :initial-prompt="initialPrompt"
+    :prediction-scope="predictionScope"
+    :prediction-messages="predictionMessages"
     :selected-skill-name="selectedSkillName"
     :prompt-enhancement-enabled="promptEnhancementEnabled"
     :pin-expanded="pinExpanded"
