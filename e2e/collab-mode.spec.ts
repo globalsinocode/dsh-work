@@ -879,3 +879,52 @@ test('EX-PREDICT-01: 窄屏新会话支持点按忽略和采纳', async ({ page 
   await expect(input).toBeFocused()
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375)
 })
+
+test('EX-UPLOAD-01: 旧版钉钉能看到附件解析原因，保留草稿并重试发送', async ({ page }) => {
+  await page.addInitScript(() => {
+    Reflect.deleteProperty(Array.prototype, 'at')
+    Reflect.deleteProperty(Crypto.prototype, 'randomUUID')
+  })
+  const errors: string[] = []
+  page.on('pageerror', error => errors.push(error.message))
+  await page.route('**/me/conversation-targets/agent/dsh-work-assistant/sessions*', async route => {
+    const response = await route.fetch()
+    const json = await response.json()
+    json.data.continueSessionId = json.data.items[0].sessionId
+    await route.fulfill({ response, json })
+  }, { times: 1 })
+  let uploads = 0
+  await page.route('**/sessions/*/files', async route => {
+    uploads++
+    if (uploads === 1) {
+      await route.fulfill({ status: 422, json: { error: {
+        code: 'invalid_request', message: 'XLSX 超过 2500000 个单元格限制', traceId: 'trace-test', suggestion: '请拆分文件',
+      } } })
+    } else await route.fulfill({ status: 201, json: { data: { id: 'file-demo' } } })
+  })
+  const runs: unknown[] = []
+  await page.route('**/sessions/*/runs', async route => {
+    runs.push(route.request().postDataJSON())
+    await route.fulfill({ status: 202, json: { data: { id: 'task-demo', sessionId: 'session-demo', status: 'succeeded', messages: [] } } })
+  })
+  await page.route('**/runs/task-demo/events', route => route.fulfill({ status: 204 }))
+  await page.goto('/c/chats/agent/dsh-work-assistant')
+  await expect(page.getByText('公司的委外加工业务应该如何处理发料和库存扣减？').first()).toBeVisible()
+  const input = page.getByRole('textbox', { name: '对话输入' })
+  await input.fill('核对物料')
+  await page.locator('input[type=file]').setInputFiles({ name: '清单.xlsx', mimeType: 'application/octet-stream', buffer: Buffer.from('sample') })
+  const send = page.getByRole('button', { name: '发送消息', exact: true })
+  await send.click()
+  await expect(page.getByText(/清单.xlsx.*2500000.*请拆分文件.*trace-test/)).toBeVisible()
+  await expect(input).toHaveValue('核对物料')
+  expect(runs).toHaveLength(0)
+  await send.click()
+  await expect(input).toHaveValue('')
+  expect(runs).toEqual([expect.objectContaining({
+    fileIds: ['file-demo'], prompt: '核对物料',
+    idempotencyKey: expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/),
+  })])
+  expect(uploads).toBe(2)
+  expect(errors).toEqual([])
+  await page.unrouteAll({ behavior: 'wait' })
+})

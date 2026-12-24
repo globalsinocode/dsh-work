@@ -1,3 +1,4 @@
+import { maxInputTextBytes } from '../../../domain/input-text-budget.ts'
 import { inflateSync } from 'node:zlib'
 import { extname } from 'node:path'
 import { readZip } from '../../../domain/zip-reader.ts'
@@ -5,12 +6,11 @@ import { readZip } from '../../../domain/zip-reader.ts'
 export { readZip }
 
 const maxExtractedCharacters = 512_000
-const maxSpreadsheetCells = 20_000
-/**
- * 按列号补空后的总格数上限，与解析文本字符上限相同：每个格至少占一个分隔符，超过时文本本来也会超限。
- * 提前判断只是为了不在内存中展开“单元格位于 XFD 列”一类稀疏表。
- */
-const maxSpreadsheetLayoutCells = maxExtractedCharacters
+const maxSpreadsheetCells = 2_500_000
+// 逐格累计引用展开后的长度，避免共享字符串被重复引用时在 join 前就耗尽内存。
+const maxSpreadsheetCharacters = 16_000_000
+// 单独限制补空数量，扩容密集表不放宽极稀疏表的保护。
+const maxSpreadsheetGaps = 512_000
 const maxCsvRows = 10_000
 const maxPdfInflatedStreamBytes = 8 * 1024 * 1024
 const maxPdfInflatedTotalBytes = 32 * 1024 * 1024
@@ -35,7 +35,12 @@ export function extractDocument(name: string, bytes: Buffer): DocumentExtraction
 
   const text = normalizeExtractedText(result.text)
   if (!text) throw extractionError('FILE_NO_EXTRACTABLE_TEXT', '文件中没有可提取的文本内容')
-  if (text.length > maxExtractedCharacters) {
+  if (result.detectedType === 'xlsx') {
+    if (text.length > maxSpreadsheetCharacters) throw extractedTextTooLarge(maxSpreadsheetCharacters)
+    if (Buffer.byteLength(text) > maxInputTextBytes) {
+      throw extractionError('FILE_EXTRACTED_TEXT_TOO_LARGE', 'Excel 解析文本超过 20 MB，请拆分后重试')
+    }
+  } else if (text.length > maxExtractedCharacters) {
     throw extractedTextTooLarge()
   }
   return { ...result, text }
@@ -123,7 +128,7 @@ function gridCount(attributes: string) {
 }
 
 function extractXlsx(bytes: Buffer): DocumentExtractionResult {
-  const archive = readZip(bytes)
+  const archive = readZip(bytes, 'xlsx-upload')
   const sharedStrings = parseSharedStrings(archive.get('xl/sharedStrings.xml'))
   const sheets = [...archive.entries()]
     .filter(([path]) => /^xl\/worksheets\/sheet\d+\.xml$/.test(path))
@@ -132,12 +137,12 @@ function extractXlsx(bytes: Buffer): DocumentExtractionResult {
   if (sheets.length > 30) throw extractionError('XLSX_SHEET_LIMIT_EXCEEDED', 'XLSX 超过 30 个工作表限制')
 
   let totalRows = 0
-  const budget = { cells: 0, layoutCells: 0 }
+  const budget = { cells: 0, gaps: 0, characters: 0 }
   const sections: string[] = []
   for (const [path, sheet] of sheets) {
     const rows = parseSheet(sheet.toString('utf8'), sharedStrings, budget)
     totalRows += rows.length
-    sections.push(`## ${path.split('/').at(-1)?.replace('.xml', '') ?? '工作表'}\n${rows.map(row => row.join('\t')).join('\n')}`)
+    sections.push(`## ${path.split('/').at(-1)?.replace('.xml', '') ?? '工作表'}\n${rows.join('\n')}`)
   }
   const text = `# XLSX 文件摘要\n工作表：${sheets.length}；数据行：${totalRows}；单元格：${budget.cells}\n\n${sections.join('\n\n')}`
   return { detectedType: 'xlsx', text, pageCount: null, sheetCount: sheets.length, rowCount: totalRows }
@@ -215,18 +220,21 @@ function decodePdfHex(bytes: Buffer) {
 function parseSharedStrings(bytes: Buffer | undefined) {
   if (!bytes) return []
   const xml = bytes.toString('utf8')
-  return [...xml.matchAll(/<si\b[^>]*>([\s\S]*?)<\/si>/g)].map(match =>
-    decodeXmlEntities(richText(match[1] ?? '')),
-  )
+  const strings: string[] = []
+  for (const match of xml.matchAll(/<si\b[^>]*>([\s\S]*?)<\/si>/g)) {
+    if (strings.length >= maxSpreadsheetCells) throw extractionError('XLSX_STRING_LIMIT_EXCEEDED', `XLSX 共享字符串超过 ${maxSpreadsheetCells} 条，请拆分后重试`)
+    strings.push(decodeXmlEntities(richText(match[1] ?? '')))
+  }
+  return strings
 }
 
 /**
  * XLSX 省略空单元格，单元格按 `r`（如 F3）给出的列号放置，中间缺的补空，否则右侧的值会左移到错误的列。
- * 没有 `r` 的单元格紧接上一个单元格。`cells` 只计实际出现的单元格；`layoutCells` 另计补空后的格数，
+ * 没有 `r` 的单元格紧接上一个单元格。`cells` 只计实际出现的单元格；`gaps` 另计补入的空格数，
  * 用来拦住“稀疏但列号极大”的表（例如单个单元格位于 XFD 列）在内存与文本中展开。
  */
-function parseSheet(xml: string, sharedStrings: string[], budget: { cells: number; layoutCells: number }) {
-  const rows: string[][] = []
+function parseSheet(xml: string, sharedStrings: string[], budget: { cells: number; gaps: number; characters: number }) {
+  const rows: string[] = []
   for (const rowMatch of xml.matchAll(/<row\b[^>]*?(?:\/>|>([\s\S]*?)<\/row>)/g)) {
     const row: string[] = []
     for (const cellMatch of (rowMatch[1] ?? '').matchAll(/<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)) {
@@ -242,17 +250,21 @@ function parseSheet(xml: string, sharedStrings: string[], budget: { cells: numbe
       if (type === 's' && raw && Number.isInteger(Number(raw))) value = sharedStrings[Number(raw)] ?? ''
       if (type === 'b') value = raw === '1' ? 'TRUE' : 'FALSE'
       if (!value && !cellMatch[2]) continue
-      budget.layoutCells += column + 1 - row.length
+      budget.gaps += column - row.length
+      budget.characters += value.length + 1 + column - row.length
       budget.cells += 1
       if (budget.cells > maxSpreadsheetCells) {
         throw extractionError('XLSX_CELL_LIMIT_EXCEEDED', `XLSX 超过 ${maxSpreadsheetCells} 个单元格限制`)
       }
-      if (budget.layoutCells > maxSpreadsheetLayoutCells) throw extractedTextTooLarge()
+      if (budget.gaps > maxSpreadsheetGaps) {
+        throw extractionError('FILE_EXTRACTED_TEXT_TOO_LARGE', `Excel 跨列补空超过 ${maxSpreadsheetGaps} 格，请移除多余空列`)
+      }
+      if (budget.characters > maxSpreadsheetCharacters) throw extractedTextTooLarge(maxSpreadsheetCharacters)
       while (row.length < column) row.push('')
       row.push(value.replaceAll(/[\r\n\t]+/g, ' '))
     }
     while (row.length && !row.at(-1)) row.pop()
-    if (row.length) rows.push(row)
+    if (row.length) rows.push(row.join('\t'))
   }
   return rows
 }
@@ -311,8 +323,8 @@ function lineCount(value: string) {
   return value ? value.split(/\r?\n/).length : 0
 }
 
-function extractedTextTooLarge() {
-  return extractionError('FILE_EXTRACTED_TEXT_TOO_LARGE', `文件解析后的文本超过 ${maxExtractedCharacters} 字符，请拆分后重试`)
+function extractedTextTooLarge(limit = maxExtractedCharacters) {
+  return extractionError('FILE_EXTRACTED_TEXT_TOO_LARGE', `文件解析后的文本超过 ${limit} 字符，请拆分后重试`)
 }
 
 /** 富文本中的全部文本段；跳过注音（rPh，例如日文假名读音），只保留正文。 */

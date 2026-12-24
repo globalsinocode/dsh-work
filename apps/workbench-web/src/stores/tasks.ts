@@ -1,4 +1,4 @@
-import { errorReporter } from '@dsh-work/ui-core'
+import { ApiError, errorReporter } from '@dsh-work/ui-core'
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 
@@ -233,16 +233,31 @@ export const useTaskStore = defineStore('tasks', () => {
     )
     requireGeneration(current)
     const fileIds: string[] = []
-    const failedNames: string[] = []
+    const failures: string[] = []
+    let firstApiError: ApiError | undefined
     results.forEach((result, index) => {
-      const id = result.status === 'fulfilled' ? result.value.id : ''
-      if (id) fileIds.push(id)
-      else failedNames.push(attachments[index]?.name ?? '未知文件')
+      const name = attachments[index]?.name ?? '未知文件'
+      if (result.status === 'fulfilled') {
+        if (result.value?.id) fileIds.push(result.value.id)
+        else failures.push(`「${name}」服务器未返回文件编号`)
+        return
+      }
+      const cause: unknown = result.reason
+      if (cause instanceof ApiError) firstApiError ??= cause
+      const reason = cause instanceof ApiError && cause.status === 413 ? '请求过大，单文件上限为 20 MB'
+        : cause instanceof TypeError ? '网络连接失败，请检查网络后重试'
+        : cause instanceof Error && cause.message ? cause.message : '未收到有效响应'
+      failures.push(`「${name}」${reason}`)
     })
-    if (failedNames.length) {
-      const error = new Error(`文件上传失败：${failedNames.join('、')}，请重新发送`) as Error & { uploadedFileIds: string[] }
-      error.uploadedFileIds = fileIds
-      throw error
+    if (failures.length) {
+      throw Object.assign(new Error(`文件上传失败：${failures.join('；')}`), {
+        uploadedFileIds: fileIds,
+        traceId: firstApiError?.traceId,
+        suggestion: firstApiError?.suggestion,
+        code: firstApiError?.code,
+        status: firstApiError?.status,
+        endpoint: firstApiError?.endpoint,
+      })
     }
     return fileIds
   }
