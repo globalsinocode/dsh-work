@@ -12,12 +12,12 @@ import AgentModelSelect from './AgentModelSelect.vue'
 import CapabilityPicker, { type FixedPickerItem, type PickerItem } from './CapabilityPicker.vue'
 
 /**
- * 能力：Skill、MCP 连接与高级配置（能力开关、运行限制）三块切换。
+ * 能力：Skill、MCP 连接、高级配置（能力开关、运行限制）与模型四块切换。
  * 开启即批准（RO6 修订）：保存草稿时服务端直接批准编辑人自己能用的能力；其余显示“待批准”，由平台管理员在这里批准。
  */
 const props = defineProps<{ agentId: string }>()
 
-type Pane = 'skills' | 'mcp' | 'advanced'
+type Pane = 'skills' | 'mcp' | 'advanced' | 'model'
 const pane = ref<Pane>('skills')
 
 const editor = useAgentDraftEditor()
@@ -191,6 +191,7 @@ const panes = computed(() => [
   { id: 'skills' as const, label: 'Skill', count: form.skills.length + dedicatedBuiltinSkills.value.length },
   { id: 'mcp' as const, label: 'MCP 连接', count: selectedMcp.value.length },
   { id: 'advanced' as const, label: '高级配置', count: null, error: advancedError.value },
+  { id: 'model' as const, label: '模型', count: null },
 ])
 
 const recommendationsToAdd = computed(() => {
@@ -253,8 +254,11 @@ function kebab(key: string) {
       </CapabilityPicker>
     </div>
 
-    <div v-show="pane === 'advanced'" id="cap-pane-advanced" role="tabpanel" aria-labelledby="cap-tab-advanced" class="cap-advanced">
+    <div v-show="pane === 'model'" id="cap-pane-model" role="tabpanel" aria-labelledby="cap-tab-model">
       <AgentModelSelect v-if="agentId" :agent-id="agentId" :readonly="readonly" :web-search-on="form.capabilities['webSearchEnabled'] === true" />
+    </div>
+
+    <div v-show="pane === 'advanced'" id="cap-pane-advanced" role="tabpanel" aria-labelledby="cap-tab-advanced" class="cap-advanced">
       <h4>能力开关</h4>
       <p v-if="capabilityError" class="cap-error" role="alert">
         能力开关读取失败。<el-button link type="primary" @click="loadCapabilities">重试</el-button>

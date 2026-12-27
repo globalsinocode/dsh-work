@@ -44,6 +44,10 @@ async function mountStep(setup?: () => void) {
     { key: 'webFetch', apiField: 'webFetchEnabled', label: '读取网页', switchLabel: '允许读取网页', description: '' },
   ])
   vi.spyOn(adminApi, 'getAgentAccess').mockResolvedValue(access)
+  vi.spyOn(adminApi, 'getAgentModel').mockResolvedValue({
+    agentId: agent.id, modelId: null, options: [],
+    defaultModel: { id: 'model-1', name: 'DeepSeek V4 Pro', modelKey: 'deepseek-v4-pro', providerName: 'DeepSeek 官方', available: true, webSearch: true, imageInput: false },
+  })
   vi.spyOn(adminApi, 'getRuntimeLimits').mockResolvedValue([{ id: 'runtime-1', name: '默认 Runtime', timeoutSeconds: 300 }])
   const update = vi.spyOn(adminApi, 'updateAgentAccess').mockImplementation(async (_id, input) => ({
     ...access, revision: 4,
@@ -55,19 +59,28 @@ async function mountStep(setup?: () => void) {
       return () => h(AgentCapabilityStep, { agentId: agent.id })
     },
   })
-  const wrapper = mount(Host, { attachTo: document.body, global: { plugins: [pinia, ElementPlus], stubs: { teleport: true } } })
+  const wrapper = mount(Host, { attachTo: document.body, global: { plugins: [pinia, ElementPlus], stubs: { teleport: true, ElSelect: { template: '<div><slot /></div>' }, ElOption: { props: ['label'], template: '<span>{{ label }}</span>' } } } })
   await flushPromises()
   return { wrapper, update }
 }
 
-it('Skill、MCP 与高级配置以紧凑分段切换，高级配置显示开关与实际生效的运行超时', async () => {
+it('Skill、MCP、高级配置与模型以紧凑分段切换，高级配置显示开关与实际生效的运行超时', async () => {
   const { wrapper } = await mountStep()
   const tabs = wrapper.get('[role="tablist"][aria-label="能力分类"]').findAll('[role="tab"]')
-  expect(tabs.map(tab => tab.text().replace(/\s+/g, ''))).toEqual(['Skill0', 'MCP连接0', '高级配置'])
+  expect(tabs.map(tab => tab.text().replace(/\s+/g, ''))).toEqual(['Skill0', 'MCP连接0', '高级配置', '模型'])
   await tabs[2]!.trigger('click')
   expect(wrapper.get('[data-testid="advanced-summary"]').text()).toBe('开启 2/3 · 600 秒 · 20 次调用 · 64 KB')
   // Runtime 的单次执行超时更短：提示实际生效的超时（RP-E2E-06）。
   expect(wrapper.get('[data-testid="agent-effective-timeout"]').text()).toContain('实际 300 秒')
+  wrapper.unmount()
+})
+
+it('点“模型”只显示模型选择，默认跟随平台默认', async () => {
+  const { wrapper } = await mountStep()
+  expect(wrapper.get('#cap-pane-model').isVisible()).toBe(false)
+  await wrapper.get('#cap-tab-model').trigger('click')
+  expect(wrapper.findAll('[role="tabpanel"]').filter(panel => panel.isVisible()).map(panel => panel.attributes('id'))).toEqual(['cap-pane-model'])
+  expect(wrapper.get('#cap-pane-model').text()).toContain('跟随平台默认（DeepSeek V4 Pro）')
   wrapper.unmount()
 })
 

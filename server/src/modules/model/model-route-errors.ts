@@ -30,7 +30,7 @@ export const routeCredentialMissing = (providerName: string) => modelRouteNotRea
   '请管理员在管理端“模型治理 → Provider 与模型”中为该 Provider 录入 API Key。',
 )
 
-const AGENT_MODEL_FIELD = '管理端该 Agent 的“能力 → 高级配置 → 模型”'
+const AGENT_MODEL_FIELD = '管理端该 Agent 的“能力 → 模型”'
 
 export const agentModelDisabled = (detail: { agentName: string; providerName: string; providerActive: boolean; modelName: string; modelKey: string }) =>
   modelRouteNotReady(

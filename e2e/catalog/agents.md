@@ -21,7 +21,7 @@ Agent 定义与能力、详情与发布、权限（可见范围与能力授权�
 **spec：** `e2e/admin-agent-capabilities.spec.ts`
 
 1. 创建 Agent 后在「人格与规程」填写 `AGENTS.md`；修改后页头显示“保存中…”，随后“已保存”，不需要点击保存。不合法的内容（如 `AGENTS.md` 不足 20 字）在字段旁提示，页头显示“内容不完整，未保存”。
-2. 「能力」是一张卡片，左上角紧凑切换 Skill / MCP 连接 / 高级配置，各带已选数。Skill 与 MCP 各是一个可搜索、按分类分组、“推荐”置顶的勾选列表，右侧是已选清单；勾选后自动保存。已选 MCP 可查看只读工具清单与输入 Schema。
+2. 「能力」是一张卡片，左上角紧凑切换 Skill / MCP 连接 / 高级配置 / 模型，前两项带已选数。Skill 与 MCP 各是一个可搜索、按分类分组、“推荐”置顶的勾选列表，右侧是已选清单；勾选后自动保存。已选 MCP 可查看只读工具清单与输入 Schema。
 3. 「高级配置」含能力开关与运行限制（超时、工具调用上限、输出上限 KB）；新建 Agent 的能力开关默认全部开启，关闭后自动保存。
 4. 返回列表后点「配置」重新进入，示例问题、`AGENTS.md`、Skill、MCP 与开关按保存结果回显。
 
@@ -115,9 +115,9 @@ Agent 定义与能力、详情与发布、权限（可见范围与能力授权�
 
 **优先级：** P1 · **角色：** 平台管理员 · **运行层级：** P1 服务端集成（一次性 PostgreSQL、受控 Runtime）与组件用例<br>
 **前置数据：** 默认路由可用；另一家已启用、已录入 API Key 的厂商模型，不支持联网搜索与看图<br>
-**spec：** `server/src/infrastructure/postgres/agent-model-binding.integration.test.ts`、`server/src/infrastructure/postgres/m3-orchestration.integration.test.ts`、`apps/admin-web/src/components/agent-editor/AgentModelSelect.test.ts`
+**spec：** `server/src/infrastructure/postgres/agent-model-binding.integration.test.ts`、`server/src/infrastructure/postgres/m3-orchestration.integration.test.ts`、`apps/admin-web/src/components/agent-editor/AgentModelSelect.test.ts`、`apps/admin-web/src/components/agent-editor/AgentCapabilityStep.test.ts`
 
-1. 在 Agent 配置页「能力 → 高级配置」，“模型”默认为“跟随平台默认（当前默认模型）”。
+1. 在 Agent 配置页「能力 → 模型」，默认为“跟随平台默认（当前默认模型）”。
 2. 选择另一个模型：确认框说明立即生效及该模型缺少的能力；确认后保存，无需重新验证与发布，未保存的草稿不受影响。取消则不变。
 3. 之后该 Agent 的新运行使用所选模型，不支持的联网搜索不装配；其他 Agent 仍用平台默认。改回“跟随平台默认”后恢复。
 4. 停用该模型：确认框列出受影响的 Agent；停用后该 Agent 的新运行被拒绝并说明原因，不改用默认模型，配置页提示该模型已不可用。

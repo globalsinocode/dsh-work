@@ -80,8 +80,7 @@ async function change(value: string) {
 </script>
 
 <template>
-  <section class="agent-model" aria-label="模型">
-    <h4>模型</h4>
+  <div class="agent-model">
     <p v-if="loadError" class="agent-model__warning" role="alert">
       模型读取失败。<el-button link type="primary" @click="load">重试</el-button>
     </p>
@@ -97,12 +96,11 @@ async function change(value: string) {
       </el-select>
       <span v-if="warnings.length" class="agent-model__warning" data-testid="agent-model-warning">{{ warnings.join(' · ') }}</span>
     </template>
-  </section>
+  </div>
 </template>
 
 <style scoped>
-.agent-model { display: flex; flex-wrap: wrap; align-items: center; gap: 0 12px; margin-bottom: 20px; }
-.agent-model h4 { flex: 0 0 100%; margin: 4px 0 10px; color: var(--color-text-heading); font-size: var(--font-size-caption); }
+.agent-model { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 .agent-model__select { width: min(360px, 100%); }
 .agent-model__option { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
 .agent-model__option small { color: var(--color-text-muted); font-size: var(--font-size-badge); }

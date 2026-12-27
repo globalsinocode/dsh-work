@@ -115,7 +115,7 @@ test('指定的模型停用、缺少能力时报错，不回退到平台默认',
   try {
     await assert.rejects(service.resolveAgentRoute(agentId, ['structured-output']), { code: 'MODEL_CAPABILITY_MISMATCH', message: /Agent 指定的模型/ })
     await service.setProviderModelStatus({ modelId: model.id, status: 'disabled', actor })
-    await assert.rejects(service.resolveAgentRoute(agentId), { code: 'MODEL_ROUTE_NOT_READY', message: /指定的模型“.+”（qwen-.+）已停用/ })
+    await assert.rejects(service.resolveAgentRoute(agentId), { code: 'MODEL_ROUTE_NOT_READY', message: /指定的模型“.+”（qwen-.+）已停用/, suggestion: /“能力 → 模型”/ })
     const setting = await service.getAgentModel(agentId)
     assert.equal(setting.options.find(item => item.id === model.id)?.available, false, '已指定但不可用的模型仍列出')
     await service.setProviderModelStatus({ modelId: model.id, status: 'active', actor })
