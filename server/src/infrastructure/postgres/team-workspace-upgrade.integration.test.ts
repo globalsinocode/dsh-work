@@ -159,6 +159,8 @@ test('回滚兼容：删除 0022 对象后旧结构与个人数据完整，重�
     alter table project_tasks drop constraint if exists project_tasks_removed_by_fk;
     -- 0179（TK-S3 完成登记）有外键指向 workspace_agent_members：整表随之回滚，重新升级时由 0179 重建（纯新增表）。
     drop table if exists project_task_completion_claims;
+    -- 0197（群聊连续提问合并）的提问 Agent 成员同样指向它，连同相关列与索引一并回滚。
+    alter table runs drop column if exists question_agent_member_id, drop column if exists question_file_ids, drop column if exists superseded_by_run_id;
     drop table if exists workspace_agent_members;
     alter table agents drop column if exists allow_workspace_join;
     alter table workspaces drop column if exists team_auth_revision;
@@ -169,7 +171,8 @@ test('回滚兼容：删除 0022 对象后旧结构与个人数据完整，重�
       '0026_workspace_activity.sql',
       '0028_runs_and_usage_indexes.sql',
       '0091_project_task_references.sql',
-      '0179_project_task_completion_claims.sql'
+      '0179_project_task_completion_claims.sql',
+      '0197_group_question_merge.sql'
     );
   `)
 

@@ -1440,6 +1440,19 @@ describe('CollabGroupTimeline (S5d 群聊)', () => {
         expect(wrapper.get('[data-testid="group-run-entry"]').text()).toContain('林岚 停止')
       })
 
+      it('stops the running one first while a later question waits behind it', async () => {
+        const later = { ...run('queued'), id: 'r-later', runId: 'run-later', at: at(9) }
+        timeline(ask, run('running'), later)
+        api.getRun.mockImplementation(async (id: string) => ({ ...detail('U1', id === 'run-later' ? 'queued' : 'running'), id }))
+        api.cancelRun.mockResolvedValue(detail('U1', 'cancelled'))
+        vi.spyOn(ElMessageBox, 'confirm').mockResolvedValueOnce('confirm' as never)
+        const wrapper = await mountTimeline()
+        await flushPromises()
+        await wrapper.get(stopButton).trigger('click')
+        await flushPromises()
+        expect(api.cancelRun).toHaveBeenCalledWith('run-p')
+      })
+
       it.each([
         ['a colleague started it', detail('U9'), 'running'],
         ['the run detail has already ended', detail('U1', 'succeeded'), 'running'],

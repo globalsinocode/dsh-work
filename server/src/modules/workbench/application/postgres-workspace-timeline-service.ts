@@ -36,7 +36,7 @@ export interface TimelineAutoReplyReader {
  * 消息、执行记录、任务卡片与系统记录按时间合并。只读，读取轨（归档空间现任成员可读）。
  *
  * - 讨论：不属于任何任务的团队会话（任务对话不进群聊，D27）；只取 user / assistant 消息。
- * - 执行记录：讨论中 @Agent 触发的 Run，以及提问卡片上的回答发起的 Run。
+ * - 执行记录：讨论中 @Agent 触发的 Run，以及提问卡片上的回答发起的 Run；并入后一次提问的不显示。
  * - 提问卡片（GC-S3）与推荐按钮（GC-S4）：挂在那次执行最后一条回复上，没有回复时挂在执行记录上。卡片上的回答与
  *   “交给它”的问题不单独显示。
  * - 任务卡片：任务创建、Agent 任务每次执行结束（定时执行“无变化”标为 quiet）、任务标记完成，
@@ -248,7 +248,7 @@ export class PostgresWorkspaceTimelineService {
             select min(tm.created_at) as created_at from messages tm
              where tm.tenant_id = r.tenant_id and tm.run_id = r.id and tm.role = 'user'
           ) trigger_message on true
-         where r.tenant_id = ${tenantId}
+         where r.tenant_id = ${tenantId} and r.superseded_by_run_id is null
         union all
         select 'task', 'tc', 'tc:' || t.id, t.created_at, t.id, t.id
           from tasks t
@@ -298,8 +298,13 @@ export class PostgresWorkspaceTimelineService {
                     where mm.tenant_id = m.tenant_id and mm.message_id = m.id order by mm.mentioned_user_id),
                  -- 输入文件取该 Run 所有 Attempt 的去重并集（审批恢复的 Attempt 不重新登记输入文件）；
                  -- 同一会话更早的 Run 已用过的文件是跨轮延续带入的，不算本条发言发送。带引用的发言不延续
-                 -- 附件，输入文件都是发送者确认过的，全部显示（GC-S2）。
-                 'attachments', case when m.role = 'user' then (
+                 -- 附件，输入文件都是发送者确认过的，全部显示（GC-S2）。记着自己选了哪些附件的提问以它为准：输入文件里
+                 -- 可能有并入的提问的附件，并入的执行则可能没有输入文件。
+                 'attachments', case when m.role = 'user' and r.question_agent_member_id is not null then (
+                   select jsonb_agg(f.original_name order by chosen.position)
+                     from unnest(r.question_file_ids) with ordinality chosen(id, position)
+                     join file_objects f on f.tenant_id = r.tenant_id and f.id = chosen.id
+                 ) when m.role = 'user' then (
                    select jsonb_agg(input.name order by input.at, input.name)
                      from (
                        select f.original_name as name, min(rif.created_at) as at
@@ -349,7 +354,7 @@ export class PostgresWorkspaceTimelineService {
         select p.kind, p.id, p.at,
                jsonb_build_object(
                  'sessionId', d.id, 'sessionTitle', d.title, 'runId', r.id, 'status', r.status,
-                 'requesterName', ru.display_name, 'agentName', rag.name,
+                 'requesterName', ru.display_name, 'agentName', coalesce(rag.name, qag.name),
                  'stoppedByName', case when r.status = 'cancelled' then stopper.display_name end,
                  'question', (${messageQuoteSql(sql, sql`q.id = ${answeredMessageIdSql(sql)}`)}))
           from page p
@@ -360,6 +365,8 @@ export class PostgresWorkspaceTimelineService {
           left join run_attempts ra on ra.tenant_id = r.tenant_id and ra.id = r.current_attempt_id
           left join agent_versions rav on rav.tenant_id = r.tenant_id and rav.id = ra.manifest_agent_version_id
           left join agents rag on rag.tenant_id = rav.tenant_id and rag.id = rav.agent_id
+          left join workspace_agent_members qwam on qwam.tenant_id = r.tenant_id and qwam.id = r.question_agent_member_id
+          left join agents qag on qag.tenant_id = qwam.tenant_id and qag.id = qwam.agent_id
          where p.source = 'r'
         union all
         select p.kind, p.id, p.at,

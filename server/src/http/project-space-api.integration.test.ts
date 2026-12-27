@@ -307,6 +307,8 @@ test('GC-S2 回复：只能引用本群讨论里的消息；原文已删除时�
     assert.deepEqual((await waitForManifest(runId)).input.quoted_message, { unavailable: true })
     const item = (await timeline(ws.id, ws.member)).find(entry => entry.kind === 'message' && entry.runId === runId)
     assert.deepEqual(item?.kind === 'message' && item.replyTo, { messageId, senderName: 'quote-other', text: null })
+    // 引用不同的消息不会合并，后一次要等前一次结束。
+    await drainRuntime()
   }
   await drainRuntime()
 })

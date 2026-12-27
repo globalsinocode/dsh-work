@@ -247,6 +247,15 @@ export interface McpSkipReader {
   loadForRuns(runIds: string[], viewerUserId: string): Promise<McpSkipView[]>
 }
 
+/** 群聊提问及并入它的提问（{@link PostgresConversationRepository.getGroupQuestion}）。 */
+export interface GroupQuestionInput {
+  agentMemberId: string
+  textLength: number
+  fileIds: string[]
+  quotedMessageIds: string[]
+  carriesFiles: boolean
+}
+
 /** 见 `getRunOrigin`。 */
 export interface RunOrigin {
   askerId: string
@@ -865,7 +874,12 @@ export class PostgresConversationRepository {
   async getRunOrigin(runId: string): Promise<RunOrigin> {
     const [row] = await this.database<RunOrigin[]>`
       select coalesce(r.original_asker_id, r.requested_by) as "askerId", question.id as "questionMessageId",
-             question.reply_to_message_id as "replyToMessageId",
+             coalesce(question.reply_to_message_id, (
+               select m.reply_to_message_id from messages m
+                where m.tenant_id = r.tenant_id and m.run_id in (${this.supersededRunIdsSql(runId)}) and m.role = 'user'
+                  and m.reply_to_message_id is not null
+                order by m.created_at desc, m.id desc limit 1
+             )) as "replyToMessageId",
              case when question.merged then question.sender_user_id end as "answererId",
              coalesce(question.handed_off, false) as "handedOff"
         from runs r
@@ -890,7 +904,8 @@ export class PostgresConversationRepository {
    * GC-S2：这次提问引用的原文，执行时读取。没有引用时为 null；原消息已删除、所在讨论已删除或未发送给
    * 模型时只说明不可用。Agent 回复去掉平台追加的资料页脚，与历史消息一致。
    *
-   * “交给它”（GC-S4）并入的消息指向原问题，内容也是原问题：改取原问题自己引用的那条。
+   * “交给它”（GC-S4）并入的消息指向原问题，内容也是原问题：改取原问题自己引用的那条。并入本次的提问带的引用同样有效，
+   * 引用了不同消息的提问不会合并。
    */
   async getRunQuotedMessage(runId: string): Promise<QuotedMessage | null> {
     const [row] = await this.database<Array<AttributedMessageRow & { available: boolean; runId: string | null }>>`
@@ -899,10 +914,17 @@ export class PostgresConversationRepository {
         from messages question
         join messages replied on replied.tenant_id = question.tenant_id and replied.id = question.reply_to_message_id
         join messages m on m.tenant_id = question.tenant_id
-          and m.id = case when question.merged and replied.role = 'user' then replied.reply_to_message_id else replied.id end
+          and m.id = case when question.merged and replied.role = 'user' then coalesce(replied.reply_to_message_id, (
+            -- 来源的提问是几条合并的：引用可能在并入的那条上。
+            select merged_question.reply_to_message_id from messages merged_question
+             where merged_question.tenant_id = ${tenantId} and merged_question.role = 'user' and merged_question.reply_to_message_id is not null
+               and merged_question.run_id in (${this.supersededRunIdsSql(this.database`replied.run_id`)})
+             order by merged_question.created_at desc limit 1
+          )) else replied.id end
         ${this.attributionJoins()}
-       where question.tenant_id = ${tenantId} and question.run_id = ${runId} and question.role = 'user'
-       order by question.created_at, question.id
+       where question.tenant_id = ${tenantId} and question.role = 'user'
+         and (question.run_id = ${runId} or question.run_id in (${this.supersededRunIdsSql(runId)}))
+       order by question.run_id = ${runId} desc, question.created_at desc, question.id desc
        limit 1
     `
     if (!row) return null
@@ -918,17 +940,63 @@ export class PostgresConversationRepository {
 
   /**
    * The Run's own user message as history carries it (sender and time in team Sessions). 自动回复的执行没有自己的提问消息，
-   * 取它合并的几条发言（GC-S5）。
+   * 取它合并的几条发言（GC-S5）。群聊里并入本次的前几条提问按先后接在前面。
    */
   async getRunQuestion(runId: string): Promise<HistoryMessage> {
     const [question] = await this.runMessages(runId, 'user')
-    if (question) return question
+    if (question) {
+      const earlier = await this.database<{ content: string }[]>`
+        select m.content from messages m
+         where m.tenant_id = ${tenantId} and m.run_id in (${this.supersededRunIdsSql(runId)}) and m.role = 'user' and m.removed_at is null
+         order by m.created_at, m.id
+      `
+      return earlier.length ? { ...question, content: [...earlier, question].map(message => message.content).join('\n\n') } : question
+    }
     const [autoReply] = await this.database<{ messageIds: string[] }[]>`
       select message_ids as "messageIds" from group_auto_replies where tenant_id = ${tenantId} and run_id = ${runId}
     `
     const said = autoReply ? await this.getMessagesByIds(autoReply.messageIds) : []
     if (!said.length) throw new Error(`Run 没有关联的用户消息：${runId}`)
     return { ...said[said.length - 1]!, content: said.map(message => message.content).join('\n') }
+  }
+
+  /** 直接或间接并入这次执行的提问的执行（群聊连续提问合并）。`runId` 也可以是外层查询的列。 */
+  private supersededRunIdsSql(runId: string | ReturnType<DatabaseClient>) {
+    return this.database`
+      with recursive superseded as (
+        select id from runs where tenant_id = ${tenantId} and superseded_by_run_id = ${runId}
+        union
+        select earlier.id from runs earlier
+          join superseded on earlier.tenant_id = ${tenantId} and earlier.superseded_by_run_id = superseded.id
+      )
+      select id from superseded
+    `
+  }
+
+  /**
+   * 群聊里直接 @ Agent 的提问，连同已并入它的提问：合并前核对上限、轮到它时重新准备执行。`carriesFiles`：其中有没选附件也没带
+   * 引用的，照常沿用本人以前的附件；它前面的提问已选过附件时，沿用的就是那几份，不再往前找。
+   */
+  async getGroupQuestion(runId: string): Promise<GroupQuestionInput | null> {
+    const [row] = await this.database<GroupQuestionInput[]>`
+      with asked as (
+        select r.id, r.created_at, r.question_file_ids, m.content, m.reply_to_message_id
+          from runs r
+          join messages m on m.tenant_id = r.tenant_id and m.run_id = r.id and m.role = 'user' and m.removed_at is null
+         where r.tenant_id = ${tenantId} and (r.id = ${runId} or r.id in (${this.supersededRunIdsSql(runId)}))
+      )
+      select r.question_agent_member_id as "agentMemberId",
+             coalesce((select sum(length(content) + 2)::integer from asked), 0) as "textLength",
+             array(select distinct file_id from asked, unnest(question_file_ids) file_id) as "fileIds",
+             array(select distinct reply_to_message_id from asked where reply_to_message_id is not null) as "quotedMessageIds",
+             exists (select 1 from asked where question_file_ids = '{}' and reply_to_message_id is null and not exists (
+               select 1 from asked before
+                where before.question_file_ids <> '{}' and (before.created_at, before.id) < (asked.created_at, asked.id)
+             )) as "carriesFiles"
+        from runs r
+       where r.tenant_id = ${tenantId} and r.id = ${runId} and r.question_agent_member_id is not null
+    `
+    return row ?? null
   }
 
   /** 按时间顺序取这几条消息；已删除或未发送给模型的不取。 */
@@ -1071,7 +1139,8 @@ export class PostgresConversationRepository {
   /**
    * EX-02: messages of a workbench Session in chronological order, as input for
    * buildConversationContext. With `beforeRunId` only messages that existed before
-   * that Run (excluding its own) are returned, like getConversationHistory; without
+   * that Run (excluding its own) are returned, like getConversationHistory. A group question that waited for the
+   * same person's earlier questions to the same Agent also sees their answers, and not the questions merged into it; without
    * it the whole Session is returned (used after a Run to decide on a summary).
    * The first user message and the newest 500 messages are loaded; messages of team
    * Sessions carry the sender's name (employee or Agent) and time.
@@ -1097,7 +1166,11 @@ export class PostgresConversationRepository {
            and (${beforeRunId}::text is null or (
              current_run.session_id = ${sessionId}
              and m.run_id is distinct from current_run.id
-             and m.created_at < current_run.created_at))
+             and (m.run_id is null or m.run_id not in (${this.supersededRunIdsSql(beforeRunId ?? '')}))
+             and (m.created_at < current_run.created_at or (
+               mr.session_id = current_run.session_id and mr.requested_by = current_run.requested_by
+               and mr.question_agent_member_id = current_run.question_agent_member_id
+               and mr.created_at < current_run.created_at))))
       ),
       selected as (
         (select * from scoped where role = 'user' order by created_at, id limit 1)
@@ -1277,7 +1350,7 @@ export class PostgresConversationRepository {
              s.last_active_at as "lastActiveAt",
              to_char(s.last_active_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as "cursorTimestamp",
              (select count(*)::integer from runs r
-               where r.tenant_id = s.tenant_id and r.session_id = s.id) as "runCount",
+               where r.tenant_id = s.tenant_id and r.session_id = s.id and r.superseded_by_run_id is null) as "runCount",
              latest.id as "latestRunId", latest.status as "latestRunStatus",
              pt.id as "projectTaskId"
         from sessions s
@@ -1353,7 +1426,7 @@ export class PostgresConversationRepository {
              to_char(s.last_active_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as "cursorTimestamp", w.id as "workspaceId", w.name as "workspaceName",
              w.workspace_type as "workspaceType", w.status as "workspaceStatus",
              (select count(*)::integer from runs r where r.tenant_id = s.tenant_id and r.session_id = s.id
-                and r.removed_at is null) as "runCount",
+                and r.removed_at is null and r.superseded_by_run_id is null) as "runCount",
              latest.id as "latestRunId", latest.status as "latestRunStatus",
              a.id as "agentId", coalesce(cur.agent_spec #>> '{metadata,name}', a.name) as "agentName",
              (w.status = 'active' and (w.workspace_type = 'personal' or exists (
@@ -1434,7 +1507,7 @@ export class PostgresConversationRepository {
           on selected_skill.tenant_id = s.tenant_id and selected_skill.id = s.selected_skill_version_id
        where r.tenant_id = ${tenantId} and r.requested_by = ${userId}
          and s.status = 'active' and s.audience = 'workbench'
-         and r.removed_at is null
+         and r.removed_at is null and r.superseded_by_run_id is null
        order by r.created_at desc
        limit 50
     `
@@ -1775,7 +1848,19 @@ export class PostgresConversationRepository {
     const byRun = new Map<string, MessageRow[]>()
     if (!rows.length) return byRun
     const personalSessionIds = [...new Set(rows.filter(row => row.workspaceType !== 'team').map(row => row.sessionId))]
-    const teamRunIds = rows.filter(row => row.workspaceType === 'team').map(row => row.id)
+    // 群聊里并入这次执行的提问由它一起回答，一并显示。
+    const teamRows = rows.filter(row => row.workspaceType === 'team').map(row => row.id)
+    const merged = teamRows.length ? await this.database<{ id: string; into: string }[]>`
+      with recursive superseded as (
+        select id, superseded_by_run_id as into_id from runs where tenant_id = ${tenantId} and superseded_by_run_id = any(${teamRows})
+        union
+        select earlier.id, superseded.into_id from runs earlier
+          join superseded on earlier.tenant_id = ${tenantId} and earlier.superseded_by_run_id = superseded.id
+      )
+      select id, into_id as "into" from superseded
+    ` : []
+    const mergedInto = new Map(merged.map(run => [run.id, run.into]))
+    const teamRunIds = [...teamRows, ...mergedInto.keys()]
     const messages = await this.queryMessageRows(
       this.database`(${personalSessionIds.length ? this.database`m.session_id = any(${personalSessionIds})` : this.database`false`}
          or ${teamRunIds.length ? this.database`m.run_id = any(${teamRunIds})` : this.database`false`})`,
@@ -1791,7 +1876,7 @@ export class PostgresConversationRepository {
       }
       sessionList.push(message)
       if (message.runId) {
-        const key = `${message.sessionId}\u0000${message.runId}`
+        const key = `${message.sessionId}\u0000${mergedInto.get(message.runId) ?? message.runId}`
         let runList = byTeamRun.get(key)
         if (!runList) {
           runList = []
@@ -2179,7 +2264,7 @@ export class PostgresConversationRepository {
               left join users stopper on stopper.tenant_id = r.tenant_id and stopper.id = r.cancel_requested_by
              where ${multiTurnSessionIds.length > 0}
                and r.tenant_id = ${tenantId} and r.session_id = any(${multiTurnSessionIds}::text[])
-               and r.removed_at is null
+               and r.removed_at is null and r.superseded_by_run_id is null
              order by r.created_at asc
           ) sr
         ), '[]'::jsonb) as "sessionRuns"
@@ -2288,7 +2373,7 @@ export class PostgresConversationRepository {
         join users ru on ru.tenant_id = r.tenant_id and ru.id = r.requested_by
         left join users stopper on stopper.tenant_id = r.tenant_id and stopper.id = r.cancel_requested_by
        where r.tenant_id = ${tenantId} and r.session_id = any(${sessionIds})
-         and r.removed_at is null
+         and r.removed_at is null and r.superseded_by_run_id is null
        order by r.created_at asc
     `
   }

@@ -2734,6 +2734,30 @@ describe('DSH ACP Runtime Adapter', () => {
     }
   })
 
+  it('stops a task for a merged question only while it has used no tools', async () => {
+    const adapter = await createAdapter(200, undefined, undefined, { authorizeExecution: async () => undefined })
+    const events: RuntimeEvent[] = []
+    const idle = await adapter.execute(manifest('run-merge-idle', 'attempt-1', '[hang] think'))
+    adapter.subscribe('run-merge-idle', event => { events.push(event) })
+    await waitForCondition(() => events.some(event => event.event_type === 'run.started'), 5_000)
+    assert.equal(await adapter.cancelBeforeToolUse('run-merge-idle', 'usr-linlan'), 'cancelled')
+    assert.equal((await idle.done).status, 'cancelled')
+    assert.equal(events.find(event => event.event_type === 'run.cancel_requested')?.safe_metadata.cause, 'superseded')
+    assert.equal(await adapter.cancelBeforeToolUse('run-merge-idle', 'usr-linlan'), 'cancelled')
+    assert.equal(events.filter(event => event.event_type === 'run.cancel_requested').length, 1)
+    assert.equal(await adapter.cancelBeforeToolUse('run-merge-unknown', 'usr-linlan'), 'not_running')
+
+    let answered: string | undefined
+    const using = await adapter.execute(manifest('run-merge-tool', 'attempt-1', '[tool-live] use tools'))
+    adapter.subscribe('run-merge-tool', event => {
+      if (event.event_type !== 'tool.started' || answered) return
+      answered = 'asking'
+      void adapter.cancelBeforeToolUse('run-merge-tool', 'usr-linlan').then(result => { answered = result })
+    })
+    assert.equal((await using.done).status, 'completed')
+    assert.equal(answered, 'tool_used')
+  })
+
   it('keeps the reason a task was already stopping when the service shuts down right after', async () => {
     for (const cause of ['user', 'system_revoke'] as const) {
       const runId = `run-stopped-${cause}`

@@ -48,6 +48,7 @@ import {
   type ExecutionToolCheckPort,
 } from './orchestration/orchestration-dependencies.ts'
 import { MergedRunStarter } from './orchestration/merged-run-starter.ts'
+import { GroupQuestionQueue } from './orchestration/group-question-queue.ts'
 import { QuestionAnswerEntry } from './orchestration/question-answer-entry.ts'
 import { RecommendationHandoffEntry } from './orchestration/recommendation-handoff-entry.ts'
 import { ReleaseTrialEntry } from './orchestration/release-trial-entry.ts'
@@ -72,6 +73,7 @@ export class RunOrchestrationService {
   private readonly background: BackgroundRunEntry
   private readonly questionAnswers: QuestionAnswerEntry
   private readonly handoffs: RecommendationHandoffEntry
+  private readonly groupQuestions: GroupQuestionQueue
   private readonly autoReplyRecords?: AutoReplyRecordPort
   private readonly autoReplies?: GroupAutoReplyEntry
 
@@ -148,6 +150,7 @@ export class RunOrchestrationService {
     const merged = new MergedRunStarter(this.deps, this.dispatcher)
     this.questionAnswers = new QuestionAnswerEntry(this.deps, merged)
     this.handoffs = new RecommendationHandoffEntry(this.deps, merged)
+    this.groupQuestions = new GroupQuestionQueue(this.deps, this.dispatcher, run => this.dispatchGroupQuestion(run))
     this.deps.sessionSummaries = new SessionSummaryEntry(this.deps, this.dispatcher, budget)
     this.autoReplyRecords = options?.autoReplies
     this.autoReplies = this.autoReplyRecords && new GroupAutoReplyEntry(this.deps, this.autoReplyRecords, this.dispatcher, budget, this.cancellation)
@@ -201,6 +204,7 @@ export class RunOrchestrationService {
    * 之后才派发完的任务留在队列，下次启动接着执行。
    */
   async close() {
+    this.groupQuestions.close()
     await Promise.all([this.scheduler.close(), this.dispatcher.settleBackgroundDispatches(), this.autoReplies?.close()])
   }
 
@@ -488,6 +492,10 @@ export class RunOrchestrationService {
           carriedFileIds,
         })
       : []
+    // 群聊讨论里直接 @ Agent 的提问：与同一人、同一 Agent 的前后提问合并或排队。回答 Agent 的提问不算。
+    const groupQuestion = session.workspaceType === 'team' && !taskThread && !input.scheduled && input.workspaceAgentMemberId
+      ? { agentMemberId: input.workspaceAgentMemberId, fileIds: [...new Set((input.fileIds ?? []).map(id => id.trim()).filter(Boolean))] }
+      : null
     const newRun = {
       tenantId,
       sessionId: session.id,
@@ -497,55 +505,104 @@ export class RunOrchestrationService {
       ...(taskThread ? { requireIdleSession: { conflictMessage: TASK_THREAD_BUSY } } : {}),
       ...(input.clientTerminal && !input.scheduled ? { clientTerminal: input.clientTerminal } : {}),
     }
-    const answering = answeredQuestionId && await this.deps.agentQuestions!.accept(
-      { questionId: answeredQuestionId, userId: input.userId, answer: { text: headOf(prompt, answerNoteMaxChars) } },
-      transaction => this.deps.runs.createRun(newRun, transaction),
-    )
-    if (answering) notifyRunEvent(answering.id)
-    // 检查期间已被别人回答：照常作为普通回复执行。
-    const run = answering || await this.deps.runs.createRun(newRun)
-    // 重放同一请求时，原请求可能仍在后台检索知识、尚未创建 Attempt（审核报告 2.4.4）：直接返回，不再派发第二次。
-    if (run.currentAttemptId || run.status !== 'queued' || this.dispatcher.isDispatchingInBackground(run.id)) return run
-    // 写消息也算在内：失败时执行记为失败，不留在排队；这份回复受理了提问的，卡片随之恢复可答（GC-S3）。
-    await this.dispatcher.failUndispatchedRun(run, async () => {
-      // 项目空间 S4：任务对话的第一次执行让待办的 Agent 任务进入进行中。
-      if (taskThread) await this.deps.projectTasks?.noteTaskRunStarted?.(session.id)
-      await this.deps.conversations.appendMessage({
-        sessionId: session.id,
-        runId: run.id,
-        role: 'user',
-        content: prompt,
-        senderUserId: input.userId,
-        messageId: `message-user-${run.id}`,
-        replyToMessageId,
-        ...(session.workspaceType === 'team' ? { mentionedUserIds } : {}),
+    const accept = async () => {
+      const answering = answeredQuestionId && await this.deps.agentQuestions!.accept(
+        { questionId: answeredQuestionId, userId: input.userId, answer: { text: headOf(prompt, answerNoteMaxChars) } },
+        transaction => this.deps.runs.createRun(newRun, transaction),
+      )
+      if (answering) notifyRunEvent(answering.id)
+      // 检查期间已被别人回答：照常作为普通回复执行。
+      const run = answering || await this.deps.runs.createRun({ ...newRun, ...(groupQuestion ? { groupQuestion } : {}) })
+      // 重放同一请求时，原请求可能仍在后台检索知识、尚未创建 Attempt（审核报告 2.4.4），或在等前一次提问结束：直接返回，不再派发第二次。
+      if (run.currentAttemptId || run.status !== 'queued' || this.dispatcher.isDispatchingInBackground(run.id)) return run
+      // 写消息也算在内：失败时执行记为失败，不留在排队；这份回复受理了提问的，卡片随之恢复可答（GC-S3）。
+      await this.dispatcher.failUndispatchedRun(run, async () => {
+        // 项目空间 S4：任务对话的第一次执行让待办的 Agent 任务进入进行中。
+        if (taskThread) await this.deps.projectTasks?.noteTaskRunStarted?.(session.id)
+        await this.deps.conversations.appendMessage({
+          sessionId: session.id,
+          runId: run.id,
+          role: 'user',
+          content: prompt,
+          senderUserId: input.userId,
+          messageId: `message-user-${run.id}`,
+          replyToMessageId,
+          ...(session.workspaceType === 'team' ? { mentionedUserIds } : {}),
+        })
+        if (session.workspaceType === 'team' && !taskThread) await this.noteAgentMention(session.workspaceId, input.userId)
+        if (groupQuestion && !answering && await this.groupQuestions.enqueueBehindEarlier(run)) return
+        const context = await this.conversationContext(session.id, run.id)
+        await this.dispatcher.dispatch(run, {
+          prompt,
+          workspaceId: session.workspaceId,
+          agentVersionId,
+          userId: input.userId,
+          fileIds: preparedFiles.map(file => file.fileId),
+          preparedFiles,
+          authorization,
+          additionalSkillReferences,
+          history: context.history,
+          conversationSummary: context.summary,
+          limits: attemptLimitsForBudget(normalizedBudget),
+          projectTaskToolMode: session.workspaceType === 'team'
+            ? (input.scheduled ? 'read' : 'read-write')
+            : 'none',
+          personalConversation: session.workspaceType === 'personal' && !input.scheduled,
+          ...(session.workspaceType === 'team' && !input.scheduled ? { groupConversation: { askerUserId: input.userId } } : {}),
+          knowledgeInBackground: true,
+        })
       })
-      if (session.workspaceType === 'team' && !taskThread) await this.noteAgentMention(session.workspaceId, input.userId)
-      const context = await this.conversationContext(session.id, run.id)
-      await this.dispatcher.dispatch(run, {
-        prompt,
-        workspaceId: session.workspaceId,
-        agentVersionId,
-        userId: input.userId,
-        fileIds: preparedFiles.map(file => file.fileId),
-        preparedFiles,
-        authorization,
-        additionalSkillReferences,
-        history: context.history,
-        conversationSummary: context.summary,
-        limits: attemptLimitsForBudget(normalizedBudget),
-        projectTaskToolMode: session.workspaceType === 'team'
-          ? (input.scheduled ? 'read' : 'read-write')
-          : 'none',
-        personalConversation: session.workspaceType === 'personal' && !input.scheduled,
-        ...(session.workspaceType === 'team' && !input.scheduled ? { groupConversation: { askerUserId: input.userId } } : {}),
-        knowledgeInBackground: true,
-      })
+      await this.deps.operations?.appendAudit(input.userId, 'run.create', run.id, 'success', `trace-${run.id}`, '员工创建真实 Run')
+      const accepted = await this.deps.runs.getRun(tenantId, run.id)
+      // 本次请求新受理的 Run（不是幂等重放）：调用方据此知道它还没有任何结果证据。
+      return accepted ? { ...accepted, justAccepted: true as const } : accepted
+    }
+    return groupQuestion ? this.groupQuestions.serialize(session.id, input.userId, accept) : accept()
+  }
+
+  /** 轮到排队的群聊提问（含并入它的提问）：按这一刻的授权、附件与对话历史执行，前一次的回答也在历史里。 */
+  private async dispatchGroupQuestion(run: RunRecord, options: { retry?: boolean; authorizationContext?: SessionAuthorizationContext } = {}) {
+    const { conversations, content } = this.deps
+    const session = await this.requireSessionAccess(run.sessionId!, run.requestedBy, 'write')
+    const question = await conversations.getGroupQuestion(run.id)
+    if (!question || !this.deps.agentMembers) throw requestInvalid('原提问已不可用，无法执行')
+    const { agentVersionId } = await this.deps.agentMembers.requireAvailableAgentMemberVersion(session.workspaceId, question.agentMemberId)
+    const additionalSkillReferences = session.selectedSkillReference ? [session.selectedSkillReference] : []
+    const authorization = await this.deps.authorization?.authorizeRuntime({
+      userId: run.requestedBy,
+      workspaceId: session.workspaceId,
+      agentVersionId,
+      additionalSkillReferences,
+      selectedSkillReference: session.selectedSkillReference,
+      ...options.authorizationContext,
     })
-    await this.deps.operations?.appendAudit(input.userId, 'run.create', run.id, 'success', `trace-${run.id}`, '员工创建真实 Run')
-    const accepted = await this.deps.runs.getRun(tenantId, run.id)
-    // 本次请求新受理的 Run（不是幂等重放）：调用方据此知道它还没有任何结果证据。
-    return accepted ? { ...accepted, justAccepted: true as const } : accepted
+    const budget = await this.deps.tasks?.getBudgetSnapshot(tenantId, run.taskId)
+    const preparedFiles = await content?.prepareRuntimeFiles({
+      sessionId: session.id,
+      userId: run.requestedBy,
+      fileIds: question.fileIds,
+      carriedFileIds: question.carriesFiles
+        ? await content.listCarriedSessionFileIds({ sessionId: session.id, userId: run.requestedBy, ownUploadsOnly: true, beforeRunId: run.id })
+        : [],
+    }) ?? []
+    const context = await this.conversationContext(session.id, run.id)
+    await this.dispatcher.dispatch(run, {
+      prompt: (await conversations.getRunQuestion(run.id)).content,
+      workspaceId: session.workspaceId,
+      agentVersionId,
+      userId: run.requestedBy,
+      fileIds: preparedFiles.map(file => file.fileId),
+      preparedFiles,
+      authorization,
+      additionalSkillReferences,
+      history: context.history,
+      conversationSummary: context.summary,
+      projectTaskToolMode: 'read-write',
+      personalConversation: false,
+      groupConversation: { askerUserId: run.requestedBy },
+      ...(budget ? { limits: attemptLimitsForBudget(budget.limits) } : {}),
+      requireUndispatched: !options.retry,
+    })
   }
 
   /** 有人 @ 了 Agent，取消等待中的自动回复（GC-S5）。只是提前取消：没取消成时，领取与写入前的复核仍会从这条消息认出来。 */
@@ -709,6 +766,7 @@ export class RunOrchestrationService {
   async retry(runId: string, userId: string, authorizationContext?: SessionAuthorizationContext, clientTerminal?: ClientTerminal) {
     const run = await this.requireWritableRun(runId, userId)
     if (!['failed', 'cancelled'].includes(run.status)) throw stateConflict('只有失败或已取消的 Run 可以重试')
+    if (await this.deps.runs.isSuperseded(tenantId, run.id)) throw stateConflict('这条提问已并入后一次执行，不能单独重试')
     if (run.sessionId === null) {
       if (!this.deps.tasks) throw requestInvalid('Task 重试服务未接线')
       const task = await this.deps.tasks.getTask(tenantId, run.taskId)
@@ -782,7 +840,16 @@ export class RunOrchestrationService {
     // TW-10：共享会话按消息绑定 Agent——重试必须沿用原 Attempt Manifest 记录的
     // 固定版本（requireWritableRun 已完成写轨校验）。会话级绑定对未绑定讨论串
     // 恒为 null、对已绑定会话也可能与触发时成员版本漂移，不能回落；缺失即拒绝。
-    const manifestAgentVersionId = (lastAttempt?.manifest as RuntimeManifest | undefined)?.agent_version_id
+    // 群聊提问还没轮到就停止或派发失败的没有 Attempt：按提问要交给的 Agent 成员与自己选的附件重新准备。
+    const undispatchedQuestion = lastAttempt ? null : await this.deps.conversations.getGroupQuestion(run.id)
+    if (undispatchedQuestion && run.requestedBy === userId) {
+      await this.dispatchGroupQuestion(run, { retry: true, authorizationContext })
+      await this.deps.operations?.appendAudit(userId, 'run.retry', runId, 'success', `trace-${runId}`, '员工重新执行尚未开始的提问')
+      return this.deps.runs.getRun(tenantId, run.id)
+    }
+    const manifestAgentVersionId = undispatchedQuestion && this.deps.agentMembers
+      ? (await this.deps.agentMembers.requireAvailableAgentMemberVersion(session.workspaceId, undispatchedQuestion.agentMemberId)).agentVersionId
+      : (lastAttempt?.manifest as RuntimeManifest | undefined)?.agent_version_id
     const agentVersionId = workspaceType === 'team'
       ? manifestAgentVersionId ?? null
       : session.agentVersionId
@@ -826,7 +893,8 @@ export class RunOrchestrationService {
         }
       : {}
     // 输入文件固定到已校验的来源 Attempt，而不是可变 current 指针（评审中2）。
-    const fileIds = this.deps.content ? await this.deps.content.getRunInputFileIds(run.id, run.currentAttemptId) : []
+    const fileIds = undispatchedQuestion?.fileIds
+      ?? (this.deps.content ? await this.deps.content.getRunInputFileIds(run.id, run.currentAttemptId) : [])
     // TW-10：他人重试 = 发起人变更。执行身份契约要求
     // run.requested_by === manifest.user_context.user_id（assertCurrentRunAuthorization
     // 与成果发布共用），因此跨成员「重新运行」不在原 Run 上叠加 Attempt，
@@ -955,7 +1023,8 @@ export class RunOrchestrationService {
       }
       this.scheduler.enqueue(item.run, manifest)
     }
-    return { failed: recovery.failed.length + (recovery.undispatched?.length ?? 0), settled: recovery.settled.length, resumedQueued: recovery.queued.length }
+    for (const run of recovery.awaiting ?? []) this.groupQuestions.resume(run)
+    return { failed: recovery.failed.length + (recovery.undispatched?.length ?? 0), settled: recovery.settled.length, resumedQueued: recovery.queued.length + (recovery.awaiting?.length ?? 0) }
   }
 
   /**

@@ -486,7 +486,7 @@ export class PostgresOperationsService {
     const [summary] = await this.database<OperationsSummary[]>`
       select
         (select count(*)::integer from runs
-          where tenant_id = ${tenantId} and created_at >= now() - interval '24 hours') as "runs24h",
+          where tenant_id = ${tenantId} and superseded_by_run_id is null and created_at >= now() - interval '24 hours') as "runs24h",
         (select count(*)::integer from runs
           where tenant_id = ${tenantId} and status = 'succeeded'
             and updated_at >= now() - interval '24 hours') as "successfulRuns24h",

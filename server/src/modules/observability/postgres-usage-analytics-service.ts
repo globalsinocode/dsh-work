@@ -130,7 +130,7 @@ export class PostgresUsageAnalyticsService implements UsageAnalyticsQueryPort {
         ),
         token_totals as (
           select coalesce(sum(mu.input_tokens + mu.output_tokens), 0)::float8 as tokens
-            from model_usage_events mu join employee_runs r on r.id = mu.run_id where mu.tenant_id = ${tenantId}
+            from model_usage_events mu join asked_runs r on r.id = mu.run_id where mu.tenant_id = ${tenantId}
         )
         select (select count(*) from people)::integer as employees,
                (select count(distinct user_id) from activity)::integer as "activeEmployees",
@@ -293,7 +293,7 @@ export class PostgresUsageAnalyticsService implements UsageAnalyticsQueryPort {
       ),
       tokens_by_user as (
         select r.user_id, sum(mu.input_tokens + mu.output_tokens)::float8 as tokens
-          from model_usage_events mu join employee_runs r on r.id = mu.run_id
+          from model_usage_events mu join asked_runs r on r.id = mu.run_id
          where mu.tenant_id = ${tenantId} group by r.user_id
       ),
       sessions_by_user as (select user_id, count(*)::integer as n from employee_sessions group by user_id),
@@ -358,8 +358,9 @@ export class PostgresUsageAnalyticsService implements UsageAnalyticsQueryPort {
            ${filter.department ? sql`and ${department} = ${filter.department}` : sql``}
            ${options.userIds ? sql`and u.id = any(${[...options.userIds]})` : sql``}
       ),
-      employee_runs as (
-        select r.id, r.requested_by as user_id, r.status, r.created_at, ra.error_code,
+      -- 含并入后一次提问的执行：它们花掉的 Token 照算，次数与成功率只看 employee_runs。
+      asked_runs as (
+        select r.id, r.superseded_by_run_id is not null as merged, r.requested_by as user_id, r.status, r.created_at, ra.error_code,
                ${employeeRunEntry(sql)} as entry,
                -- 终端（UO4、UO5）：定时与主动任务不来自终端；上线前没有终端的员工运行计为电脑浏览器。
                case when t.source_type in ('automation', 'agent_routine') then 'none'
@@ -371,6 +372,7 @@ export class PostgresUsageAnalyticsService implements UsageAnalyticsQueryPort {
          where r.tenant_id = ${tenantId} and r.created_at  ${inWindow}
            ${employeeRunCondition(sql)}
       ),
+      employee_runs as (select * from asked_runs where not merged),
       employee_sessions as (
         select s.id, s.created_by as user_id, s.created_at
           from sessions s join people p on p.user_id = s.created_by

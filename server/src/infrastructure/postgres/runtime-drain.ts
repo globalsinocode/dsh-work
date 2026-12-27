@@ -41,6 +41,8 @@ try {
       select (select count(*) from run_attempts where status in ('running', 'cancel_requested'))::integer
            + (select count(*) from runs r join tasks t on t.tenant_id = r.tenant_id and t.id = r.task_id
                where t.source_type = 'session' and r.session_id is not null and r.status = 'queued' and r.current_attempt_id is null
+                 -- 群聊提问重启后接着派发，不用等。
+                 and r.question_agent_member_id is null
                  and r.created_at > now() - interval '10 minutes')::integer as count
     `
     console.log(row?.count ?? 0)

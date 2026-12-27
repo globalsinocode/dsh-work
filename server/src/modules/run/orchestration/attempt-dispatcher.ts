@@ -92,6 +92,8 @@ export class AttemptDispatcher {
      * 不需要知识检索的运行不受影响，仍同步创建 Attempt。
      */
     knowledgeInBackground?: boolean
+    /** 调用方已在 `runInBackground` 中：期间 Run 可能被停止，只在它仍“无 Attempt 的 queued”时创建 Attempt。 */
+    requireUndispatched?: boolean
   }) {
     const runtimePolicy = await this.deps.operations?.getRuntimePolicy(runtimeId)
     const disabledTools = new Set(runtimePolicy?.disabledTools ?? [])
@@ -391,14 +393,14 @@ export class AttemptDispatcher {
     }
     if (!knowledgeRequest || !input.knowledgeInBackground) {
       const knowledge = await resolveKnowledge()
-      await this.submit(run, buildManifest(knowledge), route, sources(knowledge))
+      await this.submit(run, buildManifest(knowledge), route, sources(knowledge), { requireUndispatched: input.requireUndispatched })
       return
     }
     // 审核报告 2.4.4：员工对话的知识检索（最坏一次检索超时）不再卡在 202 之前。能在检索前发现的问题
     // （执行身份、Runtime 可用性、Manifest 校验）仍在这里同步拒绝；检索与 Attempt 创建转入后台，
     // 期间 Run 停在“无 Attempt 的 queued”，失败时收敛为 failed，被取消时不再创建 Attempt。
     await this.preflight(buildManifest(null), route)
-    this.dispatchInBackground(run, async () => {
+    this.runInBackground(run, async () => {
       const knowledge = await resolveKnowledge()
       await this.submit(run, buildManifest(knowledge), route, sources(knowledge), { requireUndispatched: true })
     })
@@ -450,11 +452,11 @@ export class AttemptDispatcher {
   }
 
   /**
-   * Runs the tail of a dispatch after the HTTP request has been answered. A failure fails the
+   * Runs a dispatch, or its tail, after the HTTP request has been answered. A failure fails the
    * still-undispatched Run (the same convergence as failUndispatchedRun); a Run that was cancelled
    * or otherwise left "queued without an Attempt" meanwhile is left as it is.
    */
-  private dispatchInBackground(run: RunRecord, work: () => Promise<void>) {
+  runInBackground(run: RunRecord, work: () => Promise<void>) {
     const task = (async () => {
       try {
         await work()

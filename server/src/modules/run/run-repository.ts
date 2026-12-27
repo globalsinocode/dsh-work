@@ -4,6 +4,7 @@ import type {
   AttemptState,
   CreateAttemptInput,
   CreateRunInput,
+  EarlierGroupQuestion,
   JsonObject,
   RunAttemptRecord,
   RunRecord,
@@ -17,6 +18,8 @@ export interface RestartRecoveryResult {
   settled: Array<{ runId: string; attemptId: string; status: 'succeeded' | 'failed' | 'cancelled' }>
   /** 会话 Run 停在“无 Attempt 的 queued”（上一进程准备 Attempt 时中断），已收敛为 failed。 */
   undispatched?: string[]
+  /** 群聊提问停在“无 Attempt 的 queued”（在等前一次，或正在准备）：接着派发。 */
+  awaiting?: RunRecord[]
   queued: Array<{ run: RunRecord; attempt: RunAttemptRecord }>
 }
 
@@ -83,6 +86,13 @@ export interface RunRepository {
    * AG-03 条件收敛：仅当 Run 仍停在「无 Attempt 的 queued」时落终态。
    */
   convergeUndispatchedRun(tenantId: string, runId: string, to: 'failed' | 'cancelled'): Promise<boolean>
+  /** 这次群聊提问之前、同一人向同一 Agent 提出的未结束执行，按先后排列。 */
+  listEarlierGroupQuestions(tenantId: string, runId: string): Promise<EarlierGroupQuestion[]>
+  /** 标记并入后一次执行；`byRunId` 为 null 时撤销标记。已结束的执行不改。 */
+  setSupersededBy(tenantId: string, runId: string, byRunId: string | null): Promise<boolean>
+  /** 清掉标记为并入这次提问、其实没有停下（已调用工具、等待审批或已完成）的执行上的标记。 */
+  releaseUnstoppedQuestions(tenantId: string, byRunId: string): Promise<void>
+  isSuperseded(tenantId: string, runId: string): Promise<boolean>
   /**
    * AG-03 暂停/停用清理：原子取消 queued Run（含其 queued Attempt）；
    * Attempt 已被领取或 Run 已离开 queued 时返回 false。

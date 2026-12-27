@@ -437,7 +437,7 @@ async function stopRun(item: RunItem) {
 }
 
 /**
- * 输入框的停止按钮针对本人最近发起、还在排队或执行的那一次；其他人发起的在各自的条目上停止。
+ * 输入框的停止按钮针对本人正在执行的那一次，都在排队时为最近发起的；其他人发起的在各自的条目上停止。
  * 执行详情先于群聊状态收到结束或等待确认时，不再显示停止。
  */
 function isOwnStoppable(item: WorkspaceTimelineItem): item is RunItem {
@@ -445,7 +445,11 @@ function isOwnStoppable(item: WorkspaceTimelineItem): item is RunItem {
   const task = taskStore.getTask(item.runId)
   return task?.requestedBy === authStore.user.id && ['queued', 'running'].includes(task.status)
 }
-const ownActiveRun = computed(() => props.canWrite && !props.archived ? items.value.find(isOwnStoppable) : undefined)
+const ownActiveRun = computed(() => {
+  if (!props.canWrite || props.archived) return undefined
+  const own = items.value.filter(isOwnStoppable)
+  return own.find(item => item.status === 'running') ?? own[0]
+})
 
 /** 与单聊一样先确认：发送按钮刚变成停止按钮时，连点不会误停。 */
 async function confirmStopOwnRun() {

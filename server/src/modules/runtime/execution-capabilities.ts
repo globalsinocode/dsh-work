@@ -87,6 +87,7 @@ export class CapabilityGuardedRuntime implements AgentRuntimePort {
   async execute(manifest: RuntimeManifest) { await this.assertAvailable(manifest); return this.delegate.execute(manifest) }
   subscribe(runId: string, listener: RuntimeEventListener) { return this.delegate.subscribe(runId, listener) }
   cancel(runId: string, userId: string, cause?: RuntimeCancelCause) { return this.delegate.cancel(runId, userId, cause) }
+  async cancelBeforeToolUse(runId: string, userId: string) { return await this.delegate.cancelBeforeToolUse?.(runId, userId) ?? 'tool_used' as const }
   status(runId: string) { return this.delegate.status(runId) }
   health() { return this.delegate.health() }
   async listTools() { await this.assertAvailable(); return this.delegate.listTools?.() ?? [] }

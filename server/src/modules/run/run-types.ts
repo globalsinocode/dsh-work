@@ -81,6 +81,17 @@ export interface CreateRunInput {
    * 发问人名称，不参与授权。
    */
   originalAskerId?: string
+  /** 群聊讨论里直接 @ Agent 的提问：与同一人、同一 Agent 的前后提问合并或排队。`fileIds` 只含这条自己选的附件。 */
+  groupQuestion?: { agentMemberId: string; fileIds: string[] }
+}
+
+/** 同一段讨论里、同一人向同一 Agent 提出的更早一次、还没结束的执行。 */
+export interface EarlierGroupQuestion {
+  id: string
+  status: RunState
+  /** 第一次执行，且事件里没有调用过工具；Runtime 里是否刚开始调用由停止时再判断。 */
+  mergeable: boolean
+  supersededByRunId: string | null
 }
 
 export interface CreateAttemptInput {

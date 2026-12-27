@@ -63,7 +63,7 @@ const stepSummary = computed(() => {
   return [done ? `已完成 ${done} 步` : '', failed ? `${failed} 步失败` : ''].filter(Boolean).join(' · ')
 })
 const notice = computed(() => {
-  if (props.status === 'queued') return '排队中，即将开始执行。'
+  if (props.status === 'queued') return '排队中，稍后开始执行。'
   if (props.status === 'running') return '正在执行…'
   if (awaiting.value) return '等待确认后继续执行，可在执行详情中处理。'
   if (props.status === 'cancel_requested') return '正在停止这次执行…'

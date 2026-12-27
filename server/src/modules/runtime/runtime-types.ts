@@ -437,7 +437,7 @@ export interface RuntimeToolDescriptor {
 
 export type RuntimeEventListener = (event: RuntimeEvent) => void
 
-export type RuntimeCancelCause = 'user' | 'system_revoke'
+export type RuntimeCancelCause = 'user' | 'system_revoke' | 'superseded'
 
 export interface AgentRuntimePort {
   /** Optional capability admission gate; negative ports must fail without accepting work. */
@@ -458,6 +458,11 @@ export interface AgentRuntimePort {
    * before — only the recorded cause changes.
    */
   cancel(runId: string, requestedBy: string, cancelCause?: RuntimeCancelCause): Promise<{ accepted: boolean }>
+  /**
+   * 只在这次执行还没有调用过工具时停止（群聊连续提问合并），判断与停止不可分割。`not_running`：还没登记或已结束。
+   * 未实现时视为已调用过工具，不停止。
+   */
+  cancelBeforeToolUse?(runId: string, requestedBy: string): Promise<'cancelled' | 'tool_used' | 'not_running'>
   status(runId: string): RuntimeExecutionSnapshot | undefined
   health(): Promise<RuntimeHealth>
   /** Return the model-facing tools registered by the active DSH deployment. */

@@ -283,8 +283,10 @@ export class RuntimeInputFiles {
    * `ownUploadsOnly`（群聊讨论，GC-S2）：回复 Agent 时可以带上其他成员上传的附件，这里只沿用本人上传的，
    * 并跳过只含他人附件的执行，否则下次 @Agent 会不知不觉带上别人的文件。回复可以跨讨论，因此本人上传到
    * 同一群其他讨论的附件也沿用。
+   *
+   * `beforeRunId`：排队后才执行的提问只看它之前的执行，排队期间发出的附件不带入。
    */
-  async listCarriedSessionFileIds(input: { sessionId: string; userId: string; ownUploadsOnly?: boolean }): Promise<string[]> {
+  async listCarriedSessionFileIds(input: { sessionId: string; userId: string; ownUploadsOnly?: boolean; beforeRunId?: string }): Promise<string[]> {
     const ownUploadsOnly = input.ownUploadsOnly === true
     const rows = await this.database<{ fileId: string }[]>`
       with latest as (
@@ -292,6 +294,7 @@ export class RuntimeInputFiles {
          where r.tenant_id = ${tenantId} and r.session_id = ${input.sessionId}
            and r.requested_by = ${input.userId}
            and r.removed_at is null
+           ${input.beforeRunId ? this.database`and (r.created_at, r.id) < (select b.created_at, b.id from runs b where b.tenant_id = ${tenantId} and b.id = ${input.beforeRunId})` : this.database``}
            and exists (
              select 1 from run_input_files any_input
                join file_objects input_file on input_file.tenant_id = any_input.tenant_id and input_file.id = any_input.file_id

@@ -147,6 +147,8 @@ interface ExecutionRecord {
   toolCallsReported?: boolean
   /** EX-01 live steps: calls DSH reported during the Attempt, keyed by ACP toolCallId. */
   liveToolCalls: Map<string, { toolName: string; completed: boolean }>
+  /** 已收到过工具权限请求；对应的事件要等复核后才发出。 */
+  permissionRequested?: boolean
   /** `tool.completed` events emitted so far (live and end-of-run), bounded per Attempt. */
   toolEventsEmitted: number
   /** 已为本 Attempt 签发网关令牌；终态吊销，失败时据此按网关记录分类。 */
@@ -553,6 +555,16 @@ export class DshAcpRuntimeAdapter implements AgentRuntimePort {
     this.emit(record, 'run.cancel_requested', '正在取消任务', { requested_by: requestedBy, cause: cancelCause })
     this.stopWorker(record)
     return { accepted: true }
+  }
+
+  async cancelBeforeToolUse(runId: string, requestedBy: string): Promise<'cancelled' | 'tool_used' | 'not_running'> {
+    const record = this.executions.get(runId)
+    // 停下的结果可能还没写进数据库就再问一次：仍答已停下。
+    if (record?.cancelCause === 'superseded') return 'cancelled'
+    if (record === undefined || record.terminal || record.cancelCause !== undefined) return 'not_running'
+    // 从判断到 cancel 设置 cancelCause 之间没有 await：之后的权限请求与平台工具调用都会被拒绝。
+    if (record.permissionRequested || record.liveToolCalls.size > 0 || record.toolEventsEmitted > 0) return 'tool_used'
+    return (await this.cancel(runId, requestedBy, 'superseded')).accepted ? 'cancelled' : 'not_running'
   }
 
   status(runId: string): RuntimeExecutionSnapshot | undefined {
@@ -1494,6 +1506,7 @@ export class DshAcpRuntimeAdapter implements AgentRuntimePort {
     record: ExecutionRecord,
     request: AcpPermissionRequest,
   ): Promise<{ outcome: Record<string, unknown> }> {
+    record.permissionRequested = true
     // A queued/long-running Attempt may lose either its human disclosure
     // ceiling or Agent Principal grant between periodic checks. Recheck at
     // the exact permission boundary before allowing any proposed action.
@@ -1504,6 +1517,7 @@ export class DshAcpRuntimeAdapter implements AgentRuntimePort {
     } catch {
       return { outcome: { outcome: 'cancelled' } }
     }
+    if (record.cancelCause !== undefined) return { outcome: { outcome: 'cancelled' } }
     const toolCallId = typeof request.toolCall?.['toolCallId'] === 'string'
       ? request.toolCall['toolCallId']
       : null

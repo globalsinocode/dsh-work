@@ -8,6 +8,7 @@ import type {
   AttemptState,
   CreateAttemptInput,
   CreateRunInput,
+  EarlierGroupQuestion,
   JsonObject,
   RunAttemptRecord,
   RunRecord,
@@ -189,11 +190,13 @@ export class PostgresRunRepository implements RunRepository {
       }
       const [created] = await transaction<RunRow[]>`
         insert into runs (
-          id, tenant_id, task_id, session_id, requested_by, idempotency_key, status, client_terminal, original_asker_id
+          id, tenant_id, task_id, session_id, requested_by, idempotency_key, status, client_terminal, original_asker_id,
+          question_agent_member_id, question_file_ids
         ) values (
           ${runId}, ${input.tenantId}, ${task.id}, ${input.sessionId}, ${input.requestedBy}, ${input.idempotencyKey}, 'queued',
           ${input.clientTerminal ?? 'none'},
-          ${input.originalAskerId && input.originalAskerId !== input.requestedBy ? input.originalAskerId : null}
+          ${input.originalAskerId && input.originalAskerId !== input.requestedBy ? input.originalAskerId : null},
+          ${input.groupQuestion?.agentMemberId ?? null}, ${input.groupQuestion?.fileIds ?? []}
         )
         on conflict do nothing
         returning id, tenant_id as "tenantId", task_id as "taskId", session_id as "sessionId", requested_by as "requestedBy",
@@ -651,6 +654,56 @@ export class PostgresRunRepository implements RunRepository {
     return converged
   }
 
+  async listEarlierGroupQuestions(tenantId: string, runId: string): Promise<EarlierGroupQuestion[]> {
+    return this.database<EarlierGroupQuestion[]>`
+      select r.id, r.status, r.superseded_by_run_id as "supersededByRunId",
+             r.status in ('queued', 'running')
+               and not exists (select 1 from run_attempts a where a.tenant_id = r.tenant_id and a.run_id = r.id and a.attempt_no > 1)
+               and not exists (
+                 select 1 from run_events e
+                  where e.tenant_id = r.tenant_id and e.run_id = r.id
+                    and e.event_type in ('tool.started', 'tool.completed', 'approval.required')
+               ) as mergeable
+        from runs this
+        join runs r on r.tenant_id = this.tenant_id and r.session_id = this.session_id
+          and r.requested_by = this.requested_by and r.question_agent_member_id = this.question_agent_member_id
+       where this.tenant_id = ${tenantId} and this.id = ${runId}
+         and (r.created_at, r.id) < (this.created_at, this.id)
+         and r.status in ('queued', 'running', 'waiting', 'cancel_requested')
+       order by r.created_at, r.id
+    `
+  }
+
+  async setSupersededBy(tenantId: string, runId: string, byRunId: string | null): Promise<boolean> {
+    const updated = await this.database`
+      update runs set superseded_by_run_id = ${byRunId}
+       where tenant_id = ${tenantId} and id = ${runId}
+         and (${byRunId}::text is null or (status in ('queued', 'running') and exists (
+           select 1 from runs later
+            where later.tenant_id = ${tenantId} and later.id = ${byRunId} and later.status = 'queued' and later.current_attempt_id is null
+         )))
+    `
+    return updated.count > 0
+  }
+
+  async releaseUnstoppedQuestions(tenantId: string, byRunId: string): Promise<void> {
+    await this.database`
+      update runs r set superseded_by_run_id = null
+       where r.tenant_id = ${tenantId} and r.superseded_by_run_id = ${byRunId}
+         and (r.status in ('succeeded', 'waiting') or (r.status = 'running' and exists (
+           select 1 from run_events e
+            where e.tenant_id = r.tenant_id and e.run_id = r.id and e.event_type in ('tool.started', 'tool.completed', 'approval.required')
+         )))
+    `
+  }
+
+  async isSuperseded(tenantId: string, runId: string): Promise<boolean> {
+    const [row] = await this.database<{ superseded: boolean }[]>`
+      select superseded_by_run_id is not null as superseded from runs where tenant_id = ${tenantId} and id = ${runId}
+    `
+    return row?.superseded ?? false
+  }
+
   /**
    * AG-03 暂停/停用清理：Run 仍在 queued（未开始执行）时原子取消——
    * 有 Attempt 的连同 Attempt 一起取消（同事务）；Attempt 已被领取
@@ -1057,13 +1110,23 @@ export class PostgresRunRepository implements RunRepository {
       `
       // 员工对话的 Attempt 在进程内准备（含返回 202 后的后台知识检索，审核报告 2.4.4）；进程中断时
       // Run 会停在“无 Attempt 的 queued”，重启后没有谁再派发它，收敛为失败。自动任务与主动任务
-      // 由各自的受理记录收敛，这里只处理会话来源的 Run。
+      // 由各自的受理记录收敛，这里只处理会话来源的 Run。群聊里直接 @ 的提问可能在等前一次结束，内容都已落库，接着派发。
+      const awaiting = await transaction<RunRow[]>`
+        select id, tenant_id as "tenantId", task_id as "taskId", session_id as "sessionId", requested_by as "requestedBy",
+               idempotency_key as "idempotencyKey", status, current_attempt_id as "currentAttemptId",
+               created_at as "createdAt", updated_at as "updatedAt"
+          from runs
+         where tenant_id = ${tenantId} and question_agent_member_id is not null
+           and status = 'queued' and current_attempt_id is null
+         order by created_at, id
+      `
       const undispatched = await transaction<{ id: string; recent: boolean }[]>`
         update runs r set status = 'failed', updated_at = now()
           from tasks t
          where r.tenant_id = ${tenantId} and t.tenant_id = r.tenant_id and t.id = r.task_id
            and t.source_type = 'session' and r.session_id is not null
            and r.status = 'queued' and r.current_attempt_id is null
+           and r.question_agent_member_id is null
         returning r.id, r.created_at >= now() - interval '1 day' as recent
       `
       for (const row of undispatched) {
@@ -1073,6 +1136,7 @@ export class PostgresRunRepository implements RunRepository {
         failed,
         settled: settled.map(({ runId, attemptId, status }) => ({ runId, attemptId, status })),
         undispatched: undispatched.map(row => row.id),
+        awaiting: awaiting.map(mapRun),
         queued: queuedRows.map(row => ({
           run: mapRun({
             id: row.runId,
@@ -1123,10 +1187,11 @@ export class PostgresRunRepository implements RunRepository {
           on wam.tenant_id = t.tenant_id
          and wam.workspace_id = t.workspace_id
          and wam.id = ${agentMemberId}
+        -- 还在等前一次提问的执行没有 Attempt，按它要交给的 Agent 成员算。
         join agent_versions av on av.tenant_id = wam.tenant_id and av.agent_id = wam.agent_id
        where r.tenant_id = ${tenantId}
          and t.workspace_id = ${workspaceId}
-         and av.id = coalesce(s.agent_version_id, ra.manifest_agent_version_id)
+         and av.id = coalesce(s.agent_version_id, ra.manifest_agent_version_id, case when r.question_agent_member_id = wam.id then wam.agent_version_id end)
          and r.status in ('queued', 'running', 'waiting', 'cancel_requested')
        order by r.created_at asc
     `
@@ -1139,15 +1204,16 @@ export class PostgresRunRepository implements RunRepository {
              r.requested_by as "requestedBy", r.idempotency_key as "idempotencyKey",
              r.status, r.current_attempt_id as "currentAttemptId",
              r.created_at as "createdAt", r.updated_at as "updatedAt",
-             coalesce(s.agent_version_id, ra.manifest_agent_version_id) as "agentVersionId",
+             coalesce(s.agent_version_id, ra.manifest_agent_version_id, qm.agent_version_id) as "agentVersionId",
              coalesce(ra.manifest->'data_scopes', '[]'::jsonb) as "dataScopes"
         from runs r
         join tasks t on t.tenant_id = r.tenant_id and t.id = r.task_id
         left join sessions s on s.tenant_id = r.tenant_id and s.id = r.session_id
         left join run_attempts ra on ra.tenant_id = r.tenant_id and ra.id = r.current_attempt_id
+        left join workspace_agent_members qm on qm.tenant_id = r.tenant_id and qm.id = r.question_agent_member_id
        where r.tenant_id = ${tenantId}
          and t.workspace_id = ${workspaceId}
-         and coalesce(s.agent_version_id, ra.manifest_agent_version_id) is not null
+         and coalesce(s.agent_version_id, ra.manifest_agent_version_id, qm.agent_version_id) is not null
          and r.status in ('queued', 'running', 'waiting', 'cancel_requested')
        order by r.created_at asc
     `
@@ -1156,7 +1222,7 @@ export class PostgresRunRepository implements RunRepository {
 }
 
 /**
- * 这次 Attempt 是不是员工停止或因撤权停止的。执行超时与服务停机也会先进入 `cancel_requested` 再落为失败，但事件里
+ * 这次 Attempt 是不是员工停止、因撤权停止或并入了后一次提问。执行超时与服务停机也会先进入 `cancel_requested` 再落为失败，但事件里
  * 没有 `cause`。不看 `runs.cancel_requested_by`：停止后本人重试是同一个 Run 的新 Attempt，那一列不清空。
  */
 async function stoppedOnRequest(transaction: DatabaseTransaction, tenantId: string, attemptId: string | null): Promise<boolean> {
@@ -1164,7 +1230,7 @@ async function stoppedOnRequest(transaction: DatabaseTransaction, tenantId: stri
     select exists (
       select 1 from run_events
        where tenant_id = ${tenantId} and attempt_id = ${attemptId} and event_type = 'run.cancel_requested'
-         and safe_metadata ->> 'cause' in ('user', 'system_revoke')
+         and safe_metadata ->> 'cause' in ('user', 'system_revoke', 'superseded')
     ) as stopped
   `
   return row?.stopped ?? false

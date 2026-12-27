@@ -111,7 +111,7 @@ flowchart LR
 | `session_summaries` | 长对话中段的摘要（EX-02） | 覆盖首条消息之后、到 `covered_through` 为止的消息；每个会话最多一条 pending；由无 Session 的 `session-summary` 运行生成，成功后不可修改，较新的摘要取代旧的 |
 | `tasks` | 一次业务请求 | 按来源类型和关联键幂等受理；API/event 请求摘要不可漂移；可选关联 Session |
 | `task_operations` | Task 的外部动作与回执 | 按 Task + 操作键唯一，参数摘要不可漂移；效果未知必须查询后收敛 |
-| `runs` | Task 下的执行 | 每个 Run 必须归属 Task：会话 Run 未带 Task 时触发器自动创建，无会话 Run 必须显式提供；Run 状态变化由触发器同步到 Task；`client_terminal`（迁移 0149，UO-S1）记发起终端类别，不来自终端的运行为 `none`，空值只出现在迁移前的旧行；`original_asker_id`（迁移 0192）为原提问者，空表示就是发起人，不参与授权 |
+| `runs` | Task 下的执行 | 每个 Run 必须归属 Task：会话 Run 未带 Task 时触发器自动创建，无会话 Run 必须显式提供；Run 状态变化由触发器同步到 Task；`client_terminal`（迁移 0149，UO-S1）记发起终端类别，不来自终端的运行为 `none`，空值只出现在迁移前的旧行；`original_asker_id`（迁移 0192）为原提问者，空表示就是发起人，不参与授权；群聊讨论里直接 @ Agent 的执行记 `question_agent_member_id` 与 `question_file_ids`，被并入后一次执行时记 `superseded_by_run_id`（迁移 0197，功能规则 3.4），员工界面、通知与错误记录都不显示这样的执行 |
 | `run_attempts` | 一次实际执行 | 按序创建，Manifest 编译后以 SHA-256 锁定且不可变；重试新建 Attempt，不覆盖历史 |
 | `run_events` | 运行事件 | 先落库再推送；按整个 Run 的持久化顺序续传 |
 | `task_budget_accounts`、`attempt_budget_usage` | 累计预算与每个 Attempt 的预留/结算 | 预算范围默认是 Task 自身；Attempt 先预留后结算；Attempt 进入等待或终态而应用未结算时，触发器按时间戳兜底结算或释放 |
@@ -266,6 +266,7 @@ Run 和 Attempt 的普通状态转换不能从终态回退。只有失败或取�
 - [群助手](../../server/migrations/0194_group_assistant.sql)：推荐的“只能单聊”与“交给它”受理记录、转出问题的标记、群知识库，内置规划助手改为群助手并更新各空间的成员版本。
 - [群助手自动回复](../../server/migrations/0195_group_auto_reply.sql)：空间的档位与协助同事、待回复记录、动态类型 `auto_reply_changed`。
 - [Agent 指定模型](../../server/migrations/0196_agent_model_binding.sql)：`agents.provider_model_id`，外键保证被使用的模型不能删除。
+- [群聊连续提问合并](../../server/migrations/0197_group_question_merge.sql)：`runs` 的提问 Agent 成员、提问附件与并入的执行。
 - [删除 AI Hub 登录](../../server/migrations/0129_remove_ai_hub_login.sql)：删除 0014～0020、0042 建立的 OIDC 事务、初始管理员认领与目录同步表及会话令牌列。
 - [Agent 发布治理](../../server/migrations/0039_agent_release_governance.sql)、[自动任务](../../server/migrations/0040_agent_automations.sql)、[工具绑定修订](../../server/migrations/0047_tool_binding_revisions.sql)、[MCP 治理](../../server/migrations/0053_mcp_connector_governance.sql)。
 - [PF-01 Task 与外部操作基础](../../server/migrations/0050_task_operation_foundation.sql)、[无 Session 执行与 Task Artifact](../../server/migrations/0051_session_neutral_task_execution.sql)、[累计预算](../../server/migrations/0052_task_cumulative_budgets.sql)。
