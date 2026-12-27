@@ -86,7 +86,7 @@ dsh-work 保存可面向用户和治理的业务状态；DSH 保存运行时技�
 
 运行时统一通过 DSH 发起工具调用。工具分两类管理：
 
-- **内置工具**（DSH 原生工具与 dsh-work 平台工具）随代码发布，[注册表](../../server/src/modules/runtime/builtin-tools.ts)是唯一来源，不是可管理的数据，没有目录同步、逐工具授权或绑定修订。每个 Agent 运行默认获得工作区文件与任务进度工具（`read`、`glob`、`grep`、`read_image`、`write`、`edit`、`str_replace_editor`、`todo_write`），由执行策略限制在当前 Run 工作区和 output 目录；其中 `read_image` 只在默认模型标注“图片理解”时装配（见[功能规则](feature-rules.md)“读取图片”）；联网搜索 `web_search`、项目任务管理（`project_tasks_*`）、推荐 AI 同事（`list_colleague_agents`、`recommend_agents`）、向员工提问（`ask_user`）、先出计划（`propose_plan`）与创建 Skill（`list_available_skills`、`skill_draft_save`）由 Agent 版本开关决定——项目任务仅在团队空间由人发起的运行中装配（定时执行只装配读工具），推荐、提问、计划与创建 Skill 仅在个人对话中由员工发起的交互运行中装配；激活 Skill、Python 执行和经验申请按运行内容装配；管理工具按 Run purpose 注入。`bash` 由平台为员工侧 Agent 运行（对话、定时任务、发布试运行）装配，在每 Attempt 的断网执行容器中前台单次执行；系统与管理运行不装配，Skill 不能声明，Runtime 紧急停用后不出现在模型可见工具中。执行容器为必需（执行隔离 4.9），启动检查未通过时所有 Agent 运行在创建前被拒绝。注册表以外的工具（如后台任务 `job_*`、Agent 协作与 Runtime 控制工具）一律不放行；委派子任务 `delegate_task`（2026-12-06）按 Agent 版本开关装配，由 dsh-work 工具策略在 DSH 侧注册，一次只运行一个、只派一层的子 Agent，DSH 自带的 `subagent` 等工具仍不放行；`web_fetch` 于 2026-11-25 进入注册表，按 Agent 版本开关“读取网页”装配，每次调用前由服务端复核来源与网址（[功能规则第 1 节](feature-rules.md#1-跨功能约束)）。管理员只能在 Runtime 配置中紧急停用 DSH 工具：新运行不再装配，执行中的运行再调用该工具时只拒绝这一次调用并告知模型，运行本身不中断。模型只看到本次运行放行的工具。管理端在 `安全与运维 → Runtimes` 只读展示内置工具、启动时与 DSH 工具目录的核对结果，以及执行容器状态（决定是否装配 `bash`）。
+- **内置工具**（DSH 原生工具与 dsh-work 平台工具）随代码发布，[注册表](../../server/src/modules/runtime/builtin-tools.ts)是唯一来源，不是可管理的数据，没有目录同步、逐工具授权或绑定修订。每个 Agent 运行默认获得工作区文件与任务进度工具（`read`、`glob`、`grep`、`read_image`、`write`、`edit`、`str_replace_editor`、`todo_write`），由执行策略限制在当前 Run 工作区和 output 目录；其中 `read_image` 只在本次使用的模型标注“图片理解”时装配（见[功能规则](feature-rules.md)“读取图片”）；联网搜索 `web_search`、项目任务管理（`project_tasks_*`）、推荐 AI 同事（`list_colleague_agents`、`recommend_agents`）、向员工提问（`ask_user`）、先出计划（`propose_plan`）与创建 Skill（`list_available_skills`、`skill_draft_save`）由 Agent 版本开关决定——项目任务仅在团队空间由人发起的运行中装配（定时执行只装配读工具），推荐、提问、计划与创建 Skill 仅在个人对话中由员工发起的交互运行中装配；激活 Skill、Python 执行和经验申请按运行内容装配；管理工具按 Run purpose 注入。`bash` 由平台为员工侧 Agent 运行（对话、定时任务、发布试运行）装配，在每 Attempt 的断网执行容器中前台单次执行；系统与管理运行不装配，Skill 不能声明，Runtime 紧急停用后不出现在模型可见工具中。执行容器为必需（执行隔离 4.9），启动检查未通过时所有 Agent 运行在创建前被拒绝。注册表以外的工具（如后台任务 `job_*`、Agent 协作与 Runtime 控制工具）一律不放行；委派子任务 `delegate_task`（2026-12-06）按 Agent 版本开关装配，由 dsh-work 工具策略在 DSH 侧注册，一次只运行一个、只派一层的子 Agent，DSH 自带的 `subagent` 等工具仍不放行；`web_fetch` 于 2026-11-25 进入注册表，按 Agent 版本开关“读取网页”装配，每次调用前由服务端复核来源与网址（[功能规则第 1 节](feature-rules.md#1-跨功能约束)）。管理员只能在 Runtime 配置中紧急停用 DSH 工具：新运行不再装配，执行中的运行再调用该工具时只拒绝这一次调用并告知模型，运行本身不中断。模型只看到本次运行放行的工具。管理端在 `安全与运维 → Runtimes` 只读展示内置工具、启动时与 DSH 工具目录的核对结果，以及执行容器状态（决定是否装配 `bash`）。
 - **MCP 外部工具**以 Connector 为管理单元，由 Agent Version 显式选择；登记时发现的清单即生效，之后新增或输入 Schema 变化的 Tool 须管理员确认，入口为 `MCP 连接器`。
 
 该分类不改变执行职责：DSH 仍持有单次 Attempt 的 Agent Loop；Platform Tool Bridge 只提供确定性处理器；MCP Connector 不进入内置工具注册表，内置工具也不能借 Connector 配置扩大用途。
@@ -124,7 +124,7 @@ flowchart TB
   subgraph Dependencies[基础设施与外部依赖]
     PG[(PostgreSQL)]
     Storage[本地数据目录<br/>文件 / Skill / Attempt]
-    Models[模型<br/>平台默认路由，经模型网关转发]
+    Models[模型<br/>平台默认路由或 Agent 指定，经模型网关转发]
     MCP[MCP 服务<br/>企业知识 / 业务系统]
   end
 
@@ -182,7 +182,7 @@ DSH 经平台模型网关调用模型（见 4.4）并直连 MCP 服务，平台�
 
 ### 4.4 平台能力层
 
-- Model 模块保存 Provider、模型和路由策略；厂商密钥以 `postgres-encrypted` 加密保存。**默认路由决定新运行的模型（MR-S2；P1 受控 DSH 通过，P2 已于 2026-11-23 删除，真实厂商以 2026-11-08 本机验收为准）**：Dispatcher 把启用的默认路由写成 Manifest 的 `model_route` 快照（不含密钥）；Runtime Adapter 为正式执行签发 Attempt 短期令牌，每 Attempt patch 把 pi-ai 路由与联网搜索指向平台模型网关（`model-gateway` 模块，本机独立端口），网关校验令牌与请求模型后用平台密钥转发并记录用量与结果（`model_gateway_requests`）；DSH 不持有厂商密钥。Attempt 失败按网关记录细分为路由、凭据、额度、限流、上游五类错误码；缺少快照的升级前 Attempt 以 `MODEL_ROUTE_UNAVAILABLE` 失败，不回退到 Profile 默认模型。Manifest 声明了模型能力要求的运行仍被拒绝（`MODEL_CAPABILITY_UNAVAILABLE`）。见模型路由方案与数据防护方案 DLP-S1；
+- Model 模块保存 Provider、模型和路由策略；厂商密钥以 `postgres-encrypted` 加密保存。**默认路由决定新运行的模型，Agent 单独指定了模型的除外（`agents.provider_model_id`，见[功能规则](feature-rules.md)“Agent 指定模型”）（MR-S2；P1 受控 DSH 通过，P2 已于 2026-11-23 删除，真实厂商以 2026-11-08 本机验收为准）**：Dispatcher 把启用的默认路由或 Agent 指定的模型写成 Manifest 的 `model_route` 快照（不含密钥）；Runtime Adapter 为正式执行签发 Attempt 短期令牌，每 Attempt patch 把 pi-ai 路由与联网搜索指向平台模型网关（`model-gateway` 模块，本机独立端口），网关校验令牌与请求模型后用平台密钥转发并记录用量与结果（`model_gateway_requests`）；DSH 不持有厂商密钥。Attempt 失败按网关记录细分为路由、凭据、额度、限流、上游五类错误码；缺少快照的升级前 Attempt 以 `MODEL_ROUTE_UNAVAILABLE` 失败，不回退到 Profile 默认模型。Manifest 声明了模型能力要求的运行仍被拒绝（`MODEL_CAPABILITY_UNAVAILABLE`）。见模型路由方案与数据防护方案 DLP-S1；
 - Connector/Tool 模块保存版本、Schema、风险、角色、数据范围和健康状态；
 - Artifact/Content 模块保存文件与成果元数据、不可覆盖版本、权限和存储键；
 - 审计与运营投影不保存提示词、回答正文、文件内容或密钥正文。

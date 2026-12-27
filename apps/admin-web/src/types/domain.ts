@@ -1102,6 +1102,27 @@ export interface ProviderModel {
   displayName: string
   capabilities: string[]
   status: 'active' | 'disabled'
+  /** 指定使用该模型的 Agent 名称。 */
+  agentNames: string[]
+}
+
+/** Agent 可选的模型（GET /agents/:agentId/model）。 */
+export interface AgentModelOption {
+  id: string
+  name: string
+  modelKey: string
+  providerName: string
+  available: boolean
+  webSearch: boolean
+  imageInput: boolean
+}
+
+export interface AgentModelSetting {
+  agentId: string
+  /** null 表示跟随平台默认。 */
+  modelId: string | null
+  defaultModel: AgentModelOption | null
+  options: AgentModelOption[]
 }
 
 export interface ModelProvider {

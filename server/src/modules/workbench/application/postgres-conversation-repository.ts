@@ -2618,7 +2618,7 @@ export const EMPLOYEE_RUN_ERRORS: Record<string, Omit<TaskRunError, 'code' | 'ob
   MODEL_ROUTE_UNAVAILABLE: {
     message: '模型路由不可用',
     reason: '本轮请求的模型与平台为本次运行固定的模型路由不符，或本次运行创建于模型路由生效之前。',
-    suggestion: '重新执行即可按当前默认模型路由运行；若持续失败，请管理员检查模型管理中的默认路由。',
+    suggestion: '重新执行即可按当前模型设置运行；若持续失败，请管理员检查默认模型路由或该 Agent 指定的模型。',
     retryable: true,
   },
   MODEL_CREDENTIAL_INVALID: {
@@ -2630,7 +2630,7 @@ export const EMPLOYEE_RUN_ERRORS: Record<string, Omit<TaskRunError, 'code' | 'ob
   MODEL_QUOTA_EXHAUSTED: {
     message: '模型厂商额度已用尽',
     reason: '模型厂商返回额度或余额不足。',
-    suggestion: '请管理员充值或更换默认模型路由，处理后重新执行。',
+    suggestion: '请管理员充值或更换模型，处理后重新执行。',
     retryable: true,
   },
   MODEL_RATE_LIMITED: {
@@ -2642,7 +2642,7 @@ export const EMPLOYEE_RUN_ERRORS: Record<string, Omit<TaskRunError, 'code' | 'ob
   MODEL_UPSTREAM_UNAVAILABLE: {
     message: '模型服务暂时不可用',
     reason: '连接模型厂商失败、超时或厂商服务端出错。',
-    suggestion: '稍后重新执行；若持续失败，请管理员检查模型厂商状态或更换默认模型路由。',
+    suggestion: '稍后重新执行；若持续失败，请管理员检查模型厂商状态或更换模型。',
     retryable: true,
   },
   RUNTIME_UNAVAILABLE: {

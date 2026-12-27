@@ -123,7 +123,7 @@ flowchart LR
 
 | 表 | 作用 | 关键不变量 |
 | --- | --- | --- |
-| `agents`、`agent_versions` | Agent 与其版本 | 版本状态为草稿、待发布（`candidate`，验证时原地冻结）、已发布、停用（被丢下的待发布版本或被引用的放弃草稿）；待发布、已发布与停用版本内容不可修改（触发器，待发布只能改为已发布或停用，迁移 `0155`）；`agents.name`、`description`、`welcome_message` 只是当前版本的展示副本，发布与回滚时更新；`agents.revision` 为 Agent 修改的整数乐观并发修订（迁移 `0155`）；版本定义只存 `agent_spec`（迁移 `0154` 删除了重复的扁平列）：其中记录精确的 Skill 引用与各能力开关 `agent_spec.capabilities`（联网搜索、项目任务管理、推荐 AI 同事、可创建 Skill、读取网页，开关清单见 `server/src/domain/agent-capabilities.ts` 注册表；内置工具随代码发布，不在版本中保存），平台字段 `mcp_scope` 仍为版本列，不含可见范围；可见范围（`resource_visibility_grants`）与能力批准（`agent_capability_approvals`）属于 Agent，立即生效；新建 Agent 自动生成执行身份与数据平面安装记录 |
+| `agents`、`agent_versions` | Agent 与其版本 | 版本状态为草稿、待发布（`candidate`，验证时原地冻结）、已发布、停用（被丢下的待发布版本或被引用的放弃草稿）；待发布、已发布与停用版本内容不可修改（触发器，待发布只能改为已发布或停用，迁移 `0155`）；`agents.name`、`description`、`welcome_message` 只是当前版本的展示副本，发布与回滚时更新；`agents.revision` 为 Agent 修改的整数乐观并发修订（迁移 `0155`）；版本定义只存 `agent_spec`（迁移 `0154` 删除了重复的扁平列）：其中记录精确的 Skill 引用与各能力开关 `agent_spec.capabilities`（联网搜索、项目任务管理、推荐 AI 同事、可创建 Skill、读取网页，开关清单见 `server/src/domain/agent-capabilities.ts` 注册表；内置工具随代码发布，不在版本中保存），平台字段 `mcp_scope` 仍为版本列，不含可见范围；可见范围（`resource_visibility_grants`）与能力批准（`agent_capability_approvals`）、指定的模型（`agents.provider_model_id`，迁移 `0196`，空表示跟随平台默认路由）属于 Agent，立即生效；新建 Agent 自动生成执行身份与数据平面安装记录 |
 | `agent_test_cases` | Agent 的自定义测试问题 | 属于 Agent 而非版本，跨版本复用；每个 Agent 最多 20 条，按位置唯一 |
 | `agent_validations` | 一次验证 | 绑定一个冻结的待发布版本（`candidate`）；每个 Agent 只有一个有效验证（`running`/`completed`），开始新验证时旧验证标为 `superseded`；发布后标为 `published` |
 | `agent_validation_cases` | 验证案例及结果 | 开始验证时快照示例问题、主动任务输入与自定义问题；记录 Run/Attempt、运行次数、三项机器检查与判定；判为不通过必须有原因；服务重启时未完成的案例标为中断 |
@@ -163,7 +163,7 @@ flowchart LR
 
 | 表 | 作用 | 关键不变量 |
 | --- | --- | --- |
-| `model_providers`、`provider_models`、`model_routes` | Provider、模型与平台路由 | 只存凭据引用（厂商密钥在 `credential_secrets` 加密保存）；启用的默认路由写入 Attempt 快照与 Manifest 的 `model_route`，决定新运行经模型网关调用的模型（MR-S2）；没有可用路由时新运行被拒绝 |
+| `model_providers`、`provider_models`、`model_routes` | Provider、模型与平台路由 | 只存凭据引用（厂商密钥在 `credential_secrets` 加密保存）；启用的默认路由或 Agent 指定的模型写入 Attempt 快照与 Manifest 的 `model_route`，决定新运行经模型网关调用的模型（MR-S2）；没有可用路由时新运行被拒绝 |
 | `model_gateway_requests` | 模型网关请求记录（迁移 0121，DLP-S1） | 每个经网关的模型请求一条：Attempt、路由、请求模型、接口（对话 / 联网搜索）、来源（网关拒绝 / 厂商 / 连接）、结果、状态码、厂商错误码与输入、输出、缓存读写 token；厂商未返回的用量为空，不记为 0。用于计量与 Attempt 失败分类；不保存请求或回复正文、错误消息、令牌与密钥 |
 | `data_protection_terms`、`data_protection_allowlist` | 保密词表与白名单（迁移 0123，DLP-S2），保存即生效 |
 | `data_protection_input_blocks` | 输入预检拦截记录（迁移 0124）：入口与命中次数，不含原值；`messages.not_sent_to_model` 标记被拦截的消息，构建历史时排除 |
@@ -265,6 +265,7 @@ Run 和 Attempt 的普通状态转换不能从终态回退。只有失败或取�
 - [群里提问与代答](../../server/migrations/0193_group_agent_questions.sql)：提问受理的回答、回答人与对应执行，并入卡片的消息标记。
 - [群助手](../../server/migrations/0194_group_assistant.sql)：推荐的“只能单聊”与“交给它”受理记录、转出问题的标记、群知识库，内置规划助手改为群助手并更新各空间的成员版本。
 - [群助手自动回复](../../server/migrations/0195_group_auto_reply.sql)：空间的档位与协助同事、待回复记录、动态类型 `auto_reply_changed`。
+- [Agent 指定模型](../../server/migrations/0196_agent_model_binding.sql)：`agents.provider_model_id`，外键保证被使用的模型不能删除。
 - [删除 AI Hub 登录](../../server/migrations/0129_remove_ai_hub_login.sql)：删除 0014～0020、0042 建立的 OIDC 事务、初始管理员认领与目录同步表及会话令牌列。
 - [Agent 发布治理](../../server/migrations/0039_agent_release_governance.sql)、[自动任务](../../server/migrations/0040_agent_automations.sql)、[工具绑定修订](../../server/migrations/0047_tool_binding_revisions.sql)、[MCP 治理](../../server/migrations/0053_mcp_connector_governance.sql)。
 - [PF-01 Task 与外部操作基础](../../server/migrations/0050_task_operation_foundation.sql)、[无 Session 执行与 Task Artifact](../../server/migrations/0051_session_neutral_task_execution.sql)、[累计预算](../../server/migrations/0052_task_cumulative_budgets.sql)。

@@ -924,6 +924,59 @@ test('compilation failure converges the Run instead of leaving it queued without
   assert.equal(manifest.agent_configuration.skill_instructions.reduce((total, skill) => total + skill.files![0]!.content!.length, 0), 1200 * 1024)
 })
 
+test('an Agent-bound model is pinned into the Attempt; when unavailable the run is refused, not moved to the default', async () => {
+  const session = await orchestration.createSession({ userId: 'U00001', title: 'Agent 指定模型' })
+  assert.ok(session.agentVersionId)
+  const models = new ModelGovernanceService(new PostgresModelGovernanceRepository(database))
+  const fallback = await models.resolveDefaultRoute()
+  const [agent] = await database<{ id: string }[]>`select agent_id as id from agent_versions where id = ${session.agentVersionId}`
+  await database`
+    insert into credential_refs (id, tenant_id, backend, external_ref, status) values ('credential-bound', 'tenant-dsh-work', 'dsh-managed', 'BOUND_KEY', 'configured')
+  `
+  await database`
+    insert into model_providers (id, tenant_id, key, name, provider_type, trust_level, base_url, status, credential_ref_id)
+    values ('provider-bound', 'tenant-dsh-work', 'bound-vendor', '指定厂商', 'openai-completions', 'external', 'https://bound.example.com/v1', 'active', 'credential-bound')
+  `
+  await database`
+    insert into provider_models (id, tenant_id, provider_id, model_key, display_name, capabilities, status)
+    values ('model-bound', 'tenant-dsh-work', 'provider-bound', 'qwen-bound', '指定模型', '["text"]'::jsonb, 'active')
+  `
+  await database`update agents set provider_model_id = 'model-bound' where id = ${agent!.id}`
+  const service = new RunOrchestrationService(runs, conversations, models, runtime, undefined, undefined, {
+    getRuntimeSnapshot: async (): Promise<RuntimeAgentSnapshot> => ({
+      agentId: agent!.id, versionId: session.agentVersionId!, modelRequirements: [],
+      systemPrompt: '请根据当前授权范围内的信息回答用户问题，并标注结论依据。',
+      skills: [], skillInstructions: [], coveringSkills: [], runtimeTools: ['web_search'], projectTasksEnabled: false, agentRecommendationEnabled: false, skillCreationEnabled: false, askUserEnabled: false, planningEnabled: false, mcpConnections: [],
+      approvalMode: 'risk_based', maxOutputBytes: 65536, maxToolCalls: 20, timeoutSeconds: 300,
+    }),
+  } as unknown as PostgresAgentService)
+  const submit = () => service.startRun({ userId: 'U00001', sessionId: session.id, prompt: '使用指定模型回答', idempotencyKey: randomUUID() })
+  try {
+    const run = await submit()
+    assert.ok(run)
+    await waitForTask(run.id, 'succeeded')
+    const attempt = await runs.getAttempt('tenant-dsh-work', run.currentAttemptId!)
+    const manifest = attempt!.manifest as unknown as RuntimeManifest
+    assert.equal(manifest.model_route?.model_key, 'qwen-bound')
+    assert.equal(manifest.model_route?.base_url, 'https://bound.example.com/v1')
+    assert.equal(manifest.model_route_id, `agent-model:${agent!.id}`)
+    assert.equal(manifest.tools.some(tool => tool.id === 'web_search'), false, '联网搜索按指定的模型判断')
+    assert.equal(manifest.unavailable_tools?.some(item => item.tool === 'web_search'), true)
+
+    await database`update provider_models set status = 'disabled' where id = 'model-bound'`
+    await assert.rejects(submit(), { code: 'MODEL_ROUTE_NOT_READY' })
+
+    await database`update agents set provider_model_id = null where id = ${agent!.id}`
+    const followed = await submit()
+    assert.ok(followed)
+    await waitForTask(followed.id, 'succeeded')
+    const next = await runs.getAttempt('tenant-dsh-work', followed.currentAttemptId!)
+    assert.equal((next!.manifest as unknown as RuntimeManifest).model_route?.model_key, fallback.modelKey)
+  } finally {
+    await database`update agents set provider_model_id = null where id = ${agent!.id}`
+  }
+})
+
 test('model admission rejects employee, automation and release trial preparation without ghost Attempts', async t => {
   const models = new ModelGovernanceService(new PostgresModelGovernanceRepository(database))
   const route = await models.resolveDefaultRoute()

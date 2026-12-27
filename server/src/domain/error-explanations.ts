@@ -165,13 +165,13 @@ const ENTRIES: Record<string, Entry> = {
   MODEL_UPSTREAM_UNAVAILABLE: {
     name: '模型服务暂时不可用',
     cause: '连接模型厂商失败、超时或厂商服务端出错。',
-    advice: '查看模型厂商状态；持续失败时更换默认模型路由。',
+    advice: '查看模型厂商状态；持续失败时更换默认模型路由，或该 Agent 指定的模型。',
     links: [MODELS],
   },
   MODEL_ROUTE_UNAVAILABLE: {
     name: '模型路由不可用',
     cause: '请求的模型与本次运行固定的模型路由不符，或运行创建于路由生效之前。',
-    advice: '检查模型治理中的默认路由；重新执行会按当前路由运行。',
+    advice: '检查模型治理中的默认路由，或该 Agent 指定的模型；重新执行会按当前设置运行。',
     links: [MODELS],
   },
   MODEL_CREDENTIAL_INVALID: {
@@ -183,7 +183,7 @@ const ENTRIES: Record<string, Entry> = {
   MODEL_QUOTA_EXHAUSTED: {
     name: '模型厂商额度已用尽',
     cause: '模型厂商返回额度或余额不足。',
-    advice: '充值或更换默认模型路由。',
+    advice: '充值，或更换默认模型路由、该 Agent 指定的模型。',
     links: [MODELS],
   },
   MODEL_RATE_LIMITED: {
@@ -315,8 +315,8 @@ const ENTRIES: Record<string, Entry> = {
   },
   MODEL_ROUTE_NOT_READY: {
     name: '模型路由未就绪',
-    cause: '默认模型路由尚未配置完成，或所需的模型密钥未录入、未通过校验。',
-    advice: '在模型治理中完成默认路由与密钥配置后重试。',
+    cause: '默认模型路由尚未配置完成，或该 Agent 指定的模型已停用，或所需的模型密钥未录入、未通过校验。',
+    advice: '在模型治理中完成默认路由、模型与密钥配置，或为该 Agent 改用其他模型后重试。',
     links: [MODELS],
   },
   MCP_DISCOVERY_UNAVAILABLE: {

@@ -104,12 +104,12 @@ export interface RuntimeManifest {
     missing: string[]
   }>
   /**
-   * 平台工具本次未装配的原因（数据防护方案 D12 补充）：默认路由既不是 DeepSeek 官方、模型也不是 DeepSeek 模型时联网搜索不可用。
+   * 平台工具本次未装配的原因（数据防护方案 D12 补充）：本次路由既不是 DeepSeek 官方、模型也不是 DeepSeek 模型时联网搜索不可用。
    * 运行说明告知模型，避免假装已经搜索。
    */
   /**
-   * Agent 开启了但本次没有装配的工具：默认路由不支持联网搜索（D12 补充），或 DSH 有代理配置时
-   * 不装配读取网页（读取网页方案 6.3：走代理时 DSH 不做公网地址校验）；默认模型没有标注“图片理解”时不装配读取图片。
+   * Agent 开启了但本次没有装配的工具：本次模型不支持联网搜索（D12 补充），或 DSH 有代理配置时
+   * 不装配读取网页（读取网页方案 6.3：走代理时 DSH 不做公网地址校验）；本次模型没有标注“图片理解”时不装配读取图片。
    */
   unavailable_tools?: Array<
     | { tool: 'web_search'; reason: 'model_route_unsupported' }

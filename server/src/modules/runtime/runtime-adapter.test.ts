@@ -2296,7 +2296,7 @@ describe('DSH ACP Runtime Adapter', () => {
     withVerify.tools.pop()
     withVerify.unavailable_tools = [{ tool: 'read_image', reason: 'model_route_unsupported' }]
     assert.doesNotMatch(renderSystemPrompt(withVerify), /renderPreview/)
-    assert.match(renderSystemPrompt(withVerify), /默认模型不能看图/)
+    assert.match(renderSystemPrompt(withVerify), /当前使用的模型不能看图/)
   })
 
   it('flags assistant output truncated at the byte cap instead of presenting it as complete', async () => {

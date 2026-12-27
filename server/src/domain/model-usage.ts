@@ -25,6 +25,9 @@ export function runSourceOf(sourceType: string | null, purpose: string | null): 
   return (sourceType && RUN_SOURCE_BY_TASK_TYPE[sourceType]) || 'system'
 }
 
+/** Agent 指定模型的运行没有模型路由：路由快照的 routeId 以此开头，后接 Agent id。 */
+export const AGENT_MODEL_ROUTE_PREFIX = 'agent-model:'
+
 export type ModelUsageDimension = 'model' | 'agent' | 'employee' | 'department' | 'source'
 /** 按维度统计最多返回的项数（页面满额时提示缩小范围）。 */
 export const MODEL_USAGE_BREAKDOWN_LIMIT = 200

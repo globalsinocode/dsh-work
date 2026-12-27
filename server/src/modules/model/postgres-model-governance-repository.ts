@@ -20,13 +20,19 @@ import type {
   ProviderStatus,
   ProviderTrustLevel,
   ProviderType,
+  SetAgentModelInput,
   SetProviderApiKeyInput,
   SetProviderModelStatusInput,
   UpdateModelRouteInput,
   UpdateProviderInput,
 } from './model-types.ts'
+import { isSelectableModel } from './model-types.ts'
 import { invalidRequest, notFound, stateConflict } from '../../domain/request-errors.ts'
-import { modelInUse, noEnabledRoute, routeCredentialMissing, routeTargetDisabled } from './model-route-errors.ts'
+import {
+  agentModelCredentialMissing, agentModelDisabled, agentModelNotSelectable, modelInUse, modelInUseByAgents,
+  noEnabledRoute, routeCredentialMissing, routeTargetDisabled,
+} from './model-route-errors.ts'
+import { AGENT_MODEL_ROUTE_PREFIX } from '../../domain/model-usage.ts'
 import type { PostgresEncryptedCredentialStore } from '../tool/postgres-encrypted-credential-store.ts'
 
 interface ProviderRow {
@@ -54,6 +60,7 @@ interface ModelRow {
   displayName: string
   capabilities: string[]
   status: ModelStatus
+  agentNames: string[]
 }
 
 interface RouteRow {
@@ -69,6 +76,62 @@ interface RouteRow {
   priority: number
   enabled: boolean
   updatedAt: Date
+}
+
+interface RouteTargetRow {
+  providerId: string
+  providerKey: string
+  providerName: string
+  providerType: ProviderType
+  trustLevel: ProviderTrustLevel
+  baseUrl: string
+  providerStatus: ProviderStatus
+  modelId: string
+  modelKey: string
+  modelName: string
+  modelStatus: ModelStatus
+  modelCapabilities: string[]
+  credentialRefId: string | null
+  credentialBackend: CredentialBackend | null
+  credentialExternalRef: string | null
+  credentialStatus: CredentialStatus | null
+}
+
+/** 路由快照所需的列：provider_models m、model_providers p、credential_refs c（left join）。 */
+function routeTargetColumns(sql: DatabaseClient | DatabaseTransaction) {
+  return sql`
+    p.id as "providerId", p.key as "providerKey", p.name as "providerName", p.provider_type as "providerType",
+    p.trust_level as "trustLevel", p.base_url as "baseUrl", p.status as "providerStatus",
+    m.id as "modelId", m.model_key as "modelKey", m.display_name as "modelName", m.status as "modelStatus",
+    m.capabilities as "modelCapabilities",
+    c.id as "credentialRefId", c.backend as "credentialBackend",
+    c.external_ref as "credentialExternalRef", c.status as "credentialStatus"
+  `
+}
+
+function toRouteSnapshot(row: RouteTargetRow, route: {
+  id: string; key: string; disabled: () => Error; credentialMissing: () => Error
+}): ModelRouteSnapshot {
+  if (row.providerStatus !== 'active' || row.modelStatus !== 'active') throw route.disabled()
+  if (!row.credentialRefId || !row.credentialBackend || !row.credentialExternalRef || row.credentialStatus !== 'configured') {
+    throw route.credentialMissing()
+  }
+  return {
+    routeId: route.id,
+    routeKey: route.key,
+    providerId: row.providerId,
+    providerKey: row.providerKey,
+    providerType: row.providerType,
+    trustLevel: row.trustLevel,
+    baseUrl: row.baseUrl,
+    modelId: row.modelId,
+    modelKey: row.modelKey,
+    modelCapabilities: row.modelCapabilities,
+    credentialRefId: row.credentialRefId,
+    credentialBackend: row.credentialBackend,
+    credentialExternalRef: row.credentialExternalRef,
+    resolvedAt: new Date().toISOString(),
+  }
 }
 
 export class PostgresModelGovernanceRepository implements ModelGovernanceRepository {
@@ -97,11 +160,15 @@ export class PostgresModelGovernanceRepository implements ModelGovernanceReposit
        order by p.created_at asc
     `
     const models = await this.database<ModelRow[]>`
-      select id, provider_id as "providerId", model_key as "modelKey",
-             display_name as "displayName", capabilities, status
-        from provider_models
-       where tenant_id = ${tenantId}
-       order by display_name asc
+      select m.id, m.provider_id as "providerId", m.model_key as "modelKey",
+             m.display_name as "displayName", m.capabilities, m.status,
+             array(
+               select a.name from agents a
+                where a.tenant_id = m.tenant_id and a.provider_model_id = m.id order by a.name
+             ) as "agentNames"
+        from provider_models m
+       where m.tenant_id = ${tenantId}
+       order by m.display_name asc
     `
     return providers.map((provider) => mapProvider(provider, models.filter((model) => model.providerId === provider.id)))
   }
@@ -221,6 +288,10 @@ export class PostgresModelGovernanceRepository implements ModelGovernanceReposit
        order by priority asc, created_at asc
     `
     if (routes.length) throw modelInUse(model.displayName, routes.map((route) => route.name))
+    const agents = await this.database<{ name: string }[]>`
+      select name from agents where tenant_id = ${tenantId} and provider_model_id = ${input.modelId} order by name
+    `
+    if (agents.length) throw modelInUseByAgents(model.displayName, agents.map((agent) => agent.name))
     try {
       await this.database.begin(async (transaction) => {
         const deleted = await transaction`delete from provider_models where tenant_id = ${tenantId} and id = ${input.modelId}`
@@ -233,7 +304,7 @@ export class PostgresModelGovernanceRepository implements ModelGovernanceReposit
         }, transaction)
       })
     } catch (error) {
-      // 检查后、删除前有路由改为指向该模型：外键拒绝，按同一业务冲突返回。
+      // 检查后、删除前有路由或 Agent 改为使用该模型：外键拒绝，按同一业务冲突返回。
       if ((error as { code?: string }).code === '23503') throw modelInUse(model.displayName, [])
       throw error
     }
@@ -317,34 +388,8 @@ export class PostgresModelGovernanceRepository implements ModelGovernanceReposit
   }
 
   async resolveDefaultRoute(tenantId: string): Promise<ModelRouteSnapshot> {
-    const [row] = await this.database<{
-      routeId: string
-      routeKey: string
-      routeName: string
-      providerId: string
-      providerKey: string
-      providerName: string
-      providerType: ProviderType
-      trustLevel: ProviderTrustLevel
-      baseUrl: string
-      providerStatus: ProviderStatus
-      modelId: string
-      modelKey: string
-      modelName: string
-      modelStatus: ModelStatus
-      modelCapabilities: string[]
-      credentialRefId: string | null
-      credentialBackend: CredentialBackend | null
-      credentialExternalRef: string | null
-      credentialStatus: CredentialStatus | null
-    }[]>`
-      select r.id as "routeId", r.key as "routeKey", r.name as "routeName",
-             p.id as "providerId", p.key as "providerKey", p.name as "providerName", p.provider_type as "providerType",
-             p.trust_level as "trustLevel", p.base_url as "baseUrl", p.status as "providerStatus",
-             m.id as "modelId", m.model_key as "modelKey", m.display_name as "modelName", m.status as "modelStatus",
-             m.capabilities as "modelCapabilities",
-             c.id as "credentialRefId", c.backend as "credentialBackend",
-             c.external_ref as "credentialExternalRef", c.status as "credentialStatus"
+    const [row] = await this.database<(RouteTargetRow & { routeId: string; routeKey: string; routeName: string })[]>`
+      select r.id as "routeId", r.key as "routeKey", r.name as "routeName", ${routeTargetColumns(this.database)}
         from model_routes r
         join provider_models m on m.tenant_id = r.tenant_id and m.id = r.provider_model_id
         join model_providers p on p.tenant_id = m.tenant_id and p.id = m.provider_id
@@ -353,28 +398,89 @@ export class PostgresModelGovernanceRepository implements ModelGovernanceReposit
        limit 1
     `
     if (!row) throw noEnabledRoute()
-    if (row.providerStatus !== 'active' || row.modelStatus !== 'active') {
-      throw routeTargetDisabled({ routeName: row.routeName, providerName: row.providerName, providerActive: row.providerStatus === 'active', modelName: row.modelName, modelKey: row.modelKey })
-    }
-    if (!row.credentialRefId || !row.credentialBackend || !row.credentialExternalRef || row.credentialStatus !== 'configured') {
-      throw routeCredentialMissing(row.providerName)
-    }
-    return {
-      routeId: row.routeId,
-      routeKey: row.routeKey,
-      providerId: row.providerId,
-      providerKey: row.providerKey,
-      providerType: row.providerType,
-      trustLevel: row.trustLevel,
-      baseUrl: row.baseUrl,
-      modelId: row.modelId,
-      modelKey: row.modelKey,
-      modelCapabilities: row.modelCapabilities,
-      credentialRefId: row.credentialRefId,
-      credentialBackend: row.credentialBackend,
-      credentialExternalRef: row.credentialExternalRef,
-      resolvedAt: new Date().toISOString(),
-    }
+    return toRouteSnapshot(row, {
+      id: row.routeId,
+      key: row.routeKey,
+      disabled: () => routeTargetDisabled({ ...row, providerActive: row.providerStatus === 'active' }),
+      credentialMissing: () => routeCredentialMissing(row.providerName),
+    })
+  }
+
+  async resolveAgentModel(tenantId: string, agentId: string): Promise<ModelRouteSnapshot | null> {
+    const [row] = await this.database<(RouteTargetRow & { agentName: string })[]>`
+      select a.name as "agentName", ${routeTargetColumns(this.database)}
+        from agents a
+        join provider_models m on m.tenant_id = a.tenant_id and m.id = a.provider_model_id
+        join model_providers p on p.tenant_id = m.tenant_id and p.id = m.provider_id
+        left join credential_refs c on c.tenant_id = p.tenant_id and c.id = p.credential_ref_id
+       where a.tenant_id = ${tenantId} and a.id = ${agentId}
+    `
+    if (!row) return null
+    return toRouteSnapshot(row, {
+      id: `${AGENT_MODEL_ROUTE_PREFIX}${agentId}`,
+      key: 'agent-model',
+      disabled: () => agentModelDisabled({ ...row, providerActive: row.providerStatus === 'active' }),
+      credentialMissing: () => agentModelCredentialMissing(row),
+    })
+  }
+
+  async hasExternalAgentModel(tenantId: string): Promise<boolean> {
+    const [row] = await this.database<{ found: boolean }[]>`
+      select exists (
+        select 1 from agents a
+          join provider_models m on m.tenant_id = a.tenant_id and m.id = a.provider_model_id
+          join model_providers p on p.tenant_id = m.tenant_id and p.id = m.provider_id
+         where a.tenant_id = ${tenantId} and p.trust_level = 'external'
+      ) as found
+    `
+    return row!.found
+  }
+
+  async getAgentModelId(tenantId: string, agentId: string): Promise<string | null> {
+    const [agent] = await this.database<{ modelId: string | null }[]>`
+      select provider_model_id as "modelId" from agents where tenant_id = ${tenantId} and id = ${agentId}
+    `
+    if (!agent) throw notFound(`Agent 不存在：${agentId}`)
+    return agent.modelId
+  }
+
+  /** 不推进 agents.revision：模型不属于草稿，不应让正在编辑草稿的管理员保存冲突。 */
+  async setAgentModel(tenantId: string, input: SetAgentModelInput): Promise<void> {
+    await this.database.begin(async (transaction) => {
+      const [agent] = await transaction<{ modelId: string | null; label: string | null }[]>`
+        select a.provider_model_id as "modelId", p.key || '/' || m.model_key as label
+          from agents a
+          left join provider_models m on m.tenant_id = a.tenant_id and m.id = a.provider_model_id
+          left join model_providers p on p.tenant_id = m.tenant_id and p.id = m.provider_id
+         where a.tenant_id = ${tenantId} and a.id = ${input.agentId}
+           for update of a
+      `
+      if (!agent) throw notFound(`Agent 不存在：${input.agentId}`)
+      if (agent.modelId === input.modelId) return
+      // 模型标识只在 Provider 内唯一，审计写成“Provider/模型”。
+      let label: string | null = null
+      if (input.modelId !== null) {
+        // for share of m：与 assertRouteTarget 相同，避免保存期间模型被删除。
+        const [target] = await transaction<(Parameters<typeof isSelectableModel>[0] & { providerKey: string; modelKey: string })[]>`
+          select ${routeTargetColumns(transaction)}
+            from provider_models m
+            join model_providers p on p.tenant_id = m.tenant_id and p.id = m.provider_id
+            left join credential_refs c on c.tenant_id = p.tenant_id and c.id = p.credential_ref_id
+           where m.tenant_id = ${tenantId} and m.id = ${input.modelId}
+             for share of m
+        `
+        if (!target) throw invalidRequest(`目标模型不存在：${input.modelId}`)
+        if (!isSelectableModel(target)) throw agentModelNotSelectable()
+        label = `${target.providerKey}/${target.modelKey}`
+      }
+      await transaction`
+        update agents set provider_model_id = ${input.modelId} where tenant_id = ${tenantId} and id = ${input.agentId}
+      `
+      await this.appendAudit(tenantId, input.actor, 'agent.model.update', input.agentId, {
+        detail: label ? `指定模型：${label}` : '改为跟随平台默认模型',
+        before: agent.label, after: label,
+      }, transaction, 'agent')
+    })
   }
 
   private requireCredentialStore() {
@@ -430,13 +536,14 @@ export class PostgresModelGovernanceRepository implements ModelGovernanceReposit
   private async appendAudit(
     tenantId: string, actor: string, action: string, objectId: string,
     safeContext: Record<string, unknown> = {}, executor: DatabaseClient | DatabaseTransaction = this.database,
+    objectType: 'model_governance' | 'agent' = 'model_governance',
   ) {
     await executor`
       insert into audit_events (
         id, tenant_id, actor_type, actor_id, action, object_type, object_id, result, trace_id, safe_context
       ) values (
         ${`audit-${randomUUID()}`}, ${tenantId}, 'user', ${actor}, ${action},
-        'model_governance', ${objectId}, 'success', ${`trace-${randomUUID()}`}, ${this.database.json(safeContext as never)}
+        ${objectType}, ${objectId}, 'success', ${`trace-${randomUUID()}`}, ${this.database.json(safeContext as never)}
       )
     `
   }

@@ -18,7 +18,7 @@ afterEach(() => {
 const provider: ModelProvider = {
   id: 'provider-1', key: 'deepseek-official', name: 'DeepSeek 官方', providerType: 'openai-completions',
   trustLevel: 'external', baseUrl: 'https://api.deepseek.com', status: 'active', credential: null,
-  models: [{ id: 'model-1', providerId: 'provider-1', modelKey: 'deepseek-v4-pro', displayName: 'DeepSeek V4 Pro', capabilities: ['text'], status: 'active' }],
+  models: [{ id: 'model-1', providerId: 'provider-1', modelKey: 'deepseek-v4-pro', displayName: 'DeepSeek V4 Pro', capabilities: ['text'], status: 'active', agentNames: [] }],
   updatedAt: '2026-10-15T00:00:00.000Z',
 }
 
@@ -306,7 +306,7 @@ describe('ModelGovernanceView', () => {
     })
 
     it('非默认路由的问题以灰色提示“设为默认前需处理”，不按故障标红', async () => {
-      const disabledModel: ModelProvider = { ...provider, credential, models: [...provider.models, { id: 'model-2', providerId: 'provider-1', modelKey: 'qwen38flash', displayName: '录错的模型', capabilities: ['text'], status: 'disabled' }] }
+      const disabledModel: ModelProvider = { ...provider, credential, models: [...provider.models, { id: 'model-2', providerId: 'provider-1', modelKey: 'qwen38flash', displayName: '录错的模型', capabilities: ['text'], status: 'disabled', agentNames: [] }] }
       const wrapper = await renderWith([disabledModel], [route, { ...standbyRoute, providerModelId: 'model-2', modelKey: 'qwen38flash', modelName: '录错的模型' }])
       expect(wrapper.find('.route-issue-alert').exists()).toBe(false)
       await wrapper.findAll('.el-tabs__item')[1]!.trigger('click')
@@ -334,7 +334,7 @@ describe('ModelGovernanceView', () => {
   })
 
   describe('删除模型与默认能力', () => {
-    const extraModel = { id: 'model-2', providerId: 'provider-1', modelKey: 'qwen38flash', displayName: '录错的模型', capabilities: ['text'], status: 'disabled' as const }
+    const extraModel = { id: 'model-2', providerId: 'provider-1', modelKey: 'qwen38flash', displayName: '录错的模型', capabilities: ['text'], status: 'disabled' as const, agentNames: [] }
 
     async function expandProvider(wrapper: VueWrapper) {
       await wrapper.find('.el-table__expand-icon').trigger('click')
@@ -365,6 +365,23 @@ describe('ModelGovernanceView', () => {
       expect(error).toHaveBeenCalledWith(expect.stringContaining('正被模型路由“平台默认模型路由”使用'))
       expect(confirm).not.toHaveBeenCalled()
       expect(remove).not.toHaveBeenCalled()
+    })
+
+    it('Agent 指定使用的模型不能删除；停用前说明受影响的 Agent', async () => {
+      const wrapper = await render([route], [{ ...provider, models: [...provider.models, { ...extraModel, status: 'active', agentNames: ['质量助手'] }] }])
+      const { ElMessage, ElMessageBox } = await import('element-plus')
+      const error = vi.spyOn(ElMessage, 'error')
+      const confirm = vi.spyOn(ElMessageBox, 'confirm').mockRejectedValue('cancel')
+      const status = vi.spyOn(adminApi, 'setProviderModelStatus')
+      await expandProvider(wrapper)
+      await wrapper.find('[aria-label="删除模型 录错的模型"]').trigger('click')
+      await flushPromises()
+      expect(error).toHaveBeenCalledWith(expect.stringContaining('正被 Agent“质量助手”使用'))
+      expect(confirm).not.toHaveBeenCalled()
+      await wrapper.findAll('button').filter(item => item.text() === '停用模型').at(-1)!.trigger('click')
+      await flushPromises()
+      expect(confirm).toHaveBeenCalledWith(expect.stringContaining('“质量助手”指定使用该模型，停用后它们的新运行会失败'), '停用 录错的模型', expect.anything())
+      expect(status).not.toHaveBeenCalled()
     })
 
     it('编辑能力：弹窗带出当前能力，保存后提交并刷新', async () => {

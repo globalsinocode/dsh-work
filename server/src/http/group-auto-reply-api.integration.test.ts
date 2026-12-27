@@ -644,6 +644,8 @@ test('服务重启：等待中的接着处理，执行中断的收尾为失败',
   assert.equal((await runs.getRun(tenantId, runId))?.status, 'failed')
   await makeDue(group)
   await until('下一条开始执行', async () => (await records(group))[1]!.status === 'running')
+  // 等到检索完成再结束：否则这次检索会记到下一个用例里。
+  await waitForManifest((await records(group))[1]!.runId!)
   assert.equal((await records(group))[0]!.status, 'failed')
 })
 

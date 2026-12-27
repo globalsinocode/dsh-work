@@ -4,6 +4,7 @@
  * production always uses PostgreSQL with password or DingTalk sessions.
  */
 import { registerAssistantRoutes } from '../../http/admin/assistant-routes.ts'
+import { registerAgentModelRoutes } from '../../http/admin/agent-model-routes.ts'
 import { registerModelGovernanceRoutes } from '../../http/admin/model-routes.ts'
 import { registerSpeechAdminRoutes } from '../../http/admin/speech-admin-routes.ts'
 import { registerSpeechRoutes } from '../../http/workbench/speech-routes.ts'
@@ -119,7 +120,9 @@ export function createSmokeRouter() {
     availability: () => ({ available: false, reason: '冒烟环境没有执行容器，运行不会出站' }),
   })
   registerDataProtectionRoutes(router, new SmokeDataProtectionService(), 'prototype-memory')
-  registerModelGovernanceRoutes(router, new ModelGovernanceService(new MemoryModelGovernanceRepository()))
+  const models = new ModelGovernanceService(new MemoryModelGovernanceRepository())
+  registerModelGovernanceRoutes(router, models)
+  registerAgentModelRoutes(router, models)
   // 语音输入（语音输入方案 3.1、4.2）：管理端开关与员工端能力接口共用一份内存设置；语音流由 E2E 在浏览器里模拟。
   const speech = new MemorySpeechSettings()
   registerSpeechAdminRoutes(router, speech, 'prototype-memory')

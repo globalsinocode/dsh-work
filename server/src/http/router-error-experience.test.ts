@@ -8,7 +8,7 @@ import { accessDenied, dependencyTimeout, invalidRequest, notFound, stateConflic
 import { assertApiRouteAccess, classifyHttpError, readJsonBody } from './router.ts'
 
 test('model capability errors retain stable codes and explain the administrator action', () => {
-  for (const error of [new ModelCapabilityMismatchError(['structured-output']), new ExecutionCapabilityUnavailableError('model')]) {
+  for (const error of [new ModelCapabilityMismatchError('默认模型路由', ['structured-output']), new ExecutionCapabilityUnavailableError('model')]) {
     const result = classifyHttpError(error, '/api/workbench/runs')
     assert.equal(result.status, error.status)
     assert.equal(result.error.code, error.code)

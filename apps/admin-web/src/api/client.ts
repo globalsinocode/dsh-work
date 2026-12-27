@@ -15,6 +15,7 @@ import type {
   AgentCapabilityDescriptor,
   AgentDefinition,
   AgentLimits,
+  AgentModelSetting,
   AgentSummary,
   AgentJoinedWorkspaceRecord,
   AgentAccess,
@@ -278,6 +279,13 @@ export const adminApi = {
   updateAgentAccess: (agentId: string, input: UpdateAgentAccessInput) =>
     request<AgentAccess>(`/agents/${encodeURIComponent(agentId)}/access`, {
       method: 'PATCH', body: JSON.stringify(input),
+    }),
+  getAgentModel: (agentId: string) =>
+    request<AgentModelSetting>(`/agents/${encodeURIComponent(agentId)}/model`),
+  /** null 表示跟随平台默认；立即对新运行生效。 */
+  setAgentModel: (agentId: string, modelId: string | null) =>
+    request<AgentModelSetting>(`/agents/${encodeURIComponent(agentId)}/model`, {
+      method: 'PATCH', body: JSON.stringify({ modelId }),
     }),
   getAgentRoutines: (agentId: string) =>
     request<AgentRoutine[]>(`/agents/${encodeURIComponent(agentId)}/routines`),

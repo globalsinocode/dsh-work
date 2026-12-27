@@ -18,7 +18,7 @@ function dataPolicyUnavailable(): RequestError {
 }
 
 /**
- * 输入预检（方案 5.6.1）：只查员工本条消息正文，只在本轮路由为外部厂商时进行。
+ * 输入预检（方案 5.6.1）：只查员工本条消息正文，只在默认路由或任一 Agent 指定的模型为外部厂商时进行。
  * 路由解析不出来时按外部厂商检查，宁可多查一次；识别或读词表失败则失败即关闭。
  */
 export class DataProtectionInputPreflight {

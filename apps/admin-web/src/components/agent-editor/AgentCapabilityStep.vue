@@ -8,6 +8,7 @@ import { useContentStore } from '@/stores/content'
 import type { AgentAccess, AgentCapabilityDescriptor, ConnectorDefinition, RuntimeLimit } from '@/types/domain'
 import { recommendByText } from '@/utils/capability-recommend'
 import { toVisibilityInput } from '@/utils/visibility'
+import AgentModelSelect from './AgentModelSelect.vue'
 import CapabilityPicker, { type FixedPickerItem, type PickerItem } from './CapabilityPicker.vue'
 
 /**
@@ -253,6 +254,7 @@ function kebab(key: string) {
     </div>
 
     <div v-show="pane === 'advanced'" id="cap-pane-advanced" role="tabpanel" aria-labelledby="cap-tab-advanced" class="cap-advanced">
+      <AgentModelSelect v-if="agentId" :agent-id="agentId" :readonly="readonly" :web-search-on="form.capabilities['webSearchEnabled'] === true" />
       <h4>能力开关</h4>
       <p v-if="capabilityError" class="cap-error" role="alert">
         能力开关读取失败。<el-button link type="primary" @click="loadCapabilities">重试</el-button>

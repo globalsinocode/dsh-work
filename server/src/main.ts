@@ -5,6 +5,7 @@ import { createServer } from 'node:http'
 import { fileURLToPath } from 'node:url'
 import { resolve } from 'node:path'
 
+import { registerAgentModelRoutes } from './http/admin/agent-model-routes.ts'
 import { registerAgentRoutes } from './http/admin/agent-routes.ts'
 import { PostgresAgentAccessService } from './modules/agent/agent-access-service.ts'
 import { registerSkillRoutes } from './http/admin/skill-routes.ts'
@@ -477,7 +478,7 @@ async function start() {
   const inputPolicy = new DataProtectionInputPreflight({
     store: dataProtectionStore,
     tenantId,
-    routeTrustLevel: async () => (await modelGovernanceForPolicy.resolveDefaultRoute()).trustLevel,
+    routeTrustLevel: () => modelGovernanceForPolicy.strictestTrustLevel(),
     onError: message => { console.warn(message) },
   })
   // 未配置主密钥时外部厂商的请求失败即关闭（数据防护方案 5.6.2）。
@@ -943,6 +944,7 @@ async function start() {
   registerDataProtectionRoutes(router, new PostgresDataProtectionAdminService(database, resolvePlatformTimezone(process.env.DSH_WORK_TIMEZONE)), 'postgres', authorization)
   registerModelUsageRoutes(router, new PostgresModelUsageService(database, resolvePlatformTimezone(process.env.DSH_WORK_TIMEZONE)))
   registerAgentRoutes(router, agents, new PostgresAgentAccessService(database))
+  registerAgentModelRoutes(router, modelGovernanceForPolicy, authorization)
   const agentValidation = new PostgresAgentValidationService(database, agents, skills, orchestration, mcpService)
   // 启动收敛：重启前尚未取得 Run 的验证案例标为“服务重启中断”，可单独重跑；
   // 已在运行的案例 Run 由重启恢复收敛，读取验证时折叠为同一状态。

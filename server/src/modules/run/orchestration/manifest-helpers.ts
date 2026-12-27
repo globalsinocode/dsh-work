@@ -5,6 +5,7 @@ import type { TaskBudgetLimits } from '../../task/task-budget-types.ts'
 import type { ModelRouteSnapshot } from '../../model/model-types.ts'
 import { dependencyUnavailable } from '../../../domain/request-errors.ts'
 import { supportsDeepSeekWebSearch } from '../../../domain/deepseek-official.ts'
+import { supportsImageInput } from '../../../domain/model-capabilities.ts'
 import { builtinToolReference } from '../../runtime/builtin-tools.ts'
 import { platformToolsForPurpose } from '../../runtime/platform-tool-contracts.ts'
 import { requestInvalid } from '../../../domain/authorization-errors.ts'
@@ -91,11 +92,11 @@ export function adminSystemPrompt(purpose: AdminRunPurpose): string {
 }
 
 /**
- * 模型路由方案 4.2：把解析出的默认路由写成 Manifest 的路由快照（不含密钥）。首批只开放
+ * 模型路由方案 4.2：把解析出的路由（默认路由或 Agent 指定的模型）写成 Manifest 的路由快照（不含密钥）。首批只开放
  * openai-completions（4.3）；其他协议的路由不能执行，按依赖不可用拒绝，不创建 Attempt。
  */
 export function toRuntimeModelRoute(route: ModelRouteSnapshot): NonNullable<RuntimeManifest['model_route']> {
-  if (route.providerType !== 'openai-completions') throw dependencyUnavailable('默认模型路由的接入协议暂不支持执行')
+  if (route.providerType !== 'openai-completions') throw dependencyUnavailable('本次模型的接入协议暂不支持执行')
   return {
     route_id: route.routeId,
     route_key: route.routeKey,
@@ -105,24 +106,17 @@ export function toRuntimeModelRoute(route: ModelRouteSnapshot): NonNullable<Runt
     base_url: route.baseUrl,
     credential_ref_id: route.credentialRefId,
     trust_level: route.trustLevel,
-    ...(supportsImageInput(route) ? { image_input: true as const } : {}),
+    ...(supportsImageInput(route.modelCapabilities) ? { image_input: true as const } : {}),
   }
 }
 
-/** 管理端“模型治理”中表示“图片理解”的能力值；没有标注按不支持处理。 */
-const IMAGE_INPUT_CAPABILITY = 'vision'
-
-function supportsImageInput(route: Pick<ModelRouteSnapshot, 'modelCapabilities'>): boolean {
-  return route.modelCapabilities.includes(IMAGE_INPUT_CAPABILITY)
-}
-
-/** 默认模型不支持图片时 read_image 每次都会失败：原地从 toolNames 中移除，并返回写入 Manifest 的说明。 */
+/** 本次模型不支持图片时 read_image 每次都会失败：原地从 toolNames 中移除，并返回写入 Manifest 的说明。 */
 export function removeUnsupportedImageReading(
   toolNames: string[],
   route: Pick<ModelRouteSnapshot, 'modelCapabilities'>,
 ): NonNullable<RuntimeManifest['unavailable_tools']> {
   const index = toolNames.indexOf('read_image')
-  if (index < 0 || supportsImageInput(route)) return []
+  if (index < 0 || supportsImageInput(route.modelCapabilities)) return []
   toolNames.splice(index, 1)
   return [{ tool: 'read_image', reason: 'model_route_unsupported' }]
 }
@@ -132,7 +126,7 @@ export function alignImageReading(manifest: RuntimeManifest, route: Pick<ModelRo
   const removed = manifest.unavailable_tools?.some(item => item.tool === 'read_image') ?? false
   const assembled = manifest.tools.some(tool => tool.id === 'read_image')
   if (!removed && !assembled) return manifest
-  const supported = supportsImageInput(route)
+  const supported = supportsImageInput(route.modelCapabilities)
   const { unavailable_tools: previous = [], ...rest } = manifest
   const unavailable = [
     ...previous.filter(item => item.tool !== 'read_image'),
@@ -148,8 +142,8 @@ export function alignImageReading(manifest: RuntimeManifest, route: Pick<ModelRo
 }
 
 /**
- * 数据防护方案 D12 补充：联网搜索经网关透传 DeepSeek 官方或 DeepSeek 模型路由的搜索接口，并使用默认路由 Provider 的密钥。
- * 默认路由既不是 DeepSeek 官方、模型也不是 DeepSeek 模型时本轮不装配 web_search（就地移除），返回写入 Manifest 的不可用说明。
+ * 数据防护方案 D12 补充：联网搜索经网关透传 DeepSeek 官方或 DeepSeek 模型路由的搜索接口，并使用本次路由 Provider 的密钥。
+ * 本次路由既不是 DeepSeek 官方、模型也不是 DeepSeek 模型时本轮不装配 web_search（就地移除），返回写入 Manifest 的不可用说明。
  */
 /**
  * 读取网页方案 6.3：DSH 有代理配置时 `web_fetch` 对域名不做公网地址校验，本次不装配并记入 unavailable_tools。
