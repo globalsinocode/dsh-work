@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { ArrowDown, Close, Document, Paperclip } from '@element-plus/icons-vue'
 import TaskComposer from '@/components/TaskComposer.vue'
 import { describeWorkspaceActivity } from '@/utils/workspace-activity-copy'
@@ -407,12 +407,14 @@ function replyTag(item: Extract<WorkspaceTimelineItem, { kind: 'message' }>) {
 /**
  * 还在进行的执行读取 Run 详情并订阅其事件，Agent 条目据此显示步骤与计时；本人发起的执行
  * 已在发送时订阅。读取失败时条目只显示状态。
+ * 已缓存为结束、群聊里却在进行的，可能在别处重新执行过（沿用同一个 Run），重新读取。
  */
 watch(
   () => items.value.flatMap(item => item.kind === 'run' && activeRunStatuses.includes(item.status) ? [item.runId] : []),
   (runIds) => {
     for (const runId of runIds) {
-      if (!taskStore.getTask(runId)) void taskStore.loadTask(runId).catch(() => undefined)
+      const cached = taskStore.getTask(runId)
+      if (!cached || ['succeeded', 'failed', 'cancelled'].includes(cached.status)) void taskStore.loadTask(runId).catch(() => undefined)
     }
   },
 )
@@ -432,6 +434,36 @@ async function stopRun(item: RunItem) {
     next.delete(item.runId)
     stoppingRunIds.value = next
   }
+}
+
+/**
+ * 输入框的停止按钮针对本人最近发起、还在排队或执行的那一次；其他人发起的在各自的条目上停止。
+ * 执行详情先于群聊状态收到结束或等待确认时，不再显示停止。
+ */
+function isOwnStoppable(item: WorkspaceTimelineItem): item is RunItem {
+  if (item.kind !== 'run' || !['queued', 'running'].includes(item.status)) return false
+  const task = taskStore.getTask(item.runId)
+  return task?.requestedBy === authStore.user.id && ['queued', 'running'].includes(task.status)
+}
+const ownActiveRun = computed(() => props.canWrite && !props.archived ? items.value.find(isOwnStoppable) : undefined)
+
+/** 与单聊一样先确认：发送按钮刚变成停止按钮时，连点不会误停。 */
+async function confirmStopOwnRun() {
+  const run = ownActiveRun.value
+  if (!run) return
+  try {
+    await ElMessageBox.confirm('停止后这一轮不会继续执行，已有对话和结果会保留。', `停止 ${run.agentName ?? 'Agent'} 的执行？`, {
+      confirmButtonText: '停止本轮执行', cancelButtonText: '继续等待', type: 'warning',
+    })
+  } catch {
+    return
+  }
+  // 确认期间可能已经结束，或停下来等待确认：不再停止。
+  if (!items.value.some(item => item.id === run.id && isOwnStoppable(item))) {
+    ElMessage.info('这次执行已结束或正在等待确认')
+    return
+  }
+  await stopRun(run)
 }
 
 /** 能回答提问：在群里能发言，且能使用提问的 Agent（回答会交给它继续执行）。 */
@@ -1085,6 +1117,9 @@ onBeforeUnmount(() => {
             :reserved-file-count="replyFiles.length + (pendingFile ? 1 : 0)"
             :placeholder="mentionOptions.length ? '发消息，@ Agent 让它执行，@ 同事提醒对方' : '发消息，@ 同事提醒对方'"
             :submitting="sending"
+            :stoppable="Boolean(ownActiveRun)"
+            :stopping="Boolean(ownActiveRun && stoppingRunIds.has(ownActiveRun.runId))"
+            @stop="confirmStopOwnRun"
             @submit="payload => sendOnce(() => submit(payload))"
           >
             <template #attachments>

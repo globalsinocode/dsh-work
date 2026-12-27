@@ -131,6 +131,36 @@ describe('TaskComposer', () => {
     expect(stop.attributes('aria-busy')).toBe('true')
   })
 
+  it('stoppable: offers stop only while there is nothing to send, and never blocks sending', async () => {
+    const wrapper = mountComposer({ stoppable: true })
+    const input = wrapper.get('textarea')
+    // 空内容按回车不会停止。
+    await input.trigger('keydown', { key: 'Enter' })
+    expect(wrapper.emitted('stop')).toBeUndefined()
+    await wrapper.get('[aria-label="停止本轮执行"]').trigger('click')
+    expect(wrapper.emitted('stop')).toEqual([[]])
+
+    await input.setValue('补充一句')
+    expect(wrapper.find('[aria-label="停止本轮执行"]').exists()).toBe(false)
+    // 正在停止时也能发送，发送按钮不显示停止的加载状态。
+    await wrapper.setProps({ stopping: true })
+    const send = wrapper.get('[aria-label="发送消息"]')
+    expect(send.attributes('disabled')).toBeUndefined()
+    expect(send.find('.is-loading').exists()).toBe(false)
+    await send.trigger('click')
+    expect(submitPayload(wrapper).prompt).toBe('补充一句')
+    expect(wrapper.emitted('stop')).toHaveLength(1)
+  })
+
+  it('stoppable: keeps the send control while submitting or with files waiting to be sent', async () => {
+    const wrapper = mountComposer({ stoppable: true, submitting: true })
+    expect(wrapper.find('[aria-label="停止本轮执行"]').exists()).toBe(false)
+    await wrapper.setProps({ submitting: false, reservedFileCount: 1 })
+    expect(wrapper.find('[aria-label="停止本轮执行"]').exists()).toBe(false)
+    await wrapper.setProps({ reservedFileCount: 0 })
+    expect(wrapper.find('[aria-label="停止本轮执行"]').exists()).toBe(true)
+  })
+
   it('submits a trimmed prompt and clears input only after the parent confirms', async () => {
     const wrapper = mountComposer({
       initialWorkspaceId: 'ws-supply',
@@ -280,6 +310,20 @@ describe('TaskComposer', () => {
       expect(wrapper.find('[aria-label="切换到文字输入"]').exists()).toBe(false)
       expect(wrapper.find('[aria-label="停止本轮执行"]').exists()).toBe(true)
       await wrapper.setProps({ running: false })
+      expect(wrapper.find('[aria-label="按住说话"]').exists()).toBe(true)
+    })
+
+    it('stoppable: keeps hold-to-talk and offers stop beside it, except while recording', async () => {
+      narrowScreen()
+      window.localStorage.setItem('dsh-work.composer.input-mode', 'voice')
+      const wrapper = mountComposer({ compact: true, voiceAvailable: true, stoppable: true })
+      expect(wrapper.find('[aria-label="按住说话"]').exists()).toBe(true)
+      await wrapper.get('[aria-label="停止本轮执行"]').trigger('click')
+      expect(wrapper.emitted('stop')).toEqual([[]])
+      voiceHarness.voice.state.value = 'capturing'
+      await wrapper.vm.$nextTick()
+      expect(wrapper.find('[aria-label="停止本轮执行"]').exists()).toBe(false)
+      expect(wrapper.find('[aria-label="发送消息"]').exists()).toBe(false)
       expect(wrapper.find('[aria-label="按住说话"]').exists()).toBe(true)
     })
 

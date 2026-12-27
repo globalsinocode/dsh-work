@@ -34,6 +34,11 @@ const props = withDefaults(
     submitting?: boolean
     running?: boolean
     stopping?: boolean
+    /**
+     * 群聊：本人发起的执行可停止，但执行中仍能发言。没有待发送的内容时发送按钮变为停止，
+     * 有内容时照常发送；不像 `running` 那样禁止提交和语音。
+     */
+    stoppable?: boolean
     selectedSkillName?: string
     selectedAgentName?: string
     /** 单聊：“＋”改为菜单，多出“从我的文件选择”（由调用方打开选择框）。 */
@@ -73,6 +78,7 @@ const props = withDefaults(
     submitting: false,
     running: false,
     stopping: false,
+    stoppable: false,
     selectedSkillName: '',
     selectedAgentName: '',
     canPickMyFiles: false,
@@ -359,6 +365,15 @@ const canSubmit = computed(() => (
   && !tooManyAgents.value
   && !unspacedMention.value
 ))
+/** 发送按钮当前是停止按钮。 */
+const showStop = computed(() => props.running || (
+  props.stoppable
+  && !props.submitting
+  && !prompt.value.trim()
+  && !files.value.length
+  && !props.reservedFileCount
+  && !voiceActive.value
+))
 const workspaceLabel = computed(() => {
   const selected = props.workspaces.find(workspace => workspace.id === workspaceId.value)
   if (selected) return selected.name
@@ -630,7 +645,7 @@ function onKeyup(event: KeyboardEvent) {
 }
 
 function performPrimaryAction() {
-  if (props.running) {
+  if (showStop.value) {
     if (!props.stopping) emit('stop')
     return
   }
@@ -685,7 +700,7 @@ defineExpose({ setDraft, setAutoMention, tooManyAgents, mentionedAgentId })
 <template>
   <section
     class="composer"
-    :class="{ 'composer--compact': compact, 'composer--dragging': isDragging, 'composer--pill': collapsed, 'composer--voice': voiceMode, 'composer--running': running }"
+    :class="{ 'composer--compact': compact, 'composer--dragging': isDragging, 'composer--pill': collapsed, 'composer--voice': voiceMode, 'composer--running': showStop }"
     @dragenter.prevent="isDragging = true"
     @dragover.prevent="isDragging = true"
     @dragleave.prevent="isDragging = false"
@@ -859,19 +874,19 @@ defineExpose({ setDraft, setAutoMention, tooManyAgents, mentionedAgentId })
             <svg v-else width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3" /><path d="M5 10a7 7 0 0 0 14 0" /><path d="M12 19v3" /></svg>
           </button>
           <button
-            v-if="!voiceMode"
+            v-if="!voiceMode || showStop"
             class="composer__send"
-            :class="{ 'composer__send--stop': running }"
+            :class="{ 'composer__send--stop': showStop }"
             type="button"
-            :aria-label="running ? (stopping ? '正在停止本轮执行' : '停止本轮执行') : '发送消息'"
-            :title="running ? (stopping ? '正在停止' : '停止本轮执行') : '发送消息'"
-            :aria-busy="running ? stopping : submitting"
-            :disabled="running ? stopping : !canSubmit"
+            :aria-label="showStop ? (stopping ? '正在停止本轮执行' : '停止本轮执行') : '发送消息'"
+            :title="showStop ? (stopping ? '正在停止' : '停止本轮执行') : '发送消息'"
+            :aria-busy="showStop ? stopping : submitting"
+            :disabled="showStop ? stopping : !canSubmit"
             @click="performPrimaryAction"
           >
-            <el-icon :class="{ 'is-loading': submitting || stopping }">
-              <Loading v-if="submitting || stopping" />
-              <VideoPause v-else-if="running" />
+            <el-icon :class="{ 'is-loading': submitting || (showStop && stopping) }">
+              <Loading v-if="submitting || (showStop && stopping)" />
+              <VideoPause v-else-if="showStop" />
               <ArrowUp v-else />
             </el-icon>
           </button>

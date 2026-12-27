@@ -376,6 +376,35 @@ test('MODE-E2E-09/10: a group shows its chat timeline, the shared tabs and the g
   await expect(page.getByText('项目简报').first()).toBeVisible()
 })
 
+test('MODE-E2E-09: the group composer stops the own run while it is empty and still sends otherwise', async ({ page }) => {
+  // 冒烟会话的员工不是夹具执行的发起人：改为以发起人身份查看。
+  await page.route('**/api/workbench/v1/session', async (route) => {
+    const response = await route.fetch()
+    const body = await response.json()
+    body.data.user.id = 'U10086'
+    await route.fulfill({ response, json: body })
+  })
+  await switchToCollab(page)
+  await page.goto('/c/chats/group/ws-supply')
+  const chat = page.getByRole('region', { name: '群聊' })
+  const stop = chat.getByRole('button', { name: '停止本轮执行' })
+  await stop.click()
+  const dialog = page.getByRole('dialog', { name: '停止 dsh-work Assistant 的执行？' })
+  await dialog.getByRole('button', { name: '继续等待' }).click()
+  await expect(dialog).toBeHidden()
+
+  await chat.getByLabel('对话输入').fill('大家先看看')
+  await expect(stop).toHaveCount(0)
+  await expect(chat.getByRole('button', { name: '发送消息' })).toBeEnabled()
+  await chat.getByLabel('对话输入').fill('')
+  await expect(stop).toBeVisible()
+
+  // 手机窄屏的胶囊收起时也留着停止按钮。
+  await page.setViewportSize({ width: 375, height: 812 })
+  await expect(chat.getByRole('button', { name: '展开对话输入' })).toBeVisible()
+  await expect(stop).toBeVisible()
+})
+
 test('MODE-E2E-20: the group title row holds the tabs and 新建任务; narrow screens put the tabs on their own row', async ({ page }) => {
   await switchToCollab(page)
   await page.goto('/c/chats/group/ws-supply')
