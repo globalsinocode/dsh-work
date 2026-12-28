@@ -70,6 +70,12 @@ const router = createRouter({
       meta: { title: 'Agent 管理', requiresAdmin: true, module: 'agent' },
     },
     {
+      path: '/global-rules',
+      name: 'global-rules',
+      component: () => import('@/views/AgentGlobalRulesView.vue'),
+      meta: { title: '全局规则', requiresAdmin: true, module: 'agent' },
+    },
+    {
       // 新建与管理同一个页面：/agents/new 是新建的第一步，创建后换成 Agent 的地址。
       path: '/agents/:agentId',
       name: 'agent-detail',

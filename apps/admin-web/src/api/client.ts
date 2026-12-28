@@ -9,6 +9,8 @@ import type { AdminConversation, SkillInstallation } from '../types/assistant'
 import type {
   AdminSession,
   AdminTaskSummary,
+  AgentGlobalRulesPage,
+  GlobalRuleWarning,
   EgressAllowlistEntry,
   EgressAllowlistPage,
   RunEgressAttempt,
@@ -467,6 +469,15 @@ export const adminApi = {
   getModelUsageExecutions: (filter: ModelUsageFilter, page: number, pageSize: number) =>
     request<ListPage<ModelUsageExecution>>(`/model-usage/executions${listQuery({ ...filter, page, pageSize })}`),
   getPlatformConfig: () => request<PlatformConfig>('/platform-config'),
+  getAgentGlobalRules: () => request<AgentGlobalRulesPage>('/agent-global-rules'),
+  createAgentGlobalRule: (input: { name: string; content: string }) =>
+    request<{ id: string; warnings: GlobalRuleWarning[] }>('/agent-global-rules', { method: 'POST', body: JSON.stringify(input) }),
+  updateAgentGlobalRule: (id: string, input: { name?: string; content?: string; enabled?: boolean }) =>
+    request<{ id: string; warnings: GlobalRuleWarning[] }>(`/agent-global-rules/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(input) }),
+  reorderAgentGlobalRules: (ids: string[]) =>
+    request<{ reordered: true }>('/agent-global-rules/order', { method: 'PUT', body: JSON.stringify({ ids }) }),
+  deleteAgentGlobalRule: (id: string) =>
+    request<{ deleted: true }>(`/agent-global-rules/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   getEgressAllowlist: () => request<EgressAllowlistPage>('/platform-config/egress-allowlist'),
   createEgressEntry: (input: { host: string; ports: string; note: string }) =>
     request<EgressAllowlistEntry>('/platform-config/egress-allowlist', { method: 'POST', body: JSON.stringify(input) }),
