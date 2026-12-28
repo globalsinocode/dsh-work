@@ -63,7 +63,7 @@ export function headOf(text: string, max: number): string {
   return text.slice(0, max).replace(/[\uD800-\uDBFF]$/, '')
 }
 
-function tailOf(text: string, max: number): string {
+export function tailOf(text: string, max: number): string {
   return text.slice(-max).replace(/^[\uDC00-\uDFFF]/, '')
 }
 

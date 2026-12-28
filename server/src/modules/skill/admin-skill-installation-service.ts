@@ -1,3 +1,4 @@
+import { tailOf } from '../../domain/conversation-context.ts'
 import { tenantId as tenant } from '../../domain/tenant.ts'
 import type { PythonModuleIndex } from '../runtime/execution-backend.ts'
 import { skillNotFound, skillConflict } from './skill-errors.ts'
@@ -186,7 +187,7 @@ export class AdminSkillInstallationService {
     `
     let remaining = 24000
     const history = recent.map(message => {
-      const bounded = remaining > 0 ? message.content.slice(-remaining) : ''
+      const bounded = remaining > 0 ? tailOf(message.content, remaining) : ''
       remaining -= bounded.length
       return { role: message.role, content: bounded }
     }).filter(message => message.content).reverse()

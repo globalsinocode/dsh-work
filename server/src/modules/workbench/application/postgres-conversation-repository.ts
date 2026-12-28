@@ -19,7 +19,7 @@ import {
   TEXT_EXTRACTOR_VERSIONS,
 } from './artifact-text-preview.ts'
 import { notFound, stateConflict } from '../../../domain/request-errors.ts'
-import { quotedMessage, type ContextMessage, type HistoryMessage, type MessagePosition, type QuotedMessage, type StoredConversationSummary } from '../../../domain/conversation-context.ts'
+import { quotedMessage, tailOf, type ContextMessage, type HistoryMessage, type MessagePosition, type QuotedMessage, type StoredConversationSummary } from '../../../domain/conversation-context.ts'
 import { groupDiscussionPredicate } from '../../notification/group-discussion.ts'
 import { visibleBaseIdsSql } from '../../knowledge/knowledge-access.ts'
 import { RECONCILED_RECEIPT_KEY } from '../../task/task-types.ts'
@@ -1039,17 +1039,18 @@ export class PostgresConversationRepository {
    * getConversationHistory this intentionally returns the Run's own messages
    * so a retry can continue from the confirmed partial output as ordinary
    * conversation context (not a checkpoint resume of the old Attempt).
+   * 只取模型写的回答（RunEventRecorder 写入的 `message-assistant-*`）：管理助手取消、失败时平台补写的提示不是中断的回答。
    */
   async getRunAssistantOutputs(runId: string): Promise<HistoryMessage[]> {
-    return this.runMessages(runId, 'assistant')
+    return this.runMessages(runId, 'assistant', this.database`and m.id like 'message-assistant-%'`)
   }
 
-  private async runMessages(runId: string, role: 'user' | 'assistant'): Promise<HistoryMessage[]> {
+  private async runMessages(runId: string, role: 'user' | 'assistant', condition = this.database``): Promise<HistoryMessage[]> {
     const rows = await this.database<AttributedMessageRow[]>`
       select m.role, m.content, ${this.attributionColumns()}
         from messages m
         ${this.attributionJoins()}
-       where m.tenant_id = ${tenantId} and m.run_id = ${runId} and m.role = ${role}
+       where m.tenant_id = ${tenantId} and m.run_id = ${runId} and m.role = ${role} ${condition}
        order by m.created_at asc, m.id asc
     `
     return rows.map(toHistoryMessage)
@@ -1086,7 +1087,7 @@ export class PostgresConversationRepository {
 
   /**
    * Returns the causal product-Session context that existed before a Run was
-   * created. The current Run is excluded so its prompt remains the single
+   * created. Admin Sessions belong to no workspace. The current Run is excluded so its prompt remains the single
    * authoritative `input.message`, and a retry receives the same preceding
    * conversation instead of later messages from the Session.
    */
@@ -1096,12 +1097,12 @@ export class PostgresConversationRepository {
     // 「发送者：」前缀（个人会话发送者唯一，不加前缀以保持既有契约不变）。
     const recent = await this.database<(HistoryMessage & { senderName: string | null; team: boolean })[]>`
       select m.role, m.content, su.display_name as "senderName",
-             (w.workspace_type = 'team') as team
+             coalesce(w.workspace_type = 'team', false) as team
         from messages m
         join runs current_run
           on current_run.tenant_id = m.tenant_id and current_run.id = ${beforeRunId}
         join sessions s on s.tenant_id = m.tenant_id and s.id = m.session_id
-        join workspaces w on w.tenant_id = s.tenant_id and w.id = s.workspace_id
+        left join workspaces w on w.tenant_id = s.tenant_id and w.id = s.workspace_id
         left join runs mr on mr.tenant_id = m.tenant_id and mr.id = m.run_id
         left join users su
           on su.tenant_id = m.tenant_id
@@ -1129,7 +1130,7 @@ export class PostgresConversationRepository {
         : ''
       const contentBudget = remaining - prefix.length
       const content = contentBudget > 0
-        ? `${prefix}${message.content.slice(-contentBudget)}`
+        ? `${prefix}${tailOf(message.content, contentBudget)}`
         : ''
       remaining -= content.length
       return { role: message.role, content }

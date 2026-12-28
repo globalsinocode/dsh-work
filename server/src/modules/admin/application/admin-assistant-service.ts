@@ -1,3 +1,4 @@
+import { tailOf } from '../../../domain/conversation-context.ts'
 import { tenantId } from '../../../domain/tenant.ts'
 import { AGENT_CAPABILITIES, normalizeCapabilityFlags, type AgentCapabilityFlags } from '../../../domain/agent-capabilities.ts'
 import type { AgentDefinition, UpdateAgentDraftInput, UpdateRuntimeConfigurationInput } from '../../../domain/types.ts'
@@ -736,7 +737,7 @@ export class AdminAssistantService {
     `
     let remaining = 24000
     return recent.map(message => {
-      const bounded = remaining > 0 ? message.content.slice(-remaining) : ''
+      const bounded = remaining > 0 ? tailOf(message.content, remaining) : ''
       remaining -= bounded.length
       return { role: message.role, content: bounded }
     }).filter(message => message.content).reverse()

@@ -2346,7 +2346,7 @@ describe('DSH ACP Runtime Adapter', () => {
     const adapter = await createAdapter(500, undefined, undefined, {
       proposeMemory: async (input, manifest) => {
         calls.push({ input, attemptId: manifest.attempt_id })
-        return { proposalId: 'memory-proposal-test', status: 'pending_admin_review' }
+        return { proposalId: 'memory-proposal-test', status: 'pending_admin_review', message: '等待审核' }
       },
     })
     const input = manifest('run-memory-proposal-bridge', 'attempt-1', '请提出可复用的资料核对经验')

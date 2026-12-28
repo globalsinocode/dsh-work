@@ -392,8 +392,8 @@ export const platformToolContracts = {
     },
     outputSchema: {
       type: 'object', additionalProperties: false,
-      properties: { proposalId: { type: 'string' }, status: { type: 'string', enum: ['pending_admin_review', 'trial_only'] } },
-      required: ['proposalId', 'status'],
+      properties: { proposalId: { type: 'string' }, status: { type: 'string', enum: ['pending_admin_review', 'trial_only'] }, message: { type: 'string' } },
+      required: ['proposalId', 'status', 'message'],
     },
     // Only the application staging is complete here; administrative review and publication are separate actions.
     effect: 'write', retryPolicy: 'safe', concurrencyPolicy: 'serialized', timeoutMs: 30_000,

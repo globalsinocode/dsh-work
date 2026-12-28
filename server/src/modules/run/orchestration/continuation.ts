@@ -1,4 +1,4 @@
-import { historyMessageSize, type HistoryMessage } from '../../../domain/conversation-context.ts'
+import { historyMessageSize, tailOf, type HistoryMessage } from '../../../domain/conversation-context.ts'
 import type { PostgresConversationRepository } from '../../workbench/application/postgres-conversation-repository.ts'
 
 /**
@@ -67,7 +67,7 @@ export async function withContinuationOutputs(
   if (used > maxChars && merged.length) {
     const last = merged.at(-1)!
     const room = Math.max(0, maxChars - (used - last.content.length))
-    merged[merged.length - 1] = { ...last, content: last.content.slice(-room) }
+    merged[merged.length - 1] = { ...last, content: tailOf(last.content, room) }
   }
   return {
     history: merged.filter(entry => entry.content),
