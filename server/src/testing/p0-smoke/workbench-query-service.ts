@@ -44,6 +44,7 @@ export class WorkbenchQueryService {
         version: agent.version,
         examplePrompts: [...agent.examplePrompts],
         canCreateSkills: agent.capabilities.skillCreationEnabled,
+        canRecommendAgents: agent.capabilities.agentRecommendationEnabled,
       }))
   }
 

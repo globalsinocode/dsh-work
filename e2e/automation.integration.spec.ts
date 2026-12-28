@@ -24,14 +24,17 @@ async function fixtures(request: APIRequestContext): Promise<FixtureIds> {
   return result
 }
 
-async function createAutomation(request: APIRequestContext, name: string, prompt: string): Promise<AutomationRow> {
+async function createAutomation(
+  request: APIRequestContext, name: string, prompt: string,
+  schedule: Record<string, unknown> = { kind: 'manual', timezone: 'Asia/Shanghai' },
+): Promise<AutomationRow> {
   const seed = await fixtures(request)
   return data<AutomationRow>(await request.post('/api/workbench/v1/automations', {
     data: {
       name,
       agentId: seed.agentId,
       workspaceId: seed.workspaceId,
-      schedule: { kind: 'manual', timezone: 'Asia/Shanghai' },
+      schedule,
       inputTemplate: { prompt },
     },
   }))
@@ -143,6 +146,32 @@ test('AG-AUTO-22: current account state blocks admission and another employee ca
   } finally {
     await data(await page.request.post('/api/workbench/v1/test/automation/restore-owner'))
   }
+})
+
+test('AG-AUTO-22: three denied slots pause the task with a reason until the owner enables it again', async ({ page }) => {
+  const name = `P1-自动暂停-${randomUUID().slice(0, 8)}`
+  const task = await createAutomation(page.request, name, 'P1-普通完成', { kind: 'daily', timezone: 'Asia/Shanghai', timeOfDay: '09:00' })
+  await enableFromPage(page, name)
+  const card = taskCard(page, name)
+  try {
+    await data(await page.request.post(`/api/workbench/v1/test/automations/${task.id}/deny-slots`))
+    await page.goto('/automations')
+    await expect(card).toContainText('已暂停')
+    await expect(card).toContainText('权限不足，已自动暂停')
+    await page.getByRole('button', { name: /^通知/ }).first().click()
+    await expect(page.getByText(`定时任务 「${name}」 连续 3 次未能执行，已自动暂停`)).toBeVisible()
+    await page.goto('/automations')
+
+    await card.getByRole('button', { name: '启用', exact: true }).click()
+    await page.getByRole('button', { name: '启用', exact: true }).last().click()
+    await expect(page.getByText(/启用失败/)).toBeVisible()
+    await expect(card).toContainText('权限不足，已自动暂停')
+  } finally {
+    await data(await page.request.post(`/api/workbench/v1/test/automations/${task.id}/restore-agent`))
+  }
+  await enableFromPage(page, name)
+  await expect(card).not.toContainText('已自动暂停')
+  await runNowFromPage(page, name)
 })
 
 test('AG-AUTO-23: task stays pinned to v1 after v2 is published and pause stops new normal triggers', async ({ page }) => {

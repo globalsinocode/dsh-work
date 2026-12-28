@@ -2,7 +2,8 @@
   "dsh-work-file-analysis": {
     "1.0.0": "8870f3a42bc27f3ce0f7c0fbeb4787afbeb7d31de8551fc91cfa1c7142106704",
     "1.1.0": "042bc7d8ab105c1d55260137b149e73e307cdfe7db24b63c4104dde07c6aaecd",
-    "1.2.0": "c622d3461396c86e4a6c09b2ec2bc3117cdc64871883d5f1ffb67c9f8ca9d19a"
+    "1.2.0": "c622d3461396c86e4a6c09b2ec2bc3117cdc64871883d5f1ffb67c9f8ca9d19a",
+    "1.2.1": "9ab1d1fd80969d685bb85ddff1e95c5a5a4ba4f5703c02e945e0209eb813b653"
   },
   "dsh-work-html-page": {
     "1.0.0": "151d9535ac573e1220f7a2a6c2b64967eb1e5c22d6480dde92516e279d819206",
@@ -12,7 +13,8 @@
   "dsh-work-office-document": {
     "1.0.0": "2de1baf3de0874c609b9cfe590bf9978726d8a723518ef2f1abae8dcb8b9bfa5",
     "1.1.0": "63ab3e3251911b5a71bf82b51b05c7fb8a39a252116fce546283b7dff7bbfe0a",
-    "1.2.0": "149cd512d5f7133d7e14ed1d5b9fa58098cba590d333f4bdd553b6f2e9f86308"
+    "1.2.0": "149cd512d5f7133d7e14ed1d5b9fa58098cba590d333f4bdd553b6f2e9f86308",
+    "1.2.1": "7ffc89f1e7da5942e44283e4d276ee5f6d34d4bac25776f82765bf96c9f358ca"
   },
   "dsh-work-ferry-app": {
     "1.0.0": "dcb701f550fd90248ab43b8206bfe1ae466b28e12ea50ac8958ca20186f18dd7",

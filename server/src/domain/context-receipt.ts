@@ -8,7 +8,7 @@
  */
 
 export type ContextReceiptKind =
-  | 'system_prompt' | 'message' | 'history' | 'summary' | 'file' | 'knowledge' | 'memory'
+  | 'system_prompt' | 'platform_rules' | 'message' | 'quote' | 'history' | 'summary' | 'file' | 'knowledge' | 'memory'
   | 'project_brief' | 'project_archive' | 'skill' | 'mcp' | 'egress' | 'resume'
 
 /** 投递方式：写入提示词、挂载为文件、模型按需激活、作为工具连接。 */
@@ -71,9 +71,25 @@ export function buildContextReceipt(input: {
   const systemPrompt = length(configuration['system_prompt'])
   if (systemPrompt !== null) push({ kind: 'system_prompt', delivery: 'prompt', size: systemPrompt })
 
+  if (isObject(manifest['platform_rules'])) {
+    const rules = manifest['platform_rules']
+    const contents = list(rules['items']).filter(isObject)
+    push({
+      kind: 'platform_rules', delivery: 'prompt', detail: `${contents.length} 条`, hash: short(rules['sha256']),
+      size: contents.reduce((sum, item) => sum + (length(item['content']) ?? 0), 0),
+    })
+  }
+
   const inputs = isObject(manifest['input']) ? manifest['input'] : {}
   const message = length(inputs['message'])
   if (message !== null) push({ kind: 'message', delivery: 'prompt', size: message })
+  if (isObject(inputs['quoted_message'])) {
+    const quoted = inputs['quoted_message']
+    push({
+      kind: 'quote', delivery: 'prompt', size: length(quoted['content']),
+      detail: quoted['unavailable'] === true ? '原文不可用' : quoted['truncated'] === true ? '只含开头部分' : null,
+    })
+  }
   const history = list(inputs['conversation_history']).filter(isObject)
   if (history.length) {
     push({

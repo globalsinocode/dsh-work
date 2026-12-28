@@ -23,7 +23,7 @@ export function useRunActions(task: Ref<TaskRun | undefined>, options: {
   canOperate: Ref<boolean>
   /** 重新执行产生了新的 Run 时由调用方决定如何导航。 */
   knowledgeRetryMember?: () => string | undefined
-  onRetried?: (next: TaskRun) => void | Promise<void>
+  onRetried?: (next: TaskRun, previous: TaskRun) => void | Promise<void>
 }) {
   const taskStore = useTaskStore()
   const stopping = ref(false)
@@ -51,14 +51,16 @@ export function useRunActions(task: Ref<TaskRun | undefined>, options: {
   }
 
   async function retryRun(): Promise<boolean> {
-    if (!task.value || !options.canOperate.value) return false
+    // 等待期间员工可能已切到别的对话：task 随之变化，这里始终指点击时的那一轮。
+    const current = task.value
+    if (!current || !options.canOperate.value) return false
     try {
-      const next = await taskStore.retryTask(task.value.id)
+      const next = await taskStore.retryTask(current.id)
       ElMessage.success('已重新执行本轮')
-      if (next && next.id !== task.value.id) await options.onRetried?.(next)
+      if (next && next.id !== current.id) await options.onRetried?.(next, current)
       return true
     } catch (error) {
-      notifyActionFailure('重新执行', `运行 ${task.value.id}`, error, '刷新对话状态；确认本轮仍为失败或已停止后再重试。')
+      notifyActionFailure('重新执行', `运行 ${current.id}`, error, '刷新对话状态；确认本轮仍为失败或已停止后再重试。')
       return false
     }
   }
@@ -85,7 +87,7 @@ export function useRunActions(task: Ref<TaskRun | undefined>, options: {
       const next = await taskStore.sendMessage(original.id,
         `请仅重新检索企业知识库并回答以下问题，不要重复执行其他业务操作。\n\n${original.prompt}`, [], member)
       if (!next) return false
-      await options.onRetried?.(next)
+      await options.onRetried?.(next, original)
       return true
     } catch (error) {
       notifyActionFailure('重试知识库', '当前对话', error, '检查服务与会话权限后再试。')

@@ -10,6 +10,8 @@ export const backgroundLaneMaxConcurrent = {
   'session-summary': sessionSummaryMaxConcurrent,
   /** S3: Agent validation cases run in parallel, at most two at a time. */
   'agent-release-trial': 2,
+  /** GC-S5: 群助手自动回复，平台同时只执行一条。 */
+  'group-auto-reply': 1,
 } as const
 
 export type BackgroundLanePurpose = keyof typeof backgroundLaneMaxConcurrent

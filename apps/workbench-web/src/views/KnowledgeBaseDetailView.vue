@@ -10,6 +10,7 @@ import CreateKnowledgeBaseDialog from '@/components/knowledge/CreateKnowledgeBas
 import KnowledgeBaseTree from '@/components/knowledge/KnowledgeBaseTree.vue'
 import KnowledgeBaseMoveDialog from '@/components/knowledge/KnowledgeBaseMoveDialog.vue'
 import KnowledgeGrantDialog from '@/components/knowledge/KnowledgeGrantDialog.vue'
+import KnowledgeDocumentPreview from '@/components/KnowledgeDocumentPreview.vue'
 import type { KnowledgeBase, KnowledgeDocument, KnowledgeDocumentStatus } from '@/types/knowledge'
 import { notifyActionFailure } from '@/utils/feedback'
 import { describeKnowledgeGrants, formatKnowledgeDate, formatKnowledgeDateTime } from '@/utils/knowledge'
@@ -598,11 +599,7 @@ onBeforeUnmount(() => { ++baseToken; ++documentToken; clearTimeout(searchTimer);
     <CreateKnowledgeBaseDialog v-model="createChildOpen" :parent="base" @created="onChildCreated" />
     <KnowledgeBaseMoveDialog v-model="moveOpen" :base="base" @moved="onMoved" />
 
-    <el-dialog :model-value="Boolean(preview)" :title="preview ? `预览：${preview.title}` : '预览'" width="720px" append-to-body @close="preview = null">
-      <p class="knowledge-upload-target">所在位置：{{ preview?.location }}</p>
-      <pre class="knowledge-preview">{{ preview?.text }}</pre>
-      <p v-if="preview?.truncated" class="knowledge-empty-hint">预览只显示前 200 KB，完整内容请下载原文件。</p>
-    </el-dialog>
+    <KnowledgeDocumentPreview :preview="preview" @close="preview = null" />
   </div>
 </template>
 
@@ -951,17 +948,6 @@ onBeforeUnmount(() => { ++baseToken; ++documentToken; clearTimeout(searchTimer);
 .knowledge-aside__note--warn {
   background: var(--dsh-color-warning-soft);
   color: #7a2e0e;
-}
-
-.knowledge-preview {
-  max-height: 60vh;
-  margin: 0;
-  overflow: auto;
-  color: var(--dsh-color-text);
-  font-family: inherit;
-  font-size: var(--dsh-font-size-caption);
-  line-height: 1.7;
-  white-space: pre-wrap;
 }
 
 @media (max-width: 960px) {

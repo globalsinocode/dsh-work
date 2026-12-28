@@ -18,17 +18,17 @@ function mountHeader(props: Record<string, unknown> = {}) {
 }
 
 describe('CollabGroupHeader（方案 14.3、14.4）', () => {
-  it('标题行固定“拆解项目”与“新建任务”；拆解项目带上规划助手名称', async () => {
-    const wrapper = mountHeader({ plannerName: '规划助手' })
+  it('标题行固定“拆解项目”与“新建任务”；拆解项目带上群助手名称', async () => {
+    const wrapper = mountHeader({ plannerName: '群助手' })
     await wrapper.get('[data-testid="collab-plan-project"]').trigger('click')
-    expect(wrapper.emitted('plan-project')).toEqual([['规划助手']])
+    expect(wrapper.emitted('plan-project')).toEqual([['群助手']])
     await wrapper.get('[data-testid="collab-create-task"]').trigger('click')
     expect(wrapper.emitted('create-task')).toHaveLength(1)
   })
 
-  it('没有规划助手或不能新建任务时不显示“拆解项目”', () => {
+  it('没有群助手或不能新建任务时不显示“拆解项目”', () => {
     expect(mountHeader().find('[data-testid="collab-plan-project"]').exists()).toBe(false)
-    const readonly = mountHeader({ plannerName: '规划助手', canCreateTask: false })
+    const readonly = mountHeader({ plannerName: '群助手', canCreateTask: false })
     expect(readonly.find('[data-testid="collab-plan-project"]').exists()).toBe(false)
     expect(readonly.find('[data-testid="collab-create-task"]').exists()).toBe(false)
   })

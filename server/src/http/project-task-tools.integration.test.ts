@@ -23,7 +23,7 @@ import { PostgresConversationRepository } from '../modules/workbench/application
 import { PostgresProjectService } from '../modules/workbench/application/postgres-project-service.ts'
 import { ProjectTaskTools } from '../modules/workbench/application/project-task-tools.ts'
 import { PostgresWorkspaceAgentMemberService } from '../modules/workbench/application/postgres-workspace-agent-member-service.ts'
-import { listWorkbenchAgentEntries, PROJECT_PLANNER_AGENT_ID } from '../modules/agent/agent-workbench-directory.ts'
+import { listWorkbenchAgentEntries, GROUP_ASSISTANT_AGENT_ID } from '../modules/agent/agent-workbench-directory.ts'
 import { RequestError } from '../domain/request-errors.ts'
 import { PlatformToolError } from '../modules/runtime/platform-tool-contract.ts'
 import { fixtureAgentSpec } from '../testing/agent-spec-fixture.ts'
@@ -127,17 +127,17 @@ test('迁移 0172：内置规划助手已发布、开启项目任务管理，补
            exists (select 1 from agent_capability_approvals c
                     where c.tenant_id = a.tenant_id and c.agent_id = a.id and c.capability_key = 'switch:projectTasks') as approved
       from agents a join agent_versions av on av.tenant_id = a.tenant_id and av.id = a.active_version_id
-     where a.tenant_id = ${tenantId} and a.id = ${PROJECT_PLANNER_AGENT_ID}`
+     where a.tenant_id = ${tenantId} and a.id = ${GROUP_ASSISTANT_AGENT_ID}`
   assert.equal(planner?.status, 'published')
   assert.equal(planner?.spec.capabilities.projectTasks, true)
   assert.equal(planner?.approved, true)
   const [member] = await database<{ status: string }[]>`
     select status from workspace_agent_members
-     where tenant_id = ${tenantId} and workspace_id = 'ws-supply' and agent_id = ${PROJECT_PLANNER_AGENT_ID}`
+     where tenant_id = ${tenantId} and workspace_id = 'ws-supply' and agent_id = ${GROUP_ASSISTANT_AGENT_ID}`
   assert.equal(member?.status, 'available')
   const directory = await listWorkbenchAgentEntries(database, space.member)
   assert.ok(directory.length > 0)
-  assert.ok(!directory.some(entry => entry.id === PROJECT_PLANNER_AGENT_ID))
+  assert.ok(!directory.some(entry => entry.id === GROUP_ASSISTANT_AGENT_ID))
 })
 
 test('create：发起人归因 + via；Agent 任务固定手动且不立即执行', async () => {

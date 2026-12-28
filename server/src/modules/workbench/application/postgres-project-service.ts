@@ -13,7 +13,7 @@ import {
 import { RequestError } from '../../../domain/request-errors.ts'
 import type { DatabaseClient, DatabaseTransaction } from '../../../infrastructure/postgres/database.ts'
 import { sha256 } from '../../runtime/canonical-json.ts'
-import { interruptedByRestartSql, noRecordedExternalEffectsSql, RESTART_RETRY_WINDOW_MS } from '../../../domain/restart-retry.ts'
+import { interruptedByRestartSql, isServiceInterruption, noRecordedExternalEffectsSql, RESTART_RETRY_WINDOW_MS } from '../../../domain/restart-retry.ts'
 import type { RuntimeManifest } from '../../runtime/runtime-types.ts'
 import type { SessionAuthorizationContext } from '../../authorization/postgres-authorization-service.ts'
 import { activityTransitionToken, recordWorkspaceActivity } from './workspace-activity-writer.ts'
@@ -107,6 +107,10 @@ export interface ProjectTaskAssigneeInput {
 export const TASK_THREAD_BUSY = 'Agent 正在执行该任务，请等待完成或先停止后再回复'
 
 export interface ProjectTaskThreadPort {
+  /** 群组中由员工发起的执行：群名、发问人、成员与本次执行的 Agent，只有名称；由别人代答时另有代答人（GC-S3）。 */
+  resolveGroupContext(input: { workspaceId: string; askerUserId: string; agentVersionId: string; answererUserId?: string | null }): Promise<NonNullable<RuntimeManifest['group_context']> | null>
+  /** 当前项目简报；没有简报时为 null。 */
+  resolveProjectContext(workspaceId: string): Promise<NonNullable<RuntimeManifest['project_context']> | null>
   resolveTaskThread(sessionId: string): Promise<ProjectTaskThread | null>
   /** S3：员工任务的任务对话只能评论，不能交给 Agent 执行。 */
   assertNotEmployeeTaskThread(sessionId: string): Promise<void>
@@ -115,7 +119,7 @@ export interface ProjectTaskThreadPort {
   /** S4：任务对话中的执行已受理：待办的 Agent 任务进入进行中。不抛错。 */
   noteTaskRunStarted?(sessionId: string): Promise<void>
   /** S4：任务对话中的执行结束：成功清零、失败累计，连续失败达到上限时暂停定时执行；结果写入最近动态，成功时以回复首句更新当前进展。不抛错。 */
-  noteTaskRunTerminal?(sessionId: string, status: 'succeeded' | 'failed', run?: { id: string; requestedBy: string | null; output?: string }): Promise<void>
+  noteTaskRunTerminal?(sessionId: string, status: 'succeeded' | 'failed', run?: { id: string; requestedBy: string | null; output?: string; errorCode?: string }): Promise<void>
 }
 
 /** 经 Agent 写入的归因（S6）：动作人仍是发起成员，另记执行的 Agent 成员与 Run。 */
@@ -1102,21 +1106,56 @@ export class PostgresProjectService implements ProjectTaskThreadPort {
          and assignee_type = 'agent'
     `
     if (!row) return null
-    const brief = await this.latestBrief(this.database, row.workspaceId)
     return {
       taskId: row.taskId,
       agentMemberId: row.agentMemberId,
       status: row.status,
       manual: row.manual,
-      projectContext: brief ? {
-        brief: {
-          version_id: brief.versionId,
-          version_no: brief.versionNo,
-          content: brief.content,
-          content_sha256: sha256(brief.content),
-          due_date: brief.dueDate,
-        },
-      } : null,
+      projectContext: await this.resolveProjectContext(row.workspaceId),
+    }
+  }
+
+  async resolveProjectContext(workspaceId: string) {
+    const brief = await this.latestBrief(this.database, workspaceId)
+    return brief ? {
+      brief: {
+        version_id: brief.versionId,
+        version_no: brief.versionNo,
+        content: brief.content,
+        content_sha256: sha256(brief.content),
+        due_date: brief.dueDate,
+      },
+    } : null
+  }
+
+  async resolveGroupContext(input: { workspaceId: string; askerUserId: string; agentVersionId: string; answererUserId?: string | null }) {
+    const [row] = await this.database<{ name: string; asker: string; answerer: string | null; members: string[]; agents: string[]; self: string }[]>`
+      select w.name, asker.display_name as asker, own.name as self,
+             (select u.display_name from users u where u.tenant_id = w.tenant_id and u.id = ${input.answererUserId ?? null}) as answerer,
+             array(select u.display_name from workspace_members wm
+                     join users u on u.tenant_id = wm.tenant_id and u.id = wm.user_id
+                    where wm.tenant_id = w.tenant_id and wm.workspace_id = w.id and u.status = 'active'
+                    order by wm.joined_at, wm.user_id) as members,
+             array(select a.name from workspace_agent_members wam
+                     join agents a on a.tenant_id = wam.tenant_id and a.id = wam.agent_id
+                    where wam.tenant_id = w.tenant_id and wam.workspace_id = w.id and wam.status = 'available'
+                    order by wam.created_at, wam.id) as agents
+        from workspaces w
+        join users asker on asker.tenant_id = w.tenant_id and asker.id = ${input.askerUserId}
+        join agent_versions av on av.tenant_id = w.tenant_id and av.id = ${input.agentVersionId}
+        join agents own on own.tenant_id = av.tenant_id and own.id = av.agent_id
+       where w.tenant_id = ${tenantId} and w.id = ${input.workspaceId} and w.workspace_type = 'team'
+    `
+    if (!row) return null
+    // 名称由员工填写，折成一行：换行会在提示词里另起一段，看起来像平台的说明。
+    const oneLine = (name: string) => name.replace(/\s+/g, ' ').trim() || '未命名'
+    return {
+      name: oneLine(row.name),
+      asker: oneLine(row.asker),
+      members: row.members.map(oneLine),
+      agents: row.agents.map(oneLine),
+      self: oneLine(row.self),
+      ...(row.answerer ? { answered_by: oneLine(row.answerer) } : {}),
     }
   }
 
@@ -1193,7 +1232,7 @@ export class PostgresProjectService implements ProjectTaskThreadPort {
   async noteTaskRunTerminal(
     sessionId: string,
     status: 'succeeded' | 'failed',
-    run?: { id: string; requestedBy: string | null; output?: string },
+    run?: { id: string; requestedBy: string | null; output?: string; errorCode?: string },
   ): Promise<void> {
     try {
       await this.database.begin(async (transaction) => {
@@ -1234,7 +1273,7 @@ export class PostgresProjectService implements ProjectTaskThreadPort {
                where tenant_id = ${tenantId} and id = ${task.id}
             `
           }
-        } else {
+        } else if (!isServiceInterruption(run?.errorCode)) {
           const failures = task.failures + 1
           const pause = failures >= SCHEDULE_FAILURE_LIMIT && task.scheduleState === 'active'
             && task.schedule !== null && task.schedule.kind !== 'manual'
@@ -1349,6 +1388,10 @@ export class PostgresProjectService implements ProjectTaskThreadPort {
            select 1 from project_task_events x
             where x.tenant_id = e.tenant_id and x.task_id = e.task_id
               and x.kind in ('scheduled_run', 'execution_skipped') and x.metadata->>'retryOf' = r.id)
+         and not exists (
+           select 1 from runs later
+            where later.tenant_id = r.tenant_id and later.session_id = r.session_id
+              and later.created_at > r.created_at and later.status = 'succeeded')
        order by e.created_at asc
     `
     let retried = 0

@@ -1,7 +1,7 @@
 ---
 name: Office 文档（平台内置）
-description: 平台内置的通用方法：生成或修改商务级 Word（docx）、Excel（xlsx）、PowerPoint（pptx）和 PDF 文件，并在交付前执行 verify_artifact 质检与视觉预览审查（read_image）。目录中有更专门的文档类 Skill 时优先使用后者。
-version: 1.2.0
+description: 平台内置的通用方法：生成或修改商务级 Word（docx）、Excel（xlsx）、PowerPoint（pptx）和 PDF 文件，并在交付前执行 verify_artifact 质检，能看图时再逐页审查视觉预览。目录中有更专门的文档类 Skill 时优先使用后者。
+version: 1.2.1
 allowed-tools: [read, glob, grep]
 ---
 
@@ -30,12 +30,12 @@ allowed-tools: [read, glob, grep]
   - 使用 16:9 宽屏（13.333 × 7.5 英寸），统一母版配色与字号阶梯（标题 24–28pt、卡片小标题 14–16pt、正文 12–14pt）。
   - 每页聚焦一个核心观点，使用行动型结论标题（Action Title）；正文精炼、留白充足（单页文字一般不超过 200–300 字，防止文本框溢出或遮挡）。
   - 数据优先用简洁表格或高分辨率图表（`dpi >= 150`）呈现，绝不让文字与图形重叠；不要嵌入音视频或外部链接。
-- **PDF**：由 `docx`/`xlsx`/`pptx` 经 `soffice --headless --convert-to pdf --outdir output <文件>` 转换，或由 HTML/脚本生成；生成后同样走视觉预览闭环。
+- **PDF**：由 `docx`/`xlsx`/`pptx` 经 `soffice --headless --convert-to pdf --outdir output <文件>` 转换，或由 HTML/脚本生成；生成后同样走下面的质检闭环。
 
-## 交付前强制质检与视觉自检闭环
+## 交付前强制质检闭环
 
-产出文件写入 `output/` 顶层后，向用户回复前**必须**执行以下闭环：
-1. **调用 `verify_artifact`**：传入 `{ "path": "<文件名>", "renderPreview": true }`（多页文档可按需设置 `maxPreviewPages`，默认前 6 页）。
+产出文件写入 `output/` 顶层后，向用户回复前**必须**执行以下闭环。第 3、4 步只在本次可用 `read_image` 时执行；不可用时跳过，不要声称核对过视觉效果：
+1. **调用 `verify_artifact`**：传入 `{ "path": "<文件名>" }`；可用 `read_image` 时加上 `"renderPreview": true`（多页文档可按需设置 `maxPreviewPages`，默认前 6 页）。
 2. **修复静态与公式错误**：若 `verify_artifact` 报任何 `error`（如平台合规拦截、Excel 公式错误 `#REF!`/`#DIV/0!`/`#VALUE!`/`#NAME?`/`#N/A`、空文档等）或严重 `warning`（如空 Sheet、PPT 单页字数过密、未替换占位符），立即修改脚本重新生成。
 3. **视觉逐页审查（`read_image`）**：对 `verify_artifact` 返回的 `previewImages`（位于 `work/verify-preview/...`），立即调用 `read_image` 逐页检查：
    - 文字或数字是否被截断（如 Excel 出现 `###`、PPT 文字超出文本框或重叠）；

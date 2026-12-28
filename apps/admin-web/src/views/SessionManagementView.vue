@@ -172,7 +172,7 @@ watch(() => [route.query.runId, route.query.sessionId], async ([runId, sessionId
       <div class="filter-bar">
         <el-input v-model="query" :prefix-icon="Search" clearable placeholder="搜索 Session、用户、Agent、运行或链路编号" @keyup.enter="reloadSessions(true)" @clear="reloadSessions(true)" />
         <el-select v-model="workspaceFilter" aria-label="筛选工作空间" @change="reloadSessions(true)"><el-option label="全部工作空间" value="all" /><el-option v-for="workspace in workspaces" :key="workspace.id" :label="workspace.name" :value="workspace.id" /></el-select>
-        <el-select v-model="statusFilter" aria-label="筛选 Session 状态" @change="reloadSessions(true)"><el-option label="全部状态" value="all" /><el-option label="排队中" value="queued" /><el-option label="执行中" value="running" /><el-option label="等待确认" value="awaiting_approval" /><el-option label="已完成" value="succeeded" /><el-option label="失败" value="failed" /><el-option label="已停止" value="cancelled" /></el-select>
+        <el-select v-model="statusFilter" aria-label="筛选 Session 状态" @change="reloadSessions(true)"><el-option label="全部状态" value="all" /><el-option label="未开始" value="not_started" /><el-option label="排队中" value="queued" /><el-option label="执行中" value="running" /><el-option label="等待确认" value="awaiting_approval" /><el-option label="已完成" value="succeeded" /><el-option label="失败" value="failed" /><el-option label="已停止" value="cancelled" /></el-select>
         <el-button :icon="Search" @click="reloadSessions(true)">查询</el-button>
         <span v-if="userFilter" class="session-user-filter">员工：{{ filterUserName }}<el-button link type="primary" :aria-label="`清除员工筛选：${filterUserName}`" @click="clearUserFilter">清除</el-button></span>
         <span class="filter-bar__meta">{{ sessionTotal }} 个 Session</span>

@@ -41,7 +41,7 @@ describe('useRunActions', () => {
     const { actions, onRetried, store } = setup()
     vi.spyOn(store, 'retryTask').mockResolvedValue(run({ id: 'run-2' }))
     await expect(actions.retryRun()).resolves.toBe(true)
-    expect(onRetried).toHaveBeenCalledWith(expect.objectContaining({ id: 'run-2' }))
+    expect(onRetried).toHaveBeenCalledWith(expect.objectContaining({ id: 'run-2' }), expect.objectContaining({ id: 'run-1' }))
   })
 
   it('fails closed without write permission', async () => {
@@ -76,7 +76,7 @@ describe('useRunActions', () => {
     expect(send).toHaveBeenCalledExactlyOnceWith('run-1', expect.stringContaining('库存制度是什么？'), [], undefined)
     expect(replay).not.toHaveBeenCalled()
     expect(task.value.id).toBe('run-1')
-    expect(onRetried).toHaveBeenCalledWith(expect.objectContaining({ id: 'run-new' }))
+    expect(onRetried).toHaveBeenCalledWith(expect.objectContaining({ id: 'run-new' }), expect.objectContaining({ id: 'run-1' }))
   })
 
   it('knowledge retry refuses read-only, archived, active, wrong status, cancelled confirmation and changed Run', async () => {

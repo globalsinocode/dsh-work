@@ -65,9 +65,13 @@ const compact = computed(() => props.compactOwn && props.own && isUser.value)
       </div>
       <span v-if="badge" class="message-badge" data-testid="message-badge">{{ badge }}</span>
       <span v-if="tag" class="task-conversation-tag" data-testid="task-conversation-tag">{{ tag }}</span>
+      <!-- 身份行末尾的操作（群聊的“回复”）。 -->
+      <slot name="identity-actions" />
     </div>
     <slot v-if="!isUser" name="before" />
     <div v-if="isUser" class="assistant-answer user-message message-bubble">
+      <!-- 正文上方的引用（群聊）。 -->
+      <slot name="quote" />
       <p>{{ message.content }}</p>
       <ul v-if="message.attachments?.length" class="message-attachments" aria-label="附带文件">
         <li v-for="(fileName, index) in message.attachments" :key="`${index}:${fileName}`" class="message-attachment" :title="fileName">
@@ -84,6 +88,7 @@ const compact = computed(() => props.compactOwn && props.own && isUser.value)
       <slot name="own-actions" />
     </div>
     <div v-else-if="!isUser" class="assistant-answer assistant-reply">
+      <slot name="quote" />
       <AssistantMessageContent :text="message.content" />
       <slot />
     </div>

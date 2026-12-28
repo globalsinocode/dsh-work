@@ -286,7 +286,7 @@ test('delegate_task is registered even without a platform bridge and is always s
 
 test('delegate_task starts one foreground spawn child limited to one level and hides interactive tools', async () => {
   const previousPrompt = process.env.DSH_AGENT_SYSTEM_PROMPT
-  process.env.DSH_AGENT_SYSTEM_PROMPT = '你是销售助手。'
+  process.env.DSH_AGENT_SYSTEM_PROMPT = '你是销售助手。\n\n# 企业规则\n1. 对外文字用公司全称。'
   try {
     const starts = []
     let disposed = 0
@@ -317,6 +317,7 @@ test('delegate_task starts one foreground spawn child limited to one level and h
     assert.deepEqual(request.toolFilter, { deny: ['delegate_task', 'ask_user', 'propose_plan', 'app_shortcut_save', 'app_shortcut_remove'] })
     assert.match(request.persona, /^你是销售助手。/)
     assert.match(request.persona, /被委派的子任务/)
+    assert.match(request.persona, /# 企业规则\n1\. 对外文字用公司全称。/, '子 Agent 同样遵守全局规则')
   } finally {
     restoreEnvironment('DSH_AGENT_SYSTEM_PROMPT', previousPrompt)
   }

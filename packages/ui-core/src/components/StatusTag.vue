@@ -8,6 +8,7 @@ const props = defineProps<{
 }>()
 
 const statusMap: Record<string, { label: string; tone: string }> = {
+  not_started: { label: '未开始', tone: 'neutral' },
   queued: { label: '排队中', tone: 'neutral' },
   running: { label: '执行中', tone: 'info' },
   awaiting_approval: { label: '等待确认', tone: 'warning' },

@@ -74,7 +74,7 @@ Task 创建时由触发器写入发起 Principal：员工请求为本人，系�
 | 表 | 作用 | 关键不变量 |
 | --- | --- | --- |
 | `workspaces` | 个人或团队空间 | 每位用户唯一默认个人空间；团队空间可归档，归档后只读 |
-| `workspace_brief_versions` | 项目空间简报（迁移 0088） | 每次保存新增版本，最新版本即当前简报；任务线程的执行在 Manifest `project_context` 中固定所用版本 |
+| `workspace_brief_versions` | 项目空间简报（迁移 0088） | 每次保存新增版本，最新版本即当前简报；任务对话与群聊的执行在 Manifest `project_context` 中固定所用版本 |
 | `project_tasks`、`project_task_files` | 项目任务及其引用的共享文件版本（迁移 0088） | 业务层工作项，不复用执行层 `tasks`；两类任务均以 `session_id` 关联任务对话，状态存于 `project_tasks.status`（未开始 / 进行中 / 已完成）；逻辑移除。`follow_user_id`（迁移 0178，TK-S2）为跟进人，复合外键指向 `workspace_members`，成员删除时只置空该列 |
 | `project_task_completion_claims` | Agent 自主完成的登记（迁移 0179，TK-S3） | 按 Run 一条，记下登记时的 Attempt；外键（执行、Attempt、任务、Agent 成员）均 on delete cascade；执行成功收尾时 `outcome` 记为 applied（已标记完成）或 discarded（`discard_reason`），不在调用时改任务状态 |
 | `project_task_events` | 员工任务的状态变更、完成与改派记录（迁移 0092） | 关联任务、事件发生时的任务对话与操作人，外键均带租户；改派到新对话后旧事件不迁移；作为系统记录展示，不进入 Agent 对话历史 |
@@ -88,7 +88,7 @@ Task 创建时由触发器写入发起 Principal：员工请求为本人，系�
 | `workspace_notification_states` | 每位成员的已读位置与静音 | 已读时间只前进不回拨 |
 | `conversation_read_states` | 协作模式对话列表按对话对象（单聊的 AI 同事 / 群组）的已读位置（迁移 0096） | 按账号 + 对话对象唯一；已读时间只前进不回拨；与 `workspace_notification_states` 分开保存；迁移时已有对话对象记为已读 |
 | `message_mentions` | 群聊与共享讨论中 @ 同事的站内提醒（项目空间方案 D38，迁移 0103） | 按消息 + 接收人唯一，与消息同一事务写入；只登记发送时的现任成员且不含发送者；读取时重查成员身份；`read_at` 为本人已读时间，与对话对象已读位置和按空间静音分开 |
-| `user_notifications` | 员工端站内通知：与本人相关的事件（@ 我、任务指派、我创建的任务完成、被加入项目，迁移 0110；定时执行暂停或停止、定时任务没成功、Skill 审核结论，迁移 0111） | 按接收人 + 业务发生唯一，与业务变更同一事务写入，触发人本人不登记；只存对象 ID 与代码值，名称与可见性在读取时按接收人当前权限解析；打开群组标记 @ 提醒已读时同步 `mention` 通知；钉钉等推送渠道以本表为来源；每天清扫删除 90 天前的记录（迁移 0112 按时间建索引） |
+| `user_notifications` | 员工端站内通知：与本人相关的事件（@ 我、任务指派、我创建的任务完成、被加入项目，迁移 0110；定时执行暂停或停止、定时任务没成功、Skill 审核结论，迁移 0111；钉钉绑定变更；群聊中 Agent 已回复、等待确认、执行失败，迁移 0192） | 按接收人 + 业务发生唯一，与业务变更同一事务写入，触发人本人不登记；只存对象 ID 与代码值，名称与可见性在读取时按接收人当前权限解析；打开群组标记 @ 提醒已读时同步 `mention` 通知，并把该群的 Agent 执行通知标为已读；钉钉等推送渠道以本表为来源；每天清扫删除 90 天前的记录（迁移 0112 按时间建索引） |
 | `user_app_shortcuts` | 员工个人应用目录：经应用开发专家发布的小应用快捷入口（迁移 0181） | 按 `(tenant_id, owner_user_id, app_key)` 唯一，仅发起员工本人可见可删，是平台自有书签不代表 Ferry 线上状态；删除用户级联删除；删除来源会话或 Run 时使用列级 `ON DELETE SET NULL (source_session_id)` / `(source_run_id)` 保留目录记录；数据库层校验字段长度，应用层经 `new URL()` 规范化并默认允许合法 `http:` / `https:` 地址，严格拒绝危险协议、userinfo（含空 `@`）、空主机名、空白/控制字符、超长地址与超长片段，服务端零 SSRF |
 | `speech_settings` | 员工端语音输入的识别连接（迁移 0182，[语音输入方案](voice-input-plan.md) 4.2） | 每个租户一行：总开关（默认开启）、服务商（只有 `dashscope`）、识别模型（应用层按固定列表校验）、上游地址（只接受 `wss://`、主机为 `dashscope.aliyuncs.com` 或 `*.aliyuncs.com`、路径为 `/api-ws/v1/inference`；不符合的已保存地址按不可用处理）、API Key 的凭据引用与末四位；`credential_ref_id` 为空表示使用部署配置 `DSH_WORK_SPEECH_*` 的 Key，此时地址跟随部署配置（开关与模型以管理端为准），部署配置的 Key 不入库；更换地址须同时填写 Key |
 | `speech_sessions` | 语音用量（迁移 0182） | 每次语音会话一行，只记服务商、模型、音频秒数与结束原因（完成、取消、出错），不存音频或识别文字；删除用户级联删除；按平台配置 `speech_sessions.retention_days`（默认 180 天）每天清理 |
@@ -107,11 +107,11 @@ flowchart LR
 
 | 表 | 作用 | 关键不变量 |
 | --- | --- | --- |
-| `sessions`、`messages` | 产品会话与消息 | 必须归属空间；个人会话锁定 Agent Version，团队会话按消息绑定 Agent 成员；产品 Session 不等于 DSH Session |
+| `sessions`、`messages` | 产品会话与消息 | 必须归属空间；个人会话锁定 Agent Version，团队会话按消息绑定 Agent 成员；产品 Session 不等于 DSH Session；`messages.merged`（迁移 0193）标记在提问卡片上作答、或点“交给它”转出的原问题，时间线不单独显示；`messages.handed_off`（迁移 0194）标记其中转出的原问题，不进后续对话历史与摘要；`messages.reply_to_message_id`（迁移 0192）只存被回复消息的 ID，原文在显示与派发时读取 |
 | `session_summaries` | 长对话中段的摘要（EX-02） | 覆盖首条消息之后、到 `covered_through` 为止的消息；每个会话最多一条 pending；由无 Session 的 `session-summary` 运行生成，成功后不可修改，较新的摘要取代旧的 |
 | `tasks` | 一次业务请求 | 按来源类型和关联键幂等受理；API/event 请求摘要不可漂移；可选关联 Session |
 | `task_operations` | Task 的外部动作与回执 | 按 Task + 操作键唯一，参数摘要不可漂移；效果未知必须查询后收敛 |
-| `runs` | Task 下的执行 | 每个 Run 必须归属 Task：会话 Run 未带 Task 时触发器自动创建，无会话 Run 必须显式提供；Run 状态变化由触发器同步到 Task；`client_terminal`（迁移 0149，UO-S1）记发起终端类别，不来自终端的运行为 `none`，空值只出现在迁移前的旧行 |
+| `runs` | Task 下的执行 | 每个 Run 必须归属 Task：会话 Run 未带 Task 时触发器自动创建，无会话 Run 必须显式提供；Run 状态变化由触发器同步到 Task；`client_terminal`（迁移 0149，UO-S1）记发起终端类别，不来自终端的运行为 `none`，空值只出现在迁移前的旧行；`original_asker_id`（迁移 0192）为原提问者，空表示就是发起人，不参与授权；群聊讨论里直接 @ Agent 的执行记 `question_agent_member_id` 与 `question_file_ids`，被并入后一次执行时记 `superseded_by_run_id`（迁移 0197，功能规则 3.4），员工界面、通知与错误记录都不显示这样的执行 |
 | `run_attempts` | 一次实际执行 | 按序创建，Manifest 编译后以 SHA-256 锁定且不可变；重试新建 Attempt，不覆盖历史 |
 | `run_events` | 运行事件 | 先落库再推送；按整个 Run 的持久化顺序续传 |
 | `task_budget_accounts`、`attempt_budget_usage` | 累计预算与每个 Attempt 的预留/结算 | 预算范围默认是 Task 自身；Attempt 先预留后结算；Attempt 进入等待或终态而应用未结算时，触发器按时间戳兜底结算或释放 |
@@ -123,7 +123,7 @@ flowchart LR
 
 | 表 | 作用 | 关键不变量 |
 | --- | --- | --- |
-| `agents`、`agent_versions` | Agent 与其版本 | 版本状态为草稿、待发布（`candidate`，验证时原地冻结）、已发布、停用（被丢下的待发布版本或被引用的放弃草稿）；待发布、已发布与停用版本内容不可修改（触发器，待发布只能改为已发布或停用，迁移 `0155`）；`agents.name`、`description`、`welcome_message` 只是当前版本的展示副本，发布与回滚时更新；`agents.revision` 为 Agent 修改的整数乐观并发修订（迁移 `0155`）；版本定义只存 `agent_spec`（迁移 `0154` 删除了重复的扁平列）：其中记录精确的 Skill 引用与各能力开关 `agent_spec.capabilities`（联网搜索、项目任务管理、推荐 AI 同事、可创建 Skill、读取网页，开关清单见 `server/src/domain/agent-capabilities.ts` 注册表；内置工具随代码发布，不在版本中保存），平台字段 `mcp_scope` 仍为版本列，不含可见范围；可见范围（`resource_visibility_grants`）与能力批准（`agent_capability_approvals`）属于 Agent，立即生效；新建 Agent 自动生成执行身份与数据平面安装记录 |
+| `agents`、`agent_versions` | Agent 与其版本 | 版本状态为草稿、待发布（`candidate`，验证时原地冻结）、已发布、停用（被丢下的待发布版本或被引用的放弃草稿）；待发布、已发布与停用版本内容不可修改（触发器，待发布只能改为已发布或停用，迁移 `0155`）；`agents.name`、`description`、`welcome_message` 只是当前版本的展示副本，发布与回滚时更新；`agents.revision` 为 Agent 修改的整数乐观并发修订（迁移 `0155`）；版本定义只存 `agent_spec`（迁移 `0154` 删除了重复的扁平列）：其中记录精确的 Skill 引用与各能力开关 `agent_spec.capabilities`（联网搜索、项目任务管理、推荐 AI 同事、可创建 Skill、读取网页，开关清单见 `server/src/domain/agent-capabilities.ts` 注册表；内置工具随代码发布，不在版本中保存），平台字段 `mcp_scope` 仍为版本列，不含可见范围；可见范围（`resource_visibility_grants`）与能力批准（`agent_capability_approvals`）、指定的模型（`agents.provider_model_id`，迁移 `0196`，空表示跟随平台默认路由）属于 Agent，立即生效；新建 Agent 自动生成执行身份与数据平面安装记录 |
 | `agent_test_cases` | Agent 的自定义测试问题 | 属于 Agent 而非版本，跨版本复用；每个 Agent 最多 20 条，按位置唯一 |
 | `agent_validations` | 一次验证 | 绑定一个冻结的待发布版本（`candidate`）；每个 Agent 只有一个有效验证（`running`/`completed`），开始新验证时旧验证标为 `superseded`；发布后标为 `published` |
 | `agent_validation_cases` | 验证案例及结果 | 开始验证时快照示例问题、主动任务输入与自定义问题；记录 Run/Attempt、运行次数、三项机器检查与判定；判为不通过必须有原因；服务重启时未完成的案例标为中断 |
@@ -140,9 +140,9 @@ flowchart LR
 | `skill_runtime_activations`、`skill_python_executions` | Attempt 内的 Skill 激活兼容投影与 Python 执行记录 | 旧激活表为一版回滚兼容投影；Python 证据按 Attempt 隔离 |
 | `skill_runtime_activation_events` | Skill 激活追加事件（迁移 0185，原 0152） | 区分 `platform_preactivation` 与 `model_activation`；前者每 Attempt/Skill/版本幂等一条，后者保留每次成功调用；严格试运行只认可模型事件 |
 | `skill_submissions`、`skill_submission_versions` | 员工 Skill 提交与其不可变版本（功能规则 5.6，迁移 `0108`） | 提交归属提交员工，来源字段第一期只有“对话创建”（`conversation`，须带会话）；同一会话同名草稿归为一个提交（部分唯一索引）。状态 draft / pending / approved / rejected；`skill_id` 指向审核试运行时存下的 Skill（通过前不进入 Skill 列表、`installation_key` 为空，通过时写入），`reviewed_version_id` 为审核结论针对的版本（迁移 `0109`）。版本的 `skill_version_id` 为管理员开始试运行时存下的 Skill 待发布版本（一对一；`skill_installations.channel` 新增 `submission`）。版本只保存 Skill 文件夹引用与文件索引（`artifact`）、包摘要、兼容性与脚本数，并记录保存它的 Run 与 Attempt，会话详情据此挂草稿卡片。`agent_spec.capabilities.skillCreation` 为“可创建 Skill”开关 |
-| `agent_recommendations` | Attempt 内推荐的 AI 同事（功能规则 2.4） | 关联 Run、Attempt、发起员工与被推荐的 Agent；只保存位置、限长的推荐理由与可选的“发给该同事的问题”（`suggested_prompt`，用于预填），名称与说明读取时取当前启用版本；会话详情只显示各 Run 当前 Attempt 的记录，同一 Attempt 再次推荐整组替换 |
+| `agent_recommendations` | Attempt 内推荐的 AI 同事（功能规则 2.4） | 关联 Run、Attempt、发起员工与被推荐的 Agent；只保存位置、限长的推荐理由与可选的“发给该同事的问题”（`suggested_prompt`，用于预填），名称与说明读取时取当前启用版本；会话详情只显示各 Run 当前 Attempt 的记录，同一 Attempt 再次推荐整组替换。群聊中发起员工为原提问者；`private_only` 标明只能单聊，受理“交给它”记在 `handoff_run_id`、`handed_off_by_user_id`、`handed_off_at`（迁移 0194，三列同时有值或同时为空），所指执行没有 Attempt 就已失败或取消时按未受理处理 |
 | `agent_plans` | Attempt 内向员工提出的执行计划（功能规则 2.6） | 关联 Run、Attempt、员工与 Agent 版本；`summary` 为一句概述，`steps` 为 2～10 个步骤（标题与可选说明）；只给员工本人看，会话详情只显示各 Run 当前 Attempt 的记录，同一 Attempt 再次提出整份替换；确认或修改意见作为下一条消息发出，不在此表保存 |
-| `agent_user_questions` | Attempt 内向员工提出的问题（功能规则 2.5） | 关联 Run、Attempt、被提问的员工与 Agent 版本；`questions` 为 1～3 个问题（问题、可选标题、选项与是否多选）；只给被提问的员工看，会话详情只显示各 Run 当前 Attempt 的记录，同一 Attempt 再次提问整组替换；回答作为下一条消息发出，不在此表保存 |
+| `agent_user_questions` | Attempt 内向员工提出的问题（功能规则 2.5） | 关联 Run、Attempt、被提问的员工与 Agent 版本；`questions` 为 1～3 个问题（问题、可选标题、选项与是否多选）；只显示各 Run 当前 Attempt 的记录，同一 Attempt 再次提问整组替换。个人对话只给被提问的员工看，回答作为下一条消息发出，不在此表保存；群聊全体成员可见，受理的回答记在 `answer`、`answered_by_user_id`、`answered_at`、`answer_run_id`（迁移 0193，四列同时有值或同时为空），所指执行没有 Attempt 就已失败或取消时按未受理处理 |
 | `skill_release_records` | 发布、启用、停用、回滚记录 | 只追加 |
 | `skill_test_runs` | 早期的测试记录 | 只保留历史 |
 
@@ -168,11 +168,13 @@ flowchart LR
 
 | 表 | 作用 | 关键不变量 |
 | --- | --- | --- |
-| `model_providers`、`provider_models`、`model_routes` | Provider、模型与平台路由 | 只存凭据引用（厂商密钥在 `credential_secrets` 加密保存）；启用的默认路由写入 Attempt 快照与 Manifest 的 `model_route`，决定新运行经模型网关调用的模型（MR-S2）；没有可用路由时新运行被拒绝 |
+| `model_providers`、`provider_models`、`model_routes` | Provider、模型与平台路由 | 只存凭据引用（厂商密钥在 `credential_secrets` 加密保存）；启用的默认路由或 Agent 指定的模型写入 Attempt 快照与 Manifest 的 `model_route`，决定新运行经模型网关调用的模型（MR-S2）；没有可用路由时新运行被拒绝 |
 | `model_gateway_requests` | 模型网关请求记录（迁移 0121，DLP-S1） | 每个经网关的模型请求一条：Attempt、路由、请求模型、接口（对话 / 联网搜索）、来源（网关拒绝 / 厂商 / 连接）、结果、状态码、厂商错误码与输入、输出、缓存读写 token；厂商未返回的用量为空，不记为 0。用于计量与 Attempt 失败分类；不保存请求或回复正文、错误消息、令牌与密钥 |
 | `data_protection_terms`、`data_protection_allowlist` | 保密词表与白名单（迁移 0123，DLP-S2），保存即生效 |
 | `data_protection_input_blocks` | 输入预检拦截记录（迁移 0124）：入口与命中次数，不含原值；`messages.not_sent_to_model` 标记被拦截的消息，构建历史时排除 |
 | `data_protection_gateway_events` | 网关每个请求的数据防护审计：类别次数、处理方式、是否含图片；不保存原值、哈希或上下文（D8） |
+| `agent_global_rules` | 全局规则：所有 AI 同事共同遵守的企业规则（迁移 0189，[方案](global-rules-plan.md) 4.2） | 单条 2000 字、已启用合计 4000 字、最多 20 条；只有平台管理员能修改；执行时已启用的规则固定进 Manifest `platform_rules` |
+| `agent_global_rules_revisions` | 全局规则的修订号（迁移 0189） | 每租户一行，任何修改都递增，修改时先锁它 |
 | `egress_allowlist` | 执行容器出站白名单（迁移 0175，[出站白名单方案](execution-egress-allowlist-plan.md) 5.5） | 全平台一份；主机规范化后唯一（小写、去末尾点、Punycode、IP 规范形式），端口列表 1～32 个；只有平台管理员能新增、编辑、删除（服务层 `requirePlatformAdminOnly`），每次修改写审计 `egress.allowlist.create/update/delete`；修改后立即重写出站代理读取的白名单文件 |
 | `attempt_egress_sessions` | 获得出站网络的 Attempt（迁移 0175） | 第一条命令前接入网络时写入：Attempt 开始时固定的白名单快照与上行上限（EG6、EG7）；没有出站网络的 Attempt 无记录；随 Attempt 删除 |
 | `attempt_egress_connections` | 出站代理记录的每个连接（迁移 0175，EG4） | 主机、端口、实际连接的 IP、上下行字节、结果（放行 / 拒绝 / 中途断开）与原因、起止时间；不含请求或响应内容；按代理逐行生成的 id 去重，Attempt 结束、定期清扫或服务启动时从代理日志导入 |
@@ -182,7 +184,7 @@ flowchart LR
 
 | 表 | 作用 | 关键不变量 |
 | --- | --- | --- |
-| `file_objects`、`file_extractions` | 不可变文件对象与解析结果 | 存储键不用用户文件名；字节经存储端口保存。`extractor_version`：上传与文本类成果为 `m4-basic-v1`（服务进程内解析），PDF/DOCX/XLSX/PPTX 成果为 `exec-office-v1`（一次性容器内解析，执行隔离 2b-3）；`detected_type` 含 `pptx`（迁移 0102） |
+| `file_objects`、`file_extractions` | 不可变文件对象与解析结果 | 存储键不用用户文件名；字节经存储端口保存。`extractor_version`：文本与 CSV 为 `m4-basic-v1`（服务进程内解析），PDF/DOCX/XLSX/PPTX 为 `exec-office-v2`（一次性容器内解析；此前的成果为 `exec-office-v1`，此前上传的 Office 与 PDF 为 `m4-basic-v1`）；`detected_type` 含 `pptx`（迁移 0102） |
 | `run_input_files` | Attempt 的输入文件 | 每次 Attempt 固定原文件与解析版本，只读，执行前重新鉴权；只挂原始文件的二进制成果没有解析版本（`extraction_id` 为空，执行隔离 2b-4） |
 | `workspace_files`、`workspace_file_versions` | 团队共享文件的逻辑文件与版本 | 新版本不覆盖不可变对象；逻辑移除保留历史；历史 Run 仍指向实际使用的对象 |
 | `artifacts`、`artifact_versions` | 运行成果 | 新增版本，不覆盖旧文件；关联 Session 或 Task；下载检查空间、会话共享规则或 Task 所有人 |
@@ -195,6 +197,8 @@ flowchart LR
 | `external_knowledge_bases` | 经平台创建的知识库 | 同一连接下外部 ID 唯一；归属为部门（`owner_department_id`）或员工（`owner_user_id`）二选一，个人库仅所有者可见且不进入部门授权计算；记录建库时的嵌入模型。`parent_id`（迁移 0183，原 0150）为同租户自引用父库，禁止指向自己，按 `(tenant_id, parent_id)` 建部分索引 `external_knowledge_bases_parent_idx`；子库与父库同连接、同归属范围，最多 3 层（层数由服务层按真实父链计算，不存 `depth` 列），父库授权不自动下放，子库按自己的部门授权可见。删除为置 `deleted`，不再检索；外部删除进行中置 `deleting` 占位：只允许从 `active` 进入，进入时固化 `deleting_previous_status`（仅 `active`）、`deleting_connection_revision`、`deleting_connection_base_url`、`deleting_connection_fingerprint`（SHA-256 hex）、`deleting_credential_ref` 与 `deleting_credential_version`，释放占位时整组清空（CHECK 强制两态）；普通列表、检索与员工可操作视图排除 `deleting`，占位期间禁止连接换址与凭据轮换/吊销；旧端点只经受控加密读取，诊断只读指纹。更换连接地址后原有知识库置 `unavailable`（原连接已更换），不参与检索、员工端不显示，平台管理员确认新地址中存在后可恢复 |
 | `external_knowledge_base_grants` | 知识库按部门的可见范围授权 | 同一知识库同一部门只有一条有效授权；可选包含下级；区分员工与管理员授予；可见范围读取时实时计算 |
 | `session_knowledge_bases` | 会话所选知识库 | 员工在个人空间对话中添加；每次执行与员工当前可见知识库取交集后检索 |
+| `group_auto_replies` | 群助手自动回复的待回复记录（迁移 0195，功能规则 3.4） | 随发言在同一事务登记，保存合并的消息、档位、到点与截止时间、状态、结果、来源、执行、回复消息与“请协助”的消息，不保存正文；同一群最多一条执行中，同一位提问者在一个群里最多一条等待中，由唯一索引保证。档位与协助同事在 `workspaces.auto_reply_mode`、`auto_reply_helper_user_id` |
+| `workspace_knowledge_bases` | 群里添加的知识库（迁移 0194） | 只存选择与添加人；是否因有成员无权访问而暂停不落库，读取与检索时按在职员工成员计算 |
 | `run_knowledge_citations` | Attempt 注入的企业知识引用快照 | 不依赖外部文档仍存在；同一 Attempt 内按序号唯一；`source` 区分执行前检索与 Agent 检索工具（迁移 0128），两者共用序号，同一分段在同一 Attempt 中只记一次；用于回答末尾的引用与执行详情来源 |
 | `memory_proposals` | Agent 在运行中提出的短期记忆建议 | 只有人能确认范围与保留期后提交审核；按 Attempt + 提案键幂等 |
 | `memory_consents` | 来源用户对记忆使用范围的授权 | 可撤回；撤回后不能再发布 |
@@ -266,7 +270,15 @@ Run 和 Attempt 的普通状态转换不能从终态回退。只有失败或取�
 - [对象授权](../../server/migrations/0010_m4_authorization.sql)、[个人空间](../../server/migrations/0013_m5_personal_workspaces.sql)、[团队空间授权](../../server/migrations/0022_team_workspace_authorization.sql)。
 - [服务端 Session](../../server/migrations/0014_m6_ai_hub_sso.sql)、[本地授权](../../server/migrations/0016_identity_owned_authorization.sql)、[业务员工](../../server/migrations/0017_business_user_directory.sql)、[升级对账](../../server/migrations/0018_fail_closed_directory_reconciliation.sql)、[独立账号](../../server/migrations/0077_local_identity.sql)。
 - [多入口 OIDC 事务](../../server/migrations/0020_multi_origin_oidc.sql)、[团队共享文件逻辑移除](../../server/migrations/0024_workspace_file_removal.sql)、[逻辑文件与版本](../../server/migrations/0025_workspace_file_versions.sql)。
-- [对话删除](../../server/migrations/0190_chat_delete.sql)：消息与 Run 的逻辑删除标记、会话历史修订号（摘要按它失效）、群组从本人对话列表移除；0189 留给全局规则方案。
+- [对话删除](../../server/migrations/0190_chat_delete.sql)：消息与 Run 的逻辑删除标记、会话历史修订号（摘要按它失效）、群组从本人对话列表移除。
+- [全局规则](../../server/migrations/0189_agent_global_rules.sql)：新增 `agent_global_rules` 与每租户一行的修订号 `agent_global_rules_revisions`；编号先预留、晚于 0190～0197 合入，执行器按“未执行”补跑。
+- [定时任务自动暂停](../../server/migrations/0191_automation_auto_pause.sql)：连续被拒次数与自动暂停原因。
+- [群聊回复与执行通知](../../server/migrations/0192_group_reply_notifications.sql)：消息引用、原提问者、三类群聊执行通知。
+- [群里提问与代答](../../server/migrations/0193_group_agent_questions.sql)：提问受理的回答、回答人与对应执行，并入卡片的消息标记。
+- [群助手](../../server/migrations/0194_group_assistant.sql)：推荐的“只能单聊”与“交给它”受理记录、转出问题的标记、群知识库，内置规划助手改为群助手并更新各空间的成员版本。
+- [群助手自动回复](../../server/migrations/0195_group_auto_reply.sql)：空间的档位与协助同事、待回复记录、动态类型 `auto_reply_changed`。
+- [Agent 指定模型](../../server/migrations/0196_agent_model_binding.sql)：`agents.provider_model_id`，外键保证被使用的模型不能删除。
+- [群聊连续提问合并](../../server/migrations/0197_group_question_merge.sql)：`runs` 的提问 Agent 成员、提问附件与并入的执行。
 - [删除 AI Hub 登录](../../server/migrations/0129_remove_ai_hub_login.sql)：删除 0014～0020、0042 建立的 OIDC 事务、初始管理员认领与目录同步表及会话令牌列。
 - [Agent 发布治理](../../server/migrations/0039_agent_release_governance.sql)、[自动任务](../../server/migrations/0040_agent_automations.sql)、[工具绑定修订](../../server/migrations/0047_tool_binding_revisions.sql)、[MCP 治理](../../server/migrations/0053_mcp_connector_governance.sql)。
 - [PF-01 Task 与外部操作基础](../../server/migrations/0050_task_operation_foundation.sql)、[无 Session 执行与 Task Artifact](../../server/migrations/0051_session_neutral_task_execution.sql)、[累计预算](../../server/migrations/0052_task_cumulative_budgets.sql)。

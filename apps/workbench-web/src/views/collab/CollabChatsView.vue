@@ -197,8 +197,8 @@ const pageVisible = ref(typeof document === 'undefined' || document.visibilitySt
 const activeUnread = computed(() => {
   const key = activeKey.value
   const target = key ? conversations.targets.find(item => `${item.type}:${item.id}` === key) : undefined
-  // @ 提醒（D38）同样在打开时清除：只有提醒没有未读数时也要标记。
-  return target ? target.unreadCount + (target.mentioned ? 1 : 0) : 0
+  // @ 提醒（D38）与 Agent 执行结果通知（GC-S2）同样在打开时清除：没有未读数时也要标记。
+  return target ? target.unreadCount + (target.mentioned || target.agentNotice ? 1 : 0) : 0
 })
 watch([activeKey, activeUnread, pageVisible], ([key, unread, visible]) => {
   if (!key || unread <= 0 || !visible) return

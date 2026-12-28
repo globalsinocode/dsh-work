@@ -53,6 +53,10 @@ export interface AutomationRecord {
   confirmedConfigRevision: string
   revision: number
   status: AutomationStatus
+  /** 定时触发连续被确定拒绝的次数；成功受理或状态变化时清零。 */
+  consecutiveDenials: number
+  /** 平台自动暂停的原因；所有者手动暂停时为 null。 */
+  pauseReason: AutomationPauseReason | null
   createdAt: string
   updatedAt: string
 }
@@ -141,6 +145,22 @@ export const AutomationReasonCodes = {
   duplicateRequest: 'duplicate_request',
 } as const
 
+/**
+ * 不处理就会一直重复的拒绝：定时触发连续达到 AUTOMATION_DENIAL_LIMIT 次后自动暂停。
+ * 重叠、排队超限、停机错过会自行恢复，不计入。取值与迁移 0191 的 CHECK 约束一一对应。
+ */
+export type AutomationPauseReason = 'authorization_denied' | 'subject_invalid' | 'data_policy_blocked'
+
+export const AUTOMATION_DENIAL_LIMIT = 3
+
+const pauseReasons: ReadonlySet<string> = new Set<AutomationPauseReason>([
+  'authorization_denied', 'subject_invalid', 'data_policy_blocked',
+])
+
+export function isAutomationPauseReason(reasonCode: string): reasonCode is AutomationPauseReason {
+  return pauseReasons.has(reasonCode)
+}
+
 export interface AutomationModuleConfig {
   /** 触发扫描周期（毫秒）。 */
   sweepIntervalMs: number
@@ -160,10 +180,6 @@ export const defaultAutomationConfig: AutomationModuleConfig = {
   maxSlotsPerTaskPerTick: 32,
   userPendingLimit: 10,
   globalPendingLimit: 200,
-}
-
-export interface AutomationRunRequest {
-  idempotencyKey: string
 }
 
 export function frozenConfigToJson(config: FrozenExecutionConfig): JsonObject {

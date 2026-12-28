@@ -202,6 +202,7 @@ export class PostgresOperationsService {
             from runtime_configurations
            where tenant_id = ${tenantId} and runtime_id = ${input.runtimeId}
         `
+        if (input.schedulingStatus === undefined) return
         const updated = await transaction`
           update runtimes set scheduling_status = ${input.schedulingStatus}
            where tenant_id = ${tenantId} and id = ${input.runtimeId}
@@ -221,7 +222,8 @@ export class PostgresOperationsService {
       }
       throw error
     }
-    await this.appendAudit(actor.id, 'runtime.configuration.update', input.runtimeId, 'success', `trace-runtime-${input.runtimeId}`, `${input.schedulingStatus} · 停用工具 ${(disabledTools ?? []).join('、') || '无'}${disabledBuiltinSkills ? ` · 停用内置 Skill ${disabledBuiltinSkills.join('、') || '无'}` : ''}`)
+    // 说明以调度状态开头：发版排空据此判断管理员是否改过调度（runtime-drain.ts）。
+    await this.appendAudit(actor.id, 'runtime.configuration.update', input.runtimeId, 'success', `trace-runtime-${input.runtimeId}`, `${input.schedulingStatus ?? '调度不变'} · 停用工具 ${(disabledTools ?? []).join('、') || '无'}${disabledBuiltinSkills ? ` · 停用内置 Skill ${disabledBuiltinSkills.join('、') || '无'}` : ''}`)
     return (await this.getRuntimes()).find((runtime) => runtime.id === input.runtimeId)
   }
 
@@ -322,8 +324,8 @@ export class PostgresOperationsService {
                -- “活动 Session”只数真有排队或执行中 Run 的未归档会话；还没发过消息的空会话（没有 Run）
                -- 和已归档会话不算。
                count(*) filter (where s.status = 'active' and latest.status in ('queued', 'running'))::integer as active,
-               count(*) filter (where coalesce(latest.status, 'queued') = 'waiting')::integer as "awaitingApproval",
-               count(*) filter (where coalesce(latest.status, 'queued') = 'failed')::integer as failed
+               count(*) filter (where latest.status = 'waiting')::integer as "awaitingApproval",
+               count(*) filter (where latest.status = 'failed')::integer as failed
           from sessions s
           left join lateral (select id, status from runs where tenant_id = s.tenant_id and session_id = s.id order by created_at desc limit 1) latest on true
          where s.tenant_id = ${tenantId}
@@ -344,7 +346,7 @@ export class PostgresOperationsService {
                and (${user} = '' or s.created_by = ${user}
                     or exists (select 1 from runs ur where ur.tenant_id = s.tenant_id and ur.session_id = s.id and ur.requested_by = ${user}))
                and (${target} = '' or s.id = ${target})
-               and (${dbStatus} = '' or coalesce(latest.status, 'queued') = ${dbStatus})
+               and (${dbStatus} = '' or coalesce(latest.status, 'not_started') = ${dbStatus})
                and (${query} = '' or s.title ilike ${like} or s.id ilike ${like}
                     or u.display_name ilike ${like} or a.name ilike ${like}
                     or latest.id ilike ${like} or ev.trace_id ilike ${like})
@@ -388,7 +390,7 @@ export class PostgresOperationsService {
            and (${user} = '' or s.created_by = ${user}
                 or exists (select 1 from runs ur where ur.tenant_id = s.tenant_id and ur.session_id = s.id and ur.requested_by = ${user}))
            and (${target} = '' or s.id = ${target})
-           and (${dbStatus} = '' or coalesce(latest.status, 'queued') = ${dbStatus})
+           and (${dbStatus} = '' or coalesce(latest.status, 'not_started') = ${dbStatus})
            and (${query} = '' or s.title ilike ${like} or s.id ilike ${like}
                 or u.display_name ilike ${like} or a.name ilike ${like}
                 or latest.id ilike ${like} or ev.trace_id ilike ${like})
@@ -418,7 +420,7 @@ export class PostgresOperationsService {
           agentName: row.agentName ?? '未绑定 Agent',
           agentVersion: row.agentVersion ?? '—',
           runId: row.runId ?? '—',
-          status: row.status === 'waiting' ? 'awaiting_approval' : row.status ?? 'queued',
+          status: row.status === 'waiting' ? 'awaiting_approval' : row.status ?? 'not_started',
           runCount: row.runCount,
           messageCount: row.messageCount,
           tokenUsage: row.tokenUsage,
@@ -484,7 +486,7 @@ export class PostgresOperationsService {
     const [summary] = await this.database<OperationsSummary[]>`
       select
         (select count(*)::integer from runs
-          where tenant_id = ${tenantId} and created_at >= now() - interval '24 hours') as "runs24h",
+          where tenant_id = ${tenantId} and superseded_by_run_id is null and created_at >= now() - interval '24 hours') as "runs24h",
         (select count(*)::integer from runs
           where tenant_id = ${tenantId} and status = 'succeeded'
             and updated_at >= now() - interval '24 hours') as "successfulRuns24h",
@@ -808,13 +810,13 @@ export async function writeRuntimeCapacityAndTimeout(transaction: DatabaseTransa
 }
 
 function assertRuntimeConfiguration(input: UpdateRuntimeConfigurationInput) {
-  if (!['accepting', 'draining', 'disabled'].includes(input.schedulingStatus)) {
+  if (input.schedulingStatus !== undefined && !['accepting', 'draining', 'disabled'].includes(input.schedulingStatus)) {
     throw invalidRequest('Runtime 调度状态无效')
   }
 }
 
 function estimateTokens(value: string) { return Math.ceil([...value].length / 2) }
-const sessionStatusFilters = new Set(['queued', 'running', 'awaiting_approval', 'succeeded', 'failed', 'cancelled'])
+const sessionStatusFilters = new Set(['not_started', 'queued', 'running', 'awaiting_approval', 'succeeded', 'failed', 'cancelled'])
 const auditStatusFilters = new Set(['success', 'failed', 'blocked'])
 const auditCategoryFilters = new Set(['management', 'security', 'run', 'model', 'tool', 'artifact'])
 

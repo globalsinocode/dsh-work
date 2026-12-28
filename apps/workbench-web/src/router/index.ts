@@ -5,6 +5,7 @@ import { useAuthStore } from '@/stores/auth'
 import { setContainerTitle } from '@/container/dingtalk'
 import { handOffAgentChat, handOffAuthExpired, handOffChatList, handOffPasswordChange, isAndroidAppContainer } from '@/container/android'
 import { legacyToCollab } from './mode-routes'
+import { opensWithPrefill } from '@/utils/recommendation-prefill'
 
 const collabAgents = () => import('@/views/collab/CollabAgentsView.vue')
 const collabGroups = () => import('@/views/collab/CollabGroupsView.vue')
@@ -130,17 +131,20 @@ const router = createRouter({
   ],
 })
 
-router.beforeEach(async (to) => {
+router.beforeEach(async (to, from) => {
   // Android App 内登录与改密都在原生页面完成（移动端方案 M0）。
   if (isAndroidAppContainer() && (to.name === 'local-login' || to.name === 'change-password')) {
     if (to.name === 'local-login' ? handOffAuthExpired() : handOffPasswordChange()) return false
   }
   // Android App 里对话列表与 AI 同事单聊是原生页面（移动端方案 v0.1）：网页内跳往这两处时交给原生，网页停在原处。
-  // 带 conversation / skill 参数的列表地址要先在网页里解析成具体对话，不拦截。
+  // 带 conversation / skill 参数的列表地址要先在网页里解析成具体对话，不拦截；带着预填问题的单聊原生页面接收不了，
+  // 在网页里打开，之后在同一单聊里的跳转也留在网页（GC-S4）。
   if (isAndroidAppContainer()) {
     if (to.name === 'collab-agent-chat') {
+      const agentId = String(to.params.agentId ?? '')
       const session = typeof to.query.session === 'string' ? to.query.session : undefined
-      if (handOffAgentChat(String(to.params.agentId ?? ''), session)) return false
+      const inWeb = opensWithPrefill(agentId) || (from.name === to.name && from.params.agentId === agentId)
+      if (!inWeb && handOffAgentChat(agentId, session)) return false
     }
     if (to.name === 'collab-chats' && !to.query.conversation && !to.query.skill && handOffChatList()) return false
   }

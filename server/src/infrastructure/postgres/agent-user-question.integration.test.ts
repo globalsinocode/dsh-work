@@ -135,6 +135,6 @@ test('提问工具拒绝非员工个人对话的运行', async () => {
   const { manifest } = await runFor(source.versionId)
   await assert.rejects(
     questions.ask({ ...manifest, purpose: 'automation' } as RuntimeManifest, { questions: [{ id: 'a', question: '问题' }] }),
-    /只用于员工个人对话/,
+    /只用于员工发起的对话/,
   )
 })

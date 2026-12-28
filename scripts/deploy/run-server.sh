@@ -37,5 +37,12 @@ if [[ -z "${node_bin}" || ! -x "${node_bin}" ]]; then
   exit 1
 fi
 
+# A release that was killed while waiting for running tasks leaves scheduling paused; a starting server ends that wait.
+# After a power loss PostgreSQL may still be starting, hence the retries.
+# shellcheck source=release-drain.sh
+source "${current_release}/scripts/deploy/release-drain.sh"
+resume_runtime "${node_bin}" "${current_release}/server/dist/infrastructure/postgres/runtime-drain.js" \
+  "${deploy_root}/automation/state/release-drain" 30 || true
+
 cd "${current_release}"
 exec "${node_bin}" server/dist/main.js

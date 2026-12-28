@@ -16,6 +16,8 @@ export interface ProjectTaskScheduleSource {
 }
 
 const OWNER_LOCK_NAME = 'dsh-work-automation-trigger-sweep'
+/** 释放调度锁最多等这么久：数据库无响应时停机不能一直等。 */
+const OWNER_LOCK_RELEASE_TIMEOUT_MS = 3_000
 
 // 下游：调度失败只写结构化事件（稳定错误码 + 遮盖后的消息），不打印原始异常对象，避免把连接串、令牌等写进日志。
 function logStructuredEvent(event: string, fields: Record<string, unknown>): void {
@@ -75,7 +77,7 @@ export class AutomationTriggerSweep {
   private readonly agentRoutines?: AgentRoutineService
   private readonly projectTasks?: ProjectTaskScheduleSource
   private timer?: NodeJS.Timeout
-  /** 持锁会话：活性从连接池按 pid + backend_start 查 pg_locks，不在可能已断开的锁连接上发查询。 */
+  /** 持锁会话：活性从连接池按 pid + backend_start 查 pg_locks，锁连接本身只用来取锁和解锁。 */
   private owner?: OwnerSession
   private processing = false
   private closed = false
@@ -165,8 +167,7 @@ export class AutomationTriggerSweep {
    * 下一轮再试，不永久停止扫描。
    */
   private async regainOwnerLock(): Promise<boolean> {
-    // 不要 release() 已断开的锁连接：postgres.js 在连接关闭时已把它收回连接池，
-    // 再 release 会把没有 socket 的连接放回可用队列，下一条查询会抛错。
+    // 已断开的锁连接不用 release()：postgres.js 在连接关闭时已把它收回连接池。
     this.owner = undefined
     try {
       const owner = await this.acquireOwnerLock()
@@ -175,8 +176,7 @@ export class AutomationTriggerSweep {
         return false
       }
       if (this.closed) {
-        await owner.connection`select pg_advisory_unlock_all()`.catch(() => undefined)
-        await owner.connection.release()
+        await this.releaseOwnerLock(owner)
         return false
       }
       this.owner = owner
@@ -192,10 +192,10 @@ export class AutomationTriggerSweep {
    * 调度锁活性检查：锁绑定在 ReservedSql 会话上，连接断开时 PG 已释放锁而本进程
    * 无从感知——每轮 tick 探活，锁已不在即重新竞争（regainOwnerLock），竞争不到就
    * 不扫描，避免与新的持锁实例形成双调度者。
-   * - 不在锁连接上发查询：postgres.js 的保留连接断开后再执行查询，会在 setImmediate
-   *   里对已置空的 socket 写入而抛出无法捕获的异常（进程崩溃、Promise 永不结束）；
-   *   若连接池恰好重连了这条连接，查询还会落在不持锁的新会话上而误报仍持锁。
-   *   因此从连接池查 pg_locks；pid 与 backend_start 一起匹配，pid 被复用给别的会话时不会误判。
+   * - 从连接池查 pg_locks，不在锁连接上发查询：未打补丁的 postgres.js 在已断开的保留连接上查询会让进程
+   *   崩溃，或落到不持锁的新会话上而误报仍持锁。现有补丁（patches/postgres@3.4.9.patch）已让这类查询以
+   *   连接中断失败（releaseOwnerLock 依赖这一点），探活仍不依赖它。pid 与 backend_start 一起匹配，pid 被
+   *   复用给别的会话时不会误判。
    * - 查询出错（连接池打满、超时、数据库短暂不可用）返回 unknown 而不是 lost：此时锁很可能
    *   仍在本进程的锁连接上，若当成丢锁去重新竞争，新会话会被自己的旧会话挡住，此后每轮都按
    *   “他人持锁”跳过，扫描永久停止。
@@ -226,6 +226,8 @@ export class AutomationTriggerSweep {
   /** 每轮扫描前确认调度所有权；返回 false 表示本轮不扫描。 */
   private async ensureOwnerLock(): Promise<boolean> {
     const state = this.owner ? await this.verifyOwnerLock(this.owner) : 'lost'
+    // 检查期间已开始停机：锁由 close() 释放，不能再当成丢锁去重新竞争。
+    if (this.closed) return false
     if (state === 'held') return true
     if (state === 'unknown') {
       console.warn('automation trigger sweep cannot confirm the owner lock; skipping this pass')
@@ -304,32 +306,34 @@ export class AutomationTriggerSweep {
     this.timer = undefined
     const owner = this.owner
     this.owner = undefined
-    if (!owner) return
-    const state = await this.verifyOwnerLock(owner)
-    if (state === 'lost') {
-      // 锁连接已断开，锁随会话消亡；不能再碰这条连接（见 verifyOwnerLock），postgres.js 已把它收回连接池。
-      return
-    }
-    if (state === 'unknown') {
-      // 无法确认锁连接是否还活着：在已断开的连接上发查询会让进程崩溃，把仍持锁的连接
-      // 归还连接池又会把锁泄漏给池化会话。两者都不做，连接保持保留状态：进程退出时
-      // database.end() 关闭全部连接（含保留连接），PG 随会话释放锁。
-      console.warn('automation trigger sweep closed without confirming the owner lock; it is released when the database pool ends')
-      return
-    }
-    // 确认持锁后立即在锁连接上解锁，中间不让出事件循环：postgres.js 在同一轮微任务里
-    // 写入，此时 socket 尚未被关闭事件置空；写入后若连接才断开，postgres.js 会撤销待写
-    // 并以 CONNECTION_CLOSED 拒绝查询，由 catch 接住。残余窗口：本进程在收到“仍持锁”
-    // 的查询结果之前已先处理了锁连接的关闭事件（两条连接上的事件先后不保证），这需要锁
-    // 会话恰在这次查询返回与结果被读取之间被终止，postgres.js 不暴露保留连接的状态，无法再缩小。
+    if (owner) await this.releaseOwnerLock(owner)
+  }
+
+  /**
+   * 释放调度锁并把连接归还连接池。直接在锁连接上解锁，不先经连接池确认是否仍持锁：连接池占满或数据库
+   * 短暂不可用时确认不了，而保留连接不归还，database.end() 就会一直等它。
+   * - 解锁成功才归还：一次释放本会话累计持有的全部 advisory lock，防止任何重入计数残留把锁泄漏给池化会话。
+   * - 解锁失败不归还：会话已断开时锁随之消亡，连接由 postgres.js 收回；会话仍在时锁可能还在，由停机流程
+   *   限时结束连接池（main.ts）来断开会话。
+   * - 超时只是不再等待：之后若解锁成功，连接仍会归还；一直没有回应时，同样由停机流程断开会话。
+   */
+  private async releaseOwnerLock({ connection }: OwnerSession): Promise<void> {
+    let timer: NodeJS.Timeout | undefined
+    const timedOut = new Promise<never>((_, reject) => {
+      timer = setTimeout(
+        () => reject(new Error(`no response within ${OWNER_LOCK_RELEASE_TIMEOUT_MS} ms`)),
+        OWNER_LOCK_RELEASE_TIMEOUT_MS,
+      )
+    })
     try {
-      // 一次释放本会话累计持有的全部 advisory lock，再归还连接——防止
-      // 任何重入计数残留把锁泄漏给池化会话。
-      await owner.connection`select pg_advisory_unlock_all()`
-    } catch {
-      // 解锁时连接断开：锁同样随会话消亡，连接已由 postgres.js 收回，不再归还。
-      return
+      await Promise.race([
+        connection`select pg_advisory_unlock_all()`.then(() => connection.release()),
+        timedOut,
+      ])
+    } catch (error) {
+      console.warn('automation trigger sweep could not release the owner lock; it is released when its database session ends', error)
+    } finally {
+      clearTimeout(timer)
     }
-    await owner.connection.release()
   }
 }

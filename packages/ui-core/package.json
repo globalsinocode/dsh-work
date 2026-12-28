@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./legacy-browser": "./src/legacy-browser.ts",
     "./base.css": "./src/styles/base.css",
     "./tokens.css": "./src/styles/tokens.css"
   },

@@ -5,7 +5,7 @@ import { inspectDocumentRetrieval, invalidateDocumentRetrieval } from './documen
 
 import type { DatabaseClient, DatabaseTransaction } from '../../infrastructure/postgres/database.ts'
 import type { AuditTrail } from '../../domain/audit-trail.ts'
-import { accessDenied, dependencyUnavailable, invalidRequest, notFound, stateConflict } from '../../domain/request-errors.ts'
+import { accessDenied, dependencyUnavailable, invalidRequest, notFound, RequestError, stateConflict } from '../../domain/request-errors.ts'
 import { knowledgeLevelOf, visibleBaseIdsSql, type KnowledgeLevel } from './knowledge-access.ts'
 import {
   maxKnowledgeTreeDepth,
@@ -505,7 +505,7 @@ export class PostgresKnowledgeBaseService implements KnowledgeBaseService {
     // 只返回文本类预览（纯文本、HTML、Markdown、JSON），按纯文本显示，不在员工端渲染 HTML；
     // 其他类型（如原始 PDF、Office 二进制）不做预览，提示下载查看。
     if (!/^(text\/|application\/(json|xml|markdown))/i.test(file.mimeType)) {
-      throw invalidRequest('该文件暂不支持在线预览，请下载查看')
+      throw new RequestError(422, 'preview_unsupported', '该文件暂不支持在线预览，请下载查看', '下载原文件查看。')
     }
     const truncated = file.bytes.length > maxPreviewBytes
     return { text: file.bytes.subarray(0, maxPreviewBytes).toString('utf8'), truncated }

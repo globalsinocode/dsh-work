@@ -43,14 +43,6 @@ export interface AgentSpec {
 
 export type AgentModelRequirement = 'long-context' | 'structured-output'
 
-export const AGENT_MODEL_REQUIREMENTS: readonly AgentModelRequirement[] = ['long-context', 'structured-output']
-
-export const AGENT_SPEC_LIMITS_DEFAULT: AgentSpecLimits = {
-  timeoutSeconds: 300,
-  maxToolCalls: 20,
-  maxOutputBytes: 65536,
-}
-
 /** 与包 Schema 及配置入口共用同一组边界，避免两处口径漂移。 */
 export const AGENT_SPEC_BOUNDS = {
   name: { min: 2, max: 40 },

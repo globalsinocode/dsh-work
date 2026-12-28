@@ -6,7 +6,8 @@ import { nameValue } from './workspace-activity-copy'
  *
  * 建群、添加成员、添加 Agent 这三种系统消息，在中间没有其他条目、操作人相同、
  * 且与该组第一条相隔不超过 5 分钟时合为一行，如
- * “林岚 创建了群组，添加了 周航、林夕 和 规划助手 等 3 个 Agent”。其他种类各占一行。
+ * “林岚 创建了群组，添加了 周航、林夕 和 群助手 等 3 个 Agent”。其他种类各占一行；写明自动回复的
+ * “群助手 加入了群组”也单独一行（GC-S5）。
  */
 export type SystemTimelineItem = Extract<WorkspaceTimelineItem, { kind: 'system' }>
 
@@ -19,9 +20,13 @@ function actorKey(item: SystemTimelineItem) {
   return item.actorId ? `id:${item.actorId}` : `name:${item.actorName}`
 }
 
+function isMergeable(item: SystemTimelineItem) {
+  return MERGEABLE_KINDS.has(item.activityKind) && !item.safeMetadata['autoReplyMode']
+}
+
 /** `next` 能否并入以 `first` 开头的一组（调用方保证两者之间没有其他条目）。 */
 export function joinsSystemGroup(first: SystemTimelineItem, next: SystemTimelineItem): boolean {
-  if (!MERGEABLE_KINDS.has(first.activityKind) || !MERGEABLE_KINDS.has(next.activityKind)) return false
+  if (!isMergeable(first) || !isMergeable(next)) return false
   if (actorKey(first) !== actorKey(next)) return false
   const gap = Date.parse(next.at) - Date.parse(first.at)
   return Number.isFinite(gap) && gap >= 0 && gap <= MERGE_WINDOW_MS

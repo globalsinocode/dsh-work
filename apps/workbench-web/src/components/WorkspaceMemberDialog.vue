@@ -9,6 +9,7 @@ import type {
   WorkspaceMember,
 } from '@/types/domain'
 import { notifyActionFailure } from '@/utils/feedback'
+import { knowledgePauseNotice } from '@/utils/knowledge-pause'
 
 const props = withDefaults(
   defineProps<{
@@ -137,6 +138,16 @@ async function addEmployee(candidateUserId: string) {
   const gen = dialogGeneration
   addingEmployee.value = candidateUserId
   try {
+    // 会因此暂停检索的知识库在加入前列出（GC-S4），仍可继续添加。
+    const notice = await knowledgePauseNotice(workspaceId, [candidateUserId])
+    if (notice) {
+      try {
+        await ElMessageBox.confirm(notice, '添加成员', { confirmButtonText: '添加', cancelButtonText: '取消', type: 'warning' })
+      } catch {
+        return
+      }
+    }
+    if (!generationAlive(gen) || props.workspaceId !== workspaceId) return
     await workbenchApi.addWorkspaceMember(workspaceId, { userId: candidateUserId, role: 'member' })
     if (!generationAlive(gen) || props.workspaceId !== workspaceId) return
     ElMessage.success('已添加员工成员')

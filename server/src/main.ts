@@ -5,6 +5,7 @@ import { createServer } from 'node:http'
 import { fileURLToPath } from 'node:url'
 import { resolve } from 'node:path'
 
+import { registerAgentModelRoutes } from './http/admin/agent-model-routes.ts'
 import { registerAgentRoutes } from './http/admin/agent-routes.ts'
 import { PostgresAgentAccessService } from './modules/agent/agent-access-service.ts'
 import { registerSkillRoutes } from './http/admin/skill-routes.ts'
@@ -27,6 +28,7 @@ import { Router, envelope, httpResult } from './http/router.ts'
 import { registerConversationRoutes } from './http/workbench/conversation-routes.ts'
 import { registerContentRoutes } from './http/workbench/content-routes.ts'
 import { registerSkillCategoryRoutes } from './http/skill-category-routes.ts'
+import { registerGroupAutoReplyRoutes } from './http/workbench/group-auto-reply-routes.ts'
 import { registerWorkspaceLifecycleRoutes } from './http/workbench/workspace-lifecycle-routes.ts'
 import { registerWorkspaceActivityRoutes } from './http/workbench/workspace-activity-routes.ts'
 import { registerWorkspaceUsageRoutes } from './http/workbench/workspace-usage-routes.ts'
@@ -45,6 +47,7 @@ import { registerUserNotificationRoutes } from './http/workbench/user-notificati
 import { registerAppShortcutRoutes } from './http/workbench/app-shortcut-routes.ts'
 import { PostgresAppShortcutService } from './modules/workbench/application/postgres-app-shortcut-service.ts'
 import { registerKnowledgeRoutes } from './http/workbench/knowledge-routes.ts'
+import { registerWorkspaceKnowledgeRoutes } from './http/workbench/workspace-knowledge-routes.ts'
 import { registerKnowledgeAdminRoutes } from './http/admin/knowledge-admin-routes.ts'
 import { registerSpeechAdminRoutes } from './http/admin/speech-admin-routes.ts'
 import { PostgresSpeechSettings } from './modules/speech/speech-settings.ts'
@@ -85,8 +88,6 @@ import { DshAcpRuntimeAdapter, resolveMcpInspectionTimeoutMs } from './modules/r
 import { authorizationToolProbeTimeoutMs, resolveAuthorizationCheckTimeoutMs } from './modules/runtime/authorization-check.ts'
 import { CapabilityGuardedRuntime, UnavailableRuntime, ExecutionCapabilityUnavailableError, probeExecutionCapability, type CapabilityState } from './modules/runtime/execution-capabilities.ts'
 import type { AgentRuntimePort } from './modules/runtime/runtime-types.ts'
-import { ContainerExecutor } from './modules/runtime/container-executor.ts'
-import { DockerExecutionBackend } from './modules/runtime/docker-execution-backend.ts'
 import { AttemptExecutionContainers, removedExecutionSettingWarnings } from './modules/runtime/attempt-execution-containers.ts'
 import { startExecutionContainers } from './modules/runtime/execution-container-startup.ts'
 import { freeSpace } from './modules/runtime/workspace-usage.ts'
@@ -108,8 +109,10 @@ import {
   type DshRuntimeInstallation,
 } from './modules/runtime/dsh-runtime-installation.ts'
 import { PostgresContentService } from './modules/workbench/application/postgres-content-service.ts'
-import { ContainerArtifactTextExtractor } from './modules/workbench/application/container-artifact-text-extractor.ts'
+import { createTextExtractor } from './modules/workbench/application/extraction-container.ts'
 import { PostgresWorkspaceMemberService } from './modules/workbench/application/postgres-workspace-member-service.ts'
+import { PostgresAutoReplySettingsService } from './modules/workbench/application/postgres-auto-reply-settings-service.ts'
+import { PostgresGroupAutoReplyService } from './modules/workbench/application/postgres-group-auto-reply-service.ts'
 import { PostgresWorkspaceLifecycleService } from './modules/workbench/application/postgres-workspace-lifecycle-service.ts'
 import { PostgresWorkspaceAgentMemberService } from './modules/workbench/application/postgres-workspace-agent-member-service.ts'
 import { PostgresProjectService } from './modules/workbench/application/postgres-project-service.ts'
@@ -152,6 +155,7 @@ import { WeKnoraKnowledgeProvider } from './modules/knowledge/weknora-knowledge-
 import { PostgresKnowledgeBaseService } from './modules/knowledge/postgres-knowledge-base-service.ts'
 import { PostgresKnowledgeConnection } from './modules/knowledge/knowledge-connection.ts'
 import { PostgresKnowledgeRetrievalMonitor } from './modules/knowledge/postgres-knowledge-retrieval-monitor.ts'
+import { PostgresWorkspaceKnowledgeService } from './modules/knowledge/postgres-workspace-knowledge-service.ts'
 import { PostgresKnowledgeAdminService } from './modules/knowledge/postgres-knowledge-admin-service.ts'
 import { PostgresAuthorizationService } from './modules/authorization/postgres-authorization-service.ts'
 import { PostgresAutomationRepository } from './modules/automation/postgres-automation-repository.ts'
@@ -173,6 +177,7 @@ import { RequestError, invalidRequest } from './domain/request-errors.ts'
 import { LocalObjectStorage } from './infrastructure/storage/local-object-storage.ts'
 import { validateRequestOrigin } from './modules/identity/request-security.ts'
 import { PostgresErrorRecordsService } from './modules/observability/postgres-error-records-service.ts'
+import { closeInOrder, startShutdownDeadlines } from './shutdown.ts'
 import { installProcessFailureHandlers, mcpOAuthFailureRecord, serverFailureRecord, speechFailureRecord } from './modules/observability/server-failure-records.ts'
 import { runtimeFailureRecord } from './modules/observability/runtime-failure-records.ts'
 import { createSourceMapStackResolver } from './modules/observability/source-map-resolver.ts'
@@ -181,6 +186,9 @@ import { registerMobileAppRoutes } from './http/mobile-app-routes.ts'
 import { AndroidReleaseStore, AndroidReleaseSync } from './modules/mobile-app/android-releases.ts'
 import { registerErrorRecordsRoutes } from './http/admin/error-records-routes.ts'
 import { registerPlatformConfigRoutes } from './http/admin/platform-config-routes.ts'
+import { registerAgentGlobalRulesRoutes } from './http/admin/agent-global-rules-routes.ts'
+import { PostgresAgentGlobalRulesService } from './modules/agent/postgres-agent-global-rules-service.ts'
+import { inspectSavedText } from './modules/data-protection/data-protection-masking.ts'
 import { registerEgressAllowlistRoutes } from './http/admin/egress-allowlist-routes.ts'
 import { PostgresEgressAllowlistService } from './modules/egress/postgres-egress-allowlist-service.ts'
 import type { ExecutionEgress } from './modules/runtime/execution-egress-network.ts'
@@ -200,6 +208,8 @@ const releaseVersion = serverPackage.releaseVersion ?? null
 const host = process.env.DSH_WORK_SERVER_HOST ?? '127.0.0.1'
 /** 停机时进行中的普通请求的宽限；之后强制断开剩余连接（主要是 SSE 长连接），让收尾得以执行。 */
 const SHUTDOWN_CONNECTION_GRACE_MS = 2_000
+/** 最后一步等待连接池结束的上限；之后强制断开。仍有查询未完成或连接未归还时，end() 不限时会一直等。 */
+const SHUTDOWN_DATABASE_TIMEOUT_SECONDS = 5
 
 async function start() {
   const databaseUrl = process.env.DSH_WORK_DATABASE_URL
@@ -448,32 +458,26 @@ async function start() {
     ? new ExecutionContainerPythonRunner(attemptContainers)
     : null
   if (containerPythonRunner) pythonCapability = { status: 'available' }
-  // 执行隔离 2b-3：二进制成果的解析文本只在一次性容器中生成（执行镜像、Python 沙箱姿态、独立的 2 个槽位）。
-  // 解析容器启动失败时不解析，二进制成果仍可发布，只是没有解析文本。
-  let extractionExecutor: ContainerExecutor | null = null
-  if (attemptContainers) {
-    const containers = attemptContainers
-    try {
-      const executor = new ContainerExecutor(new DockerExecutionBackend(), { pythonImage: containers.image, maxContainers: 2 })
-      await executor.preflight()
-      executor.startMaintenance()
-      extractionExecutor = executor
-    } catch (error) {
-      console.warn(`artifact text extraction unavailable: ${redactSensitiveText(error instanceof Error ? error.message : String(error)).slice(0, 500)}`)
-    }
-  }
+  // Office 与 PDF 的解析文本只在一次性容器中生成（附件解析方案 4.1）。上传与成果各有 2 个槽位，互不争抢；
+  // 容器不可用时上传提示稍后重试，成果照常发布但没有解析文本，恢复后无需重启。
+  // 上传的扫描件另用一个识别容器，一次一份（4.8）；成果不识别。
+  const createExtractor = (workDirectory: string, recognizeScans = false) => createTextExtractor({
+    image: process.env.DSH_WORK_EXECUTION_IMAGE,
+    scriptRoot: resolve(projectRoot, 'server/config/execution'),
+    workRoot: resolve(dataRoot, workDirectory),
+    maxContainers: 2,
+    recognizeScans,
+  })
+  const uploadTextExtractor = createExtractor('upload-extraction', true)
+  const artifactTextExtractor = createExtractor('artifact-extraction')
+  void uploadTextExtractor.available()
   const conversations = new PostgresConversationRepository(database)
   const authorization = new PostgresAuthorizationService(database, {
     knownBuiltinSkill: builtinSkills.isKnown,
   })
   const content = new PostgresContentService(database, new LocalObjectStorage(resolve(dataRoot, 'storage')), authorization, undefined, undefined, {
-    artifactTextExtractor: extractionExecutor && attemptContainers
-      ? new ContainerArtifactTextExtractor(extractionExecutor, {
-          user: attemptContainers.user,
-          scriptRoot: resolve(projectRoot, 'server/config/execution'),
-          workRoot: resolve(dataRoot, 'artifact-extraction'),
-        })
-      : undefined,
+    artifactTextExtractor,
+    uploadTextExtractor,
   })
   const runs = new PostgresRunRepository(database)
   const tasks = new PostgresTaskRepository(database)
@@ -512,9 +516,11 @@ async function start() {
   const inputPolicy = new DataProtectionInputPreflight({
     store: dataProtectionStore,
     tenantId,
-    routeTrustLevel: async () => (await modelGovernanceForPolicy.resolveDefaultRoute()).trustLevel,
+    routeTrustLevel: () => modelGovernanceForPolicy.strictestTrustLevel(),
     onError: message => { console.warn(message) },
   })
+  const globalRules = new PostgresAgentGlobalRulesService(database, async text => inspectSavedText(text, await dataProtectionStore.loadPolicy(tenantId)))
+  registerAgentGlobalRulesRoutes(router, globalRules)
   // 未配置主密钥时外部厂商的请求失败即关闭（数据防护方案 5.6.2）。
   const modelGatewayDataProtection = new DataProtectionService(
     dataProtectionStore,
@@ -608,9 +614,11 @@ async function start() {
     knowledgeSearchTool: async (input, manifest, callNumber, signal) => {
       const provider = runtimePorts.require('knowledge')
       if (!provider.searchForTool) throw new Error('企业知识检索服务尚未就绪')
-      if (!manifest.session_id || !manifest.agent_version_id) throw new Error('知识检索工具只用于员工个人对话')
+      if (!manifest.session_id || !manifest.agent_version_id) throw new Error('知识检索工具只用于员工发起的对话')
       return provider.searchForTool({
         runId: manifest.run_id, attemptId: manifest.attempt_id, sessionId: manifest.session_id,
+        // 群聊的范围是群里添加的知识库，每次重新核对在职成员是否都能看（GC-S4）。
+        ...(manifest.group_context && manifest.workspace_id ? { workspaceId: manifest.workspace_id } : {}),
         userId: manifest.user_context.user_id, agentVersionId: manifest.agent_version_id, traceId: manifest.trace_id ?? `trace-${manifest.run_id}`,
         query: String(input['query'] ?? ''),
         ...(Array.isArray(input['knowledgeBaseNames']) ? { knowledgeBaseNames: input['knowledgeBaseNames'] as string[] } : {}),
@@ -784,8 +792,10 @@ async function start() {
   // 项目空间 S1：任务线程端口供编排使用，编排构造后再接回启动执行能力。
   const projects = new PostgresProjectService(database, workspaceAgentMembers)
   runtimePorts.provide('projectTaskTools', new ProjectTaskTools(projects, database))
-  conversations.setRecommendationReader(runtimePorts.provide('agentRecommendations', new AgentRecommendationService(database, agents, authorization)))
-  conversations.setUserQuestionReader(runtimePorts.provide('userQuestions', new AgentUserQuestionService(database)))
+  const agentRecommendations = runtimePorts.provide('agentRecommendations', new AgentRecommendationService(database, agents, authorization))
+  conversations.setRecommendationReader(agentRecommendations)
+  const agentQuestions = runtimePorts.provide('userQuestions', new AgentUserQuestionService(database))
+  conversations.setUserQuestionReader(agentQuestions)
   conversations.setPlanReader(runtimePorts.provide('plans', new AgentPlanService(database)))
   // MCP 员工个人授权：用户中心“已连接的应用”与回答下方的跳过列表。
   const mcpUserConnections = new PostgresMcpUserConnectionService(database, userId => listAgentMcpUsage(database, userId), credentialSecrets, operations, {}, mcpOAuth)
@@ -796,6 +806,7 @@ async function start() {
   conversations.setMcpSkipReader(mcpUserConnections)
   // AG-03：仓库先建，orchestration 的执行前复核用它反查任务状态（暂停/停用兜底）。
   const automationRepository = new PostgresAutomationRepository(database)
+  const autoReplies = new PostgresGroupAutoReplyService(database, { idleWaitMinutes: () => platformSettings.get('auto_reply.idle_wait_minutes') })
   const orchestration = runtimePorts.provide('orchestration', new RunOrchestrationService(
     runs,
     conversations,
@@ -809,6 +820,9 @@ async function start() {
     // TW-10：团队会话 @Agent 触发经成员关联解析固定版本。
     {
       agentMembers: workspaceAgentMembers,
+      agentQuestions,
+      agentRecommendations,
+      autoReplies,
       automationMaxConcurrent: () => platformSettings.get('automation.max_concurrent'),
       automationStatusLookup: runId => automationRepository.automationStatusForRun(runId),
       // 领取后、恢复前与每次工具调用时复核 MCP 连接仍有效。
@@ -820,6 +834,7 @@ async function start() {
       projectTasks: projects,
       timezone: resolvePlatformTimezone(process.env.DSH_WORK_TIMEZONE),
       builtinSkills,
+      globalRules,
       // MR-S3：运行结束时按模型网关的逐次请求记录写入用量（实际模型、请求次数、缓存读写）。
       inputPolicy,
       ...(modelGateway ? { modelUsage: new ModelGatewayUsageMeter(new PostgresModelGatewayRequestLog(database)) } : {}),
@@ -879,7 +894,7 @@ async function start() {
     workspaceSweep = setInterval(sweepWorkspaces, 6 * 60 * 60 * 1000)
     workspaceSweep.unref()
   }
-  if (restartRecovery.failed > 0 || restartRecovery.resumedQueued > 0) {
+  if (restartRecovery.failed > 0 || restartRecovery.settled > 0 || restartRecovery.resumedQueued > 0) {
     console.warn('service restart recovery completed', restartRecovery)
   }
   const assistantRecovery = await assistantService.recoverInterruptedActions()
@@ -911,6 +926,7 @@ async function start() {
     database, automationRepository, automationService, defaultAutomationConfig, agentRoutineService, projects,
   )
   await automationSweep.start()
+  orchestration.startAutoReplies()
   registerAutomationRoutes(router, automationService)
   registerAgentRoutineRoutes(router, agentRoutineService)
   registerAgentRoutineRecipientRoutes(router, agentRoutineService)
@@ -918,11 +934,12 @@ async function start() {
   registerTaskOperationAdminRoutes(router, tasks, authorization)
   registerPersistentApprovalRoutes(router, persistentWait, authorization)
   registerAdminExperienceIterationRoutes(router, controlledMemory, authorization)
-  registerConversationRoutes(router, conversations, orchestration, runs, agents, authorization, operations, skills, workspaceAgentMembers)
+  registerConversationRoutes(router, conversations, orchestration, runs, agents, authorization, operations, skills, workspaceAgentMembers, autoReplies)
   registerContentRoutes(router, content, authorization, workspaceAgentMembers)
   registerSkillCategoryRoutes(router)
   registerWorkspaceMemberRoutes(router, workspaceMembers, authorization)
   registerWorkspaceLifecycleRoutes(router, workspaceLifecycle, authorization)
+  registerGroupAutoReplyRoutes(router, new PostgresAutoReplySettingsService(database, () => orchestration.wakeAutoReplies()), autoReplies, authorization)
   registerWorkspaceActivityRoutes(router, workspaceActivity, authorization)
   registerDingTalkBindingRoutes(router, new PostgresDingTalkSelfBindingService(database, dingtalkSettings))
   registerMcpConnectionRoutes(router, mcpUserConnections, mcpAuthorizations)
@@ -937,6 +954,7 @@ async function start() {
   const appShortcuts = runtimePorts.provide('appShortcuts', new PostgresAppShortcutService(database))
   registerAppShortcutRoutes(router, appShortcuts, authorization)
   registerKnowledgeRoutes(router, knowledgeBases, authorization)
+  registerWorkspaceKnowledgeRoutes(router, new PostgresWorkspaceKnowledgeService(database, operations, knowledgeConnection), authorization)
   registerKnowledgeAdminRoutes(router, knowledgeAdmin)
   // 员工端语音输入（语音输入方案 4.2）：连接设置在「模型治理 → 语音识别」，API Key 以 DSH_CREDENTIAL_MASTER_KEY 加密入库；
   // DSH_WORK_SPEECH_* 只在管理员保存 API Key 之前提供初始连接（总开关默认开启，填了 Key 即生效）。
@@ -978,7 +996,7 @@ async function start() {
   purgeNotifications()
   notificationRetentionSweep = setInterval(purgeNotifications, 24 * 60 * 60 * 1000)
   notificationRetentionSweep.unref()
-  registerWorkspaceTimelineRoutes(router, new PostgresWorkspaceTimelineService(database, new PostgresWorkspaceService(database)), authorization)
+  registerWorkspaceTimelineRoutes(router, new PostgresWorkspaceTimelineService(database, new PostgresWorkspaceService(database), agentQuestions, agentRecommendations, autoReplies), authorization)
   registerWorkspaceUsageRoutes(router, workspaceUsage, authorization)
   registerWorkspaceAgentMemberRoutes(router, workspaceAgentMembers, authorization)
   registerProjectRoutes(router, projects, authorization)
@@ -986,6 +1004,7 @@ async function start() {
   registerDataProtectionRoutes(router, new PostgresDataProtectionAdminService(database, resolvePlatformTimezone(process.env.DSH_WORK_TIMEZONE)), 'postgres', authorization)
   registerModelUsageRoutes(router, new PostgresModelUsageService(database, resolvePlatformTimezone(process.env.DSH_WORK_TIMEZONE)))
   registerAgentRoutes(router, agents, new PostgresAgentAccessService(database))
+  registerAgentModelRoutes(router, modelGovernanceForPolicy, authorization)
   const agentValidation = new PostgresAgentValidationService(database, agents, skills, orchestration, mcpService)
   // 启动收敛：重启前尚未取得 Run 的验证案例标为“服务重启中断”，可单独重跑；
   // 已在运行的案例 Run 由重启恢复收敛，读取验证时折叠为同一状态。
@@ -1059,6 +1078,7 @@ async function start() {
         dsh: { status: dshCapability.status },
         python: { status: pythonCapability.status },
         executionContainer: { status: await executionContainerStatus(), ...((await executionDiskLow()) ? { diskLow: true } : {}) },
+        fileExtraction: { status: await uploadTextExtractor.available() ? 'available' : 'unavailable' },
       },
       dshRuntime: {
         status: executionRuntime ? (await executionRuntime.health()).status : dshInstallation ? 'connected' : 'not-configured',
@@ -1082,31 +1102,31 @@ async function start() {
   })
 
   const shutdown = async () => {
+    startShutdownDeadlines(database)
     // 已升级的 WebSocket 不会被 closeAllConnections() 断开，也会让 server.close() 的回调一直等：先关语音会话（最多 1 秒）。
     await Promise.race([speechStream.closeAll(), new Promise(resolve => setTimeout(resolve, 1_000).unref())])
       .catch(error => console.error('speech shutdown failed', error instanceof Error ? error.message : 'unknown'))
     server.close(() => {
-      void (async () => {
-        if (dingtalkDepartureTimer) clearInterval(dingtalkDepartureTimer)
-        if (memoryProposalSweep) clearInterval(memoryProposalSweep)
-        if (notificationRetentionSweep) clearInterval(notificationRetentionSweep)
-        await promptEnhancementMaintenance?.close()
-        await notificationRetentionRun
-        await knowledgeRetrievalMonitor.close()
-        clearInterval(errorRetentionSweep)
-        if (androidReleaseSync) clearInterval(androidReleaseSync)
-        await errorRetentionRun
-        if (workspaceSweep) clearInterval(workspaceSweep)
-        if (automationSweep) await automationSweep.close()
-        if (revocationSweep) await revocationSweep.close()
-        persistentWait?.close()
-        await orchestration.close()
-        await modelGateway?.stop()
-        extractionExecutor?.close()
-        attemptContainers?.close()
-        await database.end()
-        process.exit(0)
-      })()
+      for (const timer of [
+        dingtalkDepartureTimer, memoryProposalSweep, notificationRetentionSweep, errorRetentionSweep, androidReleaseSync, workspaceSweep,
+      ]) if (timer) clearInterval(timer)
+      void closeInOrder([
+        ['automation sweep', () => automationSweep?.close()],
+        ['revocation sweep', () => revocationSweep?.close()],
+        ['persistent wait', () => persistentWait?.close()],
+        ['orchestration', () => orchestration.close()],
+        ['model gateway', () => modelGateway?.stop()],
+        ['upload extraction', () => uploadTextExtractor.close()],
+        ['artifact extraction', () => artifactTextExtractor.close()],
+        ['attempt containers', () => attemptContainers?.close()],
+        // 检索观测由执行中的任务写入，排在任务之后。
+        ['knowledge retrieval monitor', () => knowledgeRetrievalMonitor.close()],
+        // 过期数据清理可能很久，排在执行中的任务之后，不耽误任务写入终态。
+        ['prompt enhancement maintenance', () => promptEnhancementMaintenance?.close()],
+        ['notification retention', () => notificationRetentionRun],
+        ['error record retention', () => errorRetentionRun],
+        ['database', () => database.end({ timeout: SHUTDOWN_DATABASE_TIMEOUT_SECONDS })],
+      ]).then(() => process.exit(0))
     })
     // server.close() 只在所有连接结束后回调，而实时推送（SSE）长连接不会自己结束：只要有人开着页面，
     // 上面的收尾就不会执行，直到 launchd 超时强杀。空闲连接立即关闭，给进行中的普通请求留宽限后强制断开。

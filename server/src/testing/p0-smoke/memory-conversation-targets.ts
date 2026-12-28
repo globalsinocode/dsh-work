@@ -197,6 +197,7 @@ export class MemoryConversationTargetStore implements ConversationTargetStore {
         unreadCount: unread(key),
         muted: false,
         mentioned: isGroup && mentioned(workspace.id),
+        agentNotice: false,
         hasActiveRun: !isGroup && tasks.some(item => item.workspaceId === task.workspaceId
           && agentIdOf(item.agentVersion) === id && ['queued', 'running', 'awaiting_approval'].includes(item.status)),
         order: index,
@@ -209,6 +210,7 @@ export class MemoryConversationTargetStore implements ConversationTargetStore {
         avatarNames: workspace.members.slice(0, 4), lastMessage: null,
         lastActiveAt: syntheticTime(tasks.length + targets.size), available: true, unreadCount: 0, muted: false,
         mentioned: mentioned(workspace.id),
+        agentNotice: false,
         hasActiveRun: false,
         order: tasks.length + targets.size,
       })

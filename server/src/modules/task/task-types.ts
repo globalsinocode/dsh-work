@@ -73,6 +73,12 @@ export interface RegisterTaskOperationInput {
   receipt?: JsonObject
 }
 
+/**
+ * 管理员核对后登记的操作，回执中由服务端写入的标记。重试只拦截“核对为已生效”的操作：
+ * 工具自己正常完成的写入不拦，否则写入成功后超时的运行都不能重试。
+ */
+export const RECONCILED_RECEIPT_KEY = 'reconciled'
+
 export interface ResolveTaskOperationInput {
   tenantId: string
   operationId: string

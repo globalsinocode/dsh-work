@@ -3,19 +3,27 @@ import type { ModelGovernanceRepository } from './model-governance-repository.ts
 import { isValidModelKey } from '../../domain/model-key.ts'
 import {
   creatableProviderTypes,
+  isSelectableModel,
   providerTrustLevels,
+  type AgentModelOption,
+  type AgentModelSetting,
   type CreateModelRouteInput,
   type CreateProviderInput,
   type CreateProviderModelInput,
   type DeleteProviderModelInput,
+  type ModelProvider,
   type UpdateProviderModelCapabilitiesInput,
   type ProviderStatus,
+  type ProviderTrustLevel,
+  type SetAgentModelInput,
   type SetProviderApiKeyInput,
   type SetProviderModelStatusInput,
   type UpdateModelRouteInput,
   type UpdateProviderInput,
 } from './model-types.ts'
 import { dependencyUnavailable, invalidRequest, notFound, stateConflict } from '../../domain/request-errors.ts'
+import { supportsDeepSeekWebSearch } from '../../domain/deepseek-official.ts'
+import { supportsImageInput } from '../../domain/model-capabilities.ts'
 import type { ProviderModelCatalogPort } from './provider-model-catalog.ts'
 
 const keyPattern = /^[a-z][a-z0-9-]{2,47}$/
@@ -147,17 +155,73 @@ export class ModelGovernanceService {
 
   async resolveDefaultRoute(requirements: readonly string[] = []) {
     const route = await this.repository.resolveDefaultRoute(this.tenantId)
-    const missing = requirements.filter(requirement => !route.modelCapabilities.includes(requirement))
-    if (missing.length) throw new ModelCapabilityMismatchError(missing)
+    assertCapabilities(route.modelCapabilities, requirements, '默认模型路由')
     return route
+  }
+
+  /** 员工侧 Agent 运行的模型：Agent 指定了模型时用它，不可用时报错、不回退；否则用默认路由。 */
+  async resolveAgentRoute(agentId: string | undefined, requirements: readonly string[] = []) {
+    const route = agentId ? await this.repository.resolveAgentModel(this.tenantId, agentId) : null
+    if (!route) return this.resolveDefaultRoute(requirements)
+    assertCapabilities(route.modelCapabilities, requirements, 'Agent 指定的模型')
+    return route
+  }
+
+  /**
+   * 输入预检使用的信任级别：预检时不区分消息交给哪个 Agent，默认路由或任一 Agent 指定的模型是外部厂商
+   * 就按外部厂商检查，宁可多查一次。
+   */
+  async strictestTrustLevel(): Promise<ProviderTrustLevel> {
+    if ((await this.resolveDefaultRoute()).trustLevel === 'external') return 'external'
+    return await this.repository.hasExternalAgentModel(this.tenantId) ? 'external' : 'internal'
+  }
+
+  async getAgentModel(agentId: string): Promise<AgentModelSetting> {
+    const modelId = await this.repository.getAgentModelId(this.tenantId, agentId)
+    const [providers, routes] = await Promise.all([this.listProviders(), this.listRoutes()])
+    const models = providers.flatMap(provider => provider.models.map(model => toAgentModelOption(provider, model)))
+    const defaultModelId = routes.find(route => route.purpose === 'default' && route.enabled)?.providerModelId
+    return {
+      agentId,
+      modelId,
+      defaultModel: models.find(model => model.id === defaultModelId) ?? null,
+      options: models.filter(model => model.available || model.id === modelId),
+    }
+  }
+
+  async setAgentModel(input: SetAgentModelInput): Promise<AgentModelSetting> {
+    assertActor(input.actor)
+    if (input.modelId !== null) assertId(input.modelId, '模型')
+    await this.repository.setAgentModel(this.tenantId, input)
+    return this.getAgentModel(input.agentId)
   }
 }
 
 export class ModelCapabilityMismatchError extends Error {
   readonly status = 422
   readonly code = 'MODEL_CAPABILITY_MISMATCH'
-  constructor(requirements: readonly string[]) {
-    super(`默认模型路由未声明 Agent 所需能力：${requirements.join('、')}`)
+  constructor(source: string, requirements: readonly string[]) {
+    super(`${source}未声明 Agent 所需能力：${requirements.join('、')}`)
+  }
+}
+
+function assertCapabilities(capabilities: readonly string[], requirements: readonly string[], source: string) {
+  const missing = requirements.filter(requirement => !capabilities.includes(requirement))
+  if (missing.length) throw new ModelCapabilityMismatchError(source, missing)
+}
+
+function toAgentModelOption(provider: ModelProvider, model: ModelProvider['models'][number]): AgentModelOption {
+  return {
+    id: model.id,
+    name: model.displayName,
+    modelKey: model.modelKey,
+    providerName: provider.name,
+    available: isSelectableModel({
+      modelStatus: model.status, providerStatus: provider.status, providerType: provider.providerType,
+      credentialBackend: provider.credential?.backend ?? null, credentialStatus: provider.credential?.status ?? null,
+    }),
+    webSearch: supportsDeepSeekWebSearch({ baseUrl: provider.baseUrl, modelKey: model.modelKey }),
+    imageInput: supportsImageInput(model.capabilities),
   }
 }
 

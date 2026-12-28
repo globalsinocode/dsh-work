@@ -325,7 +325,7 @@ export interface BuiltinTool {
   source: 'dsh' | 'platform'
   effect: 'read' | 'write'
   risk: 'low' | 'medium'
-  assembly: 'always' | 'agent-opt-in' | 'runtime' | 'purpose' | 'workspace' | 'execution-container' | 'personal-conversation'
+  assembly: 'always' | 'agent-opt-in' | 'runtime' | 'purpose' | 'workspace' | 'execution-container' | 'personal-conversation' | 'employee-conversation'
   constraints: string[]
 }
 
@@ -345,7 +345,8 @@ export interface BuiltinToolStatus {
 /** Runtime 运行操作；容量与单次执行超时改在“平台配置”中修改（运行参数配置方案 RP14）。 */
 export interface UpdateRuntimeConfigurationInput {
   runtimeId: string
-  schedulingStatus: RuntimeDefinition['schedulingStatus']
+  /** 省略时保留当前调度状态。 */
+  schedulingStatus?: RuntimeDefinition['schedulingStatus']
   /** 省略时保留当前停用清单。 */
   disabledTools?: string[]
   /** 省略时保留当前内置 Skill 停用清单。 */
@@ -384,7 +385,8 @@ export interface SessionDefinition {
   agentName: string
   agentVersion: string
   runId: string
-  status: RunStatus
+  /** 最近一次运行的状态；还没有运行（如首条消息没发出）为 not_started。 */
+  status: RunStatus | 'not_started'
   runCount: number
   messageCount: number
   tokenUsage: number
@@ -1102,6 +1104,27 @@ export interface ProviderModel {
   displayName: string
   capabilities: string[]
   status: 'active' | 'disabled'
+  /** 指定使用该模型的 Agent 名称。 */
+  agentNames: string[]
+}
+
+/** Agent 可选的模型（GET /agents/:agentId/model）。 */
+export interface AgentModelOption {
+  id: string
+  name: string
+  modelKey: string
+  providerName: string
+  available: boolean
+  webSearch: boolean
+  imageInput: boolean
+}
+
+export interface AgentModelSetting {
+  agentId: string
+  /** null 表示跟随平台默认。 */
+  modelId: string | null
+  defaultModel: AgentModelOption | null
+  options: AgentModelOption[]
 }
 
 export interface ModelProvider {
@@ -1430,8 +1453,8 @@ export interface RunProblemDetail extends RunProblem {
 
 /** 上下文回执（与服务端 domain/context-receipt.ts 同构）：只有元数据，不含正文。 */
 export interface ContextReceiptItem {
-  kind: 'system_prompt' | 'message' | 'history' | 'summary' | 'file' | 'knowledge' | 'memory'
-    | 'project_brief' | 'project_archive' | 'skill' | 'mcp' | 'egress' | 'resume'
+  kind: 'system_prompt' | 'message' | 'quote' | 'history' | 'summary' | 'file' | 'knowledge' | 'memory'
+    | 'project_brief' | 'project_archive' | 'platform_rules' | 'skill' | 'mcp' | 'egress' | 'resume'
   label: string | null
   detail: string | null
   size: number | null
@@ -1601,6 +1624,26 @@ export interface PlatformConfig {
   disk: { freeBytes: number; totalBytes: number } | null
   overview: { entries: RuntimeParameterEntry[]; timeoutChains: TimeoutChain[] }
 }
+
+/** 全局规则：所有 AI 同事共同遵守的企业规则。 */
+export interface AgentGlobalRule {
+  id: string
+  name: string
+  content: string
+  enabled: boolean
+  updatedByName: string | null
+  updatedAt: string
+}
+
+export interface AgentGlobalRulesPage {
+  rules: AgentGlobalRule[]
+  /** 只有平台管理员能修改（GR2）。 */
+  canEdit: boolean
+  limits: { name: number; content: number; enabledTotal: number; count: number }
+}
+
+/** 保存时只提示、不拦截的内容（GR9）。 */
+export type GlobalRuleWarning = 'personal' | 'term'
 
 /** 出站白名单条目（执行容器出站白名单方案 5.4）。 */
 export interface EgressAllowlistEntry {

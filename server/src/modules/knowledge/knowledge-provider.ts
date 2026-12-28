@@ -25,6 +25,8 @@ export interface KnowledgeResolution {
   movedBases?: string[]
   /** 功能规则第 11 节：会话添加了知识库，但当前 Agent 不具备查看级别。 */
   skippedReason?: 'agent_not_permitted'
+  /** 群聊（GC-S4）：群里有知识库因部分成员无权访问而没有检索；不带名称，回复全群可见。 */
+  groupPaused?: true
   /** 不可用原因分类（第 7 节），只在 unavailable 时出现；不含 API Key 与请求正文。 */
   failureReason?: string
   /**
@@ -48,13 +50,15 @@ export interface KnowledgeToolResult {
 }
 
 /**
- * 企业知识端口（功能规则第 11 节）：执行前按会话所选、员工可见的知识库检索，
- * 回答完成后按引用快照追加页脚。只在个人空间的员工对话中调用（一期，2.1）。
+ * 企业知识端口（功能规则第 11 节）：执行前检索，回答完成后按引用快照追加页脚。个人对话检索会话所选、员工可见的
+ * 知识库；群聊（传入 `workspaceId`）检索群里添加的、在职成员都能看的知识库。任务对话与定时执行不调用。
  */
 export interface KnowledgeProvider {
   resolveContext(input: {
     sessionId: string
     observationId?: string
+    /** 群聊所在的群（GC-S4）；个人对话不传。 */
+    workspaceId?: string
     userId: string
     agentVersionId: string
     /** 本次提问（功能规则第 11 节：先只用它检索）。 */
@@ -63,11 +67,12 @@ export interface KnowledgeProvider {
     fallbackQuery?: string
   }): Promise<KnowledgeResolution>
   addCitationFooter(attemptId: string, answer: string): Promise<string>
-  /** Agent 知识检索工具（KO9）：只在个人对话、执行前检索为 ok 时装配后调用。 */
+  /** Agent 知识检索工具（KO9）：执行前检索为 ok 时装配后调用；范围与执行前检索相同，每次重新计算。 */
   searchForTool?(input: {
     runId: string
     attemptId: string
     sessionId: string
+    workspaceId?: string
     userId: string
     agentVersionId: string
     traceId: string

@@ -5,6 +5,8 @@ import { after, before, beforeEach, test } from 'node:test'
 
 import type { ApiAudience, RequestIdentity } from '../modules/identity/types.ts'
 import { PostgresOperationsService } from '../modules/admin/application/postgres-operations-service.ts'
+import { PostgresAuthorizationService } from '../modules/authorization/postgres-authorization-service.ts'
+import { PostgresWorkspaceKnowledgeService } from '../modules/knowledge/postgres-workspace-knowledge-service.ts'
 import { PostgresKnowledgeBaseService } from '../modules/knowledge/postgres-knowledge-base-service.ts'
 import { knowledgeCredentialRefId, PostgresKnowledgeConnection } from '../modules/knowledge/knowledge-connection.ts'
 import { PostgresEncryptedCredentialStore } from '../modules/tool/postgres-encrypted-credential-store.ts'
@@ -12,6 +14,7 @@ import { createThrowawayDatabase, type ThrowawayDatabase } from '../infrastructu
 import type { DatabaseClient } from '../infrastructure/postgres/database.ts'
 import { WeKnoraDouble } from '../testing/weknora-double.ts'
 import { registerKnowledgeRoutes } from './workbench/knowledge-routes.ts'
+import { registerWorkspaceKnowledgeRoutes } from './workbench/workspace-knowledge-routes.ts'
 import { Router } from './router.ts'
 
 // KB-01～KB-06（e2e/catalog/knowledge.md，功能规则第 11 节，WK-S2）：员工端知识库与文档管理、
@@ -34,7 +37,7 @@ function identity(userId: string, audience: ApiAudience): RequestIdentity {
   return {
     audience, applicationId: 'knowledge-test', sessionHash: `session-${userId}`, userId, subject: userId,
     profile: { id: userId, name: userId, title: '员工', department: '', avatarText: '员', role: 'employee'},
-    roleIds: [], permissions: ['workbench:use'], dataScopes: [], authorizationVersion: 1, identityProvider: 'local-password',
+    roleIds: ['role-employee'], permissions: ['workbench:use'], dataScopes: [], authorizationVersion: 1, identityProvider: 'local-password',
   }
 }
 
@@ -157,6 +160,9 @@ before(async () => {
       Promise.resolve(identity(String(request.headers['x-test-user']), audience)),
   })
   registerKnowledgeRoutes(router, service)
+  registerWorkspaceKnowledgeRoutes(
+    router, new PostgresWorkspaceKnowledgeService(database, new PostgresOperationsService(database), connection), new PostgresAuthorizationService(database),
+  )
   server = createServer((request, response) => void router.handle(request, response))
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
   const address = server.address()
@@ -304,6 +310,10 @@ test('KB-04 文档列表、修改、重新解析、删除、预览与下载；�
   await ok(users.docs, 'POST', `${base}/knowledge-bases/${planBase}/documents/${document.id}/reparse`)
   const preview = await ok(users.viewer, 'GET', `${base}/knowledge-bases/${planBase}/documents/${document.id}/preview`)
   assert.equal(preview.text, 'preview:安全库存计算口径')
+  double.previewType = 'application/pdf'
+  const unsupported = await api(users.viewer, 'GET', `${base}/knowledge-bases/${planBase}/documents/${document.id}/preview`)
+  assert.deepEqual([unsupported.status, unsupported.error?.code], [422, 'preview_unsupported'])
+  double.previewType = 'text/html'
   const download = await api(users.viewer, 'GET', `${base}/knowledge-bases/${planBase}/documents/${document.id}/download`)
   assert.equal(download.status, 200)
   assert.equal(download.text, 'download:安全库存计算口径')
@@ -400,6 +410,39 @@ test('KB-05 会话所选知识库：只能为本人个人空间的会话添加�
   assert.deepEqual((await ok(users.viewer, 'GET', path)).map((item: any) => item.available), [false, true])
   const removed = await ok(users.viewer, 'PUT', path, { knowledgeBaseIds: ['kb-supply'] })
   assert.deepEqual(removed.map((item: any) => item.name), ['供应链制度库'])
+})
+
+test('GC-S4 群知识库接口：只限群成员，归档后只读，个人空间没有', async () => {
+  const workspace = 'ws-kb-group'
+  await database`
+    insert into workspaces (id, tenant_id, name, description, workspace_type, created_by, status)
+    values (${workspace}, ${tenantId}, '补货项目', '', 'team', ${users.viewer}, 'active')`
+  for (const [userId, role] of [[users.viewer, 'owner'], [users.docs, 'member']] as const) {
+    await database`
+      insert into workspace_members (tenant_id, workspace_id, user_id, member_role, added_by)
+      values (${tenantId}, ${workspace}, ${userId}, ${role}, ${users.viewer})`
+  }
+  const path = `${base}/workspaces/${workspace}/knowledge-bases`
+  for (const suffix of ['', '/candidates', '/pause-preview']) assert.equal((await api(users.outsider, 'GET', path + suffix)).status, 403)
+  assert.equal((await api(users.outsider, 'POST', path, { knowledgeBaseId: 'kb-all' })).status, 403)
+
+  assert.ok((await ok(users.viewer, 'GET', `${path}/candidates`)).some((item: { id: string; available: boolean }) => item.id === 'kb-supply' && item.available))
+  assert.equal((await api(users.viewer, 'POST', path, {})).status, 422)
+  assert.equal((await api(users.viewer, 'POST', path, { knowledgeBaseId: 'kb-missing' })).status, 404)
+  assert.deepEqual(await ok(users.viewer, 'POST', path, { knowledgeBaseId: 'kb-supply' }), {
+    items: [{ id: 'kb-supply', name: '供应链制度库', paused: false }], hiddenCount: 0,
+  })
+  assert.deepEqual(await ok(users.docs, 'GET', `${path}/pause-preview?userId=${users.outsider}&userId=${users.bases}`), { names: ['供应链制度库'] })
+
+  await database`update workspaces set status = 'archived', archived_at = now() where tenant_id = ${tenantId} and id = ${workspace}`
+  assert.equal((await ok(users.docs, 'GET', path)).items.length, 1)
+  assert.equal((await api(users.docs, 'DELETE', `${path}/kb-supply`)).status, 403)
+  await database`update workspaces set status = 'active', archived_at = null where tenant_id = ${tenantId} and id = ${workspace}`
+  assert.deepEqual(await ok(users.docs, 'DELETE', `${path}/kb-supply`), { items: [], hiddenCount: 0 })
+
+  const [personal] = await database<{ id: string }[]>`
+    select id from workspaces where tenant_id = ${tenantId} and workspace_type = 'personal' and created_by = ${users.viewer}`
+  assert.equal((await api(users.viewer, 'GET', `${base}/workspaces/${personal!.id}/knowledge-bases`)).status, 422)
 })
 
 test('KB-06 WeKnora 不可用时返回明确提示，不含密钥与正文', async () => {

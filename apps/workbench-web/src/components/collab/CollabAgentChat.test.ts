@@ -173,6 +173,55 @@ describe('CollabAgentChat (S5c 单聊)', () => {
     expect(api.getAgentConversation).toHaveBeenCalledTimes(2)
   })
 
+  it('sends once while the attachment upload is pending, and allows resending after it fails', async () => {
+    api.getAgentConversation.mockResolvedValue(conversation())
+    const wrapper = await mountChat()
+    let fail!: (cause: Error) => void
+    const start = vi.spyOn(useTaskStore(), 'startRunWithSessionFiles').mockImplementation(() => new Promise((_resolve, reject) => { fail = reject }))
+    await wrapper.get('textarea').setValue('分析这份表格')
+    const send = wrapper.get('[aria-label="发送消息"]')
+    // 同一刻连点（界面还没更新）与更新后再点，都只提交一次。
+    void send.trigger('click')
+    void send.trigger('click')
+    await flushPromises()
+    await send.trigger('click')
+    await wrapper.get('textarea').trigger('keydown', { key: 'Enter' })
+    expect(start).toHaveBeenCalledTimes(1)
+    expect(send.attributes('disabled')).toBeDefined()
+
+    fail(new Error('文件内容过大'))
+    await flushPromises()
+    expect(wrapper.get('textarea').element.value).toBe('分析这份表格')
+    expect(send.attributes('disabled')).toBeUndefined()
+    await send.trigger('click')
+    expect(start).toHaveBeenCalledTimes(2)
+  })
+
+  it('stays locked after leaving and coming back, covers question answers, and reloads when sending ends', async () => {
+    api.getAgentConversation.mockResolvedValue(conversation())
+    const first = await mountChat()
+    let done!: () => void
+    const start = vi.spyOn(useTaskStore(), 'startRunWithSessionFiles')
+      .mockImplementation(() => new Promise((resolve) => { done = () => resolve(run('r-next', 's-new', '继续')) }))
+    vi.spyOn(useTaskStore(), 'subscribe').mockImplementation(() => undefined)
+    await submit(first, '分析这份表格')
+    first.unmount()
+
+    const back = await mountChat()
+    expect(back.findComponent(TaskComposer).props('submitting')).toBe(true)
+    expect(back.findAllComponents(RunMessageList).at(-1)!.props('answeringQuestions')).toBe(true)
+    await submit(back, '分析这份表格')
+    back.findAllComponents(RunMessageList).at(-1)!.vm.$emit('answer-questions', '本月')
+    await flushPromises()
+    expect(start).toHaveBeenCalledTimes(1)
+
+    api.getAgentConversation.mockResolvedValue(conversation({ items: [segment('s-new', 'r-next', '分析这份表格', '2026-10-23T09:00:00.000Z')] }))
+    done()
+    await flushPromises()
+    expect(back.findComponent(TaskComposer).props('submitting')).toBe(false)
+    expect(api.getRun).toHaveBeenCalledWith('r-next')
+  })
+
   it('sends files picked from 我的文件 as references, within the 5-file limit together with uploads', async () => {
     api.getAgentConversation.mockResolvedValue(conversation())
     const wrapper = await mountChat()

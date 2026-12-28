@@ -407,6 +407,34 @@
       "items": { "type": "string", "minLength": 1, "maxLength": 60 },
       "description": "所选但本次因更换连接地址标为“原连接已更换”而跳过的知识库名称；只用于回答页脚，不进入提示词。"
     },
+    "platform_rules": {
+      "type": "object",
+      "description": "全局规则：创建 Attempt 时已启用的企业规则，写入系统提示。只随员工对话、定时任务、主动任务与发布试运行出现。",
+      "required": ["revision", "sha256", "items"],
+      "properties": {
+        "revision": { "type": "integer", "minimum": 1 },
+        "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "items": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 20,
+          "items": {
+            "type": "object",
+            "required": ["id", "content"],
+            "properties": {
+              "id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$" },
+              "content": { "type": "string", "pattern": "\\S", "maxLength": 2000 }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "project_task_thread": {
+      "const": true,
+      "description": "本次执行在项目任务的任务对话中：最终回复首句会写入任务的当前进展，提示词据此要求首句直接写结论。"
+    },
     "knowledge_skipped_reason": {
       "enum": ["agent_not_permitted"],
       "description": "跳过原因：agent_not_permitted 表示会话添加了知识库，但当前 Agent 不具备知识库查看级别；只与 knowledge_status = skipped 同时出现，只用于回答页脚，不进入提示词。"
@@ -415,9 +443,27 @@
       "type": "boolean",
       "description": "D2 截断方案 A：执行前检索展开的知识库（含父库/可见子库）超过单次 20 个上限，本次只检索前 20 个。与 knowledge_status/knowledge_skipped_bases 同级的 Manifest 顶层标记；只用于回答页脚，不进入提示词。"
     },
+    "knowledge_group_paused": {
+      "const": true,
+      "description": "群里有知识库因部分成员无权访问而没有检索；只随 group_context 出现，不带名称，写入用户消息的“本轮上下文”。"
+    },
+    "group_context": {
+      "type": "object",
+      "description": "群组中由员工发起的执行（群聊与任务对话）：群名、发问人、在职员工成员、可用 Agent 成员与本次执行的 Agent，只有名称；写入用户消息的“本轮上下文”，不进系统提示。个人对话与定时执行没有这一项。",
+      "required": ["name", "asker", "members", "agents", "self"],
+      "properties": {
+        "name": { "type": "string", "pattern": "\\S" },
+        "asker": { "type": "string", "pattern": "\\S" },
+        "members": { "type": "array", "items": { "type": "string", "pattern": "\\S" } },
+        "agents": { "type": "array", "items": { "type": "string", "pattern": "\\S" } },
+        "self": { "type": "string", "pattern": "\\S" },
+        "answered_by": { "type": "string", "pattern": "\\S", "description": "GC-S3：当前消息是对 Agent 提问的回答，且由这位成员替发问人作答时的名称。" }
+      },
+      "additionalProperties": false
+    },
     "project_context": {
       "type": "object",
-      "description": "项目空间 S1：项目任务线程的执行固定当时的项目简报；参考资料，不是操作授权。",
+      "description": "项目空间的群聊与任务对话固定当时的项目简报；参考资料，不是操作授权。",
       "required": ["brief"],
       "properties": {
         "brief": {
@@ -476,7 +522,7 @@
     },
     "unavailable_tools": {
       "type": "array",
-      "description": "本次未装配的平台工具及原因，运行说明告知模型：默认路由既不是 DeepSeek 官方、模型也不是 DeepSeek 模型时联网搜索不可用（数据防护方案 D12 补充）；DSH 有代理配置时读取网页不可用（读取网页方案 6.3）。",
+      "description": "本次未装配的平台工具及原因，运行说明告知模型：默认路由既不是 DeepSeek 官方、模型也不是 DeepSeek 模型时联网搜索不可用（数据防护方案 D12 补充）；DSH 有代理配置时读取网页不可用（读取网页方案 6.3）；默认模型没有标注“图片理解”时读取图片不可用。",
       "minItems": 1,
       "maxItems": 8,
       "items": {
@@ -498,6 +544,15 @@
               "tool": { "const": "web_fetch" },
               "reason": { "const": "proxy_configured" }
             }
+          },
+          {
+            "type": "object",
+            "required": ["tool", "reason"],
+            "additionalProperties": false,
+            "properties": {
+              "tool": { "const": "read_image" },
+              "reason": { "const": "model_route_unsupported" }
+            }
           }
         ]
       }
@@ -515,7 +570,8 @@
         "model_key": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}$" },
         "base_url": { "type": "string", "pattern": "^https?://" },
         "credential_ref_id": { "type": "string", "minLength": 1 },
-        "trust_level": { "enum": ["internal", "external"] }
+        "trust_level": { "enum": ["internal", "external"] },
+        "image_input": { "const": true, "description": "模型标注了“图片理解”能力；不支持时省略。" }
       }
     },
     "input": {
@@ -546,7 +602,7 @@
         "conversation_history": {
           "type": "array",
           "maxItems": 500,
-          "description": "同一授权会话的首条用户消息与最近消息（EX-02），内容合计最多 64000 字符；管理会话另限 12 条、24000 字符。历史不构成新操作授权。",
+          "description": "同一授权会话的首条用户消息与最近消息（EX-02），内容合计最多 64000 字符；管理会话另限 12 条、24000 字符。群组会话的消息另带发言人名称与发送时间，个人对话没有这两项。历史不构成新操作授权。",
           "items": {
             "type": "object",
             "required": [
@@ -560,6 +616,15 @@
                   "assistant"
                 ]
               },
+              "sender": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "sent_at": {
+                "type": "string",
+                "format": "date-time",
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?Z$"
+              },
               "content": {
                 "type": "string",
                 "maxLength": 64000
@@ -567,6 +632,39 @@
             },
             "additionalProperties": false
           }
+        },
+        "quoted_message": {
+          "description": "GC-S2：群聊中当前消息回复的原消息，执行时读取；只随 group_context 出现，不构成操作授权。原文已删除或未发送给模型时只标明不可用。",
+          "oneOf": [
+            {
+              "type": "object",
+              "required": ["role", "sender", "sent_at", "content"],
+              "properties": {
+                "role": { "enum": ["user", "assistant"] },
+                "sender": { "type": "string", "pattern": "\\S" },
+                "sent_at": {
+                  "type": "string",
+                  "format": "date-time",
+                  "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?Z$"
+                },
+                "content": { "type": "string", "pattern": "\\S", "maxLength": 4000 },
+                "truncated": { "const": true }
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": ["unavailable"],
+              "properties": { "unavailable": { "const": true } },
+              "additionalProperties": false
+            }
+          ]
+        },
+        "unavailable_files": {
+          "description": "GC-S3：回答 Agent 的提问时，提问那次执行用过、现在已不可用的附件名称；只随 group_context 出现。",
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "pattern": "\\S" }
         },
         "conversation_summary": {
           "type": "object",
@@ -760,9 +858,10 @@
         "automation",
         "agent-routine",
         "session-summary",
-        "prompt-enhancement"
+        "prompt-enhancement",
+        "group-auto-reply"
       ],
-      "description": "管理侧 purpose（admin-* 与 agent-release-trial）的运行不绑定员工 Workspace/Agent；automation 是员工拥有的自动任务，agent-routine 是 Agent Principal 拥有的主动任务，二者均要求 workspace_id 与 agent_version_id；session-summary 是平台为长对话生成摘要的系统运行，不绑定 Agent、不带工具，必须带 summary_target。"
+      "description": "管理侧 purpose（admin-* 与 agent-release-trial）的运行不绑定员工 Workspace/Agent；automation 是员工拥有的自动任务，agent-routine 是 Agent Principal 拥有的主动任务，二者均要求 workspace_id 与 agent_version_id；session-summary 是平台为长对话生成摘要的系统运行，不绑定 Agent、不带工具，必须带 summary_target；group-auto-reply 是群助手自动回复的系统运行，绑定 workspace_id 与群助手的 agent_version_id，不绑定 Session、不带工具和 Skill。"
     },
     "prompt_enhancement_target": {
       "type": "object",
@@ -1084,6 +1183,36 @@
   },
   "additionalProperties": false,
   "allOf": [
+    {
+      "if": {
+        "required": [
+          "purpose"
+        ],
+        "properties": {
+          "purpose": {
+            "const": "group-auto-reply"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "session_id": {
+            "type": "null"
+          },
+          "agent_version_id": {
+            "type": "string"
+          },
+          "tools": {
+            "type": "array",
+            "maxItems": 0
+          },
+          "skills": {
+            "type": "array",
+            "maxItems": 0
+          }
+        }
+      }
+    },
     {
       "if": {
         "required": [

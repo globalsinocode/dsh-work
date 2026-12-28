@@ -9,6 +9,22 @@ export function recommendationPrefillState(prompt: string): Record<string, strin
   return { [STATE_KEY]: prompt }
 }
 
+let prefilledAgentId: string | null = null
+
+/** 正带着预填的问题进入这位同事的单聊。Android App 的原生单聊接收不了预填，路由守卫据此留在网页里打开（GC-S4）。 */
+export function opensWithPrefill(agentId: string) {
+  return prefilledAgentId === agentId
+}
+
+export async function navigateWithPrefill<T>(agentId: string, navigate: () => Promise<T>): Promise<T> {
+  prefilledAgentId = agentId
+  try {
+    return await navigate()
+  } finally {
+    prefilledAgentId = null
+  }
+}
+
 /** 读取并清除预填问题；没有传入时为 null。 */
 export function takeRecommendationPrefill(): string | null {
   const state = (window.history.state ?? {}) as Record<string, unknown>

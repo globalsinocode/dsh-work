@@ -343,8 +343,6 @@ test('非移除状态的重复加入返回明确冲突，移出后重新加入�
   })
   assert.equal(duplicate.status, 409)
   assert.match(errorMessage(duplicate), /已是空间成员/)
-
-  await keepAnotherAgentMember(workspaceId)
   const removed = await api('DELETE', `/api/workbench/v1/workspaces/${workspaceId}/agent-members/${firstId}`, { as: ownerId })
   assert.equal(removed.status, 200)
 
@@ -420,12 +418,10 @@ test('成员列表仅返回非移除成员，成员看到相同的允许动作',
   assert.deepEqual(disabledItem?.allowedActions, ['enable', 'remove'])
 
   // 移出后不再出现在列表。
-  await keepAnotherAgentMember(workspaceId)
   const removed = await api('DELETE', `/api/workbench/v1/workspaces/${workspaceId}/agent-members/${wamId}`, { as: memberId })
   assert.equal(removed.status, 200)
   const afterRemove = await api('GET', `/api/workbench/v1/workspaces/${workspaceId}/agent-members`, { as: ownerId })
-  // 只剩为满足“至少一个 Agent 成员”而放入的锚点 Agent。
-  assert.deepEqual((afterRemove.body.data as Array<{ agentId: string }>).map(item => item.agentId), ['agent-s5d-anchor'])
+  assert.deepEqual(afterRemove.body.data, [])
 })
 
 test('数据范围已停用（RO-S1）：名册不再给出可交付数据范围，加人预览没有收紧影响', async () => {
@@ -546,6 +542,10 @@ test('Agent 成员不可用原因按「版本失效 → 平台未授权 → Runt
     const runtimeReason = await onlyAgentMember(workspaceId, ownerId)
     assert.equal(runtimeReason.unavailableReason, 'Runtime 不可用：暂无可接单的运行节点')
     assert.ok(!runtimeReason.allowedActions.includes('start_conversation'))
+
+    // 排空时新任务照常排队，仍可发起。
+    await setRuntimeState('healthy', 'draining')
+    assert.equal((await onlyAgentMember(workspaceId, ownerId)).unavailableReason, null)
 
     // 4) Runtime 恢复后回到正常（原因为 null）。
     await setRuntimeState('healthy', 'accepting')
@@ -682,8 +682,6 @@ test('重新启用恢复授权来源与有效授权，会话启动恢复；无�
   const enableAgain = await api('PATCH', `/api/workbench/v1/workspaces/${workspaceId}/agent-members/${wamId}`, { as: ownerId, body: { action: 'enable' } })
   assert.equal(enableAgain.status, 409)
   assert.match(errorMessage(enableAgain), /已是可用/)
-
-  await keepAnotherAgentMember(workspaceId)
   const removed = await api('DELETE', `/api/workbench/v1/workspaces/${workspaceId}/agent-members/${wamId}`, { as: ownerId })
   assert.equal(removed.status, 200)
   const enableRemoved = await api('PATCH', `/api/workbench/v1/workspaces/${workspaceId}/agent-members/${wamId}`, { as: ownerId, body: { action: 'enable' } })
@@ -955,8 +953,6 @@ test('移出撤销授权来源并写入 agent_removed 事件，新会话被阻�
   const joined = await api('POST', `/api/workbench/v1/workspaces/${workspaceId}/agent-members`, { as: ownerId, body: { agentId: agent.id } })
   assert.equal(joined.status, 201)
   const wamId = (joined.body.data as { id: string }).id
-
-  await keepAnotherAgentMember(workspaceId)
   const removed = await api('DELETE', `/api/workbench/v1/workspaces/${workspaceId}/agent-members/${wamId}`, { as: ownerId })
   assert.equal(removed.status, 200)
   assert.deepEqual(removed.body.data, { id: wamId, removed: true })
@@ -1193,7 +1189,7 @@ test('创建团队空间自动加入默认 Agent 成员并派生 agent_member �
   assert.equal(created.status, 201)
   const workspace = created.body.data as { id: string }
 
-  // 方案 14.4：内置规划助手随新空间加入（与所选 Agent 同一组写入）。
+  // 方案 14.4：内置群助手随新空间加入（与所选 Agent 同一组写入）。
   const allMembers = await database<AgentMemberRow[]>`
     select id, agent_id as "agentId", agent_version_id as "agentVersionId",
            status, added_by as "addedBy"
@@ -1248,13 +1244,11 @@ test('默认 Agent 不可加入时不创建空间（方案 12.8：新建的项�
   }
 })
 
-test('新建项目空间加入所选 Agent；未选择或不可加入的 Agent 拒绝创建；不能移出最后一个 Agent', async () => {
+test('新建项目空间加入所选 Agent，可以一个都不选；不可加入的 Agent 拒绝创建；可以移出最后一个 Agent', async () => {
   const ownerId = 'user-s5d-create-owner'
   await createDirectoryUser(ownerId, '新建负责人')
   const agent = await createPublishedAgent({ id: 'agent-s5d-create', name: 'S5d 新建 Agent' })
 
-  const empty = await api('POST', '/api/workbench/v1/workspaces', { as: ownerId, body: { name: '没有 Agent', agentIds: [] } })
-  assert.equal(empty.status, 422)
   const invalid = await api('POST', '/api/workbench/v1/workspaces', { as: ownerId, body: { name: '格式错误', agentIds: 'agent' } })
   assert.equal(invalid.status, 422)
   const missing = await api('POST', '/api/workbench/v1/workspaces', { as: ownerId, body: { name: '不存在的 Agent', agentIds: [agent.id, 'agent-missing'] } })
@@ -1269,7 +1263,7 @@ test('新建项目空间加入所选 Agent；未选择或不可加入的 Agent �
   const workspace = created.body.data as { id: string; name: string }
   assert.equal(workspace.name, '新品上市')
   const rows = await agentMemberRows(workspace.id)
-  // 方案 14.4：内置规划助手随新空间加入。
+  // 内置群助手随新空间加入。
   assert.deepEqual(
     rows.map(row => [row.agentId, row.status, row.addedBy]).sort(),
     [[agent.id, 'available', ownerId], ['agent-project-planner', 'available', ownerId]].sort(),
@@ -1280,8 +1274,21 @@ test('新建项目空间加入所选 Agent；未选择或不可加入的 Agent �
 
   const selected = rows.find(row => row.agentId === agent.id)!
   const last = await api('DELETE', `/api/workbench/v1/workspaces/${workspace.id}/agent-members/${selected.id}`, { as: ownerId })
-  assert.equal(last.status, 409)
-  assert.match(errorMessage(last), /至少需要保留一个 Agent 成员/)
+  assert.equal(last.status, 200)
+  assert.deepEqual((await api('GET', `/api/workbench/v1/workspaces/${workspace.id}/agent-members`, { as: ownerId })).body.data, [])
+
+  // GC-S4：一个都不选时只有群助手；群助手不可用时照常建群，群里没有 Agent。
+  const empty = await api('POST', '/api/workbench/v1/workspaces', { as: ownerId, body: { name: '没有选 Agent', agentIds: [] } })
+  assert.equal(empty.status, 201)
+  assert.deepEqual((await agentMemberRows((empty.body.data as { id: string }).id)).map(row => row.agentId), ['agent-project-planner'])
+  await database`update agents set status = 'disabled' where tenant_id = ${tenantId} and id = 'agent-project-planner'`
+  try {
+    const alone = await api('POST', '/api/workbench/v1/workspaces', { as: ownerId, body: { name: '没有任何 Agent', agentIds: [] } })
+    assert.equal(alone.status, 201)
+    assert.deepEqual(await agentMemberRows((alone.body.data as { id: string }).id), [])
+  } finally {
+    await database`update agents set status = 'published' where tenant_id = ${tenantId} and id = 'agent-project-planner'`
+  }
 })
 
 test('新建项目空间时一并加入同事：候选不含本人、数据范围停用后预览无影响、同事与 Agent 同一事务', async () => {
@@ -1364,29 +1371,6 @@ test('新建项目空间时一并加入同事：候选不含本人、数据范�
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
-
-/**
- * 方案 12.8 / 功能规则 3.3：项目空间不能移出最后一个 Agent 成员。测试“移出”行为的用例先放入一个
- * 停用的锚点 Agent 成员（直接写行，不带授权来源，不影响授权与会话断言），被测 Agent 才能移出。
- */
-let anchorAgentReady: Promise<{ id: string; versionId: string }> | undefined
-async function keepAnotherAgentMember(workspaceId: string) {
-  anchorAgentReady ??= (async () => {
-    const agent = await createPublishedAgent({ id: 'agent-s5d-anchor', name: 'S5d 锚点 Agent' })
-    const [row] = await database<{ versionId: string }[]>`
-      select active_version_id as "versionId" from agents where tenant_id = ${tenantId} and id = ${agent.id}`
-    return { id: agent.id, versionId: row!.versionId }
-  })()
-  const anchor = await anchorAgentReady
-  const [owner] = await database<{ userId: string }[]>`
-    select user_id as "userId" from workspace_members
-     where tenant_id = ${tenantId} and workspace_id = ${workspaceId} and member_role = 'owner'`
-  await database`
-    insert into workspace_agent_members (id, tenant_id, workspace_id, agent_id, agent_version_id, status, added_by)
-    values (${`wam-anchor-${workspaceId}`}, ${tenantId}, ${workspaceId}, ${anchor.id}, ${anchor.versionId}, 'disabled', ${owner!.userId})
-    on conflict (tenant_id, workspace_id, agent_id) do nothing
-  `
-}
 
 function testApiAuthenticator(request: import('node:http').IncomingMessage): Promise<RequestIdentity> {
   const header = request.headers['x-test-user-id']
@@ -1598,7 +1582,7 @@ async function agentMemberRows(workspaceId: string): Promise<AgentMemberRow[]> {
     select id, agent_id as "agentId", agent_version_id as "agentVersionId",
            status, added_by as "addedBy"
       from workspace_agent_members
-     where tenant_id = ${tenantId} and workspace_id = ${workspaceId} and agent_id <> 'agent-s5d-anchor'
+     where tenant_id = ${tenantId} and workspace_id = ${workspaceId}
      order by created_at asc, id asc
   `
   return rows.map(row => ({ ...row }))

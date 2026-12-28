@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { afterEach, beforeEach, describe, it } from 'node:test'
 
 import { DataProtectionService, MemoryDataProtectionStore } from '../data-protection/data-protection-service.ts'
-import { GATEWAY_ORIGIN_HEADER, ModelGateway } from './model-gateway.ts'
+import { GATEWAY_ORIGIN_HEADER, ModelGateway, silenceLimits } from './model-gateway.ts'
 import { classifyAttemptModelFailure } from './model-gateway-failure.ts'
 import { MemoryModelGatewayRequestLog } from './model-gateway-request-log.ts'
 import { UsageAccumulator } from './model-gateway-usage.ts'
@@ -445,6 +445,152 @@ describe('模型网关（DLP-S1 最小链路）', () => {
     } finally {
       await configured.stop()
     }
+  })
+
+  describe('厂商无响应（时限 200 毫秒）', () => {
+    const limitMs = 200
+    const token = (text: string) => sse([{ choices: [{ delta: { content: text } }] }])
+    const role = sse([{ choices: [{ delta: { role: 'assistant', content: '' } }] }])
+    /** 依次等待并发出各段；最后一段为 'hang' 时不再有数据，直到请求被中止。 */
+    const paced = (init: RequestInit, steps: Array<[number, string]>, hang = false) => new Response(new ReadableStream({
+      async start(controller) {
+        init.signal?.addEventListener('abort', () => { try { controller.error(new DOMException('aborted', 'AbortError')) } catch { /* 已结束 */ } })
+        for (const [delayMs, text] of steps) {
+          await new Promise(resolve => setTimeout(resolve, delayMs))
+          if (init.signal?.aborted) return
+          controller.enqueue(new TextEncoder().encode(text))
+        }
+        if (!hang) controller.close()
+      },
+    }), { status: 200, headers: { 'content-type': 'text/event-stream' } })
+    const never = (init: RequestInit) => new Promise<Response>((_resolve, reject) => {
+      init.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')))
+    })
+
+    let stalling: ModelGateway
+    let stallingBase: string
+    let bearer: string
+    let forwarded: number
+    let reply: (init: RequestInit) => Promise<Response> | Response
+    beforeEach(async () => {
+      forwarded = 0
+      stalling = new ModelGateway({
+        dataProtection: new DataProtectionService(new MemoryDataProtectionStore(), Buffer.alloc(32, 1)),
+        log, credentials: { readSecret: async () => 'sk' }, upstreamHeadersTimeoutMs: limitMs,
+        fetch: async (_url, init) => { forwarded += 1; return reply(init) },
+      })
+      stallingBase = await stalling.start()
+      bearer = stalling.issueToken(deepSeekBinding())
+    })
+    afterEach(() => stalling.stop())
+
+    const send = async () => {
+      const response = await fetch(`${stallingBase}/v1/chat/completions`, {
+        method: 'POST', headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json' }, body: JSON.stringify({ model: 'deepseek-v4-pro' }),
+      })
+      const text = await response.text().catch(() => 'interrupted')
+      return { status: response.status, text }
+    }
+
+    it('输出中途停住即断开并记录原因', async () => {
+      reply = init => paced(init, [[0, token('a')]], true)
+      const startedAt = Date.now()
+      assert.equal((await send()).text, 'interrupted')
+      assert.ok(Date.now() - startedAt < limitMs * 2, '已开始输出，不用放宽后的时限')
+      assert.deepEqual([log.records[0]?.origin, log.records[0]?.outcome, log.records[0]?.errorCode], ['transport', 'failed', 'UPSTREAM_STREAM_STALLED'])
+      const failure = (await stalling.inspectAttemptFailure('tenant-dsh-work', 'attempt-1')).failure
+      assert.equal(failure?.code, 'MODEL_UPSTREAM_UNAVAILABLE')
+      assert.match(failure!.message, /UPSTREAM_STREAM_STALLED/)
+    })
+
+    it('还没输出的两倍时间从请求算起，保活注释不延长', async () => {
+      reply = async init => {
+        await new Promise(resolve => setTimeout(resolve, 150))
+        return paced(init, [[0, role], [150, ': keep-alive\n\n']], true)
+      }
+      const startedAt = performance.now()
+      await send()
+      const elapsed = performance.now() - startedAt
+      assert.ok(elapsed >= limitMs * 2 - 20 && elapsed < limitMs * 2 + 140, `${elapsed}`)
+      assert.equal(log.records[0]?.errorCode, 'UPSTREAM_STREAM_STALLED')
+    })
+
+    it('错误正文卡住同样计入连续次数', async () => {
+      reply = init => new Response(paced(init, [], true).body, { status: 503, headers: { 'content-type': 'application/json' } })
+      assert.equal((await send()).status, 503)
+      assert.equal((await send()).status, 503)
+      assert.equal((await send()).status, 403)
+      assert.equal(forwarded, 2)
+      assert.deepEqual(log.records.map(record => [record.httpStatus, record.errorCode]), [[503, 'UPSTREAM_STREAM_STALLED'], [503, 'UPSTREAM_STREAM_STALLED']])
+      assert.equal((await stalling.inspectAttemptFailure('tenant-dsh-work', 'attempt-1')).failure?.code, 'MODEL_UPSTREAM_UNAVAILABLE')
+    })
+
+    it('只有工具调用时也算已开始输出', async () => {
+      const call = sse([{ choices: [{ delta: { content: null, tool_calls: [{ index: 0, id: 'c', function: { name: 'write', arguments: '' } }] } }] }])
+      reply = init => paced(init, [[0, call], [150, call], [150, call], [150, call]])
+      assert.equal((await send()).status, 200)
+      assert.equal(log.records[0]?.outcome, 'succeeded')
+    })
+
+    it('各种设置下都先于 DSH 的 300 秒空闲超时', () => {
+      assert.deepEqual(silenceLimits(120_000), { idleMs: 120_000, firstOutputMs: 240_000 })
+      assert.deepEqual(silenceLimits(300_000), { idleMs: 285_000, firstOutputMs: 285_000 })
+    })
+
+    it('还没输出时等两倍时间；总时长超过时限但持续有数据（含保活注释）时不断开', async () => {
+      reply = init => paced(init, [[0, role], [300, token('a')], [120, ': keep-alive\n\n'], [120, token('b')]])
+      const { status, text } = await send()
+      assert.equal(status, 200)
+      assert.match(text, /"b"/)
+      assert.equal(log.records[0]?.outcome, 'succeeded')
+    })
+
+    it('连续卡住 2 次后下一次请求不再转发，失败原因保留；之后重新计数', async () => {
+      reply = never
+      assert.equal((await send()).status, 502)
+      reply = init => paced(init, [[0, token('a')]], true)
+      await send()
+      reply = init => paced(init, [[0, token('ok')]])
+      const rejected = await send()
+      assert.equal(rejected.status, 403)
+      assert.match(rejected.text, /MODEL_UPSTREAM_UNAVAILABLE/)
+      assert.equal(forwarded, 2)
+      assert.deepEqual(log.records.map(record => record.errorCode), ['UPSTREAM_HEADERS_TIMEOUT', 'UPSTREAM_STREAM_STALLED'])
+      assert.equal((await stalling.inspectAttemptFailure('tenant-dsh-work', 'attempt-1')).failure?.code, 'MODEL_UPSTREAM_UNAVAILABLE')
+      assert.equal((await send()).status, 200)
+    })
+
+    it('中间成功一次即重新计数；连接失败不计入', async () => {
+      const refused = () => { throw new TypeError('fetch failed', { cause: Object.assign(new Error('connect 10.0.0.1:443'), { code: 'ECONNREFUSED' }) }) }
+      for (const next of [never, (init: RequestInit) => paced(init, [[0, token('ok')]]), never, refused, refused, refused]) {
+        reply = next
+        await send()
+      }
+      reply = init => paced(init, [[0, token('ok')]])
+      assert.equal((await send()).status, 200)
+      assert.equal(forwarded, 7)
+    })
+  })
+
+  it('连不上厂商或中途断开时记录网络错误码，不记录地址', async () => {
+    const failing = (cause: unknown) => { respond = () => { throw new TypeError('fetch failed', { cause }) } }
+    const token = gateway.issueToken(deepSeekBinding())
+    const send = () => post('/v1/chat/completions', token, { model: 'deepseek-v4-pro' }).then(response => response.text()).catch(() => undefined)
+    failing(Object.assign(new Error('getaddrinfo ENOTFOUND secret-host.example'), { code: 'ENOTFOUND' }))
+    await send()
+    failing(Object.assign(new AggregateError([Object.assign(new Error('connect 10.1.2.3'), { code: 'ETIMEDOUT' })])))
+    await send()
+    failing(Object.assign(new Error('odd'), { code: 'https://10.1.2.3/' }))
+    await send()
+    respond = () => new Response(new ReadableStream({
+      start(controller) { controller.error(new TypeError('terminated', { cause: Object.assign(new Error('other side closed'), { code: 'UND_ERR_SOCKET' }) })) },
+    }), { status: 200, headers: { 'content-type': 'text/event-stream' } })
+    await send()
+    assert.deepEqual(log.records.map(record => record.errorCode), [
+      'UPSTREAM_UNREACHABLE:ENOTFOUND', 'UPSTREAM_UNREACHABLE:ETIMEDOUT', 'UPSTREAM_UNREACHABLE', 'UPSTREAM_STREAM_INTERRUPTED:UND_ERR_SOCKET',
+    ])
+    assert.doesNotMatch(JSON.stringify(log.records), /secret-host|10\.1\.2\.3/)
+    assert.match((await gateway.inspectAttemptFailure('tenant-dsh-work', 'attempt-1')).failure!.message, /UND_ERR_SOCKET/)
   })
 
   it('签发新令牌时清理已过期的令牌', async () => {

@@ -1,6 +1,6 @@
 import ElementPlus, { ElMessageBox } from 'element-plus'
 import { flushPromises, mount } from '@vue/test-utils'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { WorkbenchApiError, workbenchApi } from '@/api/client'
 import type { ProjectTask, ProjectTaskPage, WorkspaceAgentMember, WorkspaceMember } from '@/types/domain'
@@ -106,6 +106,7 @@ describe('ProjectTaskPanel（项目空间 S1）', () => {
     vi.spyOn(workbenchApi, 'listProjectTaskEvents').mockResolvedValue([])
     vi.spyOn(workbenchApi, 'listProjectTasks').mockResolvedValue(page([]))
   })
+  afterEach(() => { vi.useRealTimers() })
 
   it('shows an empty state and reports the count; 新建任务固定在群组标题行，面板内不重复', async () => {
     const wrapper = mountPanel()
@@ -142,10 +143,9 @@ describe('ProjectTaskPanel（项目空间 S1）', () => {
     expect(wrapper.findAll('[data-testid="project-task-row"] button')).toHaveLength(0)
   })
 
-  it('TK-S1：按 进行中 / 未开始 / 已完成 分组，已完成默认收起，组内需要处理的排在最前', async ({ onTestFinished }) => {
-    // 夹具的 12 月 20 日截止任务尚未逾期，固定日期以免分组测试随日历变化。
-    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-10T04:00:00Z') })
-    onTestFinished(() => { vi.useRealTimers() })
+  it('TK-S1：按 进行中 / 未开始 / 已完成 分组，已完成默认收起，组内需要处理的排在最前', async () => {
+    // 固定当前日期，否则过了用例里的截止日就会显示逾期。
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-15T04:00:00.000Z') })
     vi.mocked(workbenchApi.listProjectTasks).mockResolvedValue(page([
       task({ id: 't1', title: '每日缺货汇总', status: 'in_progress', sessionId: 's1', latestRunId: 'r1', latestRunStatus: 'succeeded', latestRunAt: '2026-09-10T01:00:00.000Z', allowedActions: [] }),
       task({

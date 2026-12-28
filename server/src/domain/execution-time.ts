@@ -29,6 +29,15 @@ export function resolvePlatformTimezone(value: string | undefined): string {
   return timezone
 }
 
+/** 历史消息的发送时间，换算为执行时区：`2026-12-26 14:05`。 */
+export function formatMessageTime(iso: string, timezone: string): string {
+  const parts = Object.fromEntries(getCachedDateTimeFormat(`message-parts:${timezone}`, 'en-CA', {
+    timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  }).formatToParts(new Date(iso)).map(part => [part.type, part.value]))
+  return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}`
+}
+
 /** e.g. `2026-10-17 星期六 07:32（Asia/Taipei，UTC+08:00）` */
 export function formatExecutionTime(iso: string, timezone: string): string {
   const instant = new Date(iso)

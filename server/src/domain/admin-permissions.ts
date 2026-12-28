@@ -107,8 +107,6 @@ export function isManagementPermission(code: string) {
   return code.startsWith('admin:') || code.startsWith('audit:') || code.startsWith('data-protection:')
 }
 
-export const MANAGEMENT_PERMISSION_PREFIXES = ['admin:', 'audit:', 'data-protection:'] as const
-
 /** 每个模块的可用级别，供会话接口返回摘要（前端只用于展示）。 */
 export function adminModuleSummary(permissions: Iterable<string>): Record<AdminModule, AdminLevel | 'none'> {
   const granted = toSet(permissions)
@@ -164,8 +162,6 @@ export const ADMIN_RUN_PURPOSE_MODULES = {
   'admin-platform-operations': 'connector',
 } as const satisfies Record<string, AdminModule>
 
-export type AdminDelegatedPurpose = keyof typeof ADMIN_RUN_PURPOSE_MODULES
-
 export function adminModuleForPurpose(purpose: string): AdminModule | null {
   return (ADMIN_RUN_PURPOSE_MODULES as Record<string, AdminModule>)[purpose] ?? null
 }
@@ -202,6 +198,8 @@ const ROUTE_SEGMENT_RULES: Record<string, AdminRouteRule> = {
   'agent-limits': { kind: 'module', module: 'agent' },
   'experience-iterations': { kind: 'module', module: 'agent' },
   approvals: { kind: 'module', module: 'agent' },
+  // 全局规则（全局规则方案 GR2）：查看按 Agent 模块，修改只限平台管理员。
+  'agent-global-rules': { kind: 'module', module: 'agent', writePlatformOnly: true },
   skills: { kind: 'module', module: 'skill' },
   'skill-versions': { kind: 'module', module: 'skill' },
   'skill-categories': { kind: 'module', module: 'skill' },

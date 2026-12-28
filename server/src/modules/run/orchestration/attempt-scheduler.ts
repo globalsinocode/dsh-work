@@ -7,11 +7,14 @@ import type { RunRecord } from '../run-types.ts'
 import type { ExecutionAuthorizationGate } from './execution-authorization-gate.ts'
 import type { RunEventRecorder } from './run-event-recorder.ts'
 import { tenantId, runtimeId, type OrchestrationDependencies } from './orchestration-dependencies.ts'
+import { isRunTerminalState } from '../run-state-machine.ts'
+import { ConnectionLossRetry, isConnectionLoss } from '../../../infrastructure/postgres/connection-loss-retry.ts'
 
 /** 后台车道容量不足以保留交互余量时的失败说明；摘要在下一次触发时重试，验证案例可重跑。 */
 const backgroundCapacityMessage: Record<BackgroundLanePurpose, string> = {
   'session-summary': 'Runtime 容量不足以在保留交互余量的同时生成摘要',
   'agent-release-trial': 'Runtime 容量不足以在保留交互余量的同时运行验证案例',
+  'group-auto-reply': 'Runtime 容量不足以在保留交互余量的同时自动回复',
 }
 
 /**
@@ -20,13 +23,15 @@ const backgroundCapacityMessage: Record<BackgroundLanePurpose, string> = {
  * Runtime and streams its events to the recorder. Single-node only; see overview.md.
  */
 export class AttemptScheduler {
-  private readonly pendingExecutions: Array<{ run: RunRecord; manifest: RuntimeManifest }> = []
+  /** `claimInterrupted`：领取时断线，数据库可能已提交，只是没有收到确认。 */
+  private readonly pendingExecutions: Array<{ run: RunRecord; manifest: RuntimeManifest; claimInterrupted?: boolean }> = []
   private schedulerTimer?: NodeJS.Timeout
   private pumping = false
   private closing = false
   private readonly deps: OrchestrationDependencies
   private readonly gate: ExecutionAuthorizationGate
   private readonly events: RunEventRecorder
+  private readonly retry = new ConnectionLossRetry()
 
   constructor(deps: OrchestrationDependencies, gate: ExecutionAuthorizationGate, events: RunEventRecorder) {
     this.deps = deps
@@ -45,6 +50,8 @@ export class AttemptScheduler {
     this.closing = true
     if (this.schedulerTimer) clearTimeout(this.schedulerTimer)
     this.schedulerTimer = undefined
+    this.retry.stop()
+    this.events.stopRetrying()
     await this.deps.runtime.close()
     await this.events.drain()
   }
@@ -92,11 +99,16 @@ export class AttemptScheduler {
         }
         const claimed = await this.deps.runs.claimAttempt(tenantId, attemptId, runtimeId, {
           automationMaxConcurrent: this.deps.automationMaxConcurrent,
+        }).catch((error: unknown) => {
+          if (isConnectionLoss(error)) next.claimInterrupted = true
+          throw error
         })
         if (!claimed) {
           const attempt = await this.deps.runs.getAttempt(tenantId, attemptId)
           if (attempt && attempt.status !== 'queued') {
             this.pendingExecutions.splice(index, 1)
+            // 上次领取其实已提交：Attempt 已是 running 却没有人执行，由这里接着执行。
+            if (next.claimInterrupted && attempt.status === 'running') this.startClaimed(next.run, next.manifest)
             continue
           }
           if (!attempt) {
@@ -165,7 +177,7 @@ export class AttemptScheduler {
         this.pendingExecutions.splice(index, 1)
         // 后台任务领取成功即占一路车道（及后台合计），缓存读数失效，下一个 automation 项重查。
         if (isBackgroundPurpose(next.manifest.purpose)) automationLane = null
-        void this.executeClaimed(next.run, next.manifest)
+        this.startClaimed(next.run, next.manifest)
       }
       // 车道满等原因留队的项：补一次延迟重排兜底。运行中的 Attempt 结束时
       // executeClaimed 的 finally 也会触发重排，这里覆盖「无完成事件」的残留
@@ -185,6 +197,13 @@ export class AttemptScheduler {
     await this.deps.runs.transitionRun(tenantId, run.id, 'failed')
     await this.deps.runs.appendSystemEvent({ tenantId, runId: run.id, attemptId, eventType: 'run.failed',
       displayMessage: error.message, safeMetadata: { error_code: error.code }, traceId: `trace-${run.id}` })
+  }
+
+  /** 没有人等待执行结果：收敛失败也只能记录，不能成为未处理的 rejection（会让进程退出）。 */
+  private startClaimed(run: RunRecord, manifest: RuntimeManifest) {
+    void this.executeClaimed(run, manifest).catch((error: unknown) => {
+      console.error('attempt execution could not be settled', run.id, error)
+    })
   }
 
   private async executeClaimed(run: RunRecord, manifest: RuntimeManifest) {
@@ -223,28 +242,55 @@ export class AttemptScheduler {
           console.error('runtime unsubscribe failed', error)
         }
       }
+      await this.settleFinishedExecution(run, manifest)
     } catch (error) {
-      const attempt = await this.deps.runs.getAttempt(tenantId, manifest.attempt_id)
-      const currentRun = await this.deps.runs.getRun(tenantId, run.id)
-      if (attempt && !['failed', 'cancelled', 'succeeded'].includes(attempt.status)) {
-        await this.deps.runs.transitionAttempt(tenantId, attempt.id, 'failed', error instanceof AuthorizationCheckUnavailableError ? 'AUTHORIZATION_CHECK_UNAVAILABLE' : 'RUNTIME_DISPATCH_FAILED')
-      }
-      if (currentRun && !['failed', 'cancelled', 'succeeded'].includes(currentRun.status)) {
-        await this.deps.runs.transitionRun(tenantId, run.id, 'failed')
-      }
-      await this.deps.persistentWait?.cancelPreparingForAttempt({ runId: run.id, attemptId: manifest.attempt_id })
-      if (error instanceof AuthorizationCheckUnavailableError && attempt) {
-        await this.deps.runs.appendSystemEvent({ tenantId, runId: run.id, attemptId: attempt.id,
-          eventType: 'run.failed', displayMessage: '授权检查暂不可用，任务未执行',
-          safeMetadata: { error_code: error.code }, traceId: `trace-${run.id}` })
-      }
       console.error('runtime dispatch failed', error)
+      await this.retry.run(`收敛派发失败（${run.id}）`, () => this.convergeFailedDispatch(run, manifest, error))
     } finally {
       // 事件链 settle 后清掉本 Attempt 的内存痕迹（assistantOutputs / eventWrites），
       // 否则失败/取消/异常路径在长跑进程里无界增长。
       await this.events.release(run.id, manifest.attempt_id)
       if (!this.closing) this.triggerPump()
     }
+  }
+
+  /** 派发或执行抛错后收为失败；已是终态的不改。可重复执行。 */
+  private async convergeFailedDispatch(run: RunRecord, manifest: RuntimeManifest, error: unknown) {
+    const attempt = await this.deps.runs.getAttempt(tenantId, manifest.attempt_id)
+    const currentRun = await this.deps.runs.getRun(tenantId, run.id)
+    if (attempt && !['failed', 'cancelled', 'succeeded'].includes(attempt.status)) {
+      await this.deps.runs.transitionAttempt(tenantId, attempt.id, 'failed', error instanceof AuthorizationCheckUnavailableError ? 'AUTHORIZATION_CHECK_UNAVAILABLE' : 'RUNTIME_DISPATCH_FAILED')
+    }
+    if (currentRun && !['failed', 'cancelled', 'succeeded'].includes(currentRun.status)) {
+      await this.deps.runs.transitionRun(tenantId, run.id, 'failed')
+    }
+    await this.deps.persistentWait?.cancelPreparingForAttempt({ runId: run.id, attemptId: manifest.attempt_id })
+    if (error instanceof AuthorizationCheckUnavailableError && attempt) {
+      await this.deps.runs.appendSystemEvent({ tenantId, runId: run.id, attemptId: attempt.id,
+        eventType: 'run.failed', displayMessage: '授权检查暂不可用，任务未执行',
+        safeMetadata: { error_code: error.code }, traceId: `trace-${run.id}` })
+    }
+  }
+
+  /**
+   * Runtime 已结束、事件也已写完，Run 却仍在执行中：终态没能写入（语句超时等断线以外的错误）。不收尾会
+   * 一直占着 Worker 名额，员工也停不掉。Attempt 已有终态时 Run 跟随它，否则收为失败。
+   */
+  private async settleFinishedExecution(run: RunRecord, manifest: RuntimeManifest) {
+    if (this.closing) return
+    await this.retry.run(`复查执行结果（${run.id}）`, async () => {
+      const current = await this.deps.runs.getRun(tenantId, run.id)
+      if (!current || current.currentAttemptId !== manifest.attempt_id || !['running', 'cancel_requested'].includes(current.status)) return
+      const attempt = await this.deps.runs.getAttempt(tenantId, manifest.attempt_id)
+      if (!attempt || attempt.status === 'waiting') return
+      if (isRunTerminalState(attempt.status)) {
+        await this.deps.runs.transitionRun(tenantId, run.id, attempt.status)
+        return
+      }
+      await this.gate.failRunBeforeStart(run, manifest, '执行已结束，但结果未能保存', {
+        errorCode: 'RUNTIME_EXECUTION_FAILED', displayMessage: '执行结果未能保存，任务已标记为失败',
+      })
+    })
   }
 
   /** 领取后决定不执行的 Attempt：仍为 running 时收为 cancelled，释放占用的 Worker 容量。 */

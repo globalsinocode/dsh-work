@@ -16,7 +16,7 @@ const props = defineProps<{
   activeTab: string
   canManageMembers: boolean
   canCreateTask?: boolean
-  /** 可发起执行的规划助手成员名称；为空时不显示“拆解项目”。 */
+  /** 可发起执行的群助手成员名称；为空时不显示“拆解项目”。 */
   plannerName?: string | null
   infoOpen: boolean
 }>()

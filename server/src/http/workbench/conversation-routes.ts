@@ -12,6 +12,7 @@ import {
   projectAllRoles as memberRoles,
 } from '../../domain/project-roles.ts'
 import type { PostgresOperationsService } from '../../modules/admin/application/postgres-operations-service.ts'
+import type { AutoReplyPrompt } from '../../domain/group-auto-reply.ts'
 import type { TaskRun } from '../../domain/types.ts'
 import type { PostgresSkillService } from '../../modules/skill/postgres-skill-service.ts'
 import type { TaskBudgetInput } from '../../modules/task/task-budget-types.ts'
@@ -42,6 +43,7 @@ export function registerConversationRoutes(
   operations?: PostgresOperationsService,
   skills?: PostgresSkillService,
   agentMembers?: PostgresWorkspaceAgentMemberService,
+  autoReplies?: AutoReplyPromptSource,
 ) {
   router.get(`${basePath}/tasks`, async (_request, context) => {
     const identity = requireRequestIdentity(context, 'workbench')
@@ -260,7 +262,7 @@ export function registerConversationRoutes(
   router.post(`${basePath}/sessions/:sessionId/messages`, async (request, context) => {
     const identity = requireRequestIdentity(context, 'workbench')
     const userId = identity.userId
-    const body = await readJsonBody<{ content?: unknown; idempotencyKey?: unknown; mentionedUserIds?: unknown } | null>(request)
+    const body = await readJsonBody<{ content?: unknown; idempotencyKey?: unknown; mentionedUserIds?: unknown; replyToMessageId?: unknown } | null>(request)
     if (body === null || typeof body !== 'object' || Array.isArray(body)) {
       throw routeValidationFailed('请求体必须是 JSON 对象')
     }
@@ -281,8 +283,37 @@ export function registerConversationRoutes(
       content: body.content,
       idempotencyKey,
       mentionedUserIds: body.mentionedUserIds,
+      replyToMessageId: body.replyToMessageId,
     })
     return httpResult(201, envelope('workbench', result, 'postgres'))
+  })
+
+  // GC-S3：在群里的提问卡片上作答；已被回答时返回那份回答，不再执行。
+  router.post(`${basePath}/workspaces/:workspaceId/agent-questions/:questionId/answer`, async (request, context) => {
+    const identity = requireRequestIdentity(context, 'workbench')
+    const body = await readJsonBody<{ responses?: unknown; mentionedUserIds?: unknown } | null>(request)
+    if (body === null || typeof body !== 'object' || Array.isArray(body)) throw routeValidationFailed('请求体必须是 JSON 对象')
+    return envelope('workbench', await orchestration.answerAgentQuestion({
+      userId: identity.userId,
+      workspaceId: context.params['workspaceId'] ?? '',
+      questionId: context.params['questionId'] ?? '',
+      responses: body.responses,
+      mentionedUserIds: body.mentionedUserIds,
+      authorizationContext: sessionAuthorizationContext(identity),
+      clientTerminal: requestTerminal(request, identity),
+    }), 'postgres')
+  })
+
+  // GC-S4：把推荐时的原问题交给被推荐的 Agent；已经交出时 accepted 为 false；一并返回这次推荐现在的样子。
+  router.post(`${basePath}/workspaces/:workspaceId/agent-recommendations/:recommendationId/handoff`, async (request, context) => {
+    const identity = requireRequestIdentity(context, 'workbench')
+    return envelope('workbench', await orchestration.handOffRecommendation({
+      userId: identity.userId,
+      workspaceId: context.params['workspaceId'] ?? '',
+      recommendationId: context.params['recommendationId'] ?? '',
+      authorizationContext: sessionAuthorizationContext(identity),
+      clientTerminal: requestTerminal(request, identity),
+    }), 'postgres')
   })
 
   router.post(`${basePath}/sessions/:sessionId/runs`, async (request, context) => {
@@ -297,6 +328,8 @@ export function registerConversationRoutes(
       cumulativeBudget?: unknown
       /** D38：同时 @ 的同事；只登记站内提醒。 */
       mentionedUserIds?: unknown
+      /** GC-S2：回复的消息；只限群聊讨论。 */
+      replyToMessageId?: unknown
     } | null>(request)
     if (body === null || typeof body !== 'object' || Array.isArray(body)) {
       throw routeValidationFailed('请求体必须是 JSON 对象')
@@ -328,6 +361,7 @@ export function registerConversationRoutes(
       cumulativeBudget: parseTaskBudget(body.cumulativeBudget),
       authorizationContext: sessionAuthorizationContext(identity),
       mentionedUserIds: body.mentionedUserIds,
+      replyToMessageId: body.replyToMessageId,
       clientTerminal: requestTerminal(request, identity),
     })
     if (!run) throw new Error('Run 创建失败')
@@ -448,7 +482,7 @@ export function registerConversationRoutes(
     const sinceParsed = sinceRaw ? Date.parse(sinceRaw) : Number.NaN
     const clientSince = Number.isNaN(sinceParsed) || sinceParsed > Date.now() ? null : new Date(sinceParsed)
     await streamWorkspaceSessionEvents(response, workspaceId, sharedSessionActivitySource(conversations), WORKSPACE_SESSION_POLL_INTERVAL_MS, 15_000,
-      { workspaceId, userId, authorization }, clientSince)
+      { workspaceId, userId, authorization }, clientSince, autoReplies && (() => autoReplies.promptFor(workspaceId, userId)))
   })
 }
 
@@ -844,6 +878,8 @@ export async function streamWorkspaceSessionEvents(
    * 不带水位线时无从得知。带水位线时归档增量从该时刻起算，基线轮即可补推。
    */
   clientSince?: Date | null,
+  /** GC-S5：本人的自动回复提示；连接后推一次，之后变化时再推，只有提问者自己收到。 */
+  readAutoReplyPrompt?: () => Promise<AutoReplyPrompt | null>,
 ) {
   response.writeHead(200, {
     'Cache-Control': 'no-cache, no-transform',
@@ -862,6 +898,7 @@ export async function streamWorkspaceSessionEvents(
   let lastResyncSignature: string | null = null
   let lastArchiveScanAt = 0
   let wokenBySignal = true
+  let autoReplyPrompt: string | undefined
   /**
    * 归档跟踪（评审中4 + M-R4），三路互补、各有上界：
    * 1. everSeenActive：本流曾观测为活跃的会话（上限 TRACKED_CAP，超出
@@ -988,6 +1025,15 @@ export async function streamWorkspaceSessionEvents(
         }
       }
       snapshot = current
+      if (readAutoReplyPrompt) {
+        const prompt = JSON.stringify({ prompt: await readAutoReplyPrompt() })
+        if (prompt !== autoReplyPrompt) {
+          if (!(await canDeliver())) break
+          response.write('event: auto_reply.prompt\n')
+          response.write(`data: ${prompt}\n\n`)
+          autoReplyPrompt = prompt
+        }
+      }
       if (Date.now() - heartbeatAt >= heartbeatIntervalMs) {
         // Same contract as streamRunEvents: the heartbeat authorization probe is
         // the only extra query, so check the interval before paying for it.
@@ -1001,6 +1047,11 @@ export async function streamWorkspaceSessionEvents(
     waiter.dispose()
   }
   if (!closed) response.end()
+}
+
+/** GC-S5：提问者自己的自动回复提示。 */
+interface AutoReplyPromptSource {
+  promptFor(workspaceId: string, userId: string): Promise<AutoReplyPrompt | null>
 }
 
 interface RunEventStreamResponse {

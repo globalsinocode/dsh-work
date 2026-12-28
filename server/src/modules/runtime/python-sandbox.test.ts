@@ -68,6 +68,13 @@ test('sandbox pins optional swap and apparmor only when the daemon supports them
   assert.equal(options[options.indexOf('--memory') + 1], '256m')
   assert.equal(options[options.indexOf('--memory-swap') + 1], '256m')
   assert.ok(options.includes('apparmor=docker-default'))
+  const extraction = buildPythonSandboxArguments(image, '/s', '/i', '/o', 'run.py', [], argumentOptions({ memorySwap: true, profile: 'extraction' }))
+  assert.equal(extraction[extraction.indexOf('--memory') + 1], '512m')
+  assert.equal(extraction[extraction.indexOf('--memory-swap') + 1], '512m')
+  assert.equal(extraction[extraction.indexOf('--cpus') + 1], '1')
+  const recognition = buildPythonSandboxArguments(image, '/s', '/i', '/o', 'run.py', [], argumentOptions({ memorySwap: true, profile: 'recognition' }))
+  assert.equal(recognition[recognition.indexOf('--memory') + 1], '1536m')
+  assert.equal(recognition[recognition.indexOf('--cpus') + 1], '2')
   assert.ok(options.includes('seccomp=builtin'))
 })
 

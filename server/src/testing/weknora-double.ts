@@ -37,6 +37,8 @@ export class WeKnoraDouble {
   readonly apiKey: string
   readonly requests: WeKnoraDoubleRequest[] = []
   documents: WeKnoraDoubleDocument[] = []
+  /** 预览返回的文件类型。 */
+  previewType = 'text/html'
   chunks: WeKnoraDoubleChunk[] = []
   /** 下一批请求返回的 HTTP 状态（模拟 5xx、401、429 等）；为空时正常响应。 */
   failWith: number | null = null
@@ -255,7 +257,7 @@ export class WeKnoraDouble {
       if (request.method === 'DELETE' && !action) { this.documents = this.documents.filter(item => item !== document); return ok({ task_id: 'task-delete' }) }
       if (request.method === 'POST' && action === 'reparse') { document.parseStatus = 'processing'; return ok(toKnowledge(document)) }
       if (request.method === 'GET' && (action === 'download' || action === 'preview')) {
-        return { status: 200, raw: Buffer.from(`${action}:${document.title}`), contentType: action === 'preview' ? 'text/html' : 'application/octet-stream' }
+        return { status: 200, raw: Buffer.from(`${action}:${document.title}`), contentType: action === 'preview' ? this.previewType : 'application/octet-stream' }
       }
     }
     return { status: 404, body: { success: false, error: { code: 1003, message: 'not found' } } }

@@ -4,6 +4,7 @@ import { MAX_SKILL_UPLOAD_BYTES } from '../../domain/skill-package-limits.ts'
 import { defaultAutomationConfig } from '../automation/automation-types.ts'
 import { maxKnowledgeUploadBytes } from '../knowledge/knowledge-base-service.ts'
 import { MODEL_ROUTE_RETRY_POLICY } from '../runtime/dsh-attempt-patch.ts'
+import { MAX_CONSECUTIVE_STALLS, silenceLimits } from '../model-gateway/model-gateway.ts'
 import { DEFAULT_SETUP_TIMEOUT_MS } from '../runtime/dsh-acp-runtime-adapter.ts'
 import { EXECUTION_CONTAINER_LIMITS, PYTHON_SANDBOX_LIMITS } from '../runtime/execution-backend.ts'
 import { PYTHON_CALL_TIMEOUT_MS } from '../runtime/execution-container-python.ts'
@@ -145,7 +146,7 @@ export function buildRuntimeParametersOverview(input: RuntimeParametersOverviewI
     ['fixed.sizes', '大小上限', `产物 ${formatMegabytes(ARTIFACT_LIMITS.maxFileBytes)} / 合计 ${formatMegabytes(ARTIFACT_LIMITS.maxTotalBytes)} / ${ARTIFACT_LIMITS.maxFiles} 个 · 知识库文档 ${formatMegabytes(maxKnowledgeUploadBytes)} · Skill 包 ${formatMegabytes(MAX_SKILL_UPLOAD_BYTES)}`, 'builtin', '—', '不可修改（前后端共用）'],
     ['fixed.model_retry', '模型请求重试', `最多 ${MODEL_ROUTE_RETRY_POLICY.maxRetries} 次`, 'builtin', '—', '不可修改（与 DSH 耦合）'],
     ['fixed.tool_timeouts', '平台工具超时', `${Math.min(...toolTimeouts)}～${Math.max(...toolTimeouts)} 秒`, 'builtin', '—', '不可修改（工具契约）'],
-    ['fixed.background_lanes', '后台车道并发', `发布试运行 ${backgroundLaneMaxConcurrent['agent-release-trial']} · 会话摘要 ${backgroundLaneMaxConcurrent['session-summary']}`, 'builtin', '—', '不可修改'],
+    ['fixed.background_lanes', '后台车道并发', `发布试运行 ${backgroundLaneMaxConcurrent['agent-release-trial']} · 会话摘要 ${backgroundLaneMaxConcurrent['session-summary']} · 群助手自动回复 ${backgroundLaneMaxConcurrent['group-auto-reply']}`, 'builtin', '—', '不可修改'],
     ['fixed.automation_pending', '自动任务待执行上限', `每人 ${defaultAutomationConfig.userPendingLimit} · 全局 ${defaultAutomationConfig.globalPendingLimit}`, 'builtin', '—', '不可修改'],
     ['fixed.database_pool', '数据库连接池', String(DATABASE_POOL_SIZE), 'builtin', '—', '不可修改'],
     ['fixed.password_hash', '密码计算并发', '默认 min(4, CPU 核数)，至少 2', 'env', '重启后', '改环境变量后重启'],
@@ -194,10 +195,10 @@ function timeoutChains(input: RuntimeParametersOverviewInput): TimeoutChain[] {
     })
   }
   const setting = (key: string, fallback: number) => input.settings.find(item => item.key === key)?.value ?? fallback
-  const headers = setting('model.headers_timeout_seconds', 120)
+  const silence = silenceLimits(setting('model.headers_timeout_seconds', 120) * 1000)
   chains.push({
-    id: 'model', name: '模型请求', actual: formatDuration(headers), limiter: '首个响应超时',
-    layers: [`每次最多等 ${formatDuration(headers)}`, `最多重试 ${MODEL_ROUTE_RETRY_POLICY.maxRetries} 次，仍受运行超时截断`],
+    id: 'model', name: '模型请求', actual: formatDuration(silence.idleMs / 1000), limiter: '首个响应超时',
+    layers: [`开始返回、输出中途各最多等 ${formatDuration(silence.idleMs / 1000)}`, `已连接但还没输出时最多等 ${formatDuration(silence.firstOutputMs / 1000)}`, `最多重试 ${MODEL_ROUTE_RETRY_POLICY.maxRetries} 次，连续超时 ${MAX_CONSECUTIVE_STALLS} 次即停止，仍受运行超时截断`],
   })
   const search = setting('knowledge.search_timeout_seconds', 20)
   const tool = platformToolContracts.knowledge_search.timeoutMs / 1000

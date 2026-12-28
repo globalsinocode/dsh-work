@@ -326,6 +326,19 @@ test('无人值守重试：事件触发被服务重启中断后重试一次，�
   })
   assert.equal(original.admissionStatus, 'accepted')
   await interrupt(original.runId!)
+  // 员工停止过的不重试。
+  await database`update runs set cancel_requested_by = 'U00001' where tenant_id = ${tenantId} and id = ${original.runId}`
+  await service.retryAfterRestart()
+  assert.equal((await service.executions('U00008', agentId, draft.id)).length, 1)
+  await database`update runs set cancel_requested_by = null where tenant_id = ${tenantId} and id = ${original.runId}`
+
+  // 之后已成功执行过：定时触发不再重跑旧的一次；事件各自独立，仍要重试。
+  const later = await service.triggerEvent('U00008', agentId, draft.id, { eventType: 'restart.retry', source: 'test', eventId: 'restart-2' })
+  await database`update runs set status = 'succeeded' where tenant_id = ${tenantId} and id = ${later.runId}`
+  await database`update agent_routine_executions set kind = 'scheduled' where tenant_id = ${tenantId} and id = ${original.id}`
+  await service.retryAfterRestart()
+  assert.equal((await service.executions('U00008', agentId, draft.id)).length, 2)
+  await database`update agent_routine_executions set kind = 'event' where tenant_id = ${tenantId} and id = ${original.id}`
 
   await service.retryAfterRestart()
   const executions = await service.executions('U00008', agentId, draft.id)
@@ -336,6 +349,6 @@ test('无人值守重试：事件触发被服务重启中断后重试一次，�
 
   await interrupt(retry!.runId!)
   await service.retryAfterRestart()
-  assert.equal((await service.executions('U00008', agentId, draft.id)).length, 2)
+  assert.equal((await service.executions('U00008', agentId, draft.id)).length, 3)
   await service.setStatus('U00008', agentId, draft.id, 'disabled')
 })

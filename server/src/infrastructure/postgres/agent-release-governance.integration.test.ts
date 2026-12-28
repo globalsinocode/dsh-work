@@ -714,8 +714,10 @@ test('无 Skill/Tool 的 Soul Agent 可配置创建并验证，默认工具随�
   assert.equal(manifest?.limits.timeout_seconds, snapshot.timeoutSeconds)
   // 试运行与员工执行共用同一 Manifest 构造：工具集、执行身份与输入形状一致，
   // 只是没有工作空间（无文件、无工作空间经验）。
+  // 默认模型没有标注“图片理解”，派发时去掉 read_image 并说明原因。
   assert.deepEqual(manifest?.tools.map(tool => tool.id).filter(id => snapshot.runtimeTools.includes(id)),
-    snapshot.runtimeTools)
+    snapshot.runtimeTools.filter(id => id !== 'read_image'))
+  assert.deepEqual(manifest?.unavailable_tools, [{ tool: 'read_image', reason: 'model_route_unsupported' }])
   assert.equal(manifest?.principal_context?.executed_as, snapshot.principalId)
   assert.equal(manifest?.principal_context?.executor_authorization_version, snapshot.principalAuthorizationVersion)
   assert.deepEqual(manifest?.input.file_mounts, [])

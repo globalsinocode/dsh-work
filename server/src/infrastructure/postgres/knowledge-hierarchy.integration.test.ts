@@ -461,7 +461,9 @@ test('D1 移动等待树锁后重新验证权限：撤权先提交时拒绝移�
     // 确认树锁已由测试连接持有，再发起移动，避免竞态。
     await waitFor(async () => {
       const [row] = await database<{ held: number }[]>`
-        select count(*)::int as held from pg_locks where locktype = 'advisory' and granted
+        select count(*)::int as held from pg_locks
+         where locktype = 'advisory' and granted
+           and database = (select oid from pg_database where datname = current_database())
       `
       return (row?.held ?? 0) > 0
     }, '测试连接持有树锁')

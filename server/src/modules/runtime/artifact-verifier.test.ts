@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { zip } from '../../testing/office-fixtures.ts'
 import { verifyWorkspaceArtifacts } from './artifact-verifier.ts'
+import { commandEnvironment } from './docker-execution-backend.ts'
 
 async function withWorkspace(fn: (workspace: string) => Promise<void>) {
   const dir = await mkdtemp(join(tmpdir(), 'dsh-verify-artifact-'))
@@ -70,6 +71,7 @@ test('verifyWorkspaceArtifacts reports empty output/ and rejects traversal or sy
     const empty = await verifyWorkspaceArtifacts({}, {
       workspaceDirectory: workspace,
       attemptId: 'attempt-1',
+      imageReading: true,
       signal: new AbortController().signal,
     })
     assert.equal(empty.ok, false)
@@ -80,6 +82,7 @@ test('verifyWorkspaceArtifacts reports empty output/ and rejects traversal or sy
       verifyWorkspaceArtifacts({ path: '../secret.txt' }, {
         workspaceDirectory: workspace,
         attemptId: 'attempt-1',
+        imageReading: true,
         signal: new AbortController().signal,
       }),
       /顶层目录下的单个文件名/,
@@ -91,6 +94,7 @@ test('verifyWorkspaceArtifacts reports empty output/ and rejects traversal or sy
       verifyWorkspaceArtifacts({ path: 'link.txt' }, {
         workspaceDirectory: workspace,
         attemptId: 'attempt-1',
+        imageReading: true,
         signal: new AbortController().signal,
       }),
       /不是普通文件/,
@@ -107,6 +111,7 @@ test('verifyWorkspaceArtifacts catches platform compliance errors before complet
     const result = await verifyWorkspaceArtifacts({}, {
       workspaceDirectory: workspace,
       attemptId: 'attempt-1',
+      imageReading: true,
       signal: new AbortController().signal,
     })
     assert.equal(result.ok, false)
@@ -132,6 +137,7 @@ test('verifyWorkspaceArtifacts validates HTML external resources, allows normal 
     const clean = await verifyWorkspaceArtifacts({ path: 'output/clean.html' }, {
       workspaceDirectory: workspace,
       attemptId: 'attempt-1',
+      imageReading: true,
       signal: new AbortController().signal,
     })
     assert.equal(clean.ok, true)
@@ -141,6 +147,7 @@ test('verifyWorkspaceArtifacts validates HTML external resources, allows normal 
     const broken = await verifyWorkspaceArtifacts({ path: 'external.html' }, {
       workspaceDirectory: workspace,
       attemptId: 'attempt-1',
+      imageReading: true,
       signal: new AbortController().signal,
     })
     assert.equal(broken.ok, false)
@@ -165,6 +172,7 @@ test('verifyWorkspaceArtifacts detects Excel formula errors, uncached formulas a
     const result = await verifyWorkspaceArtifacts({ path: 'summary.xlsx' }, {
       workspaceDirectory: workspace,
       attemptId: 'attempt-1',
+      imageReading: true,
       signal: new AbortController().signal,
     })
     assert.equal(result.ok, false)
@@ -194,6 +202,7 @@ test('verifyWorkspaceArtifacts checks DOCX, PPTX, CSV, Markdown and PNG quality 
     const result = await verifyWorkspaceArtifacts({}, {
       workspaceDirectory: workspace,
       attemptId: 'attempt-1',
+      imageReading: true,
       signal: new AbortController().signal,
     })
     assert.equal(result.ok, false)
@@ -217,6 +226,7 @@ test('verifyWorkspaceArtifacts renders visual preview PNGs via execution contain
     const noContainer = await verifyWorkspaceArtifacts({ path: 'report.docx', renderPreview: true }, {
       workspaceDirectory: workspace,
       attemptId: 'attempt-1',
+      imageReading: true,
       signal: new AbortController().signal,
     })
     assert.equal(noContainer.ok, true)
@@ -229,6 +239,7 @@ test('verifyWorkspaceArtifacts renders visual preview PNGs via execution contain
       attemptId: 'attempt-1',
       remoteExecution: {
         async exec(_attemptId, _ws, command) {
+          commandEnvironment(command) // 真实容器会拒绝不允许的环境变量
           commands.push(command.argv)
           if (command.argv[0] === 'soffice') {
             const outdir = command.argv[command.argv.indexOf('--outdir') + 1]!
@@ -241,6 +252,7 @@ test('verifyWorkspaceArtifacts renders visual preview PNGs via execution contain
           return { exitCode: 0, stdout: '', stderr: '', timedOut: false, truncated: false, durationMs: 12 }
         },
       },
+      imageReading: true,
       signal: new AbortController().signal,
     })
     assert.equal(rendered.ok, true)
@@ -252,5 +264,18 @@ test('verifyWorkspaceArtifacts renders visual preview PNGs via execution contain
     assert.match(rendered.files[0]?.previewImages[0] ?? '', /^work\/verify-preview\/report-[0-9a-f]{8}\/page-1\.png$/)
     assert.match(rendered.files[0]?.previewImages[1] ?? '', /^work\/verify-preview\/report-[0-9a-f]{8}\/page-2\.png$/)
     assert.match(rendered.summary, /read_image/)
+
+    // 模型不能看图：即使传了 renderPreview 也不渲染、不要求看图，静态质检照常。
+    const textOnly = await verifyWorkspaceArtifacts({ path: 'report.docx', renderPreview: true }, {
+      workspaceDirectory: workspace,
+      attemptId: 'attempt-1',
+      remoteExecution: { exec: async () => { throw new Error('不应渲染预览') } },
+      imageReading: false,
+      signal: new AbortController().signal,
+    })
+    assert.equal(textOnly.ok, true)
+    assert.deepEqual(textOnly.files[0]?.previewImages, [])
+    assert.equal(textOnly.files[0]?.previewError, undefined)
+    assert.doesNotMatch(JSON.stringify(textOnly), /read_image/)
   })
 })

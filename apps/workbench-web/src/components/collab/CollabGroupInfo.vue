@@ -3,14 +3,17 @@ import { computed } from 'vue'
 import { ArrowLeft, ArrowRight, Plus } from '@element-plus/icons-vue'
 
 import CollabAvatar from '@/components/collab/CollabAvatar.vue'
+import CollabGroupAutoReply from '@/components/collab/CollabGroupAutoReply.vue'
+import CollabGroupKnowledge from '@/components/collab/CollabGroupKnowledge.vue'
 import ProjectBriefCard from '@/components/ProjectBriefCard.vue'
 import type { Workspace, WorkspaceAgentMember, WorkspaceMember } from '@/types/domain'
 import { describeWorkspaceActivity } from '@/utils/workspace-activity-copy'
 import type { WorkspaceActivityDisplayItem } from '@/utils/workspace-activity'
+import { GROUP_ASSISTANT_AGENT_ID } from '@/utils/group-assistant'
 
 /**
  * 群信息（协作模式群组，按 2026-12 确认的原型）：项目简报、成员（同事与 Agent 同一组头像，末尾“添加”）、
- * 最近动态，底部是群设置与归档。宽屏放在右栏（带收起），窄屏是整屏页面（带返回）。
+ * 知识库、群助手自动回复、最近动态，底部是群设置与归档。宽屏放在右栏（带收起），窄屏是整屏页面（带返回）。
  */
 const props = withDefaults(defineProps<{
   workspace: Workspace
@@ -32,6 +35,8 @@ const emit = defineEmits<{
   close: []
   'add-members': []
   'add-agents': []
+  /** 改了自动回复的档位：群聊里多一条系统记录。 */
+  'auto-reply-changed': []
   'open-settings': []
   archive: []
   restore: []
@@ -39,13 +44,17 @@ const emit = defineEmits<{
 
 /** 创建人排在最前，其余按加入顺序。 */
 const people = computed(() => [...props.members].sort((a, b) => Number(b.role === 'owner') - Number(a.role === 'owner')))
+const memberKey = computed(() => props.members.map(member => member.userId).sort().join())
+const hasGroupAssistant = computed(() => props.agentMembers.some(agent => agent.agentId === GROUP_ASSISTANT_AGENT_ID && agent.status === 'available'))
 const memberCount = computed(() => props.members.length + props.agentMembers.length)
 
-function activityText(item: WorkspaceActivityDisplayItem) {
+/** 名字加粗、其余照常；“群助手 加入了群组”这类以对象开头的，加粗的是对象。 */
+function activityParts(item: WorkspaceActivityDisplayItem) {
   const text = describeWorkspaceActivity(item)
-  const actor = item.actorDisplayName?.trim()
-  return actor && text.startsWith(actor) ? text.slice(actor.length).trimStart() : text
+  const name = [item.actorDisplayName, item.subjectDisplayName].map(value => value?.trim()).find(value => value && text.startsWith(value)) ?? ''
+  return { name, text: text.slice(name.length).trimStart() }
 }
+const activityRows = computed(() => props.activityItems.map(item => ({ item, ...activityParts(item) })))
 
 function onAdd(command: 'members' | 'agents') {
   if (command === 'members') emit('add-members')
@@ -99,13 +108,29 @@ function onAdd(command: 'members' | 'agents') {
         </ul>
       </section>
 
+      <CollabGroupKnowledge
+        class="collab-group-info__section"
+        :workspace-id="workspace.id"
+        :can-manage="canManage"
+        :member-key="memberKey"
+      />
+
+      <CollabGroupAutoReply
+        v-if="hasGroupAssistant"
+        class="collab-group-info__section"
+        :workspace-id="workspace.id"
+        :can-edit="isOwner && canManage"
+        :members="people"
+        @changed="emit('auto-reply-changed')"
+      />
+
       <section v-if="activityItems.length" class="collab-group-info__section" aria-labelledby="collab-group-info-activity">
         <h3 id="collab-group-info-activity">最近动态</h3>
         <ul class="collab-group-info__activity">
-          <li v-for="item in activityItems" :key="item.id" data-testid="group-info-activity">
-            <CollabAvatar kind="person" :names="[item.actorDisplayName || '系']" :size="fullscreen ? 26 : 22" />
+          <li v-for="{ item, name, text } in activityRows" :key="item.id" data-testid="group-info-activity">
+            <CollabAvatar :kind="name && name !== item.actorDisplayName?.trim() ? 'agent' : 'person'" :names="[name || '系']" :size="fullscreen ? 26 : 22" />
             <div>
-              <p><b>{{ item.actorDisplayName }}</b> {{ activityText(item) }}</p>
+              <p><b>{{ name }}</b> {{ text }}</p>
               <time :datetime="item.occurredAt">{{ item.time }}</time>
             </div>
           </li>

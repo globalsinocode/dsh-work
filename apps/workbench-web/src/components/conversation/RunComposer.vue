@@ -12,6 +12,8 @@ import '@/styles/conversation-thread.css'
  */
 withDefaults(defineProps<{
   referencedArtifacts?: ReferencedArtifact[]
+  /** 正在发送（含附件上传与解析）：禁用发送，避免重复提交。 */
+  submitting?: boolean
   running?: boolean
   stopping?: boolean
   blockedReason?: string
@@ -33,6 +35,7 @@ withDefaults(defineProps<{
   canPickMyFiles?: boolean
 }>(), {
   referencedArtifacts: () => [],
+  submitting: false,
   running: false,
   stopping: false,
   blockedReason: '',
@@ -77,6 +80,7 @@ const emit = defineEmits<{
   <TaskComposer
     compact
     :show-workspace-context="showWorkspaceContext"
+    :submitting="submitting"
     :running="running"
     :stopping="stopping"
     :blocked-reason="blockedReason"

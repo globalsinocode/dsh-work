@@ -22,6 +22,17 @@ export const PYTHON_SANDBOX_LIMITS = {
   stopGraceSeconds: 2,
 } as const
 
+/**
+ * Resources of a Python sandbox. `extraction` parses one batch of files and needs more than a Skill script;
+ * `recognition` reads the pages of one scan (the script starts as many threads as it has CPUs here).
+ */
+export type PythonSandboxProfile = 'default' | 'extraction' | 'recognition'
+export const PYTHON_SANDBOX_RESOURCES: Record<PythonSandboxProfile, { memory: string; cpus: string }> = {
+  default: { memory: PYTHON_SANDBOX_LIMITS.memory, cpus: PYTHON_SANDBOX_LIMITS.cpus },
+  extraction: { memory: '512m', cpus: '1' },
+  recognition: { memory: '1536m', cpus: '2' },
+}
+
 export interface PythonSandboxSpec {
   name: string
   image: string
@@ -32,6 +43,7 @@ export interface PythonSandboxSpec {
   outputRoot: string
   entry: string
   args: string[]
+  profile?: PythonSandboxProfile
 }
 
 export interface RunningSandbox {

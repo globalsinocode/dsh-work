@@ -10,9 +10,11 @@ import { PostgresAuthorizationService } from '../../modules/authorization/postgr
 import type { KnowledgeRetrievalObservation } from '../../modules/knowledge/knowledge-retrieval-observation.ts'
 import { PostgresKnowledgeConnection } from '../../modules/knowledge/knowledge-connection.ts'
 import { PostgresKnowledgeAdminService } from '../../modules/knowledge/postgres-knowledge-admin-service.ts'
+import { PostgresWorkspaceKnowledgeService } from '../../modules/knowledge/postgres-workspace-knowledge-service.ts'
 import { minimumRelevanceScore, WeKnoraKnowledgeProvider } from '../../modules/knowledge/weknora-knowledge-provider.ts'
 import { ModelGovernanceService } from '../../modules/model/model-governance-service.ts'
 import { PostgresModelGovernanceRepository } from '../../modules/model/postgres-model-governance-repository.ts'
+import { groupKnowledgeQuery, knowledgeQuery } from '../../modules/run/orchestration/attempt-dispatcher.ts'
 import { PostgresRunRepository } from '../../modules/run/postgres-run-repository.ts'
 import { RunOrchestrationService } from '../../modules/run/run-orchestration-service.ts'
 import type {
@@ -24,6 +26,8 @@ import type {
   RuntimeManifest,
 } from '../../modules/runtime/runtime-types.ts'
 import { PostgresSkillService } from '../../modules/skill/postgres-skill-service.ts'
+import { PostgresProjectService } from '../../modules/workbench/application/postgres-project-service.ts'
+import { PostgresWorkspaceAgentMemberService } from '../../modules/workbench/application/postgres-workspace-agent-member-service.ts'
 import { PostgresConversationRepository } from '../../modules/workbench/application/postgres-conversation-repository.ts'
 import { WeKnoraDouble } from '../../testing/weknora-double.ts'
 import type { DatabaseClient } from './database.ts'
@@ -48,6 +52,8 @@ let knowledgeAdmin: PostgresKnowledgeAdminService
 let orchestration: RunOrchestrationService
 let runtime: CapturingRuntime
 let agentVersionId: string
+let agentMembers: PostgresWorkspaceAgentMemberService
+let workspaceKnowledge: PostgresWorkspaceKnowledgeService
 const double = new WeKnoraDouble()
 const observations = new Map<string, KnowledgeRetrievalObservation>()
 
@@ -64,11 +70,15 @@ before(async () => {
     record: async observation => { observations.set(observation.attemptId, observation) },
   })
   knowledgeAdmin = new PostgresKnowledgeAdminService(database, operations, connection)
+  workspaceKnowledge = new PostgresWorkspaceKnowledgeService(database, operations, connection)
   runtime = new CapturingRuntime()
+  const authorization = new PostgresAuthorizationService(database)
+  agentMembers = new PostgresWorkspaceAgentMemberService(database, authorization, agents)
   orchestration = new RunOrchestrationService(
     new PostgresRunRepository(database), conversations,
     new ModelGovernanceService(new PostgresModelGovernanceRepository(database)), runtime,
-    undefined, operations, agents, provider, new PostgresAuthorizationService(database),
+    undefined, operations, agents, provider, authorization,
+    { agentMembers, projectTasks: new PostgresProjectService(database, agentMembers) },
   )
   agentVersionId = await publishedAgent(['role-employee'])
 
@@ -653,6 +663,193 @@ test('知识检索工具被取消后不写入引用与审计（评审 PR 118）'
   assert.equal(rows?.count, 0)
 })
 
+// ---------------------------------------------------------------------------
+// 群知识库（GC-S4，群聊协作方案 8.7）
+// ---------------------------------------------------------------------------
+
+/** 员工都在计划组（能看供应链制度库）的群；`outsider` 在财务部，不在群里。 */
+async function group(label: string) {
+  const colleague = `user-kb-${label}-${randomUUID().slice(0, 6)}`
+  const outsider = `${colleague}-finance`
+  await employee(colleague, 'dept-plan')
+  await employee(outsider, 'dept-finance')
+  const [agent] = await database<{ agentId: string }[]>`
+    select agent_id as "agentId" from agent_versions where tenant_id = ${tenantId} and id = ${agentVersionId}`
+  const id = await agentMembers.createTeamWorkspace({ name: label, description: '' }, [agent!.agentId], EMPLOYEE, [], [colleague])
+  const [member] = await database<{ id: string; name: string }[]>`
+    select wam.id, a.name from workspace_agent_members wam join agents a on a.tenant_id = wam.tenant_id and a.id = wam.agent_id
+     where wam.tenant_id = ${tenantId} and wam.workspace_id = ${id} and wam.agent_id = ${agent!.agentId}`
+  const discussion = (await orchestration.createSession({ userId: EMPLOYEE, title: '讨论', workspaceId: id })).id
+  return { id, colleague, outsider, member: member!, discussion }
+}
+
+async function employee(id: string, department: string) {
+  await database`
+    insert into users (id, tenant_id, external_subject, display_name, status, identity_provider, business_user)
+    values (${id}, ${tenantId}, ${`directory:${id}`}, ${id}, 'active', 'local', true)`
+  await database`insert into org_department_members (tenant_id, department_id, user_id, is_primary) values (${tenantId}, ${department}, ${id}, true)`
+}
+
+async function join(workspaceId: string, userId: string) {
+  await database`
+    insert into workspace_members (tenant_id, workspace_id, user_id, member_role, added_by)
+    values (${tenantId}, ${workspaceId}, ${userId}, 'member', ${EMPLOYEE})`
+}
+
+async function askInGroup(ws: Awaited<ReturnType<typeof group>>, question: string, userId = EMPLOYEE) {
+  const run = (await orchestration.startRun({
+    userId, sessionId: ws.discussion, prompt: `@${ws.member.name} ${question}`, idempotencyKey: randomUUID(), workspaceAgentMemberId: ws.member.id,
+  }))!
+  await waitForTask(run.id)
+  const [attempt] = await database<{ id: string; manifest: RuntimeManifest }[]>`
+    select id, manifest from run_attempts where tenant_id = ${tenantId} and run_id = ${run.id}`
+  return { runId: run.id, attemptId: attempt!.id, manifest: attempt!.manifest }
+}
+
+const searchedBases = () => searches().map(request => (request.body as { knowledge_base_ids: string[] }).knowledge_base_ids)
+
+test('群知识库：只能添加全体成员都能看的，看不到的按不存在处理（GC-S4，GC18）', async () => {
+  const ws = await group('add')
+  assert.deepEqual(await workspaceKnowledge.list(EMPLOYEE, ws.id), { items: [], hiddenCount: 0 })
+  assert.deepEqual((await workspaceKnowledge.candidates(EMPLOYEE, ws.id)).map(base => [base.id, base.available]), [['kb-supply', true]])
+  await assert.rejects(workspaceKnowledge.add(EMPLOYEE, ws.id, 'kb-finance'), /知识库不存在或你没有查看权限/)
+  await assert.rejects(workspaceKnowledge.add(EMPLOYEE, ws.id, 'kb-none'), /知识库不存在或你没有查看权限/)
+
+  await join(ws.id, ws.outsider)
+  assert.deepEqual((await workspaceKnowledge.candidates(EMPLOYEE, ws.id)).map(base => [base.id, base.available]), [['kb-supply', false]])
+  await assert.rejects(workspaceKnowledge.add(EMPLOYEE, ws.id, 'kb-supply'), /部分成员无权访问/)
+  // 停用的员工仍在成员表里，不算。
+  await database`update users set status = 'disabled' where tenant_id = ${tenantId} and id = ${ws.outsider}`
+  const added = { items: [{ id: 'kb-supply', name: '供应链制度库', paused: false }], hiddenCount: 0 }
+  assert.deepEqual(await workspaceKnowledge.add(ws.colleague, ws.id, 'kb-supply'), added)
+  assert.deepEqual(await workspaceKnowledge.add(EMPLOYEE, ws.id, 'kb-supply'), added, '重复添加不变')
+  assert.equal((await workspaceKnowledge.candidates(EMPLOYEE, ws.id)).length, 0)
+})
+
+test('群知识库最多 20 个，已删除的不列出也不占名额（GC-S4）', async () => {
+  const ws = await group('cap')
+  const ids = Array.from({ length: 21 }, (_, index) => `kb-${ws.id}-${index}`)
+  const seed = async (id: string, status: string) => {
+    await database`
+      insert into external_knowledge_bases (id, tenant_id, connection_id, external_id, name, owner_department_id, embedding_model_id, created_by, status)
+      values (${id}, ${tenantId}, ${provider.connectionId}, ${id}, ${id}, 'dept-finance', 'embed-1', ${ADMIN}, ${status})`
+    await database`insert into workspace_knowledge_bases (tenant_id, workspace_id, knowledge_base_id, added_by) values (${tenantId}, ${ws.id}, ${id}, ${EMPLOYEE})`
+  }
+  try {
+    for (const [index, id] of ids.slice(0, 20).entries()) await seed(id, index < 19 ? 'active' : 'deleted')
+    const added = await workspaceKnowledge.add(EMPLOYEE, ws.id, 'kb-supply')
+    assert.deepEqual([added.items.map(base => base.id), added.hiddenCount], [['kb-supply'], 19])
+    await workspaceKnowledge.remove(EMPLOYEE, ws.id, 'kb-supply')
+    await seed(ids[20]!, 'active')
+    await assert.rejects(workspaceKnowledge.add(EMPLOYEE, ws.id, 'kb-supply'), /最多添加 20 个/)
+  } finally {
+    await database`delete from workspace_knowledge_bases where tenant_id = ${tenantId} and knowledge_base_id = any(${ids})`
+    await database`delete from external_knowledge_bases where tenant_id = ${tenantId} and id = any(${ids})`
+  }
+})
+
+test('群聊 @Agent 检索群里的知识库：检索词不带 @，不沿用别人的提问，不逐条提示没有找到（GC-S4）', async () => {
+  const ws = await group('search')
+  const before = await askInGroup(ws, '安全库存怎么算？')
+  assert.equal(before.manifest.knowledge_status, undefined, '没有添加知识库时照常执行')
+  await workspaceKnowledge.add(EMPLOYEE, ws.id, 'kb-supply')
+
+  const found = await askInGroup(ws, '安全库存怎么算？')
+  assert.equal(found.manifest.knowledge_status, 'ok')
+  assert.deepEqual(found.manifest.knowledge_context.map(document => document.documentId), ['weknora:doc-safety'])
+  assert.ok(found.manifest.tools.some(tool => tool.id === 'knowledge_search'))
+  assert.equal((searches()[0]!.body as { query: string }).query, '安全库存怎么算？')
+  assert.deepEqual(searchedBases(), [['kb-ext-supply']])
+  double.reset()
+  await askInGroup(ws, '@群助手 安全库存怎么算？')
+  assert.equal((searches()[0]!.body as { query: string }).query, '安全库存怎么算？', '群里其他 Agent 的 @ 也去掉')
+
+  double.reset()
+  double.chunks = []
+  const missed = await askInGroup(ws, '那调拨呢？', ws.colleague)
+  assert.deepEqual(searches().map(request => (request.body as { query: string }).query), ['那调拨呢？'], '同事没有上一条提问，不拿别人的补充')
+  // 去掉 @ 的 Agent（交出的问题 @ 的是群助手）；历史里的同一个问题不算上一条。
+  const history = [{ role: 'user' as const, sender: '林岚', content: '@采购助手 调拨流程是什么？' }, { role: 'user' as const, sender: '林岚', content: '@群助手 那跨仓呢？' }]
+  assert.equal(knowledgeQuery('@群助手 那跨仓呢？', history, { sender: '林岚', agentNames: ['采购助手', '群助手'] }), '调拨流程是什么？\n那跨仓呢？')
+  // 上一条讨论消息含密钥时只用本次提问（检索不经过模型网关的遮盖）。
+  const policy = { containsSecrets: async (text: string) => text.includes('调拨流程') }
+  assert.equal(await groupKnowledgeQuery(policy, '@群助手 那跨仓呢？', history, { sender: '林岚', agentNames: ['采购助手', '群助手'] }), '那跨仓呢？')
+  assert.equal(await groupKnowledgeQuery(undefined, '@群助手 那跨仓呢？', history, { sender: '林岚', agentNames: ['采购助手', '群助手'] }), '调拨流程是什么？\n那跨仓呢？')
+  assert.equal(await provider.addCitationFooter(missed.attemptId, '回答'), '回答')
+  const personal = await ask(await session(['kb-supply']), '那调拨呢？')
+  assert.match(await provider.addCitationFooter(personal.attemptId, '回答'), /没有找到/)
+})
+
+test('成员看不到时暂停检索，恢复后自动恢复；看不到的人不知道名称，也不能移除（GC-S4）', async () => {
+  const ws = await group('pause')
+  await workspaceKnowledge.add(EMPLOYEE, ws.id, 'kb-supply')
+  const running = await askInGroup(ws, '安全库存怎么算？')
+  const tool = { ...toolInput(running, '安全库存'), workspaceId: ws.id }
+  assert.equal((await provider.searchForTool(tool)).documents.length, 1)
+
+  assert.deepEqual(await workspaceKnowledge.pausedByJoining(ws.id, [ws.outsider]), ['供应链制度库'])
+  assert.deepEqual(await workspaceKnowledge.pausedByJoining(ws.id, [ws.colleague]), [])
+  await join(ws.id, ws.outsider)
+  assert.deepEqual(await workspaceKnowledge.pausedByJoining(ws.id, [ws.outsider]), [], '已经暂停的不再提示')
+  assert.deepEqual(await workspaceKnowledge.list(EMPLOYEE, ws.id), { items: [{ id: 'kb-supply', name: '供应链制度库', paused: true }], hiddenCount: 0 })
+  assert.deepEqual(await workspaceKnowledge.list(ws.outsider, ws.id), { items: [], hiddenCount: 1 })
+  await assert.rejects(workspaceKnowledge.remove(ws.outsider, ws.id, 'kb-supply'), /知识库不存在或你没有查看权限/)
+
+  double.reset()
+  const paused = await askInGroup(ws, '安全库存怎么算？')
+  assert.equal(paused.manifest.knowledge_status, 'skipped')
+  assert.equal(paused.manifest.knowledge_group_paused, true)
+  assert.equal(JSON.stringify(paused.manifest).includes('供应链制度库'), false)
+  assert.equal(await provider.addCitationFooter(paused.attemptId, '回答'), '回答')
+  await assert.rejects(provider.searchForTool(tool), (error: { code?: string; message?: string }) =>
+    error.code === 'TOOL_PRECONDITION_FAILED' && !error.message!.includes('供应链制度库'))
+  assert.deepEqual(searches(), [])
+
+  // 部分暂停：能看的照常检索，另外说明有暂停的。
+  await database`
+    insert into resource_visibility_grants (id, tenant_id, resource_type, resource_id, subject_type, subject_id)
+    values ('visibility-kb-supply-only', ${tenantId}, 'knowledge_base', 'kb-supply-only', 'all', null)`
+  try {
+    await workspaceKnowledge.add(ws.outsider, ws.id, 'kb-supply-only')
+    assert.deepEqual(await workspaceKnowledge.list(ws.outsider, ws.id), {
+      items: [{ id: 'kb-supply-only', name: '供应链部内部库', paused: false }], hiddenCount: 1,
+    })
+    const partial = await askInGroup(ws, '安全库存怎么算？')
+    assert.deepEqual([partial.manifest.knowledge_status, partial.manifest.knowledge_group_paused], ['ok', true])
+    assert.deepEqual(searchedBases()[0], ['kb-ext-supply-only'])
+    // 移除自己看得到的，不影响看不到的那个。
+    assert.deepEqual(await workspaceKnowledge.remove(ws.outsider, ws.id, 'kb-supply-only'), { items: [], hiddenCount: 1 })
+  } finally {
+    await database`delete from resource_visibility_grants where tenant_id = ${tenantId} and id = 'visibility-kb-supply-only'`
+  }
+
+  // 授权变化：财务部也能看了，自动恢复。
+  await database`
+    insert into external_knowledge_base_grants (id, tenant_id, knowledge_base_id, department_id, include_descendants, granted_by, granted_via)
+    values ('grant-kb-supply-finance', ${tenantId}, 'kb-supply', 'dept-finance', true, ${ADMIN}, 'admin')`
+  try {
+    assert.deepEqual((await workspaceKnowledge.list(ws.outsider, ws.id)).items.map(base => base.paused), [false])
+    const restored = await askInGroup(ws, '安全库存怎么算？')
+    assert.deepEqual([restored.manifest.knowledge_status, restored.manifest.knowledge_group_paused], ['ok', undefined])
+  } finally {
+    await database`delete from external_knowledge_base_grants where tenant_id = ${tenantId} and id = 'grant-kb-supply-finance'`
+  }
+})
+
+test('群里执行详情的知识摘录只给现在能看那个知识库的人（GC-S4）', async () => {
+  const ws = await group('evidence')
+  await workspaceKnowledge.add(EMPLOYEE, ws.id, 'kb-supply')
+  const result = await askInGroup(ws, '安全库存怎么算？')
+  await join(ws.id, ws.outsider)
+  assert.deepEqual((await conversations.getTask(result.runId, ws.colleague))!.result!.sources.map(source => source.title), ['库存安全水位规范'])
+  const task = await conversations.getTask(result.runId, ws.outsider)
+  assert.ok(task, '新成员照常能看执行详情')
+  assert.deepEqual(task.result!.sources, [])
+  // 个人对话是本人的执行，失去权限后仍能看当时的依据。
+  const personal = await ask(await session(['kb-supply']), '安全库存怎么算？')
+  assert.equal(personal.task.result!.sources.length, 1)
+})
+
 async function attemptsOf(runId: string) {
   return database<{ id: string; manifest: RuntimeManifest }[]>`
     select id, manifest from run_attempts where tenant_id = ${tenantId} and run_id = ${runId}
@@ -1120,4 +1317,65 @@ test('工具未显式给 deadline 时仍将检索和元数据限制在一轮预�
   const result = await ask(await session(['kb-supply']), '安全库存？')
   double.delayMs = 300
   await assert.rejects(provider.searchForTool(toolInput(result, '安全库存')), toolError('TOOL_UNAVAILABLE'))
+})
+
+test('群里添加父库：展开的子库也须全体成员都能看；检索途中失权只标记暂停，不带名称（GC-S4 与 D2）', async () => {
+  const ws = await group('tree')
+  await expandedKnowledgeBase('kb-gt-root', 'kb-ext-gt-root', '群父库', null, 'dept-supply', '2026-05-01T00:00:00Z')
+  await expandedKnowledgeBase('kb-gt-a', 'kb-ext-gt-a', '群子库A', 'kb-gt-root', 'dept-supply', '2026-05-01T00:00:01Z')
+  // 只有发起人看得到：个人对话展开它，群里不展开。
+  await expandedKnowledgeBase('kb-gt-b', 'kb-ext-gt-b', '群子库B', 'kb-gt-root', 'dept-finance', '2026-05-01T00:00:02Z')
+  await database`
+    insert into resource_visibility_grants (id, tenant_id, resource_type, resource_id, subject_type, subject_id)
+    values ('visibility-kb-gt-b', ${tenantId}, 'knowledge_base', 'kb-gt-b', 'user', ${EMPLOYEE})`
+  await workspaceKnowledge.add(EMPLOYEE, ws.id, 'kb-gt-root')
+
+  double.reset()
+  await ask(await session(['kb-gt-root']), '群父库制度')
+  assert.deepEqual(searchedBases()[0], ['kb-ext-gt-root', 'kb-ext-gt-a', 'kb-ext-gt-b'])
+  double.reset()
+  const asked = await askInGroup(ws, '群父库制度')
+  assert.deepEqual(searchedBases()[0], ['kb-ext-gt-root', 'kb-ext-gt-a'])
+  const tool = { ...toolInput(asked, '群父库制度'), workspaceId: ws.id }
+  double.reset()
+  await provider.searchForTool({ ...tool, knowledgeBaseNames: ['群子库A'] })
+  assert.deepEqual(searchedBases(), [['kb-ext-gt-a']])
+  await assert.rejects(provider.searchForTool({ ...tool, knowledgeBaseNames: ['群子库B'] }), toolError('TOOL_PRECONDITION_FAILED'))
+
+  // 又单独添加了子库：同一个库只检索一次，按名称检索不会当成同名库。
+  await workspaceKnowledge.add(EMPLOYEE, ws.id, 'kb-gt-a')
+  double.reset()
+  await askInGroup(ws, '群父库制度')
+  assert.deepEqual(searchedBases()[0], ['kb-ext-gt-root', 'kb-ext-gt-a'])
+  double.reset()
+  await provider.searchForTool({ ...tool, knowledgeBaseNames: ['群子库A'] })
+  assert.deepEqual(searchedBases(), [['kb-ext-gt-a']])
+
+  const revoking = fakeWeKnoraConnection({
+    searchTimeoutMs: 1000,
+    async search() {
+      await join(ws.id, ws.outsider)
+      return { results: [d2Chunk('doc-gt-a', 'kb-ext-gt-a', '群 A 文档', '子库A的制度内容。', 0.9)], rerankOutcome: 'disabled' }
+    },
+    async knowledgeBatch() {
+      return [{ id: 'doc-gt-a', knowledge_base_id: 'kb-ext-gt-a', title: '群 A 文档', file_name: '群 A 文档.pdf', updated_at: '2026-05-01T00:00:00Z' }]
+    },
+  })
+  const resolution = await new WeKnoraKnowledgeProvider(database, revoking).resolveContext({
+    sessionId: ws.discussion, workspaceId: ws.id, userId: EMPLOYEE, agentVersionId, query: '群父库制度',
+  })
+  assert.deepEqual(resolution, { status: 'skipped', documents: [], citations: [], skippedBases: [], groupPaused: true })
+})
+
+// 会关闭共用的编排服务，必须放在最后。
+test('停机不等后台检索结束就关闭 Runtime；检索完成后任务留在队列，下次启动接着执行', async t => {
+  double.delayMs = 300
+  const sessionId = await session(['kb-supply'])
+  const run = (await orchestration.startRun({ userId: EMPLOYEE, sessionId, prompt: '安全库存怎么算？', idempotencyKey: randomUUID() }))!
+  let attemptsAtRuntimeClose: number | undefined
+  t.mock.method(runtime, 'close', async () => { attemptsAtRuntimeClose ??= (await attemptsOf(run.id)).length })
+  await orchestration.close()
+  assert.equal(attemptsAtRuntimeClose, 0, 'Runtime 应当在检索期间就关闭')
+  assert.equal((await attemptsOf(run.id)).length, 1, 'close() 仍要等后台派发写完')
+  assert.equal(await runStatus(run.id), 'queued')
 })

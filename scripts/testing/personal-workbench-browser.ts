@@ -3,7 +3,9 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import type { ArtifactTextExtraction, ArtifactTextExtractorPort } from '../../server/src/modules/workbench/application/container-artifact-text-extractor.ts'
+import { createTextExtractor } from '../../server/src/modules/workbench/application/extraction-container.ts'
 import { minimalDocx, minimalPng, minimalPptx, minimalXlsx } from '../../server/src/testing/office-fixtures.ts'
 import { personalWorkbenchFixture, testTenant } from '../../server/src/infrastructure/postgres/personal-workbench-test-fixture.ts'
 import { PersonalBrowserRuntime } from '../../server/src/infrastructure/postgres/personal-browser-runtime.ts'
@@ -24,7 +26,14 @@ const artifactTextExtractor: ArtifactTextExtractorPort = {
       : { ok: true, detectedType: file.type, text: syntheticTexts[file.type]!, pageCount: file.type === 'pptx' ? 2 : null, sheetCount: file.type === 'xlsx' ? 2 : null, rowCount: null })
   },
 }
-const fixture = await personalWorkbenchFixture('dsh_b3_browser', { port: Number(process.env.DSH_WORK_SERVER_PORT ?? 4390), runtime, browser: true, artifactTextExtractor })
+// 设置 DSH_WORK_EXECUTION_E2E_IMAGE 时，上传的 Office、PDF 走真实解析容器；否则提示稍后重试。
+const uploadTextExtractor = process.env.DSH_WORK_EXECUTION_E2E_IMAGE ? createTextExtractor({
+  image: process.env.DSH_WORK_EXECUTION_E2E_IMAGE,
+  scriptRoot: fileURLToPath(new URL('../../server/config/execution', import.meta.url)),
+  workRoot: join(tmpdir(), `dsh-b3-upload-extraction-${process.pid}`),
+  maxContainers: 2,
+}) : undefined
+const fixture = await personalWorkbenchFixture('dsh_b3_browser', { port: Number(process.env.DSH_WORK_SERVER_PORT ?? 4390), runtime, browser: true, artifactTextExtractor, uploadTextExtractor })
 const officePdf = Buffer.from('%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n', 'latin1')
 // `P1-成果达成` 标记：在 run.completed 前登记真实成果行（含 source_attempt_id），
 // 对应真实 Adapter 先 collectArtifacts 再完成 Attempt 的顺序。
@@ -150,5 +159,5 @@ fixture.router.post('/api/workbench/v1/test/agents/:agentId/disable', async (_re
 })
 console.log('P1 personal workbench ready; throwaway PostgreSQL, synthetic Runtime, no model.')
 let closing = false
-async function close() { if (closing) return; closing = true; await fixture.close(); process.exit(0) }
+async function close() { if (closing) return; closing = true; uploadTextExtractor?.close(); await fixture.close(); process.exit(0) }
 process.on('SIGINT', () => { void close() }); process.on('SIGTERM', () => { void close() })

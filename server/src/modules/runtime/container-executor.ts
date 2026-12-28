@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import { invalidRequest, RequestError } from '../../domain/request-errors.ts'
-import { PYTHON_SANDBOX_LIMITS, type ExecutionBackend, type PythonSandboxSpec, type RunningSandbox } from './execution-backend.ts'
+import { PYTHON_SANDBOX_LIMITS, type ExecutionBackend, type PythonSandboxProfile, type PythonSandboxSpec, type RunningSandbox } from './execution-backend.ts'
 
 const IMAGE_PATTERN = /^[A-Za-z0-9./:_-]+@sha256:[a-f0-9]{64}$/
 const CLI_KILL_WAIT_MS = 2_000
@@ -26,6 +26,9 @@ export interface PythonSandboxRequest {
   args: string[]
   /** Polled while the container runs; resolving true stops and removes it early. */
   shouldStop?: () => Promise<boolean>
+  profile?: PythonSandboxProfile
+  /** Called once a slot is free, right before the container starts: time spent waiting ends here. */
+  onStart?: () => void
 }
 
 export interface SandboxRunResult {
@@ -63,9 +66,14 @@ export class ContainerExecutor {
 
   /** Image check, feature detection and the startup orphan sweep (single service instance). */
   async preflight() {
+    await this.checkAvailable()
+    await this.backend.removeOrphans()
+  }
+
+  /** Image check and feature detection only: unlike `preflight` safe while other containers are running. */
+  async checkAvailable() {
     await this.backend.inspectImage(this.pythonImage)
     await this.backend.detectFeatures()
-    await this.backend.removeOrphans()
   }
 
   /** Starts retrying failed removals. Call after a successful preflight; `close` stops it. */
@@ -123,8 +131,10 @@ export class ContainerExecutor {
       outputRoot: request.outputRoot,
       entry: request.entry,
       args: request.args,
+      ...(request.profile ? { profile: request.profile } : {}),
     }
     try {
+      request.onStart?.()
       return await this.runContainer(spec, request.shouldStop, signal, lifecycle)
     } finally {
       if (lifecycle.removalFailed) {

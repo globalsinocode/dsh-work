@@ -9,7 +9,7 @@ import type { Workspace } from '@/types/domain'
 import { notifyActionFailure } from '@/utils/feedback'
 
 /**
- * 创建项目空间 / 新建群组（A、B 共用，方案 12.8 #4）：至少选择一位 AI 同事，同事可一并选入。
+ * 创建项目空间 / 新建群组（A、B 共用，方案 12.8 #4）：AI 同事与同事都可以先不选（GC-S4）。
  * 成员选择器与群组“添加成员”共用（MemberPicker）。
  */
 const props = defineProps<{ modelValue: boolean; mode: 'work' | 'collab' }>()
@@ -24,7 +24,8 @@ const name = ref('')
 const description = ref('')
 const selectedAgents = ref<MemberPickerItem[]>([])
 const selectedPeople = ref<MemberPickerItem[]>([])
-const agentsReady = ref(false)
+/** 群助手自动回复，默认开启（GC-S5）。 */
+const autoReply = ref(true)
 const submitting = ref(false)
 let agentsFetch: Promise<void> | null = null
 
@@ -36,8 +37,6 @@ const noun = computed(() => (props.mode === 'collab' ? '群组' : '项目空间'
 const title = computed(() => (props.mode === 'collab' ? '新建群组' : '创建项目空间'))
 const trimmedName = computed(() => name.value.trim())
 const nameValid = computed(() => trimmedName.value.length >= 2 && trimmedName.value.length <= 60)
-const canSubmit = computed(() => nameValid.value && selectedAgents.value.length > 0)
-const showAgentHint = computed(() => selectedAgents.value.length === 0 && agentsReady.value && contentStore.agents.length > 0)
 
 /** AI 同事：员工可用的全部 AI 同事（每次打开刷新一次），按关键词在本地过滤。 */
 const loadAgents: MemberPickerLoader = async ({ query }) => {
@@ -66,7 +65,6 @@ const loadPeople: MemberPickerLoader = async ({ query, cursor }) => {
 
 /** 只有一位 AI 同事时默认选中。 */
 function onAgentsLoaded(items: MemberPickerItem[]) {
-  agentsReady.value = true
   if (items.length === 1 && selectedAgents.value.length === 0) selectedAgents.value = [items[0]!]
 }
 
@@ -75,16 +73,16 @@ function resetForm() {
   description.value = ''
   selectedAgents.value = []
   selectedPeople.value = []
+  autoReply.value = true
 }
 
 watch(() => props.modelValue, open => {
   if (!open) return
   agentsFetch = null
-  agentsReady.value = false
 }, { immediate: true })
 
 async function submit() {
-  if (!canSubmit.value || submitting.value) return
+  if (!nameValid.value || submitting.value) return
   submitting.value = true
   const finalName = trimmedName.value
   const agentIds = selectedAgents.value.map(agent => agent.id)
@@ -95,6 +93,7 @@ async function submit() {
       description: description.value.trim(),
       agentIds,
       memberUserIds,
+      autoReply: autoReply.value,
     })
     ElMessage.success(`已创建${noun.value}“${finalName}”`)
     resetForm()
@@ -125,10 +124,7 @@ async function submit() {
           placeholder="说明这个项目的目标与范围"
         />
       </el-form-item>
-      <el-form-item label="成员" required>
-        <p class="create-space__helper">
-          {{ noun }}至少需要一位 AI 同事；同事可现在选择，也可创建后在{{ mode === 'collab' ? '群组' : '成员管理' }}中添加。
-        </p>
+      <el-form-item label="成员">
         <MemberPicker
           v-model:agents="selectedAgents"
           v-model:people="selectedPeople"
@@ -137,12 +133,15 @@ async function submit() {
           :load-people="loadPeople"
           @agents-loaded="onAgentsLoaded"
         />
-        <p v-if="showAgentHint" class="create-space__hint" role="alert">至少选择一位 AI 同事</p>
       </el-form-item>
+      <div class="create-space-auto-reply">
+        <span id="create-space-auto-reply">群助手自动回复</span>
+        <el-switch v-model="autoReply" aria-labelledby="create-space-auto-reply" />
+      </div>
     </el-form>
     <template #footer>
       <el-button @click="visible = false">取消</el-button>
-      <el-button type="primary" :disabled="!canSubmit" :loading="submitting" @click="submit">
+      <el-button type="primary" :disabled="!nameValid" :loading="submitting" @click="submit">
         {{ mode === 'collab' ? '创建群组' : '创建项目空间' }}
       </el-button>
     </template>
@@ -150,6 +149,5 @@ async function submit() {
 </template>
 
 <style scoped>
-.create-space__helper { width: 100%; margin: 0 0 8px; color: var(--dsh-color-subtle); font-size: var(--dsh-font-size-caption); line-height: 1.5; }
-.create-space__hint { margin: 6px 0 0; color: var(--dsh-color-danger, var(--el-color-danger)); font-size: var(--dsh-font-size-caption); }
+.create-space-auto-reply { display: flex; align-items: center; justify-content: space-between; color: var(--dsh-color-text); font-size: var(--dsh-font-size-body); }
 </style>

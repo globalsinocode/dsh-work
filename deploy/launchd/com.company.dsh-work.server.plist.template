@@ -18,8 +18,14 @@
     <key>SuccessfulExit</key>
     <false/>
   </dict>
+  <!-- Not Background: macOS confines such jobs, and the DSH workers they start, to low priority;
+       on Apple silicon the same work took about four times as long. -->
   <key>ProcessType</key>
-  <string>Background</string>
+  <string>Standard</string>
+  <!-- Seconds from SIGTERM to SIGKILL. The system default is only a few seconds, less than the server's
+       shutdown can take. Keep it below DSH_WORK_LAUNCHD_UNLOAD_WAIT_SECONDS (default 30). -->
+  <key>ExitTimeOut</key>
+  <integer>25</integer>
   <key>ThrottleInterval</key>
   <integer>10</integer>
   <key>StandardOutPath</key>

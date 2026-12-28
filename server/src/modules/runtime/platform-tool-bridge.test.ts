@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { AGENT_CAPABILITIES } from '../../domain/agent-capabilities.ts'
 import { builtinTools } from './builtin-tools.ts'
 import { request } from 'node:http'
 import { test } from 'node:test'
@@ -121,6 +122,13 @@ test('platform tools are registered once and injected only for their run purpose
     { id: 'prepare_skill_installation', version: '1.0.0' },
   ])
   assert.deepEqual(platformToolsForPurpose('admin-skill-test'), [])
+})
+
+test('prepare_admin_action tells the model which target values each action accepts', () => {
+  const schema = platformToolContracts['prepare_admin_action']!.inputSchema as { properties: { changes: { description: string } } }
+  const text = schema.properties.changes.description
+  assert.match(text, /Target values only[\s\S]*Never pass before\/after pairs/)
+  for (const field of ['status', 'systemPrompt', 'schedulingStatus', 'disabledTools', ...AGENT_CAPABILITIES.map(item => item.apiField)]) assert.ok(text.includes(field), field)
 })
 
 test('dsh-work platform tools are rejected outside their approved run purpose', () => {
@@ -472,6 +480,38 @@ test('PF-01 write operations persist completion and replay the receipt without a
     assert.equal(calls, 1)
     assert.equal(stored?.status, 'completed')
   } finally {
+    await bridge.close()
+  }
+})
+
+test('a write whose Attempt ends while it is being registered is recorded as not executed', async () => {
+  let calls = 0
+  let registering!: () => void
+  let finishRegistration!: () => void
+  const registrationStarted = new Promise<void>(resolve => { registering = resolve })
+  const registrationGate = new Promise<void>(resolve => { finishRegistration = resolve })
+  const resolved: Array<{ status: string; errorCode?: string }> = []
+  const bridge = await createPlatformToolBridge({ write: {
+    contract: { ...baseContract, effect: 'write', retryPolicy: 'never' },
+    async handler(input) { calls += 1; return { result: input['value'] } },
+  } }, 3, undefined, {
+    async begin() {
+      registering()
+      await registrationGate
+      return { id: 'operation-late', status: 'accepted' as const, receipt: {}, errorCode: null, execute: true }
+    },
+    async resolve(input) { resolved.push({ status: input.status, errorCode: input.errorCode }) },
+  })
+  try {
+    const pending = call(bridge.socket, 'write', { value: 'late' }, 'call-late')
+    await registrationStarted
+    bridge.abort()
+    finishRegistration()
+    assert.equal(requireError((await pending).body).code, 'TOOL_PERMISSION_DENIED')
+    assert.equal(calls, 0)
+    assert.deepEqual(resolved, [{ status: 'failed', errorCode: 'TOOL_PERMISSION_DENIED' }])
+  } finally {
+    finishRegistration()
     await bridge.close()
   }
 })

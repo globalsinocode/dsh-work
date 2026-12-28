@@ -3,6 +3,7 @@ import { defineStore } from 'pinia'
 
 import { workbenchApi } from '../api/client'
 import type { UserNotification } from '../types/domain'
+import { readOnGroupOpen } from '../utils/notifications'
 
 export type NotificationTab = 'all' | 'unread'
 
@@ -100,10 +101,10 @@ export const useNotificationStore = defineStore('workbench-notifications', () =>
     if (reloading) await load()
   }
 
-  /** 打开群组时服务端已把该群的 @ 通知标为已读：本地同步，再以服务端的未读数为准（功能规则 3.7）。 */
-  async function markWorkspaceMentionsRead(workspaceId: string) {
+  /** 打开群组时服务端已把该群的 @ 与 Agent 执行结果通知标为已读：本地同步，再以服务端的未读数为准（功能规则 3.7）。 */
+  async function markWorkspaceNoticesRead(workspaceId: string) {
     for (const item of items.value) {
-      if (item.kind === 'mention' && item.workspace?.id === workspaceId) item.read = true
+      if (readOnGroupOpen(item) && item.workspace?.id === workspaceId) item.read = true
     }
     if (tab.value === 'unread') items.value = items.value.filter(item => !item.read)
     await refreshUnread()
@@ -123,6 +124,6 @@ export const useNotificationStore = defineStore('workbench-notifications', () =>
 
   return {
     unread, items, nextCursor, retentionDays, tab, loading, loadingMore, error,
-    refreshUnread, load, loadMore, markRead, markAllRead, markWorkspaceMentionsRead, reset,
+    refreshUnread, load, loadMore, markRead, markAllRead, markWorkspaceNoticesRead, reset,
   }
 })

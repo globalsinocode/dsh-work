@@ -924,6 +924,59 @@ test('compilation failure converges the Run instead of leaving it queued without
   assert.equal(manifest.agent_configuration.skill_instructions.reduce((total, skill) => total + skill.files![0]!.content!.length, 0), 1200 * 1024)
 })
 
+test('an Agent-bound model is pinned into the Attempt; when unavailable the run is refused, not moved to the default', async () => {
+  const session = await orchestration.createSession({ userId: 'U00001', title: 'Agent 指定模型' })
+  assert.ok(session.agentVersionId)
+  const models = new ModelGovernanceService(new PostgresModelGovernanceRepository(database))
+  const fallback = await models.resolveDefaultRoute()
+  const [agent] = await database<{ id: string }[]>`select agent_id as id from agent_versions where id = ${session.agentVersionId}`
+  await database`
+    insert into credential_refs (id, tenant_id, backend, external_ref, status) values ('credential-bound', 'tenant-dsh-work', 'dsh-managed', 'BOUND_KEY', 'configured')
+  `
+  await database`
+    insert into model_providers (id, tenant_id, key, name, provider_type, trust_level, base_url, status, credential_ref_id)
+    values ('provider-bound', 'tenant-dsh-work', 'bound-vendor', '指定厂商', 'openai-completions', 'external', 'https://bound.example.com/v1', 'active', 'credential-bound')
+  `
+  await database`
+    insert into provider_models (id, tenant_id, provider_id, model_key, display_name, capabilities, status)
+    values ('model-bound', 'tenant-dsh-work', 'provider-bound', 'qwen-bound', '指定模型', '["text"]'::jsonb, 'active')
+  `
+  await database`update agents set provider_model_id = 'model-bound' where id = ${agent!.id}`
+  const service = new RunOrchestrationService(runs, conversations, models, runtime, undefined, undefined, {
+    getRuntimeSnapshot: async (): Promise<RuntimeAgentSnapshot> => ({
+      agentId: agent!.id, versionId: session.agentVersionId!, modelRequirements: [],
+      systemPrompt: '请根据当前授权范围内的信息回答用户问题，并标注结论依据。',
+      skills: [], skillInstructions: [], coveringSkills: [], runtimeTools: ['web_search'], projectTasksEnabled: false, agentRecommendationEnabled: false, skillCreationEnabled: false, askUserEnabled: false, planningEnabled: false, mcpConnections: [],
+      approvalMode: 'risk_based', maxOutputBytes: 65536, maxToolCalls: 20, timeoutSeconds: 300,
+    }),
+  } as unknown as PostgresAgentService)
+  const submit = () => service.startRun({ userId: 'U00001', sessionId: session.id, prompt: '使用指定模型回答', idempotencyKey: randomUUID() })
+  try {
+    const run = await submit()
+    assert.ok(run)
+    await waitForTask(run.id, 'succeeded')
+    const attempt = await runs.getAttempt('tenant-dsh-work', run.currentAttemptId!)
+    const manifest = attempt!.manifest as unknown as RuntimeManifest
+    assert.equal(manifest.model_route?.model_key, 'qwen-bound')
+    assert.equal(manifest.model_route?.base_url, 'https://bound.example.com/v1')
+    assert.equal(manifest.model_route_id, `agent-model:${agent!.id}`)
+    assert.equal(manifest.tools.some(tool => tool.id === 'web_search'), false, '联网搜索按指定的模型判断')
+    assert.equal(manifest.unavailable_tools?.some(item => item.tool === 'web_search'), true)
+
+    await database`update provider_models set status = 'disabled' where id = 'model-bound'`
+    await assert.rejects(submit(), { code: 'MODEL_ROUTE_NOT_READY' })
+
+    await database`update agents set provider_model_id = null where id = ${agent!.id}`
+    const followed = await submit()
+    assert.ok(followed)
+    await waitForTask(followed.id, 'succeeded')
+    const next = await runs.getAttempt('tenant-dsh-work', followed.currentAttemptId!)
+    assert.equal((next!.manifest as unknown as RuntimeManifest).model_route?.model_key, fallback.modelKey)
+  } finally {
+    await database`update agents set provider_model_id = null where id = ${agent!.id}`
+  }
+})
+
 test('model admission rejects employee, automation and release trial preparation without ghost Attempts', async t => {
   const models = new ModelGovernanceService(new PostgresModelGovernanceRepository(database))
   const route = await models.resolveDefaultRoute()
@@ -1210,6 +1263,86 @@ test('unknown MCP effect appears in every result projection and blocks generic r
   `
   const completedOutcomes = await conversations.getTaskResultOutcomes([completed.id])
   assert.equal(completedOutcomes.get(completed.id), 'unverified')
+})
+
+test('platform write effect blocks generic retry until reconciled as not applied', async () => {
+  const start = async (prompt: string) => {
+    const session = await orchestration.createSession({ userId: 'U00001', title: '平台写操作重试门禁' })
+    const created = await orchestration.startRun({ userId: 'U00001', sessionId: session.id, prompt, idempotencyKey: randomUUID() })
+    assert.ok(created)
+    return created.id
+  }
+  const register = async (runId: string) => {
+    const run = await runs.getRun('tenant-dsh-work', runId)
+    assert.ok(run?.currentAttemptId)
+    const { operation } = await tasks.acceptOperation({
+      tenantId: 'tenant-dsh-work', taskId: run.taskId, runId, attemptId: run.currentAttemptId,
+      operationKey: `tool:${runId}`, actionType: 'platform-tool-write', actionRef: 'project_task_create',
+      parameterDigest: taskOperationParameterDigest({ runId }), receipt: { callId: 'call-1' },
+    })
+    return operation
+  }
+  const settle = (operationId: string, status: 'completed' | 'unknown', receipt: Record<string, string>) =>
+    tasks.resolveOperation({ tenantId: 'tenant-dsh-work', operationId, status, receipt })
+  const reconcile = async (operation: { id: string; taskId: string }, body: Record<string, unknown>) => {
+    const response = await fetch(`${apiBaseUrl}/api/admin/v1/task-executions/${operation.taskId}/operations/${operation.id}/resolve`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    })
+    assert.equal(response.status, 200)
+  }
+  const effects = async (runId: string) => {
+    const task = await conversations.getTask(runId, 'U00001')
+    return task?.result.pendingItems.map(item => item.kind).filter(kind => kind.startsWith('external_effect_'))
+  }
+  const failedPrompt = '超时中断保留部分回答'
+
+  // 取消时写入仍在处理：执行中不提示，取消后按效果未知拦截；直接核对为已生效后继续拦截。
+  const cancelled = await start('等待取消')
+  await waitForTask(cancelled, 'running')
+  const inFlight = await register(cancelled)
+  assert.deepEqual(await effects(cancelled), [])
+  await orchestration.cancel(cancelled, 'U00001')
+  await waitForTask(cancelled, 'cancelled')
+  assert.deepEqual(await effects(cancelled), ['external_effect_unknown'])
+  await assert.rejects(orchestration.retry(cancelled, 'U00001'), /外部操作结果可能未确定/)
+  await reconcile(inFlight, { status: 'completed', receipt: { note: '已落库' } })
+  // 同一核对结果重复提交仍是幂等的。
+  await reconcile(inFlight, { status: 'completed', receipt: { note: '已落库' } })
+  assert.deepEqual(await effects(cancelled), ['external_effect_applied'])
+  await assert.rejects(orchestration.retry(cancelled, 'U00001'), /已确认生效/)
+
+  const applied = await start(failedPrompt)
+  await waitForTask(applied, 'failed')
+  const appliedOperation = await register(applied)
+  await settle(appliedOperation.id, 'unknown', { reason: 'timeout' })
+  await assert.rejects(orchestration.retry(applied, 'U00001'), /外部操作结果可能未确定/)
+  await reconcile(appliedOperation, { status: 'completed', receipt: { reconciled: 'false' } })
+  assert.deepEqual(await effects(applied), ['external_effect_applied'])
+  assert.equal((await conversations.getTask(applied, 'U00001'))?.result.error?.retryable, false)
+  await assert.rejects(orchestration.retry(applied, 'U00001'), /已确认生效/)
+
+  // 核对为未生效，或工具自己正常写完后运行才失败：可以重试。
+  const notApplied = await start(failedPrompt)
+  await waitForTask(notApplied, 'failed')
+  const notAppliedOperation = await register(notApplied)
+  await settle(notAppliedOperation.id, 'unknown', { reason: 'timeout' })
+  await reconcile(notAppliedOperation, { status: 'failed', receipt: { note: '未落库' }, errorCode: 'NOT_EXECUTED' })
+  const finished = await start(failedPrompt)
+  await waitForTask(finished, 'failed')
+  await settle((await register(finished)).id, 'completed', { result: 'ok' })
+  assert.equal((await register(notApplied)).id, notAppliedOperation.id, '同一 Attempt 内不重新登记')
+  for (const runId of [notApplied, finished]) {
+    assert.deepEqual(await effects(runId), [])
+    await orchestration.retry(runId, 'U00001')
+    await waitForTask(runId, 'succeeded')
+  }
+  // 重试中参数相同的写入：确认未生效的重新执行并保留旧记录，已完成的只返回原回执。
+  const reaccepted = await register(notApplied)
+  assert.notEqual(reaccepted.id, notAppliedOperation.id)
+  assert.equal(reaccepted.status, 'accepted')
+  assert.equal((await tasks.getOperation('tenant-dsh-work', notAppliedOperation.id))?.status, 'failed')
+  assert.equal((await register(notApplied)).id, reaccepted.id)
+  assert.equal((await register(finished)).status, 'completed')
 })
 
 test('MCP Attempt cannot retry until its invocation audit is finalized', async () => {
@@ -1774,10 +1907,10 @@ test('2b-3: binary artifacts get container-extracted text, failures are recorded
       from file_extractions fe join file_objects f on f.tenant_id = fe.tenant_id and f.id = fe.file_id
      where fe.tenant_id = 'tenant-dsh-work' and f.session_id = ${session.id} order by f.original_name`
   assert.deepEqual(Object.fromEntries(extractions.map(row => [row.name, [row.version, row.type, row.status, row.code, row.pages, row.sheets]])), {
-    '数据.xlsx': ['exec-office-v1', 'xlsx', 'succeeded', null, null, 1],
-    '说明.docx': ['exec-office-v1', 'docx', 'succeeded', null, null, null],
-    '概览.pptx': ['exec-office-v1', 'pptx', 'succeeded', null, 1, null],
-    '报告.pdf': ['exec-office-v1', 'pdf', 'failed', 'PDF_UNREADABLE', null, null],
+    '数据.xlsx': ['exec-office-v2', 'xlsx', 'succeeded', null, null, 1],
+    '说明.docx': ['exec-office-v2', 'docx', 'succeeded', null, null, null],
+    '概览.pptx': ['exec-office-v2', 'pptx', 'succeeded', null, 1, null],
+    '报告.pdf': ['exec-office-v2', 'pdf', 'failed', 'PDF_UNREADABLE', null, null],
     '周报.md': ['m4-basic-v1', 'text', 'succeeded', null, null, null],
   })
 
@@ -1846,7 +1979,7 @@ test('2b-3: binary artifacts get container-extracted text, failures are recorded
   const [recorded] = await database<{ status: string; version: string }[]>`
     select fe.status, fe.extractor_version as version from file_extractions fe join file_objects f on f.tenant_id = fe.tenant_id and f.id = fe.file_id
      where f.tenant_id = 'tenant-dsh-work' and f.original_name = '补充.docx' and f.session_id = ${session.id}`
-  assert.deepEqual(recorded, { status: 'succeeded', version: 'exec-office-v1' })
+  assert.deepEqual(recorded, { status: 'succeeded', version: 'exec-office-v2' })
   // Nothing readable is left: another backfill records nothing new.
   const again = await extracting.backfillBinaryArtifactExtractions()
   assert.equal(again.extracted + again.failed, 0)

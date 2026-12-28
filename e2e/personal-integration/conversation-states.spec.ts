@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { openAgentChat, segment, send } from './agent-chat'
+import { nextRunId, openAgentChat, segment, send } from './agent-chat'
 
 // EX-STATE-01（P1）：个人对话中停止、失败的轮次留有记录；执行中显示真实 AI 同事名称；
 // 本轮失败说明完整可见。真实 PostgreSQL 与 HTTP 接口，合成 Runtime（不调用模型）：
@@ -61,4 +61,26 @@ test('P1: stopped and failed rounds keep a note after later rounds, and the fail
     /^已停止（.+），没有生成回复$/,
     '这一轮没有完成，没有生成回复',
   ])
+})
+
+test('P1: a round that ends while the progress stream is refused with 502 does not stay running', async ({ page }) => {
+  const prompt = `P1-保持运行-断线-${crypto.randomUUID().slice(0, 8)}`
+  let down = true
+  let refused = 0
+  await page.route('**/api/workbench/v1/runs/*/events', async (route) => {
+    if (!down) return route.continue()
+    refused += 1
+    await route.fulfill({ status: 502, body: 'Bad Gateway' })
+  })
+  await openAgentChat(page, { newSession: true })
+  const runId = nextRunId(page)
+  await send(page, prompt)
+  await expect(page.getByTestId('run-progress-card')).toBeVisible()
+  await expect.poll(() => refused).toBeGreaterThan(0)
+
+  // 不经过页面结束这一轮：只有重新连上才会知道。
+  expect((await page.request.post(`/api/workbench/v1/runs/${await runId}/cancel`)).ok()).toBeTruthy()
+  down = false
+  await expect(page.getByTestId('run-stopped-by')).toBeVisible({ timeout: 20_000 })
+  await expect(page.getByTestId('run-progress-card')).toHaveCount(0)
 })

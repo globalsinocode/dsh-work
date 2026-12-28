@@ -70,7 +70,7 @@ function harness(options: { knowledgeTruncated?: boolean; appendFails?: boolean 
         return { status: to }
       },
     },
-    models: permissive({ resolveDefaultRoute: async () => route }),
+    models: permissive({ resolveAgentRoute: async () => route }),
     runtime: permissive({ assertAvailable: async () => undefined }),
     knowledge: permissive({
       resolveContext: async () => knowledge(options.knowledgeTruncated),

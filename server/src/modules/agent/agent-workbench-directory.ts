@@ -5,6 +5,7 @@ import type { PublishStatus } from '../../domain/types.ts'
 import { acceptedAdminPermissions } from '../../domain/admin-permissions.ts'
 import { loadLocalAdminPermissions } from '../authorization/admin-actor.ts'
 import { visibleToUserSql } from '../authorization/resource-visibility.ts'
+import { GROUP_ASSISTANT_AGENT_ID } from '../runtime/builtin-tools.ts'
 
 /**
  * 员工侧的 Agent 目录：工作台可用 Agent、项目空间「添加 Agent」候选。两者共用同一可见口径：
@@ -15,10 +16,10 @@ import { visibleToUserSql } from '../authorization/resource-visibility.ts'
 export const DEFAULT_WORKBENCH_AGENT_ID = 'agent-dsh-work-assistant'
 
 /**
- * 内置规划助手（迁移 0172，2026-12 改进第 4 步）：只在项目空间中按项目目标拆解任务，随新空间自动加入；
- * 不进入员工的 AI 同事目录（单聊里没有项目任务工具，用不上）。
+ * 内置群助手（迁移 0172 预置，0194 由“规划助手”改名）：只在项目空间中拆解项目、解答问题、推荐 AI 同事，
+ * 随新空间自动加入；不进入员工的 AI 同事目录（单聊里没有项目任务工具，用不上）。
  */
-export const PROJECT_PLANNER_AGENT_ID = 'agent-project-planner'
+export { GROUP_ASSISTANT_AGENT_ID }
 
 export interface WorkbenchAgentDefinition {
   id: string
@@ -29,6 +30,8 @@ export interface WorkbenchAgentDefinition {
   examplePrompts: string[]
   /** 当前启用版本开启了“可创建 Skill”：Skill 广场的“创建 Skill”入口据此找到 Skill 创建专家（功能规则 5.6）。 */
   canCreateSkills: boolean
+  /** 开启推荐的 AI 同事会把创建 Skill 转给专门的同事，“创建 Skill”入口据此避开它。 */
+  canRecommendAgents: boolean
 }
 
 /** 工作台 Agent 加上解析运行版本需要的当前版本信息（不对外返回）。 */
@@ -72,11 +75,12 @@ export async function listWorkbenchAgentEntries(
            av.agent_spec #>> '{catalog,welcomeMessage}' as "welcomeMessage",
            av.version, av.agent_spec #> '{catalog,examplePrompts}' as "examplePrompts",
            coalesce((av.agent_spec #>> '{capabilities,skillCreation}')::boolean, false) as "canCreateSkills",
+           coalesce((av.agent_spec #>> '{capabilities,agentRecommendation}')::boolean, false) as "canRecommendAgents",
            av.id as "activeVersionId", av.agent_spec -> 'capabilities' as "capabilities"
       from agents a
       join agent_versions av on av.tenant_id = a.tenant_id and av.id = a.active_version_id
       ${availableToUser(database, userId)}
-       and a.id <> ${PROJECT_PLANNER_AGENT_ID}
+       and a.id <> ${GROUP_ASSISTANT_AGENT_ID}
      order by case when a.id = ${DEFAULT_WORKBENCH_AGENT_ID} then 0 else 1 end,
               a.updated_at desc, a.id
   `
@@ -132,7 +136,7 @@ export interface AgentMcpUsage {
 
 /**
  * 员工的运行可能用到哪些 MCP Connector：可用 Agent 的当前版本、本人个人会话与定时任务仍固定着的旧版本，
- * 以及本人可发布验证的 Agent 的待发布版本与仍在验证的版本（UA7；验证后草稿再改，旧案例仍可重跑）。项目规划助手只在项目空间运行，不加载个人授权，不计入。
+ * 以及本人可发布验证的 Agent 的待发布版本与仍在验证的版本（UA7；验证后草稿再改，旧案例仍可重跑）。群助手只在项目空间运行，不加载个人授权，不计入。
  */
 export async function listAgentMcpUsage(database: DatabaseClient, userId: string): Promise<AgentMcpUsage[]> {
   const permissions = await loadLocalAdminPermissions(database, userId)
@@ -144,7 +148,7 @@ export async function listAgentMcpUsage(database: DatabaseClient, userId: string
         join agent_versions av on av.tenant_id = a.tenant_id and av.id = a.active_version_id
         join agent_versions uv on uv.tenant_id = a.tenant_id and uv.agent_id = a.id
         ${availableToUser(database, userId)}
-         and a.id <> ${PROJECT_PLANNER_AGENT_ID}
+         and a.id <> ${GROUP_ASSISTANT_AGENT_ID}
          and (
            uv.id = av.id
            or exists (

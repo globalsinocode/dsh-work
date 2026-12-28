@@ -406,6 +406,7 @@ export class PostgresErrorRecordsService implements ErrorRecordsQueryPort {
           from runs r
           ${employeeRunJoins(sql)}
          where r.tenant_id = ${tenantId} and r.created_at > ${since}
+           and r.superseded_by_run_id is null
            ${employeeRunCondition(sql)}
       `,
       runIds && runIds.length === 0 ? Promise.resolve([] as RunProblemRow[]) : this.runProblemRows(sql`
@@ -495,7 +496,7 @@ export class PostgresErrorRecordsService implements ErrorRecordsQueryPort {
   }
 
   /**
-   * 有问题的员工运行（EL5）：失败、取消，以及成功但没有非空助手回答的运行；四类互斥。
+   * 有问题的员工运行（EL5）：失败、取消，以及成功但没有非空助手回答的运行；四类互斥。群聊里并入后一次提问的不算取消。
    * `since` 为空时不限时间（详情）；`narrow` 为加在运行上的额外条件。
    */
   private problemRuns(since: PendingQuery<Row[]> | null, narrow: PendingQuery<Row[]>) {
@@ -522,6 +523,7 @@ export class PostgresErrorRecordsService implements ErrorRecordsQueryPort {
         left join users u on u.tenant_id = r.tenant_id and u.id = r.requested_by
        where r.tenant_id = ${tenantId}
          ${since ? sql`and r.created_at > ${since}` : sql``}
+         and r.superseded_by_run_id is null
          ${employeeRunCondition(sql)}
          and (r.status in ('failed', 'cancelled') or (r.status = 'succeeded' and ${noAnswer(sql)}))
          ${narrow}`

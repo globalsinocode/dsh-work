@@ -283,8 +283,8 @@ test('legacy capability grants are backfilled with legacy_unresolved sources', a
   const [counts] = await database<{ grants: number; sources: number }[]>`
     select (select count(*)::integer from workspace_capability_grants g
              where g.tenant_id = 'tenant-dsh-work'
-               -- 迁移 0172 补加的规划助手授权来源是 agent_member，不是旧数据回填。
-               and g.capability_version_id <> 'agent-version-project-planner-1') as grants,
+               -- 迁移 0172 补加、0194 换成新版本的群助手授权来源是 agent_member，不是旧数据回填。
+               and g.capability_version_id not in ('agent-version-project-planner-1', 'agent-version-group-assistant-1')) as grants,
            (select count(*)::integer from workspace_grant_sources s
              where s.tenant_id = 'tenant-dsh-work'
                and s.source_type = 'legacy_unresolved') as sources

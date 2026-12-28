@@ -4,6 +4,7 @@
  * production always uses PostgreSQL with password or DingTalk sessions.
  */
 import { registerAssistantRoutes } from '../../http/admin/assistant-routes.ts'
+import { registerAgentModelRoutes } from '../../http/admin/agent-model-routes.ts'
 import { registerModelGovernanceRoutes } from '../../http/admin/model-routes.ts'
 import { registerSpeechAdminRoutes } from '../../http/admin/speech-admin-routes.ts'
 import { registerSpeechRoutes } from '../../http/workbench/speech-routes.ts'
@@ -15,6 +16,7 @@ import { registerConversationTargetRoutes } from '../../http/workbench/conversat
 import { registerUserNotificationRoutes } from '../../http/workbench/user-notification-routes.ts'
 import { registerAppShortcutRoutes } from '../../http/workbench/app-shortcut-routes.ts'
 import { registerKnowledgeRoutes } from '../../http/workbench/knowledge-routes.ts'
+import { registerWorkspaceKnowledgeRoutes } from '../../http/workbench/workspace-knowledge-routes.ts'
 import { registerWorkspaceTimelineRoutes } from '../../http/workbench/workspace-timeline-routes.ts'
 import { Router, envelope, readJsonBody } from '../../http/router.ts'
 import { MemoryModelGovernanceRepository } from '../../modules/model/memory-model-governance-repository.ts'
@@ -52,6 +54,8 @@ import { registerPlatformConfigRoutes } from '../../http/admin/platform-config-r
 import { SmokePlatformConfigService } from './platform-config-service.ts'
 import { registerEgressAllowlistRoutes } from '../../http/admin/egress-allowlist-routes.ts'
 import { SmokeEgressAllowlistService } from './egress-allowlist-service.ts'
+import { registerAgentGlobalRulesRoutes } from '../../http/admin/agent-global-rules-routes.ts'
+import { SmokeAgentGlobalRulesService } from './agent-global-rules-service.ts'
 import { SmokeUsageAnalyticsService } from './usage-analytics-service.ts'
 import { registerUnavailableWorkbenchCommandRoutes } from './unavailable-routes.ts'
 import { WorkbenchQueryService } from './workbench-query-service.ts'
@@ -84,6 +88,7 @@ export function createSmokeRouter() {
   registerAppShortcutRoutes(router, new MemoryAppShortcutStore(), undefined, 'prototype-memory')
   const knowledge = new MemoryKnowledgeBaseStore()
   registerKnowledgeRoutes(router, knowledge, undefined, 'prototype-memory')
+  registerWorkspaceKnowledgeRoutes(router, knowledge.workspaces, undefined, 'prototype-memory')
   // 测试专用：切换测试身份的知识库权限级别（KB-P0-01 在三种权限下运行）。
   router.post('/api/testing/p0/knowledge-level', async request => {
     const body = await readJsonBody<{ level?: string }>(request)
@@ -116,8 +121,11 @@ export function createSmokeRouter() {
   registerEgressAllowlistRoutes(router, new SmokeEgressAllowlistService(), {
     availability: () => ({ available: false, reason: '冒烟环境没有执行容器，运行不会出站' }),
   })
+  registerAgentGlobalRulesRoutes(router, new SmokeAgentGlobalRulesService(), 'prototype-memory')
   registerDataProtectionRoutes(router, new SmokeDataProtectionService(), 'prototype-memory')
-  registerModelGovernanceRoutes(router, new ModelGovernanceService(new MemoryModelGovernanceRepository()))
+  const models = new ModelGovernanceService(new MemoryModelGovernanceRepository())
+  registerModelGovernanceRoutes(router, models)
+  registerAgentModelRoutes(router, models)
   // 语音输入（语音输入方案 3.1、4.2）：管理端开关与员工端能力接口共用一份内存设置；语音流由 E2E 在浏览器里模拟。
   const speech = new MemorySpeechSettings()
   registerSpeechAdminRoutes(router, speech, 'prototype-memory')

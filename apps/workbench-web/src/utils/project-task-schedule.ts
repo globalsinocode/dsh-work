@@ -91,23 +91,6 @@ export function isActiveRunStatus(status: string | null | undefined): boolean {
   return Boolean(status && ACTIVE_RUN_STATUSES.includes(status))
 }
 
-/** 最近执行的结果：成功 / 失败 / 已停止 / 执行中。 */
-export function runOutcomeLabel(status: string | null | undefined): string {
-  if (!status) return ''
-  if (status === 'succeeded') return '成功'
-  if (status === 'failed') return '失败'
-  if (status === 'cancelled') return '已停止'
-  if (isActiveRunStatus(status)) return '执行中'
-  return status
-}
-
-export function runOutcomeTone(status: string | null | undefined): 'success' | 'danger' | 'active' | 'muted' {
-  if (status === 'succeeded') return 'success'
-  if (status === 'failed') return 'danger'
-  if (isActiveRunStatus(status)) return 'active'
-  return 'muted'
-}
-
 /** 今天 09:00 / 明天 09:00 / 昨天 09:00 / 10月19日 09:00（本地时区）。 */
 export function formatRunMoment(iso: string | null | undefined, now = new Date()): string {
   if (!iso) return ''

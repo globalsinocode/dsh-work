@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { chmod, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -32,11 +32,12 @@ const [release, releaseWait, restore, backup, build, preflight, compose, nginxTe
   readFile(releaseWorkflowPath, 'utf8'),
 ])
 
-const upgradeStart = release.indexOf('if [[ -n "${old_release}" && -d "${old_release}" ]]; then\n  if ! stop_launchd_job')
+const upgradeStart = release.indexOf('if [[ -n "${old_release}" && -d "${old_release}" ]]; then\n  # Rolling back')
 const upgradeEnd = release.indexOf('\nnode_bin=', upgradeStart)
 assert.notEqual(upgradeStart, -1, 'release upgrade block is missing')
 assert.notEqual(upgradeEnd, -1, 'release upgrade block is incomplete')
 const upgradeBlock = release.slice(upgradeStart, upgradeEnd)
+assertOrder(upgradeBlock, 'drain_runtime "${service_target}"', 'if ! stop_launchd_job')
 assertOrder(upgradeBlock, '/scripts/deploy/backup.sh', 'mark_attempted')
 assertOrder(upgradeBlock, 'mark_attempted', 'run_compose "${compose_file}" up -d --wait postgres')
 
@@ -109,9 +110,10 @@ assert.match(build, /release-wait\.mjs/)
   const portalBlocks = nginx.split(/\nserver \{/).filter(block => /\n {2}root \/srv\/(workbench|admin);/.test(block))
   assert.equal(portalBlocks.length, 2, 'both portal server blocks must be present')
   for (const block of portalBlocks) {
-    assert.match(block, /\n {2}location \/assets\/ \{\n {4}try_files \$uri =404;\n {2}\}\n/, 'missing hashed assets must return 404, not the SPA entry page')
-    assert.match(block, /\n {2}location \/ \{\n {4}try_files \$uri \$uri\/ \/index\.html;\n {2}\}\n/, 'client routes still fall back to index.html')
+    assert.match(block, /\n {2}location \/assets\/ \{\n {4}gzip on;\n {4}try_files \$uri =404;\n {2}\}\n/, 'missing hashed assets must return 404, not the SPA entry page')
+    assert.match(block, /\n {2}location \/ \{\n {4}gzip on;\n {4}try_files \$uri \$uri\/ \/index\.html;\n {2}\}\n/, 'client routes still fall back to index.html')
     assert.doesNotMatch(block, /\n {4,}add_header /, 'add_header inside a location drops the server-level security headers')
+    assert.equal(block.match(/gzip on;/g)?.length, 2, 'only static files are compressed, never proxied responses')
   }
 }
 
@@ -143,6 +145,7 @@ try {
   await verifyEndpointRestartFailure(join(fixtureRoot, 'endpoint-restart'))
   await verifyNativeCertificateIssuance(join(fixtureRoot, 'certificates'))
   await verifyLaunchdReinstallWaitsForUnload(join(fixtureRoot, 'launchd'))
+  await verifyReleaseWaitsForRunningTasks(join(fixtureRoot, 'drain'), upgradeBlock)
   for (const app of ['admin-web', 'workbench-web']) {
     const vite = await readFile(join(projectRoot, 'apps', app, 'vite.config.ts'), 'utf8')
     assert.doesNotMatch(vite, /changeOrigin: true/, 'development proxy must preserve the portal Host')
@@ -172,6 +175,164 @@ async function verifyPortalCacheHeaders() {
     // HTTP/2 connection; over HTTP/1.1 they exhaust the browser's six connections per host.
     assert.match(portal, /\n {2}http2 on;\n/, 'portals must serve HTTP/2 so SSE streams do not exhaust browser connections')
   }
+}
+
+async function verifyReleaseWaitsForRunningTasks(fixture, block) {
+  // Runs the real upgrade block of release.sh against a fake launchctl, drain command and backup.
+  const calls = join(fixture, 'calls')
+  const marker = join(fixture, 'marker')
+  const loaded = join(fixture, 'loaded')
+  const counts = join(fixture, 'counts')
+  const bin = join(fixture, 'bin')
+  const drain = join(fixture, 'new/server/dist/infrastructure/postgres/runtime-drain.js')
+  await mkdir(bin, { recursive: true })
+  await mkdir(dirname(drain), { recursive: true })
+  await mkdir(join(fixture, 'old/scripts/deploy'), { recursive: true })
+  await writeFile(drain, '')
+  await writeExecutable(join(bin, 'sleep'), '#!/usr/bin/env bash\nexec /bin/sleep 0.1\n')
+  await writeExecutable(join(bin, 'launchctl'), `#!/usr/bin/env bash
+if [[ "$1" == print ]]; then [[ -f ${shellQuote(loaded)} ]]; exit; fi
+echo stop >> ${shellQuote(calls)}
+[[ -n "\${FAKE_STOP_FAILS:-}" ]] || rm -f ${shellQuote(loaded)}
+`)
+  await writeExecutable(join(bin, 'curl'), '#!/usr/bin/env bash\n[[ -z "${FAKE_UNRESPONSIVE:-}" && "${*: -1}" == http://127.0.0.1:4190/health/live ]]\n')
+  await writeExecutable(join(bin, 'fake-node'), `#!/usr/bin/env bash
+[[ "$2" ]] || { echo start >> ${shellQuote(calls)}; exit 0; }
+[[ "$1" == "\${FAKE_DRAIN_JS:-$1}" ]] || exit 1
+case "$2" in
+  begin) echo begin >> ${shellQuote(calls)}; [[ -z "\${FAKE_BEGIN_FAILS:-}" ]] || exit 1; echo runtime > "$3" ;;
+  resume) echo resume >> ${shellQuote(calls)}
+    [[ -z "\${FAKE_RESUME_SLOW:-}" ]] || { trap '' TERM; /bin/sleep 1; }
+    if [[ -f "$3.fail-once" ]]; then rm -f "$3.fail-once"; exit 1; fi
+    rm -f "$3" ;;
+  running) if [[ -f "$DROP_MARKER" ]]; then rm -f "$DROP_MARKER" ${shellQuote(marker)}; fi
+    head -1 ${shellQuote(counts)}; if (($(wc -l < ${shellQuote(counts)}) > 1)); then sed -i.bak 1d ${shellQuote(counts)}; fi ;;
+esac
+`)
+  await writeExecutable(join(fixture, 'old/scripts/deploy/backup.sh'), `#!/usr/bin/env bash\necho backup >> ${shellQuote(calls)}\n`)
+  const harness = join(fixture, 'harness.sh')
+  await writeFile(harness, `set -euo pipefail
+source ${shellQuote(join(projectRoot, 'scripts/deploy/launchd-job.sh'))}
+source ${shellQuote(join(projectRoot, 'scripts/deploy/release-drain.sh'))}
+DSH_WORK_NODE_BIN=${shellQuote(join(bin, 'fake-node'))}
+service_target=test old_release=${shellQuote(join(fixture, 'old'))} release_dir=${shellQuote(join(fixture, 'new'))}
+deploy_root=${shellQuote(fixture)} compose_file=none drain_js='' drain_marker=${shellQuote(marker)} drain_seconds=\${FAKE_DRAIN_SECONDS:-30}
+mark_attempted() { :; }; run_compose() { :; }; restart_old_release() { :; }
+temporary_directory='' lock_directory=${shellQuote(join(fixture, 'lock'))}
+${release.slice(release.indexOf('cleanup() {'), release.indexOf('trap cleanup EXIT'))}trap cleanup EXIT
+${block}
+`)
+  const prepare = async (running, { serverLoaded = true } = {}) => {
+    await writeFile(calls, '')
+    await writeFile(counts, `${running.join('\n')}\n`)
+    await rm(marker, { force: true })
+    if (serverLoaded) await writeFile(loaded, '')
+    else await rm(loaded, { force: true })
+  }
+  const env = extra => ({ ...process.env, DSH_WORK_SERVER_HOST: '', DSH_WORK_SERVER_PORT: '', PATH: `${bin}:${process.env.PATH}`, DSH_WORK_LAUNCHD_UNLOAD_WAIT_SECONDS: '0', DROP_MARKER: join(fixture, 'drop-marker'), ...extra })
+  const run = extra => spawnSync('bash', [harness], { encoding: 'utf8', env: env(extra) })
+  const callLog = async () => (await readFile(calls, 'utf8')).trim().split('\n').filter(Boolean)
+  const markerExists = () => readFile(marker).then(() => true, () => false)
+
+  // Waits for the running tasks, then stops; scheduling is handed back before the backup.
+  await prepare([2, 1, 0])
+  const drained = run()
+  assert.equal(drained.status, 0, drained.stderr)
+  assert.match(drained.stdout, /waiting up to 30s for 2 running task\(s\)[\s\S]*for 1 running[\s\S]*no task is running/)
+  assert.deepEqual(await callLog(), ['begin', 'stop', 'resume', 'backup'])
+
+  // The wait is bounded and never aborts the release.
+  await prepare([1])
+  const timedOut = run({ FAKE_DRAIN_SECONDS: '1' })
+  assert.equal(timedOut.status, 0, timedOut.stderr)
+  assert.match(timedOut.stderr, /1 task\(s\) still running after 1s/)
+  assert.deepEqual(await callLog(), ['begin', 'stop', 'resume', 'backup'])
+
+  // Not waiting: disabled, or the server is already down. A failing drain command does not block either.
+  await prepare([1])
+  assert.equal(run({ FAKE_DRAIN_SECONDS: '0' }).status, 0)
+  assert.deepEqual(await callLog(), ['stop', 'backup'])
+  await prepare([1], { serverLoaded: false })
+  assert.equal(run().status, 0)
+  assert.deepEqual(await callLog(), ['backup'])
+  await prepare([1])
+  const failed = run({ FAKE_BEGIN_FAILS: '1' })
+  assert.equal(failed.status, 0, failed.stderr)
+  assert.deepEqual(await callLog(), ['begin', 'stop', 'backup'])
+
+  await prepare([1])
+  const unresponsive = run({ FAKE_UNRESPONSIVE: '1' })
+  assert.equal(unresponsive.status, 0, unresponsive.stderr)
+  assert.match(unresponsive.stderr, /not responding; continuing without waiting/)
+  assert.deepEqual(await callLog(), ['stop', 'backup'])
+
+  // The server crashed while waiting and its restart resumed scheduling: pause it again.
+  await prepare([1, 1, 0])
+  await writeFile(join(fixture, 'drop-marker'), '')
+  assert.equal(run().status, 0)
+  assert.deepEqual(await callLog(), ['begin', 'begin', 'stop', 'resume', 'backup'])
+
+  // A failed resume is retried.
+  await prepare([0])
+  await writeFile(`${marker}.fail-once`, '')
+  assert.equal(run().status, 0)
+  assert.deepEqual(await callLog(), ['begin', 'stop', 'resume', 'resume', 'backup'])
+
+  // Rolling back to a release without the drain command uses the active one.
+  const activeDrain = join(fixture, 'old/server/dist/infrastructure/postgres/runtime-drain.js')
+  await mkdir(dirname(activeDrain), { recursive: true })
+  await writeFile(activeDrain, '')
+  await rm(drain)
+  await prepare([0])
+  assert.equal(run({ FAKE_DRAIN_JS: activeDrain }).status, 0)
+  assert.deepEqual(await callLog(), ['begin', 'stop', 'resume', 'backup'])
+  await writeFile(drain, '')
+
+  // A marker left by a killed release is handed back first.
+  await prepare([0])
+  await writeFile(marker, 'runtime\n')
+  assert.equal(run().status, 0)
+  assert.deepEqual(await callLog(), ['resume', 'begin', 'stop', 'resume', 'backup'])
+
+  // The service does not stop: the release aborts, but employees' tasks run again.
+  await prepare([0])
+  assert.notEqual(run({ FAKE_STOP_FAILS: '1' }).status, 0)
+  assert.deepEqual(await callLog(), ['begin', 'stop', 'resume'])
+  assert.equal(await markerExists(), false)
+
+  // Interrupted while waiting, twice: scheduling still resumes and the service keeps running.
+  await prepare([1])
+  const child = spawn('bash', [harness], { env: env({ FAKE_RESUME_SLOW: '1' }), stdio: 'ignore' })
+  const exited = new Promise(done => child.once('exit', done))
+  for (let i = 0; i < 100 && !(await markerExists()); i++) await new Promise(done => setTimeout(done, 50))
+  child.kill('SIGTERM')
+  for (let i = 0; i < 100 && !(await callLog()).includes('resume'); i++) await new Promise(done => setTimeout(done, 20))
+  child.kill('SIGTERM')
+  await exited
+  assert.deepEqual(await callLog(), ['begin', 'resume'])
+  assert.equal(await markerExists(), false)
+
+  // Killed release or power loss: a starting server resumes scheduling first, retrying while PostgreSQL starts.
+  const root = join(fixture, 'root')
+  const leftover = join(root, 'automation/state/release-drain')
+  await mkdir(join(root, 'current/server/dist'), { recursive: true })
+  await mkdir(join(root, 'current/scripts/deploy'), { recursive: true })
+  await mkdir(dirname(leftover), { recursive: true })
+  await writeFile(join(root, 'current/scripts/deploy/release-drain.sh'), await readFile(join(projectRoot, 'scripts/deploy/release-drain.sh')))
+  await writeFile(join(root, 'runtime.env'), `DSH_WORK_DATA_ROOT=${shellQuote(join(root, 'data'))}
+DSH_WORK_DSH_SESSIONS_ROOT=${shellQuote(join(root, 'sessions'))}
+DSH_WORK_NODE_BIN=${shellQuote(join(bin, 'fake-node'))}
+`)
+  const start = () => spawnSync('bash', [join(projectRoot, 'scripts/deploy/run-server.sh'), root], { encoding: 'utf8', env: env() })
+  await writeFile(calls, '')
+  await writeFile(leftover, 'runtime\n')
+  await writeFile(`${leftover}.fail-once`, '')
+  const started = start()
+  assert.equal(started.status, 0, started.stderr)
+  assert.deepEqual(await callLog(), ['resume', 'resume', 'start'])
+  await writeFile(calls, '')
+  assert.equal(start().status, 0)
+  assert.deepEqual(await callLog(), ['start'])
 }
 
 async function verifyLaunchdReinstallWaitsForUnload(fixture) {
@@ -319,6 +480,23 @@ exit 0
   assert.match(result.stderr, /must use a filesystem distinct/)
   const launchctlCalled = await readFile(launchctlLog, 'utf8').then(() => true, () => false)
   assert.equal(launchctlCalled, false, 'backup entered maintenance before validating off-host storage')
+}
+
+// Without ExitTimeOut launchd kills a stopping job after a system default (5 seconds where checked). The
+// server exits on its own by the hard deadline in shutdown.ts, launchd must wait longer than that, and the
+// scripts must in turn wait longer than launchd does.
+{
+  const plist = await readFile(join(projectRoot, 'deploy/launchd/com.company.dsh-work.server.plist.template'), 'utf8')
+  assert.match(plist, /<key>ProcessType<\/key>\s*<string>Standard<\/string>/, 'macOS runs Background jobs and their children several times slower')
+  const exitTimeout = Number(plist.match(/<key>ExitTimeOut<\/key>\s*<integer>(\d+)<\/integer>/)?.[1])
+  const shutdownSource = await readFile(join(projectRoot, 'server/src/shutdown.ts'), 'utf8')
+  const hardDeadline = Number(shutdownSource.match(/SHUTDOWN_HARD_DEADLINE_MS = ([\d_]+)/)?.[1].replaceAll('_', '')) / 1000
+  assert.ok(exitTimeout > hardDeadline, 'the server must be able to finish its shutdown before launchd kills it')
+  for (const script of ['install-launchd.sh', 'launchd-job.sh']) {
+    const source = await readFile(join(projectRoot, 'scripts/deploy', script), 'utf8')
+    const unloadWait = Number(source.match(/DSH_WORK_LAUNCHD_UNLOAD_WAIT_SECONDS:-(\d+)/)?.[1])
+    assert.ok(unloadWait > exitTimeout, `${script} must wait longer than launchd's ExitTimeOut`)
+  }
 }
 
 for (const [name, source] of [['release.sh', release], ['restore.sh', restore], ['backup.sh', backup]]) {
@@ -629,7 +807,13 @@ async function verifyBackupWaitsForServerExit(fixture) {
   await mkdir(offHostRoot, { recursive: true })
   await writeFile(join(currentRoot, 'deploy/compose.yaml'), 'name: backup-test\nservices: {}\n')
   await writeFile(state, 'loaded\n')
+  // Left by a killed release: scheduling must be resumed before the dump.
+  const marker = join(fixture, 'automation/state/release-drain')
+  await mkdir(dirname(marker), { recursive: true })
+  await writeFile(marker, 'runtime\n')
+  await writeExecutable(join(binRoot, 'fake-node'), `#!/usr/bin/env bash\necho "$2" >> ${shellQuote(log)}\nrm -f "$3"\n`)
   await writeFile(join(fixture, 'runtime.env'), [
+    `DSH_WORK_NODE_BIN=${shellQuote(join(binRoot, 'fake-node'))}`,
     `PATH=${shellQuote(`${binRoot}:${process.env.PATH ?? '/usr/bin:/bin'}`)}`,
     `DSH_WORK_OFF_HOST_BACKUP_DIRECTORY=${shellQuote(offHostRoot)}`,
     `DSH_WORK_DATA_ROOT=${shellQuote(join(fixture, 'data'))}`,
@@ -673,6 +857,6 @@ echo restart >> ${shellQuote(log)}
   const result = spawnSync('bash', [backupPath, fixture, currentRoot], { encoding: 'utf8' })
   assert.notEqual(result.status, 0, 'the fake pg_dump fails, so the backup must fail')
   const calls = (await readFile(log, 'utf8')).trim().split('\n')
-  assert.deepEqual(calls, ['print:loaded', 'print:loaded', 'bootout', 'print:unloading', 'print:unloading', 'print:gone', 'docker', 'restart'],
+  assert.deepEqual(calls, ['print:loaded', 'print:loaded', 'bootout', 'print:unloading', 'print:unloading', 'print:gone', 'resume', 'docker', 'restart'],
     'backup must wait until launchd has unloaded the server before pg_dump, then restart it')
 }

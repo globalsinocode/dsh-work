@@ -2,6 +2,7 @@ import { tenantId } from '../../../domain/tenant.ts'
 import type { PendingQuery, Row } from 'postgres'
 import type { DatabaseClient } from '../../../infrastructure/postgres/database.ts'
 import {
+  AGENT_MODEL_ROUTE_PREFIX,
   MODEL_USAGE_BREAKDOWN_LIMIT,
   MODEL_USAGE_RANGE_DAYS,
   RELEASE_TRIAL_PURPOSE,
@@ -211,7 +212,7 @@ export class PostgresModelUsageService implements ModelUsageQueryPort {
                ag.id as agent_id,
                coalesce(ag.name, ${SYSTEM_AGENT_LABEL}) as agent_name,
                coalesce(mp.name, mu.provider) as provider_name,
-               coalesce(mr.name, ra.model_route_snapshot->>'routeKey', '—') as route_name,
+               coalesce(mr.name, case when ra.model_route_snapshot->>'routeId' like ${`${AGENT_MODEL_ROUTE_PREFIX}%`} then 'Agent 指定模型' end, ra.model_route_snapshot->>'routeKey', '—') as route_name,
                ra.error_code
           from model_usage_events mu
           join runs r on r.tenant_id = mu.tenant_id and r.id = mu.run_id

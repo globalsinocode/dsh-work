@@ -29,6 +29,11 @@ export class MemoryUserNotificationStore {
         target: { type: 'project_task', id: 'ptask-smoke-notification', sessionId: null },
       },
       {
+        id: 'notif-smoke-agent', kind: 'agent_replied', createdAt: minutesAgo(2 * 24 * 60), read: true, visible: true,
+        actor: null, workspace: supply, objectName: 'dsh-work Assistant', detail: null,
+        target: { type: 'run', id: 'run-260828-001', sessionId: 'session-1001' },
+      },
+      {
         id: 'notif-smoke-hidden', kind: 'task_completed', createdAt: minutesAgo(3 * 24 * 60), read: true, visible: false,
         actor: null, workspace: null, objectName: null, detail: null, target: null,
       },

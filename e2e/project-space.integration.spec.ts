@@ -208,7 +208,7 @@ test.describe('PS-E2E-04 归档空间写入口', () => {
 test.describe('PS-E2E-07 任务对话（项目空间 S3）', () => {
   test.use({ extraHTTPHeaders: { 'x-test-user-id': 'U00002' } })
 
-  async function createTask(page: import('@playwright/test').Page, workspaceId: string, title: string, assignee: RegExp | string) {
+  async function createTask(page: import('@playwright/test').Page, workspaceId: string, title: string, assignee: RegExp | string, waitForTask = true) {
     await page.goto(`/c/chats/group/${workspaceId}?tab=tasks`)
     await page.getByRole('button', { name: '新建任务', exact: true }).click()
     const dialog = page.getByRole('dialog', { name: '新建任务' })
@@ -217,9 +217,12 @@ test.describe('PS-E2E-07 任务对话（项目空间 S3）', () => {
     await page.getByRole('option', { name: assignee }).click()
     await dialog.getByRole('button', { name: '保存', exact: true }).click()
     await expect(dialog).toBeHidden()
+    // 任务对话读完任务信息才能发言，在这之前点发送只会提示稍候。
+    const taskLoaded = waitForTask && page.waitForResponse(response => /\/project-tasks\?.*sessionId=/.test(response.url()))
     await page.getByTestId('project-task-row').filter({ hasText: title }).getByTestId('project-task-open').click()
     await expect(page).toHaveURL(new RegExp(`/c/chats/group/${workspaceId}/tasks/[^/]+/thread/session-`))
     await expect(page.getByTestId('project-task-detail')).toContainText(title)
+    await taskLoaded
   }
 
   async function runCount(page: import('@playwright/test').Page, workspaceId: string, title: string) {
@@ -278,7 +281,7 @@ test.describe('PS-E2E-07 任务对话（项目空间 S3）', () => {
     })
     const title = uniqueTitle('PS-E2E-07a 员工任务')
     try {
-      await createTask(page, seed.workspaceId, title, '周衡')
+      await createTask(page, seed.workspaceId, title, '周衡', false)
       const input = page.getByPlaceholder('更新进度或写评论…')
       await input.fill('任务信息读完再发送')
       const send = page.getByRole('button', { name: '发送消息', exact: true })
@@ -438,14 +441,11 @@ test.describe('MODE-E2E-09/10 群聊（S5d）', () => {
     const chat = page.getByRole('region', { name: '群聊' })
     await expect(page.getByRole('tab', { name: '对话' })).toHaveAttribute('aria-selected', 'true')
 
-    // 只有一个可发起的 Agent 时预选它；改为讨论后发送不产生执行。
+    // 群里有其他同事：不预选 Agent，直接发送就是讨论，不产生执行。
     const discussion = uniqueTitle('MODE-09 讨论')
     const entriesBefore = await chat.getByTestId('group-run-entry').count()
-    const preset = page.getByRole('button', { name: '改为讨论' })
-    // 名单异步到达后才会预选唯一 Agent；不能对尚未出现的控件做一次性 isVisible 判断。
-    await expect(preset).toBeVisible()
-    await preset.click()
-    await expect(page.getByRole('button', { name: /^交给 @/ })).toBeVisible()
+    await expect(page.getByLabel('对话输入')).toBeVisible()
+    await expect(page.getByTestId('group-preset')).toHaveCount(0)
     await page.getByLabel('对话输入').fill(discussion)
     await page.getByRole('button', { name: '发送消息', exact: true }).click()
     await expect(chat.locator('.user-message', { hasText: discussion })).toBeVisible()
@@ -457,11 +457,11 @@ test.describe('MODE-E2E-09/10 群聊（S5d）', () => {
     expect(sentDiscussion[0]!.runId).toBeNull()
     await expect(chat.getByTestId('group-run-entry')).toHaveCount(entriesBefore)
 
-    // @Agent：回复进入时间线并标注发起人，问题与回复之间不再单独显示执行记录（D36）；续写最近一段讨论（不新增话题）。
+    // @Agent：回复进入时间线，问题与回复之间不再单独显示执行记录（D36）；续写最近一段讨论（不新增话题）。
     const dividers = await chat.locator('.collab-group-timeline__divider').count()
     const ask = uniqueTitle('MODE-09 执行')
-    await page.getByRole('button', { name: /^交给 @/ }).click()
-    await page.getByLabel('对话输入').fill(ask)
+    await mention(page, '项目空间助手')
+    await page.getByLabel('对话输入').pressSequentially(ask)
     await page.getByRole('button', { name: '发送消息', exact: true }).click()
     await expect(chat.getByText(/受控测试运行已完成/).last()).toBeVisible({ timeout: 20_000 })
     await expect(chat.getByTestId('group-run-entry')).toHaveCount(entriesBefore)
@@ -469,7 +469,7 @@ test.describe('MODE-E2E-09/10 群聊（S5d）', () => {
 
     // 回复下的“查看执行详情”进入群组内的执行详情。
     const reply = chat.locator('.conversation-message--assistant:not([data-testid="group-run-entry"])', { hasText: '受控测试运行已完成' }).last()
-    await expect(reply).toContainText('发起')
+    await expect(reply).not.toContainText('发起')
     await reply.getByRole('button', { name: '查看执行详情' }).click()
     await expect(page).toHaveURL(new RegExp(`/c/chats/group/${seed.workspaceId}/conversations/run-`))
     await page.getByRole('tab', { name: '对话' }).click()
@@ -570,16 +570,16 @@ test.describe('MODE-E2E-16 群组任务详情（D37）', () => {
   })
 })
 
-test.describe('PS-E2E-11 规划助手拆解项目（2026-12 第 4 步）', () => {
+test.describe('PS-E2E-11 群助手拆解项目（2026-12 第 4 步）', () => {
   test.use({ extraHTTPHeaders: { 'x-test-user-id': 'U00002' } })
 
-  test('标题行“拆解项目”切到对话页签，在群聊输入框填好 @规划助手 的请求，由人发送', async ({ page }) => {
+  test('标题行“拆解项目”切到对话页签，在群聊输入框填好 @群助手 的请求，由人发送', async ({ page }) => {
     const seed = await loadSeed(page)
     await page.goto(`/c/chats/group/${seed.workspaceId}?tab=tasks`)
     await page.getByRole('button', { name: '拆解项目', exact: true }).click()
     await expect(page).toHaveURL(new RegExp(`/c/chats/group/${seed.workspaceId}$`))
     const chat = page.getByRole('region', { name: '群聊' })
-    await expect(composerInput(chat)).toHaveValue('@规划助手 按项目目标拆解任务，直接加到任务列表')
+    await expect(composerInput(chat)).toHaveValue('@群助手 按项目目标拆解任务，直接加到任务列表')
     await expect(composerInput(chat)).toBeFocused()
   })
 })
@@ -617,13 +617,7 @@ test.describe('MODE-E2E-13 群组未读（S5e）', () => {
       const memberPage = await member.newPage()
       await memberPage.goto(`/c/chats/group/${seed.workspaceId}`)
       const message = uniqueTitle('MODE-13 新进展')
-      // 等输入区就绪后再取消单 Agent 预选：这条应是讨论，不触发执行。
-      // 夹具群组只有一个 Agent：预选条与“交给 @”二者必出现其一。
-      const preset = memberPage.getByRole('button', { name: '改为讨论' })
-      const handOver = memberPage.getByRole('button', { name: /^交给 @/ })
-      await expect(preset.or(handOver)).toBeVisible()
-      if (await preset.isVisible()) await preset.click()
-      await expect(handOver).toBeVisible()
+      // 群里有其他同事，不预选 Agent：这条是讨论，不触发执行。
       await memberPage.getByLabel('对话输入').fill(message)
       await memberPage.getByRole('button', { name: '发送消息', exact: true }).click()
       await expect(memberPage.getByRole('region', { name: '群聊' }).locator('.user-message', { hasText: message })).toBeVisible()
@@ -680,6 +674,328 @@ test.describe('AMP-RO-01 项目空间不再出现数据范围（RO-S1）', () =>
   })
 })
 
+test.describe('MODE-E2E-22 群聊回复、引用与通知（GC-S2）', () => {
+  // 林岚（U00001，受控测试环境里页面的登录身份）与周衡（U00002）同时向同一个 Agent 提问。
+  test.use({ extraHTTPHeaders: { 'x-test-user-id': 'U00001' } })
+
+  test('两人同时提问各得到回复；点引用跳回所答的问题；回复 Agent 与同事；提问者从通知定位到回复', async ({ page, browser, baseURL }) => {
+    const seed = await loadSeed(page)
+    const colleague = await openAs(browser, baseURL, 'U00002')
+    try {
+      await page.goto(`/c/chats/group/${seed.workspaceId}`)
+      const chat = page.getByRole('region', { name: '群聊' })
+      const input = page.getByLabel('对话输入')
+      await expect(input).toBeVisible()
+      // 先留一条讨论，两次提问都接在这一段里。
+      const opening = uniqueTitle('MODE-22 开场')
+      await input.fill(opening)
+      await page.getByRole('button', { name: '发送消息', exact: true }).click()
+      await expect(chat.locator('.user-message', { hasText: opening })).toBeVisible()
+      type Entry = { id: string; role?: string; content?: string; sessionId: string; runId?: string | null }
+      const timeline = async () => (await (await page.request.get(`/api/workbench/v1/workspaces/${seed.workspaceId}/timeline`)).json()).data.items as Entry[]
+      const sessionId = (await timeline()).find(item => item.content === opening)!.sessionId
+      /** 某次执行的回复条目：同一夹具上重跑时，不与之前同文案的回复混淆。 */
+      const replyOf = async (runId: string) => {
+        let id: string | undefined
+        await expect.poll(async () => {
+          id = (await timeline()).find(item => item.role === 'assistant' && item.runId === runId)?.id
+          return Boolean(id)
+        }, { timeout: 20_000 }).toBe(true)
+        const entry = chat.locator(`[data-entry-id="${id}"]`)
+        await expect(entry).toBeVisible()
+        return entry
+      }
+
+      const [mine, theirs] = [uniqueTitle('MODE-22 林岚的问题'), uniqueTitle('MODE-22 周衡的问题')]
+      const ask = (from: Page, question: string) => from.request.post(`/api/workbench/v1/sessions/${sessionId}/runs`, {
+        data: { prompt: `@项目空间助手 ${question}`, idempotencyKey: question, workspaceAgentMemberId: seed.agentMemberId },
+      })
+      const started = await Promise.all([ask(page, mine), ask(colleague.page, theirs)])
+      for (const response of started) expect(response.ok()).toBeTruthy()
+      const [runId, theirRunId] = await Promise.all(started.map(async response => (await response.json()).data.id as string)) as [string, string]
+
+      // 两个回复都到齐后，其中一个回复与问题之间隔着别人的问题或回复：上方显示一行引用，点击跳回并高亮。
+      const [myReply, theirReply] = await Promise.all([replyOf(runId), replyOf(theirRunId)])
+      const quote = myReply.or(theirReply).getByTestId('message-quote').first()
+      await expect(quote).toBeVisible()
+      const quotedText = (await quote.innerText()).split('：')[1]!
+      expect(quotedText).not.toContain('@项目空间助手')
+      await quote.click()
+      const target = chat.locator('.is-highlighted')
+      await expect(target).toContainText(quotedText)
+      await expect(target).toBeInViewport()
+
+      // 回复 Agent：自动 @ 它、输入框里显示引用；发出后消息带引用并再次执行。
+      await theirReply.getByRole('button', { name: '回复', exact: true }).click()
+      await expect(input).toHaveValue('@项目空间助手 ')
+      await expect(page.getByTestId('group-reply-context')).toContainText('项目空间助手：')
+      const follow = uniqueTitle('MODE-22 追问')
+      await input.pressSequentially(follow)
+      await page.getByRole('button', { name: '发送消息', exact: true }).click()
+      const followed = chat.locator('.user-message', { hasText: follow })
+      await expect(followed.getByTestId('message-quote')).toContainText('项目空间助手：')
+      await expect(page.getByTestId('group-reply-context')).toHaveCount(0)
+      const followRunId = (await timeline()).find(item => item.role === 'user' && item.content?.includes(follow))!.runId!
+      await expect(await replyOf(followRunId)).toContainText('受控测试运行已完成')
+
+      // 回复同事：自动 @ 对方，只作为讨论；漏了空格时拦下。
+      const theirMessage = chat.locator('[data-entry-id^="m:"]', { has: page.locator('.user-message', { hasText: theirs }) })
+      await theirMessage.hover()
+      await theirMessage.getByRole('button', { name: '回复 周衡' }).click()
+      await expect(input).toHaveValue('@周衡 ')
+      await input.fill('@周衡这个我来跟')
+      await expect(page.getByTestId('composer-mention-hint')).toHaveText('在“@周衡”后加一个空格')
+      await expect(page.getByRole('button', { name: '发送消息', exact: true })).toBeDisabled()
+      const remind = uniqueTitle('MODE-22 我来跟')
+      await input.fill(`@周衡 ${remind}`)
+      await page.getByRole('button', { name: '发送消息', exact: true }).click()
+      await expect(chat.locator('.user-message', { hasText: remind }).getByTestId('message-quote')).toContainText('周衡：')
+      expect((await timeline()).find(item => item.content?.includes(remind))!.runId).toBeNull()
+
+      // 提问者的通知：打开群聊并定位到那次执行的回复。
+      const notices = (await (await page.request.get('/api/workbench/v1/me/notifications')).json()).data.items as Array<{ kind: string; target: { id: string } | null }>
+      expect(notices.filter(item => item.kind === 'agent_replied' && item.target?.id === runId)).toHaveLength(1)
+      await page.goto(`/c/chats/group/${seed.workspaceId}?run=${runId}`)
+      await expect(chat.locator('.is-highlighted')).toContainText('受控测试运行已完成')
+      await expect(page).toHaveURL(new RegExp(`/c/chats/group/${seed.workspaceId}$`))
+    } finally {
+      await colleague.context.close()
+    }
+  })
+})
+
+test.describe('MODE-E2E-23 群里提问与代答（GC-S3）', () => {
+  test.use({ extraHTTPHeaders: { 'x-test-user-id': 'U00001' } })
+
+  test('原提问者直接选；其他人先点“我来回答”再替对方确认；回答留在卡片上，继续执行后通知两人', async ({ page, browser, baseURL }) => {
+    const seed = await loadSeed(page)
+    const colleague = await openAs(browser, baseURL, 'U00002')
+    try {
+      await page.goto(`/c/chats/group/${seed.workspaceId}`)
+      await colleague.page.goto(`/c/chats/group/${seed.workspaceId}`)
+      type Entry = { kind: string; id: string; role?: string; content?: string; runId?: string | null; question?: { messageId: string } | null }
+      const timeline = async () => (await (await page.request.get(`/api/workbench/v1/workspaces/${seed.workspaceId}/timeline`)).json()).data.items as Entry[]
+      const kinds = async (from: Page, runId: string) => ((await (await from.request.get('/api/workbench/v1/me/notifications')).json()).data.items as Array<{ kind: string; target: { id: string } | null }>)
+        .filter(item => item.target?.id === runId).map(item => item.kind)
+      /** 林岚提问，返回这次执行与它的提问所在的条目 id。 */
+      const ask = async (question: string) => {
+        const input = page.getByLabel('对话输入')
+        await input.fill(`@项目空间助手 P1-提问 ${question}`)
+        await page.getByRole('button', { name: '发送消息', exact: true }).click()
+        let reply: Entry | undefined
+        await expect.poll(async () => {
+          const items = await timeline()
+          const runId = items.find(item => item.role === 'user' && item.content?.includes(question))?.runId
+          return Boolean(reply = items.find(item => item.role === 'assistant' && runId && item.runId === runId))
+        }, { timeout: 20_000 }).toBe(true)
+        return { runId: reply!.runId!, messageId: reply!.id }
+      }
+      const cardOn = (target: Page, id: string) => target.locator(`[data-entry-id="${id}"]`).getByTestId('group-question')
+      /** 等到回答发起的执行回复：它引用的是 Agent 的那条提问，回答本身不单独出现。 */
+      const answeredRun = async (messageId: string) => {
+        let found: Entry | undefined
+        await expect.poll(async () => Boolean(found = (await timeline()).find(item => item.role === 'assistant' && item.question?.messageId === messageId.slice(2))), { timeout: 20_000 }).toBe(true)
+        expect((await timeline()).filter(item => item.role === 'user' && item.runId === found!.runId)).toHaveLength(0)
+        return found!.runId!
+      }
+
+      // 其他人：先点“我来回答”，选好后替对方确认。
+      const first = await ask(uniqueTitle('MODE-23 代答'))
+      const mine = cardOn(page, first.messageId)
+      await expect(mine.getByRole('heading')).toHaveText('需要你确认')
+      await expect(mine.getByRole('button', { name: '发送回答' })).toBeDisabled()
+      expect(await kinds(page, first.runId)).toEqual(['agent_waiting'])
+      const theirs = cardOn(colleague.page, first.messageId)
+      await expect(theirs.getByRole('heading')).toHaveText('等林岚确认')
+      await expect(theirs.getByRole('radio')).toHaveCount(0)
+      await theirs.getByRole('button', { name: '我来回答' }).click()
+      await expect(theirs.getByRole('radio', { name: '本月（推荐）' })).toBeFocused()
+      await theirs.getByRole('radio', { name: /^本季度/ }).click()
+      await theirs.getByRole('checkbox', { name: '华东' }).click()
+      await theirs.getByRole('checkbox', { name: '华北' }).click()
+      await theirs.getByLabel('包括哪些区域？ 的补充说明').fill('不含退货')
+      await theirs.getByRole('button', { name: '替林岚确认' }).click()
+      for (const card of [theirs, mine]) {
+        await expect(card.getByRole('heading')).toHaveCount(0)
+        await expect(card.getByRole('radio', { name: /^本季度.*周衡$/ })).toBeDisabled()
+        await expect(card.getByText('周衡', { exact: true })).toHaveCount(2)
+        await expect(card).toContainText('不含退货')
+      }
+      const followRunId = await answeredRun(first.messageId)
+      await expect.poll(() => kinds(page, followRunId)).toEqual(['agent_replied'])
+      expect(await kinds(colleague.page, followRunId)).toEqual(['agent_replied'])
+
+      // 原提问者：直接在卡片上选。
+      const second = await ask(uniqueTitle('MODE-23 本人回答'))
+      const own = cardOn(page, second.messageId)
+      await own.getByRole('radio', { name: '本月（推荐）' }).click()
+      await own.getByRole('button', { name: '发送回答' }).click()
+      await expect(own.getByRole('radio', { name: /^本月（推荐）.*林岚$/ })).toBeDisabled()
+      await answeredRun(second.messageId)
+    } finally {
+      await colleague.context.close()
+    }
+  })
+})
+
+test.describe('MODE-E2E-24 群助手推荐与“交给它”（GC-S4）', () => {
+  test.use({ extraHTTPHeaders: { 'x-test-user-id': 'U00001' } })
+
+  test('任一成员把问题交给群里的同事，按钮原处变成谁交给了谁，两人都收到回复通知；只有提问者能去单聊，问题已填好', async ({ page, browser, baseURL }) => {
+    const seed = await loadSeed(page)
+    const colleague = await openAs(browser, baseURL, 'U00002')
+    try {
+      await page.goto(`/c/chats/group/${seed.workspaceId}`)
+      await colleague.page.goto(`/c/chats/group/${seed.workspaceId}`)
+      type Entry = { id: string; kind: string; role?: string; content?: string; runId?: string | null; question?: { messageId: string } | null }
+      const timeline = async () => (await (await page.request.get(`/api/workbench/v1/workspaces/${seed.workspaceId}/timeline`)).json()).data.items as Entry[]
+      const question = uniqueTitle('MODE-24 这批为什么晚了')
+      await page.getByLabel('对话输入').fill(`@群助手 P1-推荐同事 ${question}`)
+      await page.getByRole('button', { name: '发送消息', exact: true }).click()
+      let asked: Entry | undefined
+      let reply: Entry | undefined
+      await expect.poll(async () => {
+        const items = await timeline()
+        asked = items.find(item => item.role === 'user' && item.content?.includes(question))
+        return Boolean(reply = items.find(item => item.role === 'assistant' && asked?.runId && item.runId === asked.runId))
+      }, { timeout: 20_000 }).toBe(true)
+
+      const cardOn = (target: Page) => target.locator(`[data-entry-id="${reply!.id}"]`).getByTestId('group-recommendations')
+      await expect(cardOn(page).getByRole('button')).toHaveText(['交给项目空间助手', '和区域数据助手单聊'])
+      await expect(cardOn(colleague.page).getByRole('button')).toHaveText(['交给项目空间助手'])
+      await cardOn(colleague.page).getByRole('button', { name: '交给项目空间助手' }).click()
+      for (const target of [page, colleague.page]) await expect(cardOn(target)).toContainText('周衡 已交给 项目空间助手')
+      await expect(cardOn(page).getByRole('button')).toHaveText(['和区域数据助手单聊'])
+      await expect(cardOn(colleague.page).getByRole('button')).toHaveCount(0)
+
+      // 原问题由项目空间助手回答：引用原消息，群里不多出一条问题。
+      let handled: Entry | undefined
+      await expect.poll(async () => Boolean(handled = (await timeline()).find(item => item.role === 'assistant' && item.runId !== asked!.runId
+        && item.question?.messageId === asked!.id.slice(2))), { timeout: 20_000 }).toBe(true)
+      expect((await timeline()).filter(item => item.role === 'user' && item.content?.includes(question))).toHaveLength(1)
+      for (const target of [page, colleague.page]) {
+        await expect.poll(async () => ((await (await target.request.get('/api/workbench/v1/me/notifications')).json()).data.items as Array<{ kind: string; target: { id: string } | null }>)
+          .filter(item => item.target?.id === handled!.runId).map(item => item.kind)).toEqual(['agent_replied'])
+      }
+
+      await cardOn(page).getByRole('button', { name: '和区域数据助手单聊' }).click()
+      await expect(page).toHaveURL(/\/c\/chats\/agent\/agent-ps-p1-scoped/)
+      await expect(composerInput(page)).toHaveValue('华东区 12 月有哪些订单延误？')
+    } finally {
+      await colleague.context.close()
+    }
+  })
+})
+
+test.describe('MODE-E2E-26 群助手自动回复（GC-S5）', () => {
+  // 创建人林岚（U00001）；提问者顾远（U00004，业务员工，建群时能选）。提问后停顿 5 秒才处理，等的是页面状态。
+  test.use({ extraHTTPHeaders: { 'x-test-user-id': 'U00004' } })
+
+  test('新群默认开启，创建人改为“立即”；答不上时提问者请同事协助，对方从通知跳到原问题；闲聊收起、失败换成提示、回答带来源', async ({ page, browser, baseURL }) => {
+    test.setTimeout(90_000)
+    const owner = await openAs(browser, baseURL, 'U00001')
+    try {
+      const created = await owner.page.request.post('/api/workbench/v1/workspaces', { data: { name: uniqueTitle('P1 答疑群'), agentIds: [], memberUserIds: ['U00004'] } })
+      expect(created.status()).toBe(201)
+      const groupId = (await created.json()).data.id as string
+      expect((await owner.page.request.put(`/api/workbench/v1/workspaces/${groupId}/brief`, { data: { content: '周五前完成复盘。', dueDate: null } })).ok()).toBeTruthy()
+
+      await owner.page.goto(`/c/chats/group/${groupId}?info=1`)
+      const records = owner.page.getByTestId('group-system-record')
+      await expect(records.filter({ hasText: '群助手 加入了群组，没人回应的提问由它回复' })).toHaveCount(1)
+      const setting = owner.page.getByTestId('group-auto-reply')
+      await expect(setting.getByRole('switch')).toBeChecked()
+      await setting.getByText('立即', { exact: true }).click()
+      await expect(setting).toContainText('答不上时可请')
+      await expect(records.filter({ hasText: '林岚 把群助手自动回复改为“立即”' })).toHaveCount(1)
+
+      await page.goto(`/c/chats/group/${groupId}?info=1`)
+      await expect(page.getByTestId('group-auto-reply')).toHaveText('群助手自动回复立即答不上时可请林岚')
+      const prompt = page.getByTestId('group-auto-reply-prompt')
+      const send = async (text: string) => {
+        await composerInput(page).fill(text)
+        await page.getByRole('button', { name: '发送消息', exact: true }).click()
+        await expect(page.locator('.user-message', { hasText: text })).toBeVisible()
+      }
+
+      // 答不上：提示行只有提问者看得到；回复引用原问题，只有提问者能请同事。
+      const question = uniqueTitle('P1-没查到 差旅超标找谁批？')
+      await send(question)
+      await expect(prompt).toHaveText('群助手正在查找解答…', { timeout: 15_000 })
+      await expect(owner.page.locator('.user-message', { hasText: question })).toBeVisible()
+      await expect(owner.page.getByTestId('group-auto-reply-prompt')).toHaveCount(0)
+      const replyOn = (target: Page) => target.locator('[data-entry-id]', { hasText: '这个问题我答不上。' })
+      await expect(replyOn(page)).toBeVisible({ timeout: 15_000 })
+      await expect(prompt).toHaveCount(0)
+      await expect(replyOn(page).getByRole('button', { name: '查看执行详情' })).toHaveCount(0)
+      await expect(replyOn(owner.page)).toBeVisible()
+      await expect(replyOn(owner.page)).not.toContainText('协助')
+      await replyOn(page).getByRole('button', { name: '请 林岚 协助' }).click()
+      for (const target of [page, owner.page]) await expect(replyOn(target)).toContainText('顾远 已请 林岚 协助')
+
+      // 对方从通知跳到原问题。
+      await owner.page.goto('/c/notifications')
+      await owner.page.getByTestId('notification-page-item').filter({ hasText: '顾远' }).first().click()
+      await expect(owner.page.locator('[data-entry-id].is-highlighted', { hasText: question })).toBeVisible()
+
+      // 闲聊：提示出现后收起，不留回复。
+      await send(uniqueTitle('好的收到'))
+      await expect(prompt).toHaveText('群助手正在查找解答…', { timeout: 15_000 })
+      await expect(prompt).toHaveCount(0, { timeout: 15_000 })
+
+      // 失败：只告诉提问者，下次发言时消失。
+      await send(uniqueTitle('P1-自动回复失败 打印机怎么连？'))
+      await expect(prompt).toHaveText('暂时没有结果，可以稍后再问或 @ 同事', { timeout: 20_000 })
+      await send(uniqueTitle('P1-简报里有 复盘什么时候交？'))
+      await expect(prompt.filter({ hasText: '暂时没有结果' })).toHaveCount(0)
+      const answer = page.locator('[data-entry-id].collab-group-timeline__message', { hasText: '周五前完成复盘。' })
+      await expect(answer).toBeVisible({ timeout: 20_000 })
+      await expect(answer.getByRole('list', { name: '来源' }).getByRole('button')).toHaveText(['项目简报'])
+      await expect(page.locator('.conversation-message--assistant')).toHaveCount(2)
+    } finally {
+      await owner.context.close()
+    }
+  })
+})
+
+test.describe('MODE-E2E-27 群聊断线后自动重连', () => {
+  test.use({ extraHTTPHeaders: { 'x-test-user-id': 'U00003' } })
+
+  test('后端重启期间代理返回 502：恢复后不切换群组也能看到期间与之后的新消息', async ({ page, browser, baseURL }) => {
+    const seed = await loadSeed(page)
+    const member = await openAs(browser, baseURL, 'U00002')
+    try {
+      let down = true
+      let rejected = 0
+      await page.route('**/session-events*', async (route) => {
+        if (!down) return route.continue()
+        rejected += 1
+        await route.fulfill({ status: 502, body: 'Bad Gateway' })
+      })
+      await page.goto(`/c/chats/group/${seed.workspaceId}`)
+      await member.page.goto(`/c/chats/group/${seed.workspaceId}`)
+      const say = async (text: string) => {
+        await composerInput(member.page).fill(text)
+        await member.page.getByRole('button', { name: '发送消息', exact: true }).click()
+        await expect(member.page.locator('.user-message', { hasText: text })).toBeVisible()
+      }
+      const during = uniqueTitle('MODE-27 断线期间')
+      await expect(composerInput(page)).toBeVisible()
+      await say(during)
+      await expect.poll(() => rejected, { timeout: 15_000 }).toBeGreaterThan(1)
+      await expect(page.locator('.user-message', { hasText: during })).toHaveCount(0)
+
+      down = false
+      await expect(page.locator('.user-message', { hasText: during })).toBeVisible({ timeout: 20_000 })
+      const after = uniqueTitle('MODE-27 恢复之后')
+      await say(after)
+      await expect(page.locator('.user-message', { hasText: after })).toBeVisible()
+    } finally {
+      await member.context.close()
+    }
+  })
+})
+
 test.describe('MODE-E2E-17 @ 同事站内提醒（P1）', () => {
   // 发言人周衡（U00002）；接收人陈默（U00005）由创建人临时加入“P1 项目空间”，用例结束时移除。
   test.use({ extraHTTPHeaders: { 'x-test-user-id': 'U00002' } })
@@ -725,7 +1041,7 @@ test.describe('MODE-E2E-17 @ 同事站内提醒（P1）', () => {
       await expect(page.getByRole('button', { name: '移除 群组附件.txt' })).toBeVisible()
       await page.getByRole('button', { name: '发送消息', exact: true }).click()
       await expect(replies).toHaveCount(repliesBefore + 1, { timeout: 20_000 })
-      await expect(replies.last()).toContainText('由 周衡 发起')
+      await expect(replies.last()).not.toContainText('发起')
 
       await expect.poll(async () => {
         const response = await receiver.page.request.get('/api/workbench/v1/me/mentions')
@@ -748,11 +1064,6 @@ test.describe('MODE-E2E-17 @ 同事站内提醒（P1）', () => {
       await expect(receiver.page.getByRole('heading', { name: '群组', exact: true })).toBeVisible()
 
       // 第 5 步：再被 @ 一次后移出空间，提醒不再显示。
-      const preset = page.getByRole('button', { name: '改为讨论' })
-      const handOver = page.getByRole('button', { name: /^交给 @/ })
-      await expect(preset.or(handOver)).toBeVisible()
-      if (await preset.isVisible()) await preset.click()
-      await expect(handOver).toBeVisible()
       await mention(page, '陈默')
       const again = uniqueTitle('MODE-17 再提醒')
       await page.getByLabel('对话输入').pressSequentially(again)

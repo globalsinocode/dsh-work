@@ -1,7 +1,7 @@
 import { useRouter } from 'vue-router'
 
 import type { AgentRecommendation } from '@/types/domain'
-import { recommendationPrefillState } from '@/utils/recommendation-prefill'
+import { navigateWithPrefill, recommendationPrefillState } from '@/utils/recommendation-prefill'
 
 /**
  * 直接进入与某位 AI 同事的单聊。不经旧地址重定向，以免历史状态在重定向中丢失。问题经历史状态预填，不进入地址栏；为空时明确不预填，
@@ -10,8 +10,8 @@ import { recommendationPrefillState } from '@/utils/recommendation-prefill'
 export function useOpenAgentChat() {
   const router = useRouter()
   return (agentId: string, prompt = '') => {
-    const state = recommendationPrefillState(prompt)
-    return router.push({ name: 'collab-agent-chat', params: { agentId }, state })
+    const open = () => router.push({ name: 'collab-agent-chat', params: { agentId }, state: recommendationPrefillState(prompt) })
+    return prompt ? navigateWithPrefill(agentId, open) : open()
   }
 }
 

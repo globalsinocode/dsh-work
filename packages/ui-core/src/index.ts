@@ -3,7 +3,6 @@ export { CHUNK_RELOAD_STORAGE_KEY, installChunkReloadRecovery, isChunkLoadError,
 export { ErrorReporter, errorReporter, setupErrorReporter, type ErrorReport, type ErrorReporterOptions, type ReportKind, type ApiFailureType } from './error-reporting.ts'
 export { default as LocalAuthPage } from './components/LocalAuthPage.vue'
 export { default as AssistantMessageContent } from './components/AssistantMessageContent.vue'
-export { default as ArtifactCard } from './components/ArtifactCard.vue'
 export { default as RunTimeline } from './components/RunTimeline.vue'
 export { default as StatusTag } from './components/StatusTag.vue'
-export { ApiError, createApiClient, redirectToLogin, searchParams, type ApiClientOptions, type ApiEnvelope, type ApiErrorPayload, type FailedRequest } from './http.ts'
+export { ApiError, REQUEST_TIMEOUT_CODE, createApiClient, redirectToLogin, searchParams, uploadTimeoutMs, type ApiClientOptions, type ApiEnvelope, type ApiErrorPayload, type FailedRequest } from './http.ts'

@@ -8,15 +8,16 @@ import { useContentStore } from '@/stores/content'
 import type { AgentAccess, AgentCapabilityDescriptor, ConnectorDefinition, RuntimeLimit } from '@/types/domain'
 import { recommendByText } from '@/utils/capability-recommend'
 import { toVisibilityInput } from '@/utils/visibility'
+import AgentModelSelect from './AgentModelSelect.vue'
 import CapabilityPicker, { type FixedPickerItem, type PickerItem } from './CapabilityPicker.vue'
 
 /**
- * 能力：Skill、MCP 连接与高级配置（能力开关、运行限制）三块切换。
+ * 能力：Skill、MCP 连接、高级配置（能力开关、运行限制）与模型四块切换。
  * 开启即批准（RO6 修订）：保存草稿时服务端直接批准编辑人自己能用的能力；其余显示“待批准”，由平台管理员在这里批准。
  */
 const props = defineProps<{ agentId: string }>()
 
-type Pane = 'skills' | 'mcp' | 'advanced'
+type Pane = 'skills' | 'mcp' | 'advanced' | 'model'
 const pane = ref<Pane>('skills')
 
 const editor = useAgentDraftEditor()
@@ -190,6 +191,7 @@ const panes = computed(() => [
   { id: 'skills' as const, label: 'Skill', count: form.skills.length + dedicatedBuiltinSkills.value.length },
   { id: 'mcp' as const, label: 'MCP 连接', count: selectedMcp.value.length },
   { id: 'advanced' as const, label: '高级配置', count: null, error: advancedError.value },
+  { id: 'model' as const, label: '模型', count: null },
 ])
 
 const recommendationsToAdd = computed(() => {
@@ -250,6 +252,10 @@ function kebab(key: string) {
           <el-button v-if="mcpConnector(value) && !['user_token', 'user_oauth'].includes(mcpConnector(value)!.authType)" link size="small" :aria-label="`查看 ${mcpConnector(value)!.name} 的工具`" @click="showMcpTools(value)">工具 {{ mcpConnector(value)!.mcp?.capabilityCount ?? 0 }}</el-button>
         </template>
       </CapabilityPicker>
+    </div>
+
+    <div v-show="pane === 'model'" id="cap-pane-model" role="tabpanel" aria-labelledby="cap-tab-model">
+      <AgentModelSelect v-if="agentId" :agent-id="agentId" :readonly="readonly" :web-search-on="form.capabilities['webSearchEnabled'] === true" />
     </div>
 
     <div v-show="pane === 'advanced'" id="cap-pane-advanced" role="tabpanel" aria-labelledby="cap-tab-advanced" class="cap-advanced">

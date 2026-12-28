@@ -2,10 +2,11 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { after, before, test } from 'node:test'
 
+import { authorizationDenied } from '../../domain/authorization-errors.ts'
 import { nextSlotUtc } from '../../domain/execution-schedule.ts'
 import { PostgresAgentService } from '../../modules/agent/postgres-agent-service.ts'
 import { PostgresAuthorizationService } from '../../modules/authorization/postgres-authorization-service.ts'
-import { AutomationService, automationFailureContext } from '../../modules/automation/automation-service.ts'
+import { AutomationService, automationFailureContext, type AutomationInputPolicy } from '../../modules/automation/automation-service.ts'
 import { AutomationTriggerSweep } from '../../modules/automation/automation-trigger-sweep.ts'
 import { PostgresAutomationRepository } from '../../modules/automation/postgres-automation-repository.ts'
 import { defaultAutomationConfig } from '../../modules/automation/automation-types.ts'
@@ -22,7 +23,8 @@ import type {
 } from '../../modules/runtime/runtime-types.ts'
 import { PostgresContentService } from '../../modules/workbench/application/postgres-content-service.ts'
 import { PostgresConversationRepository } from '../../modules/workbench/application/postgres-conversation-repository.ts'
-import type { DatabaseClient } from './database.ts'
+import { createDatabase, type DatabaseClient } from './database.ts'
+import { proxiedDatabaseUrl, type DroppableProxy } from './test-connection-proxy.ts'
 import { createThrowawayDatabase, type ThrowawayDatabase } from './test-database.ts'
 import { testAttemptManifest } from './test-attempt-manifest.ts'
 import { LocalObjectStorage } from '../storage/local-object-storage.ts'
@@ -95,7 +97,7 @@ before(async () => {
   sweep = new AutomationTriggerSweep(database, automations, service, defaultAutomationConfig)
 })
 
-function automationServiceWith(subjectAuthorization: PostgresAuthorizationService) {
+function automationServiceWith(subjectAuthorization: PostgresAuthorizationService, inputPolicy?: AutomationInputPolicy) {
   return new AutomationService(
     database,
     automations,
@@ -107,6 +109,7 @@ function automationServiceWith(subjectAuthorization: PostgresAuthorizationServic
     content,
     undefined,
     defaultAutomationConfig,
+    inputPolicy,
   )
 }
 
@@ -542,6 +545,139 @@ test('NC-04 定时执行失败、被跳过或错过时通知所有者；本人�
   assert.equal((await automationNotifications(userId)).filter(item => item.outcome === 'skipped').length, 2)
 })
 
+/** 已启用的每日任务；`trigger` 按当前游标处理下一个时间点。 */
+async function seedDaily(prefix: string, target = service) {
+  const owner = await seedOwner(prefix)
+  const task = await target.create(owner.userId, {
+    name: '每日任务', agentId: owner.agentId, workspaceId: owner.workspaceId,
+    schedule: { kind: 'daily', timezone: 'UTC', timeOfDay: '00:00' }, inputTemplate: { prompt: '执行' },
+  })
+  await target.enable(owner.userId, task.id)
+  const current = async () => (await automations.getById(task.id))!
+  const trigger = async () => {
+    const { nextSlotUtc: cursor, schedule } = await current()
+    const slot = new Date(cursor!)
+    return target.processScheduledSlot(task.id, slot, cursor!, nextSlotUtc(schedule, slot)!.toISOString())
+  }
+  const setAgent = (status: 'published' | 'disabled') => database`
+    update agents set status = ${status} where tenant_id = ${tenantId} and id = ${owner.agentId}
+  `
+  return { ...owner, id: task.id, current, trigger, setAgent }
+}
+
+test('自动暂停：定时触发连续 3 次被拒后暂停，只发一条暂停通知；重新启用后从 0 计数', async () => {
+  const task = await seedDaily('auto-pause')
+  await task.setAgent('disabled')
+  await task.trigger()
+  await task.trigger()
+  assert.equal((await task.current()).status, 'enabled')
+  assert.equal((await task.current()).consecutiveDenials, 2)
+
+  // 手动触发被当场拒绝不计入。
+  assert.equal((await service.runNow(task.userId, task.id, randomUUID())).reasonCode, 'authorization_denied')
+  assert.equal((await task.current()).consecutiveDenials, 2)
+
+  // 同一时间点并发处理只计一次。
+  await Promise.allSettled([task.trigger(), task.trigger()])
+  const paused = await task.current()
+  assert.equal(paused.status, 'paused')
+  assert.equal(paused.pauseReason, 'authorization_denied')
+  assert.equal((await service.listExecutions(task.userId, task.id)).filter(item => item.kind === 'scheduled').length, 3)
+  // 前两次合并为一条“被跳过”，第 3 次只有“已自动暂停”。
+  assert.deepEqual((await automationNotifications(task.userId)).map(item => item.outcome), ['skipped', 'paused'])
+  assert.equal(await task.trigger(), null)
+
+  // 未恢复时不能启用，状态与原因保留。
+  await assert.rejects(service.enable(task.userId, task.id), /未发布或 Agent 执行身份已停用/)
+  assert.equal((await task.current()).pauseReason, 'authorization_denied')
+  // 试运行被拒不计入。
+  await service.trialRun(task.userId, task.id, randomUUID())
+  await task.setAgent('published')
+  // 试运行成功也不清除暂停原因，仍由所有者重新启用。
+  const trial = await service.trialRun(task.userId, task.id, randomUUID())
+  assert.equal(trial.admissionStatus, 'accepted')
+  assert.equal((await task.current()).status, 'paused')
+  assert.equal((await task.current()).pauseReason, 'authorization_denied')
+  await runs.transitionRun(tenantId, trial.runId!, 'failed')
+  const enabled = await service.enable(task.userId, task.id)
+  assert.equal(enabled.pauseReason, null)
+  assert.equal(enabled.consecutiveDenials, 0)
+  // 前面提前处理了未来的时间点；真实运行中重新启用后的时间点总是新的，这里把游标移到未处理过的一天。
+  await database`update agent_automations set next_slot_utc = next_slot_utc + interval '30 days' where id = ${task.id}`
+  assert.equal((await task.trigger())?.admissionStatus, 'accepted')
+})
+
+test('自动暂停：成功受理清零；重叠与停机错过不改变次数；手动暂停没有原因', async () => {
+  const task = await seedDaily('auto-pause-reset')
+  await task.setAgent('disabled')
+  await task.trigger()
+  await task.trigger()
+  const cursor = (await task.current()).nextSlotUtc!
+  const next = new Date(Date.parse(cursor) + 86_400_000).toISOString()
+  await service.recordMissedRange(task.id, new Date(cursor), new Date(cursor), cursor, next)
+  assert.equal((await task.current()).consecutiveDenials, 2)
+
+  await task.setAgent('published')
+  assert.equal((await task.trigger())?.admissionStatus, 'accepted')
+  assert.equal((await task.current()).consecutiveDenials, 0)
+
+  await database`update agent_automations set consecutive_denials = 2 where id = ${task.id}`
+  assert.equal((await task.trigger())?.reasonCode, 'overlap')
+  assert.equal((await task.current()).consecutiveDenials, 2)
+  assert.equal((await task.current()).status, 'enabled')
+
+  const paused = await service.pause(task.userId, task.id)
+  assert.equal(paused.pauseReason, null)
+  assert.equal(paused.consecutiveDenials, 0)
+})
+
+test('自动暂停：账号停用与输入含密钥同样计入，原因取最后一次；含密钥时不能启用', async () => {
+  let blocked = false
+  const guarded = automationServiceWith(authorization, {
+    check: async () => ({ blocked }), blockedError: () => new Error('输入包含密钥'),
+  })
+  const task = await seedDaily('auto-pause-policy', guarded)
+  await database`update users set status = 'disabled' where tenant_id = ${tenantId} and id = ${task.userId}`
+  assert.equal((await task.trigger())?.reasonCode, 'subject_invalid')
+  await database`update users set status = 'active' where tenant_id = ${tenantId} and id = ${task.userId}`
+  blocked = true
+  await task.trigger()
+  assert.equal((await task.trigger())?.reasonCode, 'data_policy_blocked')
+  assert.equal((await task.current()).status, 'paused')
+  assert.equal((await task.current()).pauseReason, 'data_policy_blocked')
+  assert.deepEqual((await automationNotifications(task.userId)).map(item => item.outcome), ['skipped', 'paused'])
+  await assert.rejects(guarded.enable(task.userId, task.id), /输入包含密钥/)
+  blocked = false
+  assert.equal((await guarded.enable(task.userId, task.id)).status, 'enabled')
+})
+
+test('启用被拒且固定的不是当前版本时，提示编辑保存后改用最新版本', async () => {
+  const task = await seedDaily('auto-pause-version')
+  await service.pause(task.userId, task.id)
+  const nextVersion = `${task.versionId}-2`
+  await database`
+    insert into agent_versions (id, tenant_id, agent_id, version, status, created_by, agent_spec)
+    select ${nextVersion}, tenant_id, agent_id, '2.0.0', 'published', created_by,
+           ${database.json(fixtureAgentSpec({ agentId: task.agentId, version: '2.0.0', name: '自动任务测试 Agent', description: '', systemPrompt: '你是自动任务集成测试 Agent，请准确完成任务输入。', skills: [] }))}
+      from agent_versions where id = ${task.versionId}
+  `
+  await database`update agents set active_version_id = ${nextVersion} where id = ${task.agentId}`
+  const denying = new Proxy(authorization, {
+    get(target, prop, receiver) {
+      if (prop === 'authorizeRuntime') return async () => { throw authorizationDenied('Agent 有未批准的能力：测试') }
+      return Reflect.get(target, prop, receiver)
+    },
+  })
+  await assert.rejects(automationServiceWith(denying).enable(task.userId, task.id), (error: Error & { suggestion?: string; status?: number }) => {
+    assert.match(error.message, /未批准的能力/)
+    assert.equal(error.status, 403)
+    assert.match(error.suggestion ?? '', /编辑并保存后可改用最新版本/)
+    return true
+  })
+  await service.update(task.userId, task.id, { agentId: task.agentId })
+  assert.equal((await service.enable(task.userId, task.id)).agentVersionId, nextVersion)
+})
+
 /** 本人的定时任务通知（站内通知 NC-S3），按产生顺序。 */
 async function automationNotifications(userId: string) {
   const rows = await database<{ outcome: string; sessionId: string | null }[]>`
@@ -909,6 +1045,115 @@ test('调度锁检查查询出错时保留锁连接，下一轮恢复扫描', as
   assert.equal(await sweepLockHolderPid(), null, 'close() releases the lock')
 })
 
+/**
+ * 停机场景：扫描使用经过代理的独立连接池，锁连接由它持有。用例失败时 `end()` 可能永远不返回，
+ * 因此收尾直接结束持锁会话，避免锁留给后面的用例。
+ */
+async function withStoppingSweep(run: (context: {
+  probe: AutomationTriggerSweep
+  pool: DatabaseClient
+  proxy: DroppableProxy
+  failPoolQueries: () => void
+}) => Promise<void>) {
+  const { proxy, url } = await proxiedDatabaseUrl(throwaway.url)
+  const pool = createDatabase({ url, maxConnections: 2 })
+  let failing = false
+  // 只让连接池上的直接查询失败；reserve() 与保留连接照常工作。
+  const flakyPool = new Proxy(pool, {
+    apply(target, thisArg, args) {
+      return failing ? Promise.reject(new Error('simulated pool failure')) : Reflect.apply(target, thisArg, args)
+    },
+  })
+  const probe = new AutomationTriggerSweep(flakyPool, automations, service, defaultAutomationConfig)
+  try {
+    assert.equal(await probe.start(), true)
+    await run({ probe, pool, proxy, failPoolQueries: () => { failing = true } })
+  } finally {
+    await proxy.close()
+    const holder = await sweepLockHolderPid()
+    if (holder) await database`select pg_terminate_backend(${holder})`
+    await waitFor(async () => (await sweepLockHolderPid()) === null)
+  }
+}
+
+async function within(label: string, promise: Promise<unknown>, milliseconds: number) {
+  let timer: NodeJS.Timeout | undefined
+  try {
+    await Promise.race([promise, new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`${label}：${milliseconds} ms 内没有结束`)), milliseconds)
+    })])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+async function assertAnotherSweepTakesOver() {
+  const successor = new AutomationTriggerSweep(database, automations, service, defaultAutomationConfig)
+  try {
+    assert.equal(await successor.start(), true, 'another sweep takes the owner lock')
+  } finally {
+    await successor.close()
+  }
+}
+
+test('停机时连接池查询全部失败、锁连接仍活着：close() 释放锁，连接池能正常结束', async () => {
+  await withStoppingSweep(async ({ probe, pool, failPoolQueries }) => {
+    failPoolQueries()
+    await within('close()', probe.close(), 5_000)
+    // 必须在 end() 之前确认：连接池结束会断开会话，锁总会随之释放。
+    await assertAnotherSweepTakesOver()
+    await within('关闭连接池', pool.end(), 3_000)
+  })
+})
+
+test('停机时连接池被占满：close() 不排队等连接，锁立即释放', async () => {
+  await withStoppingSweep(async ({ probe, pool }) => {
+    const occupied = await pool.reserve()
+    await occupied`select 1`
+    await within('close()', probe.close(), 2_000)
+    await assertAnotherSweepTakesOver()
+    await occupied.release()
+    await within('关闭连接池', pool.end(), 3_000)
+  })
+})
+
+test('停机时锁连接已断开：close() 不报错，连接池能正常结束', async () => {
+  await withStoppingSweep(async ({ probe, pool, proxy }) => {
+    proxy.dropAll('fin')
+    await waitFor(async () => (await sweepLockHolderPid()) === null)
+    await within('close()', probe.close(), 5_000)
+    await assertAnotherSweepTakesOver()
+    await within('关闭连接池', pool.end(), 3_000)
+  })
+})
+
+test('停机时数据库对解锁没有回应：close() 按时返回，连接池限时结束后锁被释放', async () => {
+  await withStoppingSweep(async ({ probe, pool, proxy }) => {
+    proxy.stallWhenSent('pg_advisory_unlock_all')
+    await within('close()', probe.close(), 5_000)
+    assert.ok(proxy.stalled, 'the unlock statement was sent and never answered')
+    // 与 main.ts 停机相同：限时结束连接池，断开仍在等回应的锁连接。
+    await within('关闭连接池', pool.end({ timeout: 1 }), 3_000)
+    await waitFor(async () => (await sweepLockHolderPid()) === null)
+    await assertAnotherSweepTakesOver()
+  })
+})
+
+test('停机与扫描同时进行：锁已由 close() 释放时，进行中的扫描不再重新取锁', async t => {
+  await withStoppingSweep(async ({ probe, pool }) => {
+    const occupied = await pool.reserve()
+    const reserve = t.mock.method(pool, 'reserve')
+    // 确认锁的查询在排队，close() 先释放锁；随后该查询得到“锁已不在”。
+    const pass = probe.tick()
+    await within('close()', probe.close(), 2_000)
+    await occupied.release()
+    await within('进行中的扫描', pass, 5_000)
+    assert.equal(reserve.mock.callCount(), 0, 'the in-flight pass does not compete for the lock again')
+    assert.equal(await sweepLockHolderPid(), null)
+    await within('关闭连接池', pool.end(), 3_000)
+  })
+})
+
 async function waitFor(condition: () => Promise<boolean>, timeoutMs = 5000) {
   const deadline = Date.now() + timeoutMs
   while (!await condition()) {
@@ -959,9 +1204,70 @@ test('NC-04 服务重启后丢失的定时任务执行记为失败并通知所�
     await tx`update runs set status = 'running' where tenant_id = ${tenantId} and id = ${run.id}`
   })
 
+  // 很久以前只写了一半的失败：只补状态，不再发通知。
+  await database`update run_attempts set status = 'failed', ended_at = now() - interval '40 days' where tenant_id = ${tenantId} and id = ${attempt.id}`
+  assert.ok((await runs.recoverAfterRestart(tenantId, runtimeId)).settled.some(item => item.runId === run.id))
+  assert.deepEqual(await automationNotifications(userId), [])
+  await database`update run_attempts set status = 'running', ended_at = null where tenant_id = ${tenantId} and id = ${attempt.id}`
+  await database`update runs set status = 'running' where tenant_id = ${tenantId} and id = ${run.id}`
+
   const recovered = await runs.recoverAfterRestart(tenantId, runtimeId)
   assert.ok(recovered.failed.some(item => item.runId === run.id))
   assert.deepEqual(await automationNotifications(userId), [{ outcome: 'failed', sessionId: session.id }])
+})
+
+test('无人值守重试：员工停止过、不能确定没有外部操作、或之后已成功执行的不重试', async () => {
+  const { userId, workspaceId, agentId } = await seedOwner('restart-blocked')
+  const slotTime = new Date(Date.now() - 5 * 60_000)
+  const created = await service.create(userId, {
+    name: '不该重试的任务', agentId, workspaceId,
+    schedule: { kind: 'daily', timezone: 'UTC', timeOfDay: slotTime.toISOString().slice(11, 16) },
+    inputTemplate: { prompt: '定时执行' },
+  })
+  await service.enable(userId, created.id)
+  slotTime.setUTCSeconds(0, 0)
+  await database`update agent_automations set next_slot_utc = ${slotTime.toISOString()} where tenant_id = ${tenantId} and id = ${created.id}`
+  await sweep.tick()
+  const [scheduled] = await service.listExecutions(userId, created.id)
+  const runId = scheduled!.runId!
+  const [current] = await database<{ attemptId: string }[]>`
+    select current_attempt_id as "attemptId" from runs where tenant_id = ${tenantId} and id = ${runId}`
+  const attemptId = current!.attemptId
+  await database`update run_attempts set status = 'failed', started_at = now(), ended_at = now(), error_code = 'SERVICE_SHUTDOWN'
+    where tenant_id = ${tenantId} and id = ${attemptId}`
+  await database`update runs set status = 'failed' where tenant_id = ${tenantId} and id = ${runId}`
+  const eligible = async () => (await automations.listRestartRetryCandidates(2 * 60 * 60_000)).some(item => item.id === scheduled!.id)
+  assert.equal(await eligible(), true)
+
+  await database`update runs set cancel_requested_by = ${userId} where tenant_id = ${tenantId} and id = ${runId}`
+  assert.equal(await eligible(), false, '员工停止过')
+  await database`update runs set cancel_requested_by = null where tenant_id = ${tenantId} and id = ${runId}`
+
+  // MCP 调用审计没有写完整：不知道有没有写过外部系统。
+  await database`alter table run_attempts disable trigger user`
+  try {
+    await database`update run_attempts set manifest = jsonb_set(manifest, '{mcp_connections}', '[{"connector_id":"c"}]') where tenant_id = ${tenantId} and id = ${attemptId}`
+    assert.equal(await eligible(), false, 'MCP 审计未写完')
+    await database`update run_attempts set mcp_audit_finalized_at = now() where tenant_id = ${tenantId} and id = ${attemptId}`
+    assert.equal(await eligible(), true, 'MCP 审计完整且没有调用')
+  } finally {
+    await database`alter table run_attempts enable trigger user`
+  }
+
+  // 执行过能访问外部系统的命令（例如 curl 上传）。
+  await database`
+    insert into attempt_egress_sessions (tenant_id, attempt_id, run_id, allowlist, upload_limit_bytes)
+    values (${tenantId}, ${attemptId}, ${runId}, '[]', 1)`
+  assert.equal(await eligible(), false, '命令可以访问外部系统')
+  await database`delete from attempt_egress_sessions where tenant_id = ${tenantId} and attempt_id = ${attemptId}`
+
+  const later = await service.runNow(userId, created.id, randomUUID())
+  assert.ok(later.runId)
+  await database`update runs set status = 'succeeded' where tenant_id = ${tenantId} and id = ${later.runId}`
+  assert.equal(await eligible(), false, '之后已成功执行')
+  await database`update runs set status = 'failed' where tenant_id = ${tenantId} and id in (${runId}, ${later.runId})`
+  assert.equal(await eligible(), true)
+  await database`update runs set created_at = now() - interval '3 hours' where tenant_id = ${tenantId} and id = ${runId}`
 })
 
 test('无人值守重试：重启中断的定时执行自动重试一次；有外部操作、手动运行与重试本身不再重试', async () => {
@@ -984,15 +1290,19 @@ test('无人值守重试：重启中断的定时执行自动重试一次；有�
   assert.ok(scheduled?.runId)
 
   /** 模拟重启恢复的结果：当前 Attempt 记为 SERVICE_RESTARTED，Run 失败。 */
-  const interrupt = async (runId: string) => {
+  const interrupt = async (runId: string, errorCode = 'SERVICE_RESTARTED') => {
     const [run] = await database<{ attemptId: string }[]>`
       select current_attempt_id as "attemptId" from runs where tenant_id = ${tenantId} and id = ${runId}`
-    await database`update run_attempts set status = 'failed', ended_at = now(), error_code = 'SERVICE_RESTARTED'
+    await database`update run_attempts set status = 'failed', ended_at = now(), error_code = ${errorCode}
       where tenant_id = ${tenantId} and id = ${run!.attemptId}`
     await database`update runs set status = 'failed', updated_at = now() where tenant_id = ${tenantId} and id = ${runId}`
     return run!.attemptId
   }
-  await interrupt(scheduled.runId)
+  // 执行自身的失败不重试；正常停机（发版）打断的与异常重启一样重试。
+  await interrupt(scheduled.runId, 'RUNTIME_EXECUTION_FAILED')
+  await service.retryAfterRestart()
+  assert.equal((await service.listExecutions(userId, created.id)).length, 1)
+  await interrupt(scheduled.runId, 'SERVICE_SHUTDOWN')
 
   await service.retryAfterRestart()
   const afterRetry = await service.listExecutions(userId, created.id)

@@ -88,7 +88,7 @@ export class AdminQueryService {
 
   async updateRuntimeConfiguration(input: UpdateRuntimeConfigurationInput) {
     if (!input.actor.trim()) throw stateConflict('操作人不能为空')
-    if (!['accepting', 'draining', 'disabled'].includes(input.schedulingStatus)) {
+    if (input.schedulingStatus !== undefined && !['accepting', 'draining', 'disabled'].includes(input.schedulingStatus)) {
       throw invalidRequest('Runtime 调度状态无效')
     }
     let disabledTools: string[] | undefined
@@ -108,7 +108,7 @@ export class AdminQueryService {
     }
 
     return this.repository.updateRuntime(input.runtimeId, {
-      schedulingStatus: input.schedulingStatus,
+      ...(input.schedulingStatus ? { schedulingStatus: input.schedulingStatus } : {}),
       ...(disabledTools ? { disabledTools } : {}),
       ...(disabledBuiltinSkills ? { disabledBuiltinSkills } : {}),
     })

@@ -5,6 +5,7 @@ import { ElMessage } from 'element-plus'
 import { workbenchApi } from '@/api/client'
 import MemberPicker, { type MemberPickerItem, type MemberPickerLoader } from '@/components/MemberPicker.vue'
 import { notifyActionFailure } from '@/utils/feedback'
+import { knowledgePauseNotice } from '@/utils/knowledge-pause'
 
 /**
  * 群组 / 项目空间“添加成员”：与新建群组同一个成员选择器。候选来自本空间（已加入的不出现）；
@@ -39,6 +40,19 @@ const loadPeople: MemberPickerLoader = async ({ query, cursor }) => {
     nextCursor: page.nextCursor,
   }
 }
+
+/** 选中的同事加入后会暂停检索的知识库：确认前列出，仍可继续添加。 */
+const pauseNotice = ref('')
+const checkingPause = ref(false)
+let pauseCheck = 0
+watch(() => selectedPeople.value.map(person => person.id).sort().join(), async () => {
+  const check = ++pauseCheck
+  checkingPause.value = true
+  const notice = await knowledgePauseNotice(props.workspaceId, selectedPeople.value.map(person => person.id))
+  if (check !== pauseCheck) return
+  pauseNotice.value = notice
+  checkingPause.value = false
+})
 
 watch(open, value => {
   if (!value) return
@@ -98,9 +112,10 @@ async function submit() {
       :load-agents="loadAgents"
       :load-people="loadPeople"
     />
+    <p v-if="pauseNotice" class="add-members__pause" role="status" data-testid="knowledge-pause-notice">{{ pauseNotice }}</p>
     <template #footer>
       <el-button @click="open = false">取消</el-button>
-      <el-button type="primary" :disabled="!selectedCount" :loading="submitting" @click="submit">
+      <el-button type="primary" :disabled="!selectedCount || checkingPause" :loading="submitting" @click="submit">
         添加{{ selectedCount ? ` ${selectedCount} 位` : '' }}
       </el-button>
     </template>
@@ -108,4 +123,5 @@ async function submit() {
 </template>
 
 <style scoped>
+.add-members__pause { margin: 12px 0 0; color: var(--dsh-color-warning); font-size: var(--dsh-font-size-caption); }
 </style>

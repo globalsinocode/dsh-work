@@ -618,6 +618,32 @@ describe('workbench API client', () => {
     expect(uploaded.versionNo).toBe(3)
   })
 
+  it('上传超过时限时中止请求并提示超时，未超时不受影响', async () => {
+    vi.useFakeTimers()
+    try {
+      const fetchMock = vi.fn((_url: string, init: RequestInit) => new Promise<Response>((_resolve, reject) => {
+        init.signal!.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')))
+      }))
+      vi.stubGlobal('fetch', fetchMock)
+      const file = new File([new Uint8Array(1_000_000)], 'a.pdf', { type: 'application/pdf' })
+      let failure: unknown
+      const pending = workbenchApi.uploadSessionFile('session-1', file).catch((cause: unknown) => { failure = cause })
+      // 5 分钟加 1 MB 的 20 秒传输时间（可能有 2 个附件同时上传）。
+      await vi.advanceTimersByTimeAsync(319_000)
+      expect(failure).toBeUndefined()
+      await vi.advanceTimersByTimeAsync(1_000)
+      await pending
+      expect(failure).toMatchObject({
+        name: 'WorkbenchApiError', code: 'REQUEST_TIMEOUT', status: 0, message: '请求超时',
+        suggestion: expect.stringContaining('再重试'), endpoint: { method: 'POST', path: '/sessions/session-1/files' },
+      })
+      expect(vi.getTimerCount()).toBe(0)
+      expect(fetchMock.mock.calls[0]![1]).not.toHaveProperty('timeoutMs')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('omits X-File-Note when the update note is empty so the server stores null', async () => {
     const file = new File(['x'], '明细.xlsx', { type: 'application/vnd.ms-excel' })
     const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({

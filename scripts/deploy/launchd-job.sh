@@ -5,7 +5,9 @@
 #   Boots the launchd job out and waits until it has left the domain. `launchctl bootout` returns
 #   before the process has exited (see install-launchd.sh), so a caller that goes straight on to
 #   pg_dump, tar or dropdb would race the server's own shutdown writes. Returns non-zero when the
-#   job is still loaded after DSH_WORK_LAUNCHD_UNLOAD_WAIT_SECONDS (default 30).
+#   job is still loaded after DSH_WORK_LAUNCHD_UNLOAD_WAIT_SECONDS (default 30). Keep that above
+#   ExitTimeOut in the launchd template (25): with less, a slow shutdown aborts the release and
+#   leaves the service stopped.
 stop_launchd_job() {
   local service_target=$1
   local wait_seconds=${DSH_WORK_LAUNCHD_UNLOAD_WAIT_SECONDS:-30}

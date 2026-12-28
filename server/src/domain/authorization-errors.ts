@@ -117,12 +117,12 @@ export async function canReadWorkspaceObject(
  * importing `routeValidationFailed` from the router (that would invert the layering).
  */
 export class RequestValidationError extends RequestError {
-  constructor(message: string) {
-    super(422, 'invalid_request', message)
+  constructor(message: string, suggestion?: string) {
+    super(422, 'invalid_request', message, suggestion)
     this.name = 'RequestValidationError'
   }
 }
 
-export function requestInvalid(message: string): RequestValidationError {
-  return new RequestValidationError(message)
+export function requestInvalid(message: string, suggestion?: string): RequestValidationError {
+  return new RequestValidationError(message, suggestion)
 }

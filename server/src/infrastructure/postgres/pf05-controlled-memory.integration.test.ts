@@ -169,9 +169,11 @@ test('AE-04 stages an Agent proposal but requires requester consent and admin re
     ...source.manifest, purpose: 'agent-release-trial', workspace_id: '',
   }, new AbortController().signal)
   assert.equal(trial.status, 'trial_only', 'release trials cannot persist personal proposals')
+  assert.match(trial.message, /没有保存任何内容.*不要说已保存/)
   const replay = await memory.proposeFromAttempt(proposalInput, source.manifest, new AbortController().signal)
   assert.equal(replay.proposalId, first.proposalId)
   assert.equal(first.status, 'pending_admin_review')
+  assert.match(first.message, /审核通过后才生效/)
   await assert.rejects(memory.listOwnProposals('U00002', source.manifest.attempt_id))
   await assert.rejects(memory.listOwnProposals('U00001', source.manifest.attempt_id),
     'a running attempt cannot expose proposals to the employee yet')

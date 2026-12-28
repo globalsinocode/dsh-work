@@ -1,4 +1,4 @@
-import { ApiError, createApiClient, redirectToLogin, searchParams, type ApiErrorPayload } from '@dsh-work/ui-core'
+import { ApiError, createApiClient, redirectToLogin, searchParams, uploadTimeoutMs, type ApiErrorPayload } from '@dsh-work/ui-core'
 import { handOffAuthExpired } from '../container/android'
 import type {
   NewSpaceDisclosureImpact,
@@ -18,14 +18,16 @@ import type {
   AutomationSchedule,
   MemberCandidatePage,
   SessionThread,
-  TaskResult,
   TaskRun,
   AgentConversation,
   ConversationLocation,
   ConversationTarget,
-  MentionSummary,
+  GroupQuestion,
+  GroupRecommendation,
   UserNotification,
-  WorkspaceTimelineItem,
+  GroupAutoReplyMode,
+  GroupAutoReplySettings,
+  WorkspaceTimelinePage,
   WorkbenchAgent,
   WorkbenchSession,
   WorkbenchSkill,
@@ -39,6 +41,7 @@ import type {
   ProjectTaskEvent,
   ProjectTaskInput,
   ProjectTaskPage,
+  QuestionResponse,
   WorkspaceFile,
   WorkspaceFileVersionPage,
   WorkspaceLifecycleResult,
@@ -70,7 +73,10 @@ import type {
   KnowledgeDocumentPage,
   KnowledgeStatus,
   SessionKnowledgeBase,
+  WorkspaceKnowledgeBases,
+  WorkspaceKnowledgeCandidate,
 } from '../types/knowledge'
+import { SESSION_UPLOAD_CONCURRENCY } from '../utils/attachment-upload'
 
 export const baseUrl = import.meta.env.VITE_WORKBENCH_API_BASE_URL ?? '/api/workbench/v1'
 
@@ -102,12 +108,11 @@ export const workbenchApi = {
     const params = searchParams(query)
     return request<{ items: PersonalFile[]; nextCursor: string | null }>(`/files?${params}`)
   },
-  getPersonalFile: (id: string) => request<PersonalFile>(`/files/${encodeURIComponent(id)}`),
   removePersonalFile: (id: string) => request<{ id: string; removed: true }>(`/files/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   downloadPersonalFile: (id: string) => requestBlob(`/files/${encodeURIComponent(id)}/download`),
   uploadPersonalFile: (file: File) => request<WorkspaceFile>('/files', { method: 'POST', headers: {
     'Content-Type': file.type || 'application/octet-stream', 'X-File-Name': encodeURIComponent(file.name),
-  }, body: file }),
+  }, body: file, timeoutMs: uploadTimeoutMs(file) }),
 
   listSessions: (query: UserSessionQuery = {}) => {
     const params = searchParams(query)
@@ -142,8 +147,30 @@ export const workbenchApi = {
       `/me/conversation-targets/agent/${encodeURIComponent(agentId)}/sessions${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`,
     ),
   getWorkspaceTimeline: (workspaceId: string, before?: string) =>
-    request<{ workspaceId: string; items: WorkspaceTimelineItem[]; nextCursor: string | null }>(
+    request<WorkspaceTimelinePage>(
       `/workspaces/${encodeURIComponent(workspaceId)}/timeline${before ? `?before=${encodeURIComponent(before)}` : ''}`,
+    ),
+  /** GC-S3：回答群里 Agent 的提问；已被别人回答时 `accepted` 为 false，`question` 里是那份回答。 */
+  answerAgentQuestion: (workspaceId: string, questionId: string, responses: QuestionResponse[], mentionedUserIds: string[] = []) =>
+    request<{ accepted: boolean; question: GroupQuestion }>(
+      `/workspaces/${encodeURIComponent(workspaceId)}/agent-questions/${encodeURIComponent(questionId)}/answer`,
+      { method: 'POST', body: JSON.stringify({ responses, ...(mentionedUserIds.length ? { mentionedUserIds } : {}) }) },
+    ),
+  /** GC-S4：把原问题交给群里被推荐的 Agent；先前已经交出时 `accepted` 为 false，`recommendations` 里是现在的样子。 */
+  handOffRecommendation: (workspaceId: string, recommendationId: string) =>
+    request<{ accepted: boolean; recommendations: GroupRecommendation[] }>(
+      `/workspaces/${encodeURIComponent(workspaceId)}/agent-recommendations/${encodeURIComponent(recommendationId)}/handoff`,
+      { method: 'POST' },
+    ),
+  /** GC-S5：群助手自动回复的设置，创建人可改。 */
+  getGroupAutoReply: (workspaceId: string) =>
+    request<GroupAutoReplySettings>(`/workspaces/${encodeURIComponent(workspaceId)}/auto-reply`),
+  updateGroupAutoReply: (workspaceId: string, change: { mode?: GroupAutoReplyMode; helperUserId?: string }) =>
+    request<GroupAutoReplySettings>(`/workspaces/${encodeURIComponent(workspaceId)}/auto-reply`, { method: 'PUT', body: JSON.stringify(change) }),
+  /** GC-S5：群助手答不上时，提问者请同事协助。 */
+  askAutoReplyHelper: (workspaceId: string, autoReplyId: string) =>
+    request<{ asked: true }>(
+      `/workspaces/${encodeURIComponent(workspaceId)}/auto-replies/${encodeURIComponent(autoReplyId)}/ask-helper`, { method: 'POST' },
     ),
   /** S5e：本人在对话对象上的已读位置前进到 upTo（缺省为当前时间），只进不退。 */
   markConversationTargetRead: (type: 'agent' | 'group', id: string, upTo?: string) =>
@@ -151,8 +178,6 @@ export const workbenchApi = {
       `/me/conversation-targets/${type}/${encodeURIComponent(id)}/read`,
       { method: 'POST', body: JSON.stringify(upTo ? { upTo } : {}) },
     ),
-  /** D38：本人未读的 @ 提醒（按项目空间与讨论汇总）。 */
-  getMentions: () => request<{ items: MentionSummary[] }>('/me/mentions'),
   /** D38：把本人在该空间（或其中一个讨论）的 @ 提醒标为已读。 */
   markMentionsRead: (workspaceId: string, sessionId?: string) =>
     request<{ workspaceId: string; sessionId: string | null; read: number }>('/me/mentions/read', {
@@ -183,8 +208,6 @@ export const workbenchApi = {
       `/skill-submissions/${encodeURIComponent(submissionId)}/versions/${encodeURIComponent(versionId)}/file?path=${encodeURIComponent(path)}`,
     ),
   getRun: (runId: string) => request<TaskRun>(`/runs/${encodeURIComponent(runId)}`),
-  /** I-06：Run 的版本化任务结果投影（task-result/v1），与 Run 详情同一授权边界。 */
-  getRunResult: (runId: string) => request<TaskResult>(`/runs/${encodeURIComponent(runId)}/result`),
   createSession: (input: { title: string; workspaceId?: string; agentId?: string; skillId?: string; workspaceAgentMemberId?: string }) =>
     // TW-10：团队讨论会话可为 null（首次 @Agent 前不绑定 Agent）。
     request<{ id: string; workspaceId: string; agentVersionId: string | null; title: string; createdAt: string }>('/sessions', {
@@ -217,10 +240,10 @@ export const workbenchApi = {
   getSessionThread: (sessionId: string, before?: string) =>
     request<SessionThread>(`/sessions/${encodeURIComponent(sessionId)}${before ? `?before=${encodeURIComponent(before)}` : ''}`),
   /** TW-10：不产生 Run 的讨论消息（仅团队空间会话）。幂等键由调用方提供。 */
-  postSessionMessage: (sessionId: string, content: string, idempotencyKey: string, mentionedUserIds: string[] = []) =>
+  postSessionMessage: (sessionId: string, content: string, idempotencyKey: string, mentionedUserIds: string[] = [], replyToMessageId?: string) =>
     request<{ messageId: string; sessionId: string }>(`/sessions/${encodeURIComponent(sessionId)}/messages`, {
       method: 'POST',
-      body: JSON.stringify({ content, idempotencyKey, ...(mentionedUserIds.length ? { mentionedUserIds } : {}) }),
+      body: JSON.stringify({ content, idempotencyKey, ...(mentionedUserIds.length ? { mentionedUserIds } : {}), ...(replyToMessageId ? { replyToMessageId } : {}) }),
     }),
   /**
    * 在会话中发起一次执行。团队会话按消息绑定 Agent 成员（@ 触发），传
@@ -233,6 +256,8 @@ export const workbenchApi = {
     workspaceAgentMemberId?: string
     /** D38：同一条消息同时 @ 的同事，只登记站内提醒。 */
     mentionedUserIds?: string[]
+    /** GC-S2：回复的群聊消息。 */
+    replyToMessageId?: string
   }) =>
     request<TaskRun>(`/sessions/${encodeURIComponent(sessionId)}/runs`, {
       method: 'POST',
@@ -257,7 +282,7 @@ export const workbenchApi = {
     { method: 'GET' },
   ),
   /** 新建项目空间（群组）：agentIds 为创建时加入的 Agent 成员，至少一个（功能规则 3.3、方案 12.8）。 */
-  createWorkspace: (input: { name: string; description: string; agentIds: string[]; memberUserIds?: string[] }) => request<Workspace>('/workspaces', {
+  createWorkspace: (input: { name: string; description: string; agentIds: string[]; memberUserIds?: string[]; autoReply?: boolean }) => request<Workspace>('/workspaces', {
     method: 'POST',
     body: JSON.stringify(input),
   }),
@@ -300,7 +325,7 @@ export const workbenchApi = {
         'Content-Type': file.type || 'application/octet-stream',
         'X-File-Name': encodeURIComponent(file.name),
       },
-      body: file,
+      body: file, timeoutMs: uploadTimeoutMs(file),
     },
   ),
   uploadSessionFile: async (sessionId: string, file: File) => request<WorkspaceFile>(
@@ -311,7 +336,7 @@ export const workbenchApi = {
         'Content-Type': file.type || 'application/octet-stream',
         'X-File-Name': encodeURIComponent(file.name),
       },
-      body: file,
+      body: file, timeoutMs: uploadTimeoutMs(file, SESSION_UPLOAD_CONCURRENCY),
     },
   ),
   deleteSessionFile: (sessionId: string, fileId: string) =>
@@ -345,7 +370,7 @@ export const workbenchApi = {
           'X-File-Name': encodeURIComponent(file.name),
           ...(trimmedNote ? { 'X-File-Note': encodeURIComponent(trimmedNote) } : {}),
         },
-        body: file,
+        body: file, timeoutMs: uploadTimeoutMs(file),
       },
     )
   },
@@ -361,9 +386,6 @@ export const workbenchApi = {
   getArtifactText: (artifactId: string, version: number) => request<ArtifactTextPreview>(
     `/artifacts/${encodeURIComponent(artifactId)}/versions/${version}/text`,
   ),
-  artifactDownloadUrl: (artifactId: string, version: number) =>
-    `${baseUrl}/artifacts/${encodeURIComponent(artifactId)}/versions/${version}/download`,
-  fileDownloadUrl: (fileId: string) => `${baseUrl}/files/${encodeURIComponent(fileId)}/download`,
   listMemberCandidates: (workspaceId: string, input: { query?: string; cursor?: string; limit?: number } = {}) => {
     const search = new URLSearchParams()
     if (input.query) search.set('query', input.query)
@@ -487,11 +509,6 @@ export const workbenchApi = {
       method: 'PUT',
       body: JSON.stringify({ userId }),
     }),
-  setProjectTaskProgress: (workspaceId: string, taskId: string, progress: string) =>
-    request<ProjectTask>(`/workspaces/${encodeURIComponent(workspaceId)}/project-tasks/${encodeURIComponent(taskId)}/progress`, {
-      method: 'PUT',
-      body: JSON.stringify({ progress }),
-    }),
   resumeProjectTaskSchedule: (workspaceId: string, taskId: string) =>
     request<ProjectTask>(`/workspaces/${encodeURIComponent(workspaceId)}/project-tasks/${encodeURIComponent(taskId)}/schedule/resume`, {
       method: 'POST',
@@ -595,7 +612,6 @@ export const workbenchApi = {
       method: 'POST',
       body: JSON.stringify({ schedule }),
     }),
-  getAutomation: (id: string) => request<Automation>(`/automations/${encodeURIComponent(id)}`),
   updateAutomation: (id: string, input: {
     name?: string
     agentId?: string
@@ -655,7 +671,7 @@ export const workbenchApi = {
   uploadKnowledgeDocument: (knowledgeBaseId: string, file: File) => request<KnowledgeDocument>(`${`/knowledge-bases/${encodeURIComponent(knowledgeBaseId)}`}/documents`, {
     method: 'POST',
     headers: { 'Content-Type': file.type || 'application/octet-stream', 'X-File-Name': encodeURIComponent(file.name) },
-    body: file,
+    body: file, timeoutMs: uploadTimeoutMs(file),
   }),
   updateKnowledgeDocument: (knowledgeBaseId: string, documentId: string, title: string) =>
     request<{ updated: true }>(`${`/knowledge-bases/${encodeURIComponent(knowledgeBaseId)}`}/documents/${encodeURIComponent(documentId)}`, { method: 'PATCH', body: JSON.stringify({ title }) }),
@@ -674,6 +690,26 @@ export const workbenchApi = {
       method: 'PUT',
       body: JSON.stringify({ knowledgeBaseIds }),
     }),
+
+  // 群知识库（GC-S4）：任一成员可读写；看不到的只有数量，没有名称。
+  getWorkspaceKnowledgeBases: (workspaceId: string) =>
+    request<WorkspaceKnowledgeBases>(`/workspaces/${encodeURIComponent(workspaceId)}/knowledge-bases`),
+  listWorkspaceKnowledgeCandidates: (workspaceId: string) =>
+    request<WorkspaceKnowledgeCandidate[]>(`/workspaces/${encodeURIComponent(workspaceId)}/knowledge-bases/candidates`),
+  addWorkspaceKnowledgeBase: (workspaceId: string, knowledgeBaseId: string) =>
+    request<WorkspaceKnowledgeBases>(`/workspaces/${encodeURIComponent(workspaceId)}/knowledge-bases`, {
+      method: 'POST',
+      body: JSON.stringify({ knowledgeBaseId }),
+    }),
+  removeWorkspaceKnowledgeBase: (workspaceId: string, knowledgeBaseId: string) =>
+    request<WorkspaceKnowledgeBases>(
+      `/workspaces/${encodeURIComponent(workspaceId)}/knowledge-bases/${encodeURIComponent(knowledgeBaseId)}`, { method: 'DELETE' },
+    ),
+  /** 这些员工加入后会暂停检索的知识库名称。 */
+  previewKnowledgePause: (workspaceId: string, userIds: string[]) =>
+    request<{ names: string[] }>(
+      `/workspaces/${encodeURIComponent(workspaceId)}/knowledge-bases/pause-preview?${userIds.map(id => `userId=${encodeURIComponent(id)}`).join('&')}`,
+    ),
 
   // 个人应用目录（功能规则 5.7）：仅本人可见的 Ferry 应用快捷书签。
   listAppShortcuts: () => request<{ items: AppShortcutItem[] }>('/app-shortcuts'),

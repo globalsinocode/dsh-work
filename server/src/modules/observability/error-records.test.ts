@@ -211,7 +211,7 @@ test('api failures carry the endpoint template, failure type, background and tim
     { kind: 'api', message: '网络请求失败', endpoint: { method: 'POST', path: '/sessions/session-other/runs' }, failure: 'network' },
     { kind: 'api', message: '网络请求失败', endpoint: { method: 'POST', path: '/sessions/session-9f3/runs' }, failure: 'timeout' },
     { kind: 'api', message: '接口返回 503', endpoint: { method: 'GET', path: '/unknown/abc' }, failure: 'http', code: 'EXECUTION_CONTAINER_UNAVAILABLE' },
-    { kind: 'stream', message: '运行进度实时流已断开且不再重连', endpoint: { method: 'POST', path: '/sessions/s/runs' } },
+    { kind: 'stream', message: '运行进度实时流断开后未能重连', endpoint: { method: 'POST', path: '/sessions/s/runs' } },
   ] }, { resolveEndpoint })
   const [first, second, timeout, unknown, stream] = batch.reports
   assert.deepEqual(seen.slice(0, 2), ['POST /api/workbench/v1/sessions/session-9f3/runs', 'POST /api/workbench/v1/sessions/session-other/runs'])
@@ -440,9 +440,10 @@ test('an error record is explained by the server code first, then the browser co
   assert.deepEqual(occurrenceExplanation({ kind: 'render', failure: null }, []), { key: 'kind:render', code: null })
 })
 
-test('失败分层：平台、模型或工具、权限审批三层，只有服务重启中断标明会自动重试', () => {
+test('失败分层：平台、模型或工具、权限审批三层，只有服务停止或重启中断标明会自动重试', () => {
   assert.equal(explainError('SERVICE_RESTARTED')?.layer, 'platform')
-  assert.match(explainError('SERVICE_RESTARTED')?.autoRetry ?? '', /自动重试一次/)
+  const interrupted = ['SERVICE_RESTARTED', 'SERVICE_SHUTDOWN']
+  for (const key of interrupted) assert.match(explainError(key)?.autoRetry ?? '', /自动重试一次/, key)
   assert.equal(explainError('RUNTIME_WORKER_CRASH')?.layer, 'platform')
   assert.equal(explainError('MODEL_QUOTA_EXHAUSTED')?.layer, 'model_tool')
   assert.equal(explainError('TOOL_TIMEOUT')?.layer, 'model_tool')
@@ -451,7 +452,7 @@ test('失败分层：平台、模型或工具、权限审批三层，只有服�
   for (const key of ['RUN_TIMEOUT', 'EMPTY_ANSWER', 'UNKNOWN', 'internal_error', 'failure:network']) {
     assert.equal(explainError(key)?.layer, null, key)
   }
-  for (const key of ERROR_EXPLANATION_KEYS.filter(item => item !== 'SERVICE_RESTARTED')) {
+  for (const key of ERROR_EXPLANATION_KEYS.filter(item => !interrupted.includes(item))) {
     assert.equal(explainError(key)?.autoRetry, null, key)
   }
 })

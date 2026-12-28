@@ -9,6 +9,8 @@ script_directory=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 source "${script_directory}/release-version.sh"
 # shellcheck source=launchd-job.sh
 source "${script_directory}/launchd-job.sh"
+# shellcheck source=release-drain.sh
+source "${script_directory}/release-drain.sh"
 require_supported_release_version "${version}"
 control_root=$(cd "${script_directory}/../.." && pwd)
 deploy_root=${2:-${DSH_WORK_DEPLOY_ROOT:-${control_root}}}
@@ -23,10 +25,16 @@ label=com.company.dsh-work.server
 service_target="gui/${UID}/${label}"
 
 [[ -r "${runtime_env}" ]] || { echo "missing ${runtime_env}; copy deploy/runtime.env.example and protect it with chmod 600" >&2; exit 1; }
+requested_drain_seconds=${DSH_WORK_RELEASE_DRAIN_SECONDS:-}
 set -a
 # shellcheck disable=SC1090
 source "${runtime_env}"
 set +a
+# The caller (rollback.sh, an operator in a hurry) wins over runtime.env. 0 stops the service right away.
+drain_seconds=${requested_drain_seconds:-${DSH_WORK_RELEASE_DRAIN_SECONDS:-300}}
+[[ "${drain_seconds}" =~ ^[0-9]{1,4}$ ]] \
+  || { echo "DSH_WORK_RELEASE_DRAIN_SECONDS must be a whole number of at most 4 digits: ${drain_seconds}" >&2; exit 1; }
+drain_seconds=$((10#${drain_seconds}))
 [[ "${DSH_WORK_DEPLOY_ROOT:?Set DSH_WORK_DEPLOY_ROOT in runtime.env}" == "${deploy_root}" ]] \
   || { echo "runtime.env DSH_WORK_DEPLOY_ROOT does not match ${deploy_root}" >&2; exit 1; }
 
@@ -57,7 +65,11 @@ fi
 printf '%s\n' "$$" > "${lock_directory}/pid"
 
 temporary_directory=''
+drain_js=''
+drain_marker="${deploy_root}/automation/state/release-drain"
 cleanup() {
+  trap '' INT TERM HUP
+  [[ -z "${drain_js}" ]] || resume_runtime "${DSH_WORK_NODE_BIN}" "${drain_js}" "${drain_marker}" 10 || true
   if [[ -n "${temporary_directory}" && -d "${temporary_directory}" ]]; then
     rm -rf "${temporary_directory}"
   fi
@@ -216,9 +228,25 @@ mark_attempted() {
 }
 
 if [[ -n "${old_release}" && -d "${old_release}" ]]; then
+  # Rolling back to a release without the drain command: use the active one.
+  for candidate in "${release_dir}" "${old_release}"; do
+    if [[ -f "${candidate}/server/dist/infrastructure/postgres/runtime-drain.js" ]]; then
+      drain_js="${candidate}/server/dist/infrastructure/postgres/runtime-drain.js"
+      break
+    fi
+  done
+  if [[ -n "${drain_js}" ]]; then
+    resume_runtime "${DSH_WORK_NODE_BIN}" "${drain_js}" "${drain_marker}" 10 || true
+    drain_runtime "${service_target}" "${DSH_WORK_NODE_BIN}" "${drain_js}" "${drain_marker}" "${drain_seconds}" \
+      "http://${DSH_WORK_SERVER_HOST:-127.0.0.1}:${DSH_WORK_SERVER_PORT:-4190}/health/live"
+  fi
   if ! stop_launchd_job "${service_target}"; then
     echo "the running service did not stop; release aborted before the backup" >&2
     exit 1
+  fi
+  # Hand scheduling back before the backup, so neither the backup nor any restart path keeps `draining`.
+  if [[ -n "${drain_js}" ]]; then
+    resume_runtime "${DSH_WORK_NODE_BIN}" "${drain_js}" "${drain_marker}" 10 || true
   fi
   if ! "${old_release}/scripts/deploy/backup.sh" "${deploy_root}" "${old_release}"; then
     echo "pre-release backup failed" >&2

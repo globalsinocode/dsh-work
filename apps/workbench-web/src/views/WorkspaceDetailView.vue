@@ -27,7 +27,7 @@ import { notifyActionFailure } from '@/utils/feedback'
 import { useProjectSpace } from '@/composables/useProjectSpace'
 import { useWorkspaceActivity } from '@/composables/useWorkspaceActivity'
 import { spaceRoutes, spaceView } from '@/composables/space-routes'
-import { PROJECT_PLANNER_AGENT_ID } from '@/utils/project-planner'
+import { GROUP_ASSISTANT_AGENT_ID } from '@/utils/group-assistant'
 
 type WorkspaceTab = 'tasks' | 'conversation' | 'files'
 const WORKSPACE_TABS: WorkspaceTab[] = ['tasks', 'conversation', 'files']
@@ -227,7 +227,7 @@ watch(
 )
 
 /**
- * 成员、Agent、创建人与归档状态的变动写入空间动态，并在群聊留下系统消息，两者都不经推送更新：
+ * 成员、Agent、创建人、自动回复与归档状态的变动写入空间动态，并在群聊留下系统消息，两者都不经推送更新：
  * 每完成一次这类变动，重取群信息的最近动态，并请群聊重取最新一页。
  */
 function reloadSpaceActivity() {
@@ -370,9 +370,9 @@ watch(() => props.addMembersRequest, (request, previous) => {
   if (request > (previous ?? 0)) addMembersDialogOpen.value = true
 })
 /** 头部插槽：成员、页签与计数来自本组件同一份状态。 */
-/** 内置规划助手成员（方案 14.4）：可发起执行时头部显示“拆解项目”。 */
+/** 群助手成员（方案 14.4）：可发起执行时头部显示“拆解项目”。 */
 const plannerMember = computed(() => agentMembers.value.find(member =>
-  member.agentId === PROJECT_PLANNER_AGENT_ID && member.status === 'available'
+  member.agentId === GROUP_ASSISTANT_AGENT_ID && member.status === 'available'
   && member.allowedActions.includes('start_conversation')))
 const headerScope = computed(() => ({
   workspace: workspace.value,
@@ -390,10 +390,8 @@ const chatScope = computed(() => ({
   workspace: workspace.value,
   canWrite: canWriteTeamContent.value,
   archived: isArchived.value,
-  roleKnown: currentUserRole.value !== null,
   mentionOptions: startableMentionOptions.value,
   colleagueOptions: canWriteTeamContent.value ? colleagueOptions.value : [],
-  hasAgentMembers: agentMembers.value.length > 0,
   plannerMemberId: plannerMember.value?.id ?? null,
   refreshRequest: chatRefreshRequest.value,
 }))
@@ -548,6 +546,7 @@ const chatScope = computed(() => ({
         @close="panelCollapsed = true"
         @add-members="memberDialogOpen = true"
         @add-agents="agentDialogOpen = true"
+        @auto-reply-changed="reloadSpaceActivity"
         @open-settings="settingsDialogOpen = true"
         @archive="settingsDialog?.archive()"
         @restore="settingsDialog?.restore()"
@@ -600,6 +599,7 @@ const chatScope = computed(() => ({
           @close="mobileInfoOpen = false"
           @add-members="memberDialogOpen = true"
           @add-agents="agentDialogOpen = true"
+          @auto-reply-changed="reloadSpaceActivity"
           @open-settings="settingsDialogOpen = true"
           @archive="settingsDialog?.archive()"
           @restore="settingsDialog?.restore()"
@@ -723,6 +723,8 @@ const chatScope = computed(() => ({
 /* 归档只读提示条（design §2.7）：页头下、内容之上，创建人可在条内恢复空间。 */
 .workspace-context-page__archive {
   flex: 0 0 auto;
+  /* el-alert 默认宽 100%，加上左右外边距会超出右边界。 */
+  width: auto;
   margin: 10px 20px 0;
   border-radius: 10px;
 }

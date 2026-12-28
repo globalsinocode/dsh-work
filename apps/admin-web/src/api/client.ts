@@ -1,4 +1,4 @@
-import { ApiError, createApiClient, errorReporter, redirectToLogin, type ApiErrorPayload, type FailedRequest } from '@dsh-work/ui-core'
+import { ApiError, createApiClient, errorReporter, redirectToLogin, uploadTimeoutMs, type ApiErrorPayload, type FailedRequest } from '@dsh-work/ui-core'
 import type {
   KnowledgeAdminBaseInput,
   KnowledgeAdminBaseList,
@@ -11,12 +11,15 @@ import type { AdminConversation, SkillInstallation } from '../types/assistant'
 import type {
   AdminSession,
   AdminTaskSummary,
+  AgentGlobalRulesPage,
+  GlobalRuleWarning,
   EgressAllowlistEntry,
   EgressAllowlistPage,
   RunEgressAttempt,
   AgentCapabilityDescriptor,
   AgentDefinition,
   AgentLimits,
+  AgentModelSetting,
   AgentSummary,
   AgentJoinedWorkspaceRecord,
   AgentAccess,
@@ -228,12 +231,10 @@ export const adminApi = {
   cancelAssistantAction: (actionId: string) => request<AdminConversation>(`/assistant/action-plans/${encodeURIComponent(actionId)}/cancel`, { method: 'POST' }),
   prepareLinkSkillInstallation: (input: { url: string; selected?: string; category: string }) => request<SkillInstallation>('/skill-installations/link', { method: 'POST', body: JSON.stringify(input) }),
   confirmDirectSkillInstallation: (id: string, planSha256: string) => request<SkillInstallation>(`/skill-installations/${encodeURIComponent(id)}/confirm`, { method: 'POST', body: JSON.stringify({ planSha256 }) }),
-  getDirectSkillInstallation: (id: string) => request<SkillInstallation>(`/skill-installations/${encodeURIComponent(id)}`),
-  cancelDirectSkillInstallation: (id: string) => request<SkillInstallation>(`/skill-installations/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   prepareZipSkillInstallation: (file: File, category: string) => request<SkillInstallation>(`/skill-installations?category=${encodeURIComponent(category)}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/zip', 'X-File-Name': encodeURIComponent(file.name) },
-    body: file,
+    body: file, timeoutMs: uploadTimeoutMs(file),
   }),
   confirmZipSkillInstallation: (installationId: string, planSha256: string) => request<SkillInstallation>(`/skill-installations/${encodeURIComponent(installationId)}/confirm`, { method: 'POST', body: JSON.stringify({ planSha256 }) }),
   cancelAssistantRun: (runId: string) => request<AdminConversation>(`/assistant/runs/${encodeURIComponent(runId)}/cancel`, { method: 'POST' }),
@@ -296,6 +297,13 @@ export const adminApi = {
     request<AgentAccess>(`/agents/${encodeURIComponent(agentId)}/access`, {
       method: 'PATCH', body: JSON.stringify(input),
     }),
+  getAgentModel: (agentId: string) =>
+    request<AgentModelSetting>(`/agents/${encodeURIComponent(agentId)}/model`),
+  /** null 表示跟随平台默认；立即对新运行生效。 */
+  setAgentModel: (agentId: string, modelId: string | null) =>
+    request<AgentModelSetting>(`/agents/${encodeURIComponent(agentId)}/model`, {
+      method: 'PATCH', body: JSON.stringify({ modelId }),
+    }),
   getAgentRoutines: (agentId: string) =>
     request<AgentRoutine[]>(`/agents/${encodeURIComponent(agentId)}/routines`),
   createAgentRoutine: (agentId: string, input: Pick<AgentRoutine,
@@ -319,10 +327,6 @@ export const adminApi = {
   runAgentRoutineNow: (agentId: string, routineId: string, idempotencyKey: string) =>
     request<AgentRoutineExecution>(`/agents/${encodeURIComponent(agentId)}/routines/${encodeURIComponent(routineId)}/run-now`, {
       method: 'POST', body: JSON.stringify({ idempotencyKey }),
-    }),
-  triggerAgentRoutineEvent: (agentId: string, routineId: string, input: { eventType: string; source: string; eventId: string }) =>
-    request<AgentRoutineExecution>(`/agents/${encodeURIComponent(agentId)}/routines/${encodeURIComponent(routineId)}/events`, {
-      method: 'POST', body: JSON.stringify(input),
     }),
   getAgentRoutineExecutions: (agentId: string, routineId: string) =>
     request<AgentRoutineExecution[]>(`/agents/${encodeURIComponent(agentId)}/routines/${encodeURIComponent(routineId)}/executions`),
@@ -479,6 +483,15 @@ export const adminApi = {
   getModelUsageExecutions: (filter: ModelUsageFilter, page: number, pageSize: number) =>
     request<ListPage<ModelUsageExecution>>(`/model-usage/executions${listQuery({ ...filter, page, pageSize })}`),
   getPlatformConfig: () => request<PlatformConfig>('/platform-config'),
+  getAgentGlobalRules: () => request<AgentGlobalRulesPage>('/agent-global-rules'),
+  createAgentGlobalRule: (input: { name: string; content: string }) =>
+    request<{ id: string; warnings: GlobalRuleWarning[] }>('/agent-global-rules', { method: 'POST', body: JSON.stringify(input) }),
+  updateAgentGlobalRule: (id: string, input: { name?: string; content?: string; enabled?: boolean }) =>
+    request<{ id: string; warnings: GlobalRuleWarning[] }>(`/agent-global-rules/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(input) }),
+  reorderAgentGlobalRules: (ids: string[]) =>
+    request<{ reordered: true }>('/agent-global-rules/order', { method: 'PUT', body: JSON.stringify({ ids }) }),
+  deleteAgentGlobalRule: (id: string) =>
+    request<{ deleted: true }>(`/agent-global-rules/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   getEgressAllowlist: () => request<EgressAllowlistPage>('/platform-config/egress-allowlist'),
   createEgressEntry: (input: { host: string; ports: string; note: string }) =>
     request<EgressAllowlistEntry>('/platform-config/egress-allowlist', { method: 'POST', body: JSON.stringify(input) }),

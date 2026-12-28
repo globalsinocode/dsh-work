@@ -44,6 +44,8 @@ export interface VerifyArtifactOptions {
   remoteExecution?: {
     exec(attemptId: string, workspace: string, command: ContainerCommand, signal: AbortSignal): Promise<ContainerCommandResult>
   }
+  /** 本次运行能否用 read_image 看图；不能时不渲染预览图。 */
+  imageReading: boolean
   signal: AbortSignal
 }
 
@@ -128,7 +130,8 @@ export async function verifyWorkspaceArtifacts(
   const requestedPath = typeof input['path'] === 'string' && input['path'].trim()
     ? normalizeRequestedArtifactName(input['path'])
     : undefined
-  const renderPreview = input['renderPreview'] === true
+  const previewRequested = input['renderPreview'] === true
+  const renderPreview = previewRequested && options.imageReading
   const rawMaxPages = typeof input['maxPreviewPages'] === 'number' && Number.isInteger(input['maxPreviewPages'])
     ? input['maxPreviewPages']
     : DEFAULT_MAX_PREVIEW_PAGES
@@ -242,6 +245,8 @@ export async function verifyWorkspaceArtifacts(
   ]
   if (previewCount > 0) {
     summaryParts.push(`已生成 ${previewCount} 张视觉预览图，请立即使用 read_image 逐页核对排版与清晰度。`)
+  } else if (previewRequested && !options.imageReading) {
+    summaryParts.push('当前模型不能看图，未生成视觉预览图')
   }
 
   return {
@@ -529,7 +534,7 @@ function inspectXlsx(
       severity: 'warning',
       code: 'xlsx_uncached_formulas',
       message: `工作簿含 ${uncachedFormulaCells} 个未写入缓存计算值的公式（openpyxl 直接生成时常见）`,
-      suggestion: '建议调用 verify_artifact(renderPreview: true) 或用 LibreOffice 重算转换，确认公式渲染无报错。',
+      suggestion: '建议用 LibreOffice 重算转换，确认公式计算无报错。',
     })
   }
   if (emptySheets.length > 0) {
@@ -653,7 +658,7 @@ function inspectPptx(
       severity: 'warning',
       code: 'pptx_dense_slides',
       message: `第 ${denseSlides.join('、')} 页文字超过 450 字，存在文本框溢出或排版拥挤风险`,
-      suggestion: '建议精简要点或拆分为多页，并用 verify_artifact(renderPreview: true) + read_image 检查视觉效果。',
+      suggestion: '建议精简要点或拆分为多页。',
     })
   }
   checkPlaceholders(allTexts.join('\n'), pushIssue)
@@ -672,7 +677,7 @@ function inspectPdf(
       severity: 'warning',
       code: 'pdf_no_pages_detected',
       message: '未检测到标准 PDF 页面对象，请确认文档可正常打开',
-      suggestion: '建议开启 renderPreview: true 验证 PDF 渲染效果。',
+      suggestion: '建议检查生成过程是否报错，必要时重新生成。',
     })
   }
 }
@@ -834,7 +839,6 @@ async function renderDocumentPreview(params: {
         sourceFile,
       ],
       cwd: workspaceDirectory,
-      env: { HOME: '/tmp' },
       maxOutputBytes: Math.min(EXECUTION_CONTAINER_LIMITS.maxOutputBytes, 128 * 1024),
       timeoutMs: SOFFICE_TIMEOUT_MS,
       mayLeaveProcesses: true,
@@ -870,7 +874,6 @@ async function renderDocumentPreview(params: {
       join(previewDir, 'page'),
     ],
     cwd: workspaceDirectory,
-    env: { HOME: '/tmp' },
     maxOutputBytes: Math.min(EXECUTION_CONTAINER_LIMITS.maxOutputBytes, 128 * 1024),
     timeoutMs: PDFTOPPM_TIMEOUT_MS,
   }, signal)

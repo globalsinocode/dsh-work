@@ -113,6 +113,12 @@ function reasonLabel(reasonCode: string): string {
   return SAFE_REASON_DETAIL.test(detail) ? `${label}（诊断码：${detail}）` : label
 }
 
+const pauseReasonLabels: Record<NonNullable<Automation['pauseReason']>, string> = {
+  authorization_denied: '权限不足，已自动暂停',
+  subject_invalid: '账号曾不可用，已自动暂停',
+  data_policy_blocked: '任务输入包含密钥，已自动暂停',
+}
+
 /** 常用时区给中文名；其余 IANA 标识原样显示，也可在表单中直接输入。 */
 const timezoneOptions = [
   { value: 'Asia/Shanghai', label: '北京时间' },
@@ -235,7 +241,7 @@ function relativeFuture(iso: string): string {
 }
 
 function nextRun(item: Automation): { text: string; hint: string } {
-  if (item.status === 'paused') return { text: '—', hint: '已暂停，启用后恢复' }
+  if (item.status === 'paused') return { text: '—', hint: item.pauseReason ? pauseReasonLabels[item.pauseReason] : '已暂停，启用后恢复' }
   if (item.schedule.kind === 'manual') return { text: '—', hint: '仅手动触发' }
   if (item.status === 'draft') return { text: '—', hint: '启用后开始按计划执行' }
   if (!item.nextSlotUtc) return { text: '—', hint: '暂无后续计划' }

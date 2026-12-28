@@ -279,7 +279,8 @@ export interface UpdateRuntimeConfigurationInput {
   maxConcurrentWorkers?: number
   /** 同上。 */
   attemptTimeoutMinutes?: number
-  schedulingStatus: RuntimeDefinition['schedulingStatus']
+  /** 省略时保留当前调度状态。 */
+  schedulingStatus?: RuntimeDefinition['schedulingStatus']
   /** 省略时保留当前停用清单。 */
   disabledTools?: string[]
   /** 省略时保留当前内置 Skill 停用清单。 */
@@ -297,7 +298,8 @@ export interface SessionDefinition {
   agentName: string
   agentVersion: string
   runId: string
-  status: RunStatus
+  /** 最近一次运行的状态；还没有运行（如首条消息没发出）为 not_started。 */
+  status: RunStatus | 'not_started'
   runCount: number
   messageCount: number
   tokenUsage: number
@@ -554,6 +556,20 @@ export interface AgentRecommendationView {
   available: boolean
 }
 
+/**
+ * 群里的一条推荐（GC-S4）：同一条推荐，不同的人看到不同的按钮；没有按钮、也没有交出去的不返回。
+ * `handoff` 交给群里的这个 Agent，`chat` 由提问者去单聊，预填内容只给提问者。
+ */
+export interface GroupRecommendationView {
+  id: string
+  agentId: string
+  name: string
+  action: 'handoff' | 'chat' | null
+  suggestedPrompt?: string
+  /** 已经由谁交给它。 */
+  handedOffBy: { userId: string; userName: string } | null
+}
+
 /** Agent 向员工提出的一个问题（功能规则 2.5）：给出选项时员工可点选，也可另外补充说明。 */
 export interface AgentUserQuestionItem {
   id: string
@@ -568,6 +584,27 @@ export interface AgentUserQuestionView {
   id: string
   runId: string
   questions: AgentUserQuestionItem[]
+}
+
+/** 对一个问题的作答（GC-S3）：选中的选项与补充说明，没有补充说明时 `note` 为空字符串。 */
+export interface UserQuestionResponse {
+  id: string
+  selected: string[]
+  note: string
+}
+
+/** 群聊中的提问卡片（GC-S3）：全体成员可见；`answer` 是已受理的那一份回答。 */
+export interface GroupQuestionView extends AgentUserQuestionView {
+  /** 原提问者：最初问这件事的人，不一定是那次执行的发起人。 */
+  askedUserId: string
+  askedUserName: string
+  answer: {
+    userId: string
+    userName: string
+    responses: UserQuestionResponse[]
+    /** 原提问者直接“回复”这条提问时的正文开头；在卡片上作答时为 null。 */
+    text: string | null
+  } | null
 }
 
 /** 执行计划中的一步（功能规则 2.6）。 */

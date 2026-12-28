@@ -85,6 +85,21 @@ describe('员工能力目录', () => {
     expect(router.push).toHaveBeenLastCalledWith({ name: 'collab-agent-chat', params: { agentId: 'agent-skill-creator' }, state: { agentRecommendationPrefill: '' } })
   })
 
+  it.each([
+    ['有专门的同事时优先进入，不进会再推荐别人的助手', true, 'agent-skill-creator'],
+    ['只有会推荐别人的助手能创建时仍进入该助手', false, 'agent-assistant'],
+  ])('“创建 Skill”：%s', async (_name, withCreator, expected) => {
+    vi.spyOn(workbenchApi, 'getSkills').mockResolvedValue(skills)
+    vi.spyOn(workbenchApi, 'getAgents').mockResolvedValue([
+      { ...agents[0]!, id: 'agent-assistant', canCreateSkills: true, canRecommendAgents: true },
+      ...(withCreator ? [{ ...agents[0]!, id: 'agent-skill-creator', canCreateSkills: true }] : []),
+    ])
+    const wrapper = mount(SkillPlazaView, { global: { plugins: [ElementPlus] } })
+    await flushPromises()
+    await wrapper.get('[data-testid="skill-plaza-create"]').trigger('click')
+    expect(router.push).toHaveBeenLastCalledWith({ name: 'collab-agent-chat', params: { agentId: expected }, state: { agentRecommendationPrefill: '' } })
+  })
+
   it('AI 同事读取失败时只是不显示“创建 Skill”，Skill 列表照常', async () => {
     vi.spyOn(workbenchApi, 'getSkills').mockResolvedValue(skills)
     vi.spyOn(workbenchApi, 'getAgents').mockRejectedValue(new Error('network'))

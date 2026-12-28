@@ -6,7 +6,7 @@ import { describeWorkspaceActivity, type WorkspaceActivityKind } from '@/utils/w
 import type { WorkspaceActivityItem, WorkspaceFile } from '@/types/domain'
 import { buildActivityDisplayItems, resolveActivityFileName } from './workspace-activity'
 
-/** 服务端动态 kind 的闭合集合（迁移 0026，0088、0170、0171 扩充项目空间动态），前端必须逐一给出可读文案。 */
+/** 服务端动态 kind 的闭合集合（迁移 0026，0088、0170、0171、0195 扩充），前端必须逐一给出可读文案。 */
 const ALL_KINDS: WorkspaceActivityKind[] = [
   'member_added',
   'member_removed',
@@ -21,6 +21,7 @@ const ALL_KINDS: WorkspaceActivityKind[] = [
   'file_version_added',
   'workspace_restored',
   'brief_updated',
+  'auto_reply_changed',
   'project_task_created',
   'project_task_completed',
   'project_task_reassigned',
@@ -56,6 +57,19 @@ const files: WorkspaceFile[] = [
 ]
 
 describe('团队动态文案（design §2.9 / TW-08）', () => {
+  it('群助手自动回复（GC-S5）：加入时写明会回复，开关与换档分别说明', () => {
+    const joined = (safeMetadata: Record<string, unknown>) =>
+      describeWorkspaceActivity({ kind: 'agent_member_added', actorDisplayName: '林岚', subjectDisplayName: '群助手', safeMetadata })
+    expect(joined({ autoReplyMode: 'idle' })).toBe('群助手 加入了群组，没人回应的提问由它回复')
+    expect(joined({ autoReplyMode: 'now' })).toBe('群助手 加入了群组，提问由它回复')
+    expect(joined({})).toBe('林岚 添加了 Agent 群助手')
+    const changed = (mode: string, previousMode: string) =>
+      describeWorkspaceActivity({ kind: 'auto_reply_changed', actorDisplayName: '林岚', safeMetadata: { mode, previousMode } })
+    expect(changed('off', 'now')).toBe('林岚 关闭了群助手自动回复')
+    expect(changed('idle', 'off')).toBe('林岚 开启了群助手自动回复')
+    expect(changed('now', 'idle')).toBe('林岚 把群助手自动回复改为“立即”')
+  })
+
   it('全部 kind 都映射为非空且互不相同的描述', () => {
     const descriptions = ALL_KINDS.map(kind => describeWorkspaceActivity({ kind, actorDisplayName: '林岚' }))
 
@@ -111,8 +125,8 @@ describe('团队动态文案（design §2.9 / TW-08）', () => {
       .toBe('林岚 加入了空间')
     expect(describeWorkspaceActivity({ kind: 'member_removed', actorDisplayName: '林岚', subjectDisplayName: '周航' })).toBe('林岚 移除了 周航')
     expect(describeWorkspaceActivity({ kind: 'owner_transferred', actorDisplayName: '林岚', subjectDisplayName: '周航' })).toBe('林岚 将创建人转交给 周航')
-    expect(describeWorkspaceActivity({ kind: 'agent_member_added', actorDisplayName: '林岚', subjectDisplayName: '规划助手' })).toBe('林岚 添加了 Agent 规划助手')
-    expect(describeWorkspaceActivity({ kind: 'agent_member_removed', actorDisplayName: '林岚', subjectDisplayName: '规划助手' })).toBe('林岚 移除了 Agent 规划助手')
+    expect(describeWorkspaceActivity({ kind: 'agent_member_added', actorDisplayName: '林岚', subjectDisplayName: '群助手' })).toBe('林岚 添加了 Agent 群助手')
+    expect(describeWorkspaceActivity({ kind: 'agent_member_removed', actorDisplayName: '林岚', subjectDisplayName: '群助手' })).toBe('林岚 移除了 Agent 群助手')
     expect(describeWorkspaceActivity({ kind: 'agent_member_added', actorDisplayName: '林岚', subjectDisplayName: '  ' })).toBe('林岚 添加了 Agent 成员')
     expect(describeWorkspaceActivity({ kind: 'member_removed', actorDisplayName: '林岚', subjectDisplayName: '名'.repeat(50) })).toBe(`林岚 移除了 ${'名'.repeat(40)}…`)
   })
@@ -205,10 +219,10 @@ describe('任务类动态文案', () => {
 })
 
 describe('团队动态 kind 集合与服务端契约一致', () => {
-  it('前端 kind 集合与最新迁移（0171）的 CHECK 约束逐一相等', () => {
+  it('前端 kind 集合与最新迁移（0195）的 CHECK 约束逐一相等', () => {
     // 判别性：任何一侧加了新 kind 而另一侧没跟上，这条用例都会红——避免只靠
     // 「两处联合类型长得一样」这种人工同步。
-    const sql = readFileSync(findMigration('0171_project_task_progress.sql'), 'utf8')
+    const sql = readFileSync(findMigration('0195_group_auto_reply.sql'), 'utf8')
     const check = sql.match(/workspace_activity_events_kind_check\s+check\s*\(kind\s+in\s*\(([\s\S]*?)\)\)/i)
     expect(check).not.toBeNull()
     const serverKinds = [...check![1]!.matchAll(/'([a-z_]+)'/g)].map(match => match[1]!).sort()
@@ -257,10 +271,10 @@ describe('团队动态展示项装配', () => {
     expect(buildActivityDisplayItems('nope' as unknown as never[], files)).toEqual([])
   })
 
-  it('同一次 Agent 执行连续新建的任务合为一条“经 规划助手 新建了 N 个任务”', () => {
+  it('同一次 Agent 执行连续新建的任务合为一条“经 群助手 新建了 N 个任务”', () => {
     const created = (id: string, runId: string | undefined) => item({
       id, kind: 'project_task_created', objectType: 'project_task', objectId: id, taskTitle: `任务${id}`,
-      safeMetadata: { assigneeType: 'employee', ...(runId ? { viaRunId: runId, viaAgentName: '规划助手' } : {}) },
+      safeMetadata: { assigneeType: 'employee', ...(runId ? { viaRunId: runId, viaAgentName: '群助手' } : {}) },
     })
     const rows = buildActivityDisplayItems([
       created('t3', 'run-1'), created('t2', 'run-1'), created('t1', 'run-1'), created('t0', undefined),
@@ -268,7 +282,7 @@ describe('团队动态展示项装配', () => {
     expect(rows).toHaveLength(2)
     expect(rows[0]!.safeMetadata['batchCount']).toBe(3)
     expect(rows[0]!.taskTitle).toBeUndefined()
-    expect(describeWorkspaceActivity({ ...rows[0]!, actorDisplayName: '周衡' })).toBe('周衡 经 规划助手 新建了 3 个任务')
+    expect(describeWorkspaceActivity({ ...rows[0]!, actorDisplayName: '周衡' })).toBe('周衡 经 群助手 新建了 3 个任务')
     expect(describeWorkspaceActivity(rows[1]!)).toContain('任务t0')
   })
 

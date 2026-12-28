@@ -2,18 +2,23 @@ import { tenantId } from '../../domain/tenant.ts'
 import { randomUUID } from 'node:crypto'
 
 import type { DatabaseTransaction } from '../../infrastructure/postgres/database.ts'
+import { groupDiscussionPredicate } from './group-discussion.ts'
 
-
-/** 站内通知的类型；与迁移 0110、0111、0118 的 CHECK 约束一一对应。 */
+/** 站内通知的类型；与迁移 0110、0111、0118、0192 的 CHECK 约束一一对应。 */
 export type UserNotificationKind =
   | 'mention' | 'task_assigned' | 'task_completed' | 'workspace_member_added'
   | 'task_schedule_stopped' | 'automation_failed' | 'skill_review_result'
   | 'dingtalk_bound_by_admin' | 'dingtalk_binding_revoked' | 'dingtalk_bind_reminder'
+  | AgentRunNotificationKind
 
-export type UserNotificationObjectType = 'message' | 'project_task' | 'workspace' | 'automation' | 'skill_submission' | 'dingtalk_binding'
+/** 群聊讨论中 Agent 执行的结果（GC-S2）：已回复、等待工具审批、执行失败。 */
+export type AgentRunNotificationKind = 'agent_replied' | 'agent_waiting' | 'agent_run_failed'
+export const agentRunNotificationKinds: readonly AgentRunNotificationKind[] = ['agent_replied', 'agent_waiting', 'agent_run_failed']
 
-/** 定时任务一次执行没有成功的方式（NC-S3）：执行失败、被跳过、停机错过、受理后未能开始。 */
-export type AutomationOutcome = 'failed' | 'skipped' | 'missed' | 'interrupted'
+export type UserNotificationObjectType = 'message' | 'project_task' | 'workspace' | 'automation' | 'skill_submission' | 'dingtalk_binding' | 'run'
+
+/** 定时任务一次执行没有成功的方式（NC-S3）：执行失败、被跳过、停机错过、受理后未能开始、连续被拒后自动暂停。 */
+export type AutomationOutcome = 'failed' | 'skipped' | 'missed' | 'interrupted' | 'paused'
 
 export interface UserNotificationInput {
   recipientUserId: string
@@ -129,4 +134,82 @@ export async function recordAutomationOutcomeNotification(
     objectType: 'automation', objectId: execution.automationId, actorUserId: null,
     dedupeKey: `automation:${execution.executionId}:${outcome}`, metadata,
   })
+}
+
+/**
+ * 在锁定 Run 之前先锁它所在的空间（只与归档等排他锁互斥）。通知的外键会锁空间行；归档、重试按
+ * “空间 → 会话 → Run”加锁，持有 Run 再去锁空间会互相等待。
+ */
+export async function lockWorkspaceForRunNotification(transaction: DatabaseTransaction, runId: string): Promise<void> {
+  await transaction`
+    select w.id from runs r
+      join sessions s on s.tenant_id = r.tenant_id and s.id = r.session_id
+      join workspaces w on w.tenant_id = s.tenant_id and w.id = s.workspace_id
+     where r.tenant_id = ${tenantId} and r.id = ${runId}
+     for key share of w
+  `
+}
+
+/**
+ * 群聊讨论中的执行有了结果（GC-S2，功能规则 3.7），与执行状态的写入同一事务。已回复、失败通知原提问者，
+ * 由别人代为发起的还通知发起人；等待工具审批只通知发起人。只登记现任在职成员。
+ *
+ * 只限员工在群聊讨论里发起的执行：个人对话、任务对话、定时与系统执行都没有动作，调用方不必先判断。
+ * 没有生成回复的成功执行不算“已回复”。Agent 不是员工，不记触发人。
+ *
+ * Agent 提问后正常结束的，不发“已回复”，只请原提问者确认（GC-S3），没有写回复也要通知；代为发起的人不通知。
+ *
+ * 去重：已回复、失败同一次执行（Run）每人各最多一条；等待确认按 `waitKey`（审批）或提问各一条，同一次执行
+ * 第二次等审批仍会通知。
+ */
+export async function recordAgentRunNotification(
+  transaction: DatabaseTransaction,
+  runId: string,
+  event: { kind: 'agent_replied' | 'agent_run_failed' } | { kind: 'agent_waiting'; waitKey: string },
+): Promise<void> {
+  const waiting = event.kind === 'agent_waiting'
+  const recipients = await transaction<Array<{ userId: string; workspaceId: string; sessionId: string; questionId: string | null }>>`
+    select wm.user_id as "userId", s.workspace_id as "workspaceId", s.id as "sessionId", q.id as "questionId"
+      from runs r
+      left join agent_user_questions q on ${event.kind === 'agent_replied'} and q.tenant_id = r.tenant_id
+        and q.run_id = r.id and q.attempt_id = r.current_attempt_id
+      join tasks t on t.tenant_id = r.tenant_id and t.id = r.task_id and t.source_type = 'session'
+      join sessions s on s.tenant_id = r.tenant_id and s.id = r.session_id and s.status = 'active'
+      join workspace_members wm on wm.tenant_id = s.tenant_id and wm.workspace_id = s.workspace_id
+        and (wm.user_id = r.requested_by or (${!waiting} and wm.user_id = r.original_asker_id))
+      join users u on u.tenant_id = wm.tenant_id and u.id = wm.user_id and u.status = 'active'
+     where r.tenant_id = ${tenantId} and r.id = ${runId}
+       and ${groupDiscussionPredicate(transaction)}
+       and (q.id is null or wm.user_id = q.asked_user_id)
+       and (${event.kind !== 'agent_replied'} or q.id is not null or exists (
+         select 1 from messages m
+          where m.tenant_id = r.tenant_id and m.run_id = r.id and m.role = 'assistant'
+       ))
+     order by wm.user_id
+  `
+  for (const recipient of recipients) {
+    const kind = recipient.questionId ? 'agent_waiting' : event.kind
+    await recordUserNotification(transaction, {
+      recipientUserId: recipient.userId, kind, workspaceId: recipient.workspaceId,
+      objectType: 'run', objectId: runId, actorUserId: null,
+      dedupeKey: `${kind}:${recipient.questionId ?? (event.kind === 'agent_waiting' ? event.waitKey : runId)}`,
+      metadata: { sessionId: recipient.sessionId },
+    })
+  }
+}
+
+/**
+ * 打开群组即读过其中的执行结果：按群把三类通知标为已读，不看已读位置——失败与等待审批不产生消息，
+ * 按消息时间清不掉（GC-S2）。
+ */
+export async function markAgentRunNotificationsRead(
+  transaction: DatabaseTransaction,
+  userId: string,
+  workspaceId: string,
+): Promise<void> {
+  await transaction`
+    update user_notifications set read_at = now()
+     where tenant_id = ${tenantId} and recipient_user_id = ${userId} and workspace_id = ${workspaceId}
+       and kind in ${transaction([...agentRunNotificationKinds])} and read_at is null
+  `
 }

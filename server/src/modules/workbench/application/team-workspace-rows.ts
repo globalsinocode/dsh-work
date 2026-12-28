@@ -1,3 +1,4 @@
+import type { AutoReplyMode } from '../../../domain/group-auto-reply.ts'
 import { tenantId } from '../../../domain/tenant.ts'
 import type { DatabaseTransaction } from '../../../infrastructure/postgres/database.ts'
 import { bumpTeamAuthRevision } from '../../authorization/postgres-workspace-grant-source-service.ts'
@@ -9,12 +10,13 @@ import { recordUserNotification } from '../../notification/user-notification-wri
 export async function insertTeamWorkspaceRows(
   transaction: DatabaseTransaction,
   workspaceId: string,
-  input: { name: string; description: string },
+  input: { name: string; description: string; autoReplyMode?: AutoReplyMode },
   actorUserId: string,
 ) {
   await transaction`
-    insert into workspaces (id, tenant_id, name, description, created_by, status)
-    values (${workspaceId}, ${tenantId}, ${input.name.trim()}, ${input.description.trim()}, ${actorUserId}, 'active')
+    insert into workspaces (id, tenant_id, name, description, created_by, status, auto_reply_mode)
+    values (${workspaceId}, ${tenantId}, ${input.name.trim()}, ${input.description.trim()}, ${actorUserId}, 'active',
+            ${input.autoReplyMode ?? 'off'})
   `
   await transaction`
     insert into workspace_members (tenant_id, workspace_id, user_id, member_role, added_by)

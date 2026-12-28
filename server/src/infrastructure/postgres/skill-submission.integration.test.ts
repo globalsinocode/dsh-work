@@ -158,6 +158,7 @@ test('员工 AI 同事列表标出开启“可创建 Skill”的 Agent（Skill �
   }
   assert.equal((await byVersion(withSwitch))?.canCreateSkills, true)
   assert.equal((await byVersion(without))?.canCreateSkills, false)
+  assert.equal((await byVersion(without))?.canRecommendAgents, false)
 })
 
 test('保存草稿：按包规则校验，生成新版本，卡片只给提交人看', async () => {

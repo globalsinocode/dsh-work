@@ -5,6 +5,7 @@ import {
   APP_DEVELOPER_AGENT_ID,
   appShortcutToolNames,
   artifactVerificationToolNames,
+  GROUP_ASSISTANT_AGENT_ID,
   knowledgeSearchToolNames,
   agentBuiltinToolNames, agentRecommendationToolNames, askUserToolNames, proposePlanToolNames, builtinTool, builtinToolsWithParameters, executionToolNames, invalidSkillToolReferences, isDshBuiltinTool,
   normalizeDisabledTools, skillCreationToolNames, skillToolName, unavailableSkillTools,
@@ -50,9 +51,14 @@ test('Skills cannot declare bash: allowed-tools Bash stays an unsupported requir
 
 // 功能规则 2.4：推荐工具只在开启开关的个人对话中装配，Skill 不能声明。
 test('agent recommendation tools assemble only for enabled personal conversations', () => {
-  assert.deepEqual(agentRecommendationToolNames({ enabled: true, personalConversation: true }), ['list_colleague_agents', 'recommend_agents'])
-  assert.deepEqual(agentRecommendationToolNames({ enabled: true, personalConversation: false }), [])
-  assert.deepEqual(agentRecommendationToolNames({ enabled: false, personalConversation: true }), [])
+  const names = ['list_colleague_agents', 'recommend_agents']
+  assert.deepEqual(agentRecommendationToolNames({ enabled: true, personalConversation: true, groupDiscussion: false }), names)
+  assert.deepEqual(agentRecommendationToolNames({ enabled: true, personalConversation: false, groupDiscussion: false, agentId: GROUP_ASSISTANT_AGENT_ID }), [])
+  assert.deepEqual(agentRecommendationToolNames({ enabled: false, personalConversation: true, groupDiscussion: false }), [])
+  // GC-S4：群聊中只有群助手能推荐。
+  assert.deepEqual(agentRecommendationToolNames({ enabled: true, personalConversation: false, groupDiscussion: true, agentId: GROUP_ASSISTANT_AGENT_ID }), names)
+  assert.deepEqual(agentRecommendationToolNames({ enabled: true, personalConversation: false, groupDiscussion: true, agentId: 'agent-other' }), [])
+  assert.deepEqual(agentRecommendationToolNames({ enabled: false, personalConversation: false, groupDiscussion: true, agentId: GROUP_ASSISTANT_AGENT_ID }), [])
   for (const name of ['list_colleague_agents', 'recommend_agents']) {
     assert.equal(builtinTool(name)?.assembly, 'personal-conversation')
     assert.equal(isDshBuiltinTool(name), false, 'platform tools are not emergency-disabled as DSH tools')
@@ -76,11 +82,12 @@ test('Skill creation tools assemble only for enabled personal conversations, sav
 
 // 功能规则第 11 节（KO9）：个人对话且执行前检索为 ok 时装配，不需要 Agent 开关。
 test('knowledge search tool assembles only for personal conversations whose pre-retrieval succeeded', () => {
-  assert.deepEqual(knowledgeSearchToolNames({ personalConversation: true, knowledgeStatus: 'ok' }), ['knowledge_search'])
+  assert.deepEqual(knowledgeSearchToolNames({ personalConversation: true, groupDiscussion: false, knowledgeStatus: 'ok' }), ['knowledge_search'])
   for (const status of ['not_selected', 'skipped', 'unavailable', 'not_applicable', undefined]) {
-    assert.deepEqual(knowledgeSearchToolNames({ personalConversation: true, knowledgeStatus: status }), [], String(status))
+    assert.deepEqual(knowledgeSearchToolNames({ personalConversation: true, groupDiscussion: false, knowledgeStatus: status }), [], String(status))
   }
-  assert.deepEqual(knowledgeSearchToolNames({ personalConversation: false, knowledgeStatus: 'ok' }), [])
+  assert.deepEqual(knowledgeSearchToolNames({ personalConversation: false, groupDiscussion: false, knowledgeStatus: 'ok' }), [])
+  assert.deepEqual(knowledgeSearchToolNames({ personalConversation: false, groupDiscussion: true, knowledgeStatus: 'ok' }), ['knowledge_search'])
   assert.equal(builtinTool('knowledge_search')?.assembly, 'personal-conversation')
   assert.equal(builtinTool('knowledge_search')?.effect, 'read')
   assert.ok(builtinTool('knowledge_search')?.constraints.includes('每次回答最多 6 次，只读'))
@@ -108,14 +115,16 @@ test('the builtin tool catalog states the current web_fetch limit', () => {
   assert.deepEqual(tools.find(tool => tool.name === 'bash'), builtinTool('bash'))
 })
 
-// 功能规则 2.5：提问工具只在 Agent 版本开启且是员工个人对话时装配，是平台工具，Runtime 不能当作 DSH 工具停用。
-test('ask_user assembles only in personal conversations of agents that enable it', () => {
+// 功能规则 2.5：提问工具只在 Agent 版本开启且是个人对话或群聊时装配，是平台工具，Runtime 不能当作 DSH 工具停用。
+test('ask_user assembles only in personal conversations and group chats of agents that enable it', () => {
   const tool = builtinTool('ask_user')
-  assert.deepEqual({ source: tool?.source, assembly: tool?.assembly }, { source: 'platform', assembly: 'personal-conversation' })
+  assert.deepEqual({ source: tool?.source, assembly: tool?.assembly }, { source: 'platform', assembly: 'employee-conversation' })
   assert.ok(platformToolContracts.ask_user)
-  assert.deepEqual(askUserToolNames({ enabled: true, personalConversation: true }), ['ask_user'])
-  assert.deepEqual(askUserToolNames({ enabled: true, personalConversation: false }), [])
-  assert.deepEqual(askUserToolNames({ enabled: false, personalConversation: true }), [])
+  assert.deepEqual(askUserToolNames({ enabled: true, personalConversation: true, groupDiscussion: false }), ['ask_user'])
+  assert.deepEqual(askUserToolNames({ enabled: true, personalConversation: false, groupDiscussion: true }), ['ask_user'])
+  assert.deepEqual(askUserToolNames({ enabled: true, personalConversation: false, groupDiscussion: false }), [], '任务对话、定时执行等不装配')
+  assert.deepEqual(askUserToolNames({ enabled: false, personalConversation: true, groupDiscussion: false }), [])
+  assert.deepEqual(askUserToolNames({ enabled: false, personalConversation: false, groupDiscussion: true }), [])
   assert.equal(agentBuiltinToolNames({ askUserEnabled: true }).includes('ask_user'), false, '不进入 Agent 快照的默认工具')
 })
 

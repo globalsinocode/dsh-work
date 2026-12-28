@@ -55,6 +55,16 @@ export interface ApiClientOptions<E extends ApiError> {
   onUnauthorized: () => void
 }
 
+/** 请求超过 `timeoutMs` 时的错误码；没有收到响应，`status` 为 0，服务端可能已经处理。 */
+export const REQUEST_TIMEOUT_CODE = 'REQUEST_TIMEOUT'
+
+export type ApiRequestInit = RequestInit & { timeoutMs?: number }
+
+/** 上传时限：服务端排队、解析与识别最长约 4 分钟，留到 5 分钟，再按总带宽 100 KB/s 加上传输时间；`concurrent` 为同时上传的文件数。 */
+export function uploadTimeoutMs(file: Blob, concurrent = 1): number {
+  return 5 * 60_000 + Math.ceil(file.size * concurrent / 100)
+}
+
 /** 失败请求的方法、路径（不含基础地址与查询参数）与耗时，随接口失败上报（错误记录定位优化 EL1）。 */
 export interface FailedRequest {
   method: string
@@ -88,8 +98,35 @@ export function createApiClient<E extends ApiError>(options: ApiClientOptions<E>
     return options.createError(payload?.error ?? {}, response.status, fallback)
   }
 
-  /** JSON 请求：带 Cookie，返回信封中的 data。 */
-  async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  /**
+   * JSON 请求：带 Cookie，返回信封中的 data。`timeoutMs` 从发出请求算到读完响应，不与 `signal` 同时使用；
+   * 不用 AbortSignal.timeout：Chrome 103 以下没有。
+   */
+  async function request<T>(path: string, init?: ApiRequestInit): Promise<T> {
+    if (!init?.timeoutMs) return send<T>(path, init)
+    const { timeoutMs, ...rest } = init
+    const startedAt = Date.now()
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), timeoutMs)
+    try {
+      return await send<T>(path, { ...rest, signal: controller.signal })
+    } catch (cause) {
+      if (!isAbort(cause)) throw cause
+      const failed = failedRequest(path, rest, startedAt)
+      errorReporter()?.reportApiFailure({ networkError: true, timeout: true, request: failed })
+      const error = options.createError({
+        code: REQUEST_TIMEOUT_CODE,
+        message: '请求超时',
+        suggestion: '请检查网络，刷新页面确认没有成功后再重试。',
+      }, 0, '请求超时')
+      error.endpoint = { method: failed.method, path: failed.path }
+      throw error
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  async function send<T>(path: string, init?: RequestInit): Promise<T> {
     let response: Response
     const startedAt = Date.now()
     try {

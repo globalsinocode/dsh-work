@@ -74,6 +74,42 @@ expect_cjk out/traditional.pdf tc
 pdftoppm -png -r 50 -singlefile out/report.pdf out/report
 test -s out/report.png
 
+step 'PDF with a predefined CJK encoding'
+# Not embedded, no ToUnicode map: readable only through the poppler-data encoding tables.
+python -I - <<'PY'
+content = b'BT /F1 12 Tf 50 700 Td <' + '增值税发票'.encode('gbk').hex().encode() + b'> Tj ET'
+objects = [
+    b'<</Type/Catalog/Pages 2 0 R>>',
+    b'<</Type/Pages/Kids[3 0 R]/Count 1>>',
+    b'<</Type/Page/Parent 2 0 R/MediaBox[0 0 600 800]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>',
+    b'<</Length %d>>\nstream\n' % len(content) + content + b'\nendstream',
+    b'<</Type/Font/Subtype/Type0/BaseFont/SimSun/Encoding/GBK-EUC-H/DescendantFonts[6 0 R]>>',
+    b'<</Type/Font/Subtype/CIDFontType2/BaseFont/SimSun/CIDSystemInfo<</Registry(Adobe)/Ordering(GB1)/Supplement 2>>/FontDescriptor 7 0 R>>',
+    b'<</Type/FontDescriptor/FontName/SimSun/Flags 4/FontBBox[0 -200 1000 900]/ItalicAngle 0/Ascent 859/Descent -141/CapHeight 700/StemV 80>>',
+]
+data, offsets = b'%PDF-1.4\n', []
+for number, body in enumerate(objects, 1):
+    offsets.append(len(data))
+    data += b'%d 0 obj\n' % number + body + b'\nendobj\n'
+start = len(data)
+data += b'xref\n0 %d\n0000000000 65535 f \n' % (len(objects) + 1)
+data += b''.join(b'%010d 00000 n \n' % offset for offset in offsets)
+data += b'trailer<</Size %d/Root 1 0 R>>\nstartxref\n%d\n%%%%EOF' % (len(objects) + 1, start)
+open('gbk.pdf', 'wb').write(data)
+PY
+pdftotext gbk.pdf - | grep '增值税发票'
+
+step 'text recognition'
+# Models come with the package and the root is read-only, so this also proves nothing is downloaded.
+pdftoppm -png -r 200 -singlefile out/report.pdf out/scan
+python -I - <<'PY'
+from rapidocr import RapidOCR
+result = RapidOCR(params={'Global.use_cls': False, 'Global.log_level': 'error'})('out/scan.png')
+text = ''.join(result.txts or ())
+print(text)
+assert '季度经营报告' in text and '12%' in text, 'text recognition did not read the page'
+PY
+
 step 'glob and grep'
 rg --files --sort=modified /tmp/smoke | grep 'report.docx'
 CHECKS

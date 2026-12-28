@@ -85,7 +85,7 @@ interface RuntimeViewState {
   inspect: (item: RuntimeDefinition) => void
   openConfiguration: (item: RuntimeDefinition) => void
   saveConfiguration: () => Promise<void>
-  configurationForm: { disabledTools: string[]; disabledBuiltinSkills: string[] }
+  configurationForm: { schedulingStatus: RuntimeDefinition['schedulingStatus']; disabledTools: string[]; disabledBuiltinSkills: string[] }
   disableableTools: Array<{ name: string }>
   catalogAlert: { type: string; title: string } | null
 }
@@ -120,6 +120,22 @@ describe('Runtime built-in tools', () => {
 
     expect(confirm).toHaveBeenCalledWith(expect.stringContaining('web_search'), '确认停用内置工具', expect.anything())
     expect(update).toHaveBeenCalledWith(expect.objectContaining({ runtimeId: runtime.id, disabledTools: ['web_search'] }))
+  })
+
+  it('submits the scheduling status only when it was changed', async () => {
+    const { wrapper, content } = await render()
+    const update = vi.spyOn(content, 'updateRuntimeConfiguration').mockResolvedValue(runtime)
+    // 发版期间临时显示为排空：不能随其他修改写回去。
+    state(wrapper).openConfiguration({ ...runtime, schedulingStatus: 'draining' })
+    await flushPromises()
+    await state(wrapper).saveConfiguration()
+    expect(update.mock.lastCall?.[0]).not.toHaveProperty('schedulingStatus')
+
+    state(wrapper).openConfiguration({ ...runtime, schedulingStatus: 'draining' })
+    await flushPromises()
+    state(wrapper).configurationForm.schedulingStatus = 'accepting'
+    await state(wrapper).saveConfiguration()
+    expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ schedulingStatus: 'accepting' }))
   })
 
   it('lists built-in Skills with their emergency-disable state in Runtime details', async () => {

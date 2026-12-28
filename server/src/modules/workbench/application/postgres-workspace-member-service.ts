@@ -301,6 +301,7 @@ export class PostgresWorkspaceMemberService {
         returning joined_at::text as "joinedAt"
       `
       if (!deleted) return
+      await clearAutoReplyHelper(transaction, workspaceId, targetUserId)
       await bumpTeamAuthRevision(transaction, workspaceId)
       await this.writeRevocationEvent(transaction, workspaceId, targetUserId, 'member_removed', {
         by: actorUserId,
@@ -354,6 +355,7 @@ export class PostgresWorkspaceMemberService {
         returning joined_at::text as "joinedAt"
       `
       if (!deleted) return
+      await clearAutoReplyHelper(transaction, workspaceId, actorUserId)
       await bumpTeamAuthRevision(transaction, workspaceId)
       await this.writeRevocationEvent(transaction, workspaceId, actorUserId, 'member_exit', {
         by: actorUserId,
@@ -690,6 +692,14 @@ function isSingleOwnerViolation(error: unknown) {
  * ② 除治理例外外，把「空间是否可写」的判断移进锁内：归档事务若先拿到锁并提交，
  * 这里会读到 archived 并拒绝，而不是让并发的成员变更穿过（验证代理 D4）。
  */
+/** 协助同事离开后改回默认（创建人），重新加入也不恢复（群聊协作方案第 9 节）。 */
+async function clearAutoReplyHelper(transaction: DatabaseTransaction, workspaceId: string, userId: string) {
+  await transaction`
+    update workspaces set auto_reply_helper_user_id = null
+     where tenant_id = ${tenantId} and id = ${workspaceId} and auto_reply_helper_user_id = ${userId}
+  `
+}
+
 async function lockWorkspaceRow(
   transaction: DatabaseTransaction,
   workspaceId: string,
