@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { describe, it } from 'node:test'
 import Ajv2020Module from 'ajv/dist/2020.js'
 import { MAX_SKILL_BYTES } from '../../domain/skill-package-limits.ts'
+import { platformRulesSha256 } from '../../domain/agent-global-rules.ts'
 import { compileRuntimeManifest } from './manifest-compiler.ts'
 import { MODEL_KEY_PATTERN } from '../../domain/model-key.ts'
 import { canonicalJson } from './canonical-json.ts'
@@ -563,6 +564,27 @@ describe('Runtime Manifest Schema / compiler boundary', () => {
       ...manifest,
       memory_context: [{ ...manifest.memory_context[0]!, contentDigest: 'not-a-digest' }],
     } as RuntimeManifest, /contentDigest/, 'invalid memory digest')
+  })
+
+  it('全局规则：结构、上限、适用的运行目的与摘要', () => {
+    const items = [{ id: 'agent-rule-1', content: '对外文字用公司全称。' }, { id: 'agent-rule-2', content: '😀'.repeat(2000) }]
+    const rules = (value: typeof items) => ({ revision: 2, sha256: platformRulesSha256(value), items: value })
+    const manifest = { ...baseManifest(), platform_rules: rules(items) }
+    assertBothAccept(manifest, 'platform rules')
+    const invalid = (platform_rules: unknown, label: string) => assertBothReject({ ...manifest, platform_rules } as RuntimeManifest, /platform_rules/, label)
+    invalid(rules([]), 'no rules')
+    invalid({ ...rules(items), revision: 0 }, 'revision')
+    invalid({ ...rules(items), extra: true }, 'unknown field')
+    invalid(rules([{ id: 'agent-rule-1', content: '字'.repeat(2001) }]), 'rule too long')
+    invalid(rules([{ id: 'agent-rule-1', content: ' ' }]), 'blank rule')
+    invalid(rules([{ ...items[0]!, name: '名称' } as typeof items[number]]), 'rule name must not be sent')
+    // 摘要、合计字数、重复与运行目的由编译器检查。
+    const compile = (value: Partial<RuntimeManifest>) => () => compileRuntimeManifest({ ...manifest, ...value })
+    assert.throws(compile({ platform_rules: { ...rules(items), sha256: 'a'.repeat(64) } }), /sha256/)
+    assert.throws(compile({ platform_rules: rules([items[0]!, items[0]!]) }), /duplicate/)
+    assert.throws(compile({ platform_rules: rules([...items, { id: 'agent-rule-3', content: '字'.repeat(2000) }]) }), /too long/)
+    assert.throws(compile({ purpose: 'admin-assistant' }), /not allowed/)
+    assert.doesNotThrow(compile({ purpose: 'automation' }))
   })
 
   it('项目空间 S1 pins the project brief version with a matching digest', () => {

@@ -1,3 +1,4 @@
+import type { PlatformRules } from '../../domain/agent-global-rules.ts'
 import type { HistoryMessage, QuotedMessage } from '../../domain/conversation-context.ts'
 import type { SkillTestScenario } from '../../domain/skill-test-scenario.ts'
 
@@ -90,6 +91,8 @@ export interface RuntimeManifest {
       files?: Array<{ path: string; content?: string; sha256: string; size: number }>
     }>
   }
+  /** 全局规则（全局规则方案 4.3）：创建 Attempt 时已启用的企业规则；恢复执行沿用，重试取最新。 */
+  platform_rules?: PlatformRules
   /** 平台内置 Skill 中本次未装配的：被本次 Skill 覆盖或被 Runtime 紧急停用（功能规则 5.5）。 */
   builtin_skill_exclusions?: Array<{
     skill: string

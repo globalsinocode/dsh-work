@@ -110,6 +110,8 @@ export class RunOrchestrationService {
       timezone?: string
       /** 平台内置 Skill；未接线（测试替身等）时员工侧运行不装配内置 Skill。 */
       builtinSkills?: OrchestrationDependencies['builtinSkills']
+      /** 全局规则；未接线（测试替身等）时执行不带规则。 */
+      globalRules?: OrchestrationDependencies['globalRules']
       /** 模型网关计量（MR-S3）；未接线时用量沿用会话日志或估算。 */
       modelUsage?: OrchestrationDependencies['modelUsage']
       inputPolicy?: OrchestrationDependencies['inputPolicy']
@@ -133,6 +135,7 @@ export class RunOrchestrationService {
       memory: options?.memory,
       projectTasks: options?.projectTasks,
       builtinSkills: options?.builtinSkills,
+      globalRules: options?.globalRules,
       modelUsage: options?.modelUsage,
       inputPolicy: options?.inputPolicy,
       agentQuestions: options?.agentQuestions,

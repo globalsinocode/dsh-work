@@ -399,6 +399,30 @@
       "items": { "type": "string", "minLength": 1, "maxLength": 60 },
       "description": "所选但本次因更换连接地址标为“原连接已更换”而跳过的知识库名称；只用于回答页脚，不进入提示词。"
     },
+    "platform_rules": {
+      "type": "object",
+      "description": "全局规则：创建 Attempt 时已启用的企业规则，写入系统提示。只随员工对话、定时任务、主动任务与发布试运行出现。",
+      "required": ["revision", "sha256", "items"],
+      "properties": {
+        "revision": { "type": "integer", "minimum": 1 },
+        "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "items": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 20,
+          "items": {
+            "type": "object",
+            "required": ["id", "content"],
+            "properties": {
+              "id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$" },
+              "content": { "type": "string", "pattern": "\\S", "maxLength": 2000 }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
     "project_task_thread": {
       "const": true,
       "description": "本次执行在项目任务的任务对话中：最终回复首句会写入任务的当前进展，提示词据此要求首句直接写结论。"

@@ -202,6 +202,8 @@ const ROUTE_SEGMENT_RULES: Record<string, AdminRouteRule> = {
   'agent-limits': { kind: 'module', module: 'agent' },
   'experience-iterations': { kind: 'module', module: 'agent' },
   approvals: { kind: 'module', module: 'agent' },
+  // 全局规则（全局规则方案 GR2）：查看按 Agent 模块，修改只限平台管理员。
+  'agent-global-rules': { kind: 'module', module: 'agent', writePlatformOnly: true },
   skills: { kind: 'module', module: 'skill' },
   'skill-versions': { kind: 'module', module: 'skill' },
   'skill-release-records': { kind: 'module', module: 'skill' },

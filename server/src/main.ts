@@ -179,6 +179,9 @@ import { registerMobileAppRoutes } from './http/mobile-app-routes.ts'
 import { AndroidReleaseStore, AndroidReleaseSync } from './modules/mobile-app/android-releases.ts'
 import { registerErrorRecordsRoutes } from './http/admin/error-records-routes.ts'
 import { registerPlatformConfigRoutes } from './http/admin/platform-config-routes.ts'
+import { registerAgentGlobalRulesRoutes } from './http/admin/agent-global-rules-routes.ts'
+import { PostgresAgentGlobalRulesService } from './modules/agent/postgres-agent-global-rules-service.ts'
+import { inspectSavedText } from './modules/data-protection/data-protection-masking.ts'
 import { registerEgressAllowlistRoutes } from './http/admin/egress-allowlist-routes.ts'
 import { PostgresEgressAllowlistService } from './modules/egress/postgres-egress-allowlist-service.ts'
 import type { ExecutionEgress } from './modules/runtime/execution-egress-network.ts'
@@ -481,6 +484,8 @@ async function start() {
     routeTrustLevel: () => modelGovernanceForPolicy.strictestTrustLevel(),
     onError: message => { console.warn(message) },
   })
+  const globalRules = new PostgresAgentGlobalRulesService(database, async text => inspectSavedText(text, await dataProtectionStore.loadPolicy(tenantId)))
+  registerAgentGlobalRulesRoutes(router, globalRules)
   // 未配置主密钥时外部厂商的请求失败即关闭（数据防护方案 5.6.2）。
   const modelGatewayDataProtection = new DataProtectionService(
     dataProtectionStore,
@@ -779,6 +784,7 @@ async function start() {
       projectTasks: projects,
       timezone: resolvePlatformTimezone(process.env.DSH_WORK_TIMEZONE),
       builtinSkills,
+      globalRules,
       // MR-S3：运行结束时按模型网关的逐次请求记录写入用量（实际模型、请求次数、缓存读写）。
       inputPolicy,
       ...(modelGateway ? { modelUsage: new ModelGatewayUsageMeter(new PostgresModelGatewayRequestLog(database)) } : {}),

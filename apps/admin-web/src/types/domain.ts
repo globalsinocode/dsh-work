@@ -1452,7 +1452,7 @@ export interface RunProblemDetail extends RunProblem {
 /** 上下文回执（与服务端 domain/context-receipt.ts 同构）：只有元数据，不含正文。 */
 export interface ContextReceiptItem {
   kind: 'system_prompt' | 'message' | 'quote' | 'history' | 'summary' | 'file' | 'knowledge' | 'memory'
-    | 'project_brief' | 'project_archive' | 'skill' | 'mcp' | 'egress' | 'resume'
+    | 'project_brief' | 'project_archive' | 'platform_rules' | 'skill' | 'mcp' | 'egress' | 'resume'
   label: string | null
   detail: string | null
   size: number | null

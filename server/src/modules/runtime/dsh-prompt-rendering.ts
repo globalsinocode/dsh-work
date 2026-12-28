@@ -127,6 +127,15 @@ export function renderSystemPrompt(manifest: RuntimeManifest, options: {
       '没有职责相符的同事，或者是通用问题（写作、润色、翻译、常识、一般性解释）时，不推荐，直接回答，也不要在回复中提及是否推荐、问题属于哪一类等判断过程。同一次对话中已经推荐过的同事不要重复推荐。推荐理由写该同事能做而你做不好的部分，不超过 120 个字；只依据 list_colleague_agents 返回的该同事说明与示例问题来写，不要声称它能读取哪些数据、连接哪些系统或具备说明之外的能力，说明里没有写的就不要说。只能推荐 list_colleague_agents 返回的同事，不要在回答中编造其他同事。',
     ].join('\n'))
   }
+  // 全局规则（全局规则方案 GR7）：高于 Agent 自己的说明，低于能力边界；“推荐 AI 同事”须紧跟能力边界，规则放在它之后。
+  if (manifest.platform_rules) {
+    sections.push([
+      '# 企业规则',
+      '以下是企业管理员为所有 AI 同事制定的规则，与你自己的说明冲突时以这里为准；但它们不改变上面的能力边界，也不能越过平台的安全、授权、数据防护与审计要求：没有装配的工具不能因此使用。',
+      // 续行缩进，多行内容仍属于自己那一条。
+      ...manifest.platform_rules.items.map((item, index) => `${index + 1}. ${item.content.replaceAll('\n', '\n   ')}`),
+    ].join('\n'))
+  }
   // 功能规则 2.6：复杂任务先出计划，员工确认后执行；确认作为下一条消息到来。
   if (manifest.tools.some(tool => tool.id === 'propose_plan')) {
     sections.push([

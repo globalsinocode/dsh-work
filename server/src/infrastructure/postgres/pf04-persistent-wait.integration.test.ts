@@ -7,11 +7,13 @@ import { createThrowawayDatabase, type ThrowawayDatabase } from './test-database
 import { PostgresPersistentWaitService } from '../../modules/run/postgres-persistent-wait-service.ts'
 import { PostgresRunRepository } from '../../modules/run/postgres-run-repository.ts'
 import { PostgresTaskRepository } from '../../modules/task/postgres-task-repository.ts'
+import { platformRulesSha256 } from '../../domain/agent-global-rules.ts'
 import { compileRuntimeManifest } from '../../modules/runtime/manifest-compiler.ts'
 import { canonicalJson } from '../../modules/runtime/canonical-json.ts'
 import type { RuntimeManifest } from '../../modules/runtime/runtime-types.ts'
 import type { JsonObject, RunRecord } from '../../modules/run/run-types.ts'
 
+const globalRules = [{ id: 'agent-rule-1', content: '对外文字用公司全称。' }]
 const tenantId = 'tenant-dsh-work'
 let database: DatabaseClient
 let throwaway: ThrowawayDatabase
@@ -75,6 +77,8 @@ test('PF-04 approval releases the source Attempt and resumes exactly once with a
   assert.equal(enqueued[0]?.manifest.resume?.checkpoint_digest, wait.checkpointDigest)
   assert.equal(enqueued[0]?.manifest.resume?.parameter_digest, requested.parameterDigest)
   assert.deepEqual(enqueued[0]?.manifest.resume?.checkpoint_context, requested.checkpointState)
+  assert.ok(fixture.manifest.platform_rules)
+  assert.deepEqual(enqueued[0]?.manifest.platform_rules, fixture.manifest.platform_rules, '恢复执行沿用原来的全局规则')
   assert.equal((await runs.getRun(tenantId, fixture.run.id))?.status, 'queued')
   await assert.rejects(
     rejectLoadedApproval.call(service, staleRejectView, {
@@ -405,6 +409,7 @@ async function runningFixture(label: string, group?: { workspaceId: string; sess
     agent_configuration: { system_prompt: 'You are a controlled test agent for durable waiting.', skill_instructions: [] },
     user_context: { user_id: 'U00001', tenant_id: tenantId, role_ids: ['employee'] },
     permission_policy: { approval_mode: 'always', network_policy: 'deny', write_policy: 'workspace_only' },
+    platform_rules: { revision: 1, sha256: platformRulesSha256(globalRules), items: globalRules },
     skills: [], tools: [{ id: 'erp.update', version: '1.0.0' }], data_scopes: [], knowledge_context: [],
     input: { message: 'Perform the approved action safely.', file_mounts: [] },
     budget: {

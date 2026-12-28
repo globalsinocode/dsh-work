@@ -5,6 +5,14 @@ import { buildContextReceipt } from './context-receipt.ts'
 
 const hex = (char: string) => char.repeat(64)
 
+test('上下文回执：企业规则只给条数、字数与摘要，不含正文', () => {
+  const receipt = buildContextReceipt({
+    attemptId: 'attempt-1', manifestSha256: null, activatedSkills: new Set(),
+    manifest: { platform_rules: { revision: 3, sha256: hex('a'), items: [{ id: 'r1', content: '规则甲' }, { id: 'r2', content: '规则乙丙' }] } },
+  })
+  assert.deepEqual(receipt.items, [{ kind: 'platform_rules', label: null, detail: '2 条', size: 7, hash: 'aaaaaaaaaaaa', delivery: 'prompt', loaded: null }])
+})
+
 test('上下文回执：按来源投影类型、大小、短摘要与投递方式，不含正文与私人名称', () => {
   const receipt = buildContextReceipt({
     attemptId: 'attempt-1',

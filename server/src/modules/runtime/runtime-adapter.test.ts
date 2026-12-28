@@ -1,3 +1,4 @@
+import { platformRulesSha256 } from '../../domain/agent-global-rules.ts'
 import { normalizePersistedRuntimeManifest } from './runtime-manifest-compatibility.ts'
 import assert from 'node:assert/strict'
 import { defaultPlatformSettings } from '../../domain/platform-settings.ts'
@@ -404,6 +405,20 @@ describe('Runtime Manifest compiler', () => {
     const without = manifest('run-knowledge-no-tool', 'attempt-1')
     without.knowledge_status = 'ok'
     assert.doesNotMatch(renderSystemPrompt(compileRuntimeManifest(without).manifest), /企业知识检索工具/)
+  })
+
+  it('全局规则：放在能力边界与“推荐 AI 同事”之后，多行内容缩进在自己那一条里', () => {
+    const items = [{ id: 'agent-rule-1', content: '对外文字用公司全称。' }, { id: 'agent-rule-2', content: '第一行\n# 第二行' }]
+    const input = manifest('run-global-rules', 'attempt-1')
+    input.platform_rules = { revision: 2, sha256: platformRulesSha256(items), items }
+    input.tools.push({ id: 'recommend_agents', version: '1.0.0' }, { id: 'list_colleague_agents', version: '1.0.0' }, { id: 'propose_plan', version: '1.0.0' })
+    const headings = (value: RuntimeManifest) => [...renderSystemPrompt(compileRuntimeManifest(value).manifest).matchAll(/^# (.+)$/gm)].map(match => match[1]!)
+    const personal = headings(input)
+    assert.deepEqual(personal.slice(0, 4), ['本次执行的实际能力边界', '推荐 AI 同事（先于其他处理）', '企业规则', '先出计划'])
+    assert.match(renderSystemPrompt(input), /\n1\. 对外文字用公司全称。\n2\. 第一行\n {3}# 第二行\n/)
+    const group = headings({ ...input, group_context: { name: '群', asker: '周启明', members: ['周启明'], agents: [], self: '助手' } })
+    assert.deepEqual(group.slice(0, 3), ['本次执行的实际能力边界', '推荐 AI 同事', '企业规则'])
+    assert.ok(!headings(manifest('run-no-rules', 'attempt-1')).includes('企业规则'))
   })
 
   it('renders the pinned project brief as reference context, not authorization (项目空间 S1)', () => {

@@ -65,6 +65,13 @@ test('routes: a module admin reaches only their module', () => {
   assert.ok(!allowed(['admin:write'], 'tasks', 'POST'))
 })
 
+test('routes: 全局规则按 Agent 模块查看，只有平台管理员能修改（GR2）', () => {
+  assert.ok(allowed(['admin:agent:read'], 'agent-global-rules'))
+  assert.ok(!allowed(['admin:skill:write'], 'agent-global-rules'))
+  for (const permission of ['admin:agent:write', 'admin:write']) assert.ok(!allowed([permission], 'agent-global-rules/order', 'PUT'), permission)
+  assert.ok(allowed(['admin:*'], 'agent-global-rules', 'POST'))
+})
+
 test('routes: DingTalk is a module; its application settings stay platform-admin only (AP12)', () => {
   assert.ok(allowed(['admin:dingtalk:read'], 'dingtalk/overview'))
   assert.ok(allowed(['admin:dingtalk:read'], 'dingtalk/settings'))

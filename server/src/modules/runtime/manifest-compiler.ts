@@ -1,4 +1,5 @@
 import { normalizeSkillTestScenario } from '../../domain/skill-test-scenario.ts'
+import { carriesGlobalRules, globalRuleLimits, platformRulesSha256, ruleLength } from '../../domain/agent-global-rules.ts'
 import { MODEL_KEY_PATTERN } from '../../domain/model-key.ts'
 import { MAX_SKILL_FILES, MAX_SKILL_BYTES } from '../../domain/skill-package-limits.ts'
 import { SKILL_ARTIFACT_REF_PATTERN } from '../../domain/skill-artifact-ref.ts'
@@ -376,6 +377,21 @@ export function compileRuntimeManifest(input: RuntimeManifest): CompiledRuntimeM
       || (group.answered_by !== undefined && !isName(group.answered_by))
       || !Array.isArray(group.members) || !group.members.every(isName)
       || !Array.isArray(group.agents) || !group.agents.every(isName)) throw new TypeError('group_context is invalid')
+  }
+  if (input.platform_rules !== undefined) {
+    const rules = input.platform_rules
+    if (!carriesGlobalRules(input.purpose)) throw new TypeError('platform_rules is not allowed for this purpose')
+    if (!rules || typeof rules !== 'object' || Object.keys(rules).some(key => !['revision', 'sha256', 'items'].includes(key))
+      || !Number.isInteger(rules.revision) || rules.revision < 1
+      || !Array.isArray(rules.items) || !rules.items.length || rules.items.length > globalRuleLimits.count) throw new TypeError('platform_rules is invalid')
+    for (const item of rules.items) {
+      if (!item || Object.keys(item).some(key => key !== 'id' && key !== 'content')) throw new TypeError('platform_rules item has unknown fields')
+      assertId('platform_rules.items[].id', item.id)
+      if (!isName(item.content) || ruleLength(item.content) > globalRuleLimits.content) throw new TypeError('platform_rules item content is invalid')
+    }
+    if (new Set(rules.items.map(item => item.id)).size !== rules.items.length) throw new TypeError('platform_rules contains duplicate rules')
+    if (rules.items.reduce((sum, item) => sum + ruleLength(item.content), 0) > globalRuleLimits.enabledTotal) throw new TypeError('platform_rules is too long')
+    if (rules.sha256 !== platformRulesSha256(rules.items)) throw new TypeError('platform_rules sha256 does not match items')
   }
   if (input.project_context !== undefined) {
     const context = input.project_context

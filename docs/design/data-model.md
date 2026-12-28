@@ -168,6 +168,8 @@ flowchart LR
 | `data_protection_terms`、`data_protection_allowlist` | 保密词表与白名单（迁移 0123，DLP-S2），保存即生效 |
 | `data_protection_input_blocks` | 输入预检拦截记录（迁移 0124）：入口与命中次数，不含原值；`messages.not_sent_to_model` 标记被拦截的消息，构建历史时排除 |
 | `data_protection_gateway_events` | 网关每个请求的数据防护审计：类别次数、处理方式、是否含图片；不保存原值、哈希或上下文（D8） |
+| `agent_global_rules` | 全局规则：所有 AI 同事共同遵守的企业规则（迁移 0189，[方案](global-rules-plan.md) 4.2） | 单条 2000 字、已启用合计 4000 字、最多 20 条；只有平台管理员能修改；执行时已启用的规则固定进 Manifest `platform_rules` |
+| `agent_global_rules_revisions` | 全局规则的修订号（迁移 0189） | 每租户一行，任何修改都递增，修改时先锁它 |
 | `egress_allowlist` | 执行容器出站白名单（迁移 0175，[出站白名单方案](execution-egress-allowlist-plan.md) 5.5） | 全平台一份；主机规范化后唯一（小写、去末尾点、Punycode、IP 规范形式），端口列表 1～32 个；只有平台管理员能新增、编辑、删除（服务层 `requirePlatformAdminOnly`），每次修改写审计 `egress.allowlist.create/update/delete`；修改后立即重写出站代理读取的白名单文件 |
 | `attempt_egress_sessions` | 获得出站网络的 Attempt（迁移 0175） | 第一条命令前接入网络时写入：Attempt 开始时固定的白名单快照与上行上限（EG6、EG7）；没有出站网络的 Attempt 无记录；随 Attempt 删除 |
 | `attempt_egress_connections` | 出站代理记录的每个连接（迁移 0175，EG4） | 主机、端口、实际连接的 IP、上下行字节、结果（放行 / 拒绝 / 中途断开）与原因、起止时间；不含请求或响应内容；按代理逐行生成的 id 去重，Attempt 结束、定期清扫或服务启动时从代理日志导入 |
@@ -259,7 +261,8 @@ Run 和 Attempt 的普通状态转换不能从终态回退。只有失败或取�
 - [对象授权](../../server/migrations/0010_m4_authorization.sql)、[个人空间](../../server/migrations/0013_m5_personal_workspaces.sql)、[团队空间授权](../../server/migrations/0022_team_workspace_authorization.sql)。
 - [服务端 Session](../../server/migrations/0014_m6_ai_hub_sso.sql)、[本地授权](../../server/migrations/0016_identity_owned_authorization.sql)、[业务员工](../../server/migrations/0017_business_user_directory.sql)、[升级对账](../../server/migrations/0018_fail_closed_directory_reconciliation.sql)、[独立账号](../../server/migrations/0077_local_identity.sql)。
 - [多入口 OIDC 事务](../../server/migrations/0020_multi_origin_oidc.sql)、[团队共享文件逻辑移除](../../server/migrations/0024_workspace_file_removal.sql)、[逻辑文件与版本](../../server/migrations/0025_workspace_file_versions.sql)。
-- [对话删除](../../server/migrations/0190_chat_delete.sql)：消息与 Run 的逻辑删除标记、会话历史修订号（摘要按它失效）、群组从本人对话列表移除；0189 留给全局规则方案。
+- [对话删除](../../server/migrations/0190_chat_delete.sql)：消息与 Run 的逻辑删除标记、会话历史修订号（摘要按它失效）、群组从本人对话列表移除。
+- [全局规则](../../server/migrations/0189_agent_global_rules.sql)：新增 `agent_global_rules` 与每租户一行的修订号 `agent_global_rules_revisions`；编号先预留、晚于 0190～0197 合入，执行器按“未执行”补跑。
 - [定时任务自动暂停](../../server/migrations/0191_automation_auto_pause.sql)：连续被拒次数与自动暂停原因。
 - [群聊回复与执行通知](../../server/migrations/0192_group_reply_notifications.sql)：消息引用、原提问者、三类群聊执行通知。
 - [群里提问与代答](../../server/migrations/0193_group_agent_questions.sql)：提问受理的回答、回答人与对应执行，并入卡片的消息标记。

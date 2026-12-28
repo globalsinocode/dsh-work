@@ -8,7 +8,7 @@
  */
 
 export type ContextReceiptKind =
-  | 'system_prompt' | 'message' | 'quote' | 'history' | 'summary' | 'file' | 'knowledge' | 'memory'
+  | 'system_prompt' | 'platform_rules' | 'message' | 'quote' | 'history' | 'summary' | 'file' | 'knowledge' | 'memory'
   | 'project_brief' | 'project_archive' | 'skill' | 'mcp' | 'egress' | 'resume'
 
 /** 投递方式：写入提示词、挂载为文件、模型按需激活、作为工具连接。 */
@@ -70,6 +70,15 @@ export function buildContextReceipt(input: {
   const configuration = isObject(manifest['agent_configuration']) ? manifest['agent_configuration'] : {}
   const systemPrompt = length(configuration['system_prompt'])
   if (systemPrompt !== null) push({ kind: 'system_prompt', delivery: 'prompt', size: systemPrompt })
+
+  if (isObject(manifest['platform_rules'])) {
+    const rules = manifest['platform_rules']
+    const contents = list(rules['items']).filter(isObject)
+    push({
+      kind: 'platform_rules', delivery: 'prompt', detail: `${contents.length} 条`, hash: short(rules['sha256']),
+      size: contents.reduce((sum, item) => sum + (length(item['content']) ?? 0), 0),
+    })
+  }
 
   const inputs = isObject(manifest['input']) ? manifest['input'] : {}
   const message = length(inputs['message'])

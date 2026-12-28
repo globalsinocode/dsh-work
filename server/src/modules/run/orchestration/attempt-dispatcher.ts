@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { carriesGlobalRules } from '../../../domain/agent-global-rules.ts'
 
 import { assertRuntimeModelRequirements } from '../../runtime/execution-capabilities.ts'
 import type { RuntimeManifest } from '../../runtime/runtime-types.ts'
@@ -281,6 +282,8 @@ export class AttemptDispatcher {
         )
       : null
     const budget = await this.budget.manifest(run, limits)
+    // 全局规则（方案 4.3）：只读一次，知识检索前后两次组装用同一份快照；读取失败时派发失败，不当作没有规则。
+    const platformRules = carriesGlobalRules(input.purpose) ? await this.deps.globalRules?.snapshot() : null
     // 知识检索结果只影响 Manifest 的知识字段、知识检索工具与引用快照；其余部分在检索前就已确定。
     const buildManifest = (knowledge: KnowledgeResolution | null): RuntimeManifest => ({
       manifest_version: '1.0',
@@ -296,6 +299,7 @@ export class AttemptDispatcher {
         system_prompt: agent.systemPrompt,
         skill_instructions: skillInstructions.map(toRuntimeManifestSkill),
       },
+      ...(platformRules ? { platform_rules: platformRules } : {}),
       user_context: {
         user_id: input.userId,
         tenant_id: tenantId,

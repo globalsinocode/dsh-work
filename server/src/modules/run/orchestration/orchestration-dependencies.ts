@@ -1,3 +1,4 @@
+import type { PlatformRules } from '../../../domain/agent-global-rules.ts'
 import type { RunRecord } from '../run-types.ts'
 import type { ModelGovernanceService } from '../../model/model-governance-service.ts'
 import type { AgentRuntimePort } from '../../runtime/runtime-types.ts'
@@ -48,6 +49,11 @@ export interface RunInputPolicyPort {
   blockedError(): Error
 }
 
+/** 全局规则：派发时读取已启用规则的快照；没有启用的规则时为 null。 */
+export interface GlobalRulesPort {
+  snapshot(): Promise<PlatformRules | null>
+}
+
 export interface OrchestrationDependencies {
   readonly runs: RunRepository
   readonly conversations: PostgresConversationRepository
@@ -73,6 +79,8 @@ export interface OrchestrationDependencies {
   readonly agentRecommendations?: AgentRecommendationPort
   /** 平台内置 Skill：员工侧 Agent 运行按覆盖与紧急停用装配（功能规则 5.5）。 */
   readonly builtinSkills?: BuiltinSkillCatalog
+  /** 全局规则；未接线（测试替身等）时执行不带规则。 */
+  readonly globalRules?: GlobalRulesPort
   readonly tasks?: TaskRepository
   readonly automationMaxConcurrent: number
   /** Platform default IANA timezone for a run's current time (DSH_WORK_TIMEZONE). */
