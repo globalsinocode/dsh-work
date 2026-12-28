@@ -30,7 +30,6 @@ export interface EgressTarget {
 }
 
 export const EGRESS_NOTE_MAX_LENGTH = 200
-export const EGRESS_DEFAULT_PORT = 443
 const HOSTNAME_LABEL = /^(?!-)[a-z0-9-]{1,63}(?<!-)$/
 
 /**

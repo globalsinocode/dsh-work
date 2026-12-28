@@ -10,7 +10,6 @@ export type ProviderType = 'openai-completions' | 'openai-responses' | 'anthropi
 /** Provider 信任级别：内部部署 / 外部厂商（数据防护方案 D4、5.5）。 */
 export type ProviderTrustLevel = 'internal' | 'external'
 
-export const providerTypes: readonly ProviderType[] = ['openai-completions', 'openai-responses', 'anthropic-messages']
 /** 首批只开放 OpenAI Chat Completions 兼容协议；其余类型待探针覆盖后开放。 */
 export const creatableProviderTypes: readonly ProviderType[] = ['openai-completions']
 export const providerTrustLevels: readonly ProviderTrustLevel[] = ['internal', 'external']

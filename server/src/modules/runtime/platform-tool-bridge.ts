@@ -12,8 +12,6 @@ import {
   type PlatformToolRegistration,
 } from './platform-tool-contract.ts'
 
-export type PlatformToolHandler = (input: Record<string, unknown>, signal: AbortSignal) => Promise<unknown>
-
 export interface PlatformToolOperationRecord {
   id: string
   status: 'accepted' | 'completed' | 'failed' | 'unknown'

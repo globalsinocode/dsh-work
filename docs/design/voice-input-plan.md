@@ -77,11 +77,11 @@ sequenceDiagram
 3. **模块分层与依赖约束（`pnpm check:architecture`）**：
    - 领域、配置与上游适配位于 `server/src/modules/speech/`，**不依赖 `http/` 或 `main.ts`**，不新增模块循环依赖。
    - HTTP/WS 路由挂载位于 `server/src/http/workbench/` 与 `server/src/http/admin/`，在 `server/src/main.ts` 统一装配。
-4. **防止密钥被带走**：服务端会携带已保存的 API Key 连接上游地址，因此上游地址只接受 `wss://` 且主机为 `dashscope.aliyuncs.com` 或 `*.aliyuncs.com`；修改地址、服务商与密钥只允许平台管理员（`requirePlatformAdminOnly`，同 RP16 安全类）。
+4. **防止密钥被带走**：服务端会携带已保存的 API Key 连接上游地址，因此上游地址只接受 `wss://` 且主机为 `dashscope.aliyuncs.com` 或 `*.aliyuncs.com`、路径为 `/api-ws/v1/inference`，并且不跟随重定向；修改地址、服务商与密钥只允许平台管理员（`requirePlatformAdminOnly`，同 RP16 安全类）。
 5. **资源与滥用防护**：
    - 单用户同时最多 **1 路**活跃语音会话。
    - 单次会话默认最长 **60 秒**（平台配置可调），到达上限后服务端主动发送 `finish-task`，按正常流程返回 `completed`（不视为错误）。
-   - 音频空闲超时 **15 秒**自动收尾关闭；单帧二进制大小限制 **32 KB**。
+   - 音频空闲超时 **15 秒**按取消结束（不下发 `completed`）；单帧二进制大小限制 **32 KB**。
    - 服务停机时，在调用 `server.close()` **之前**同步关闭全部活跃语音会话（先发 `finish-task`/断开上游，再以 1001 关闭浏览器 WebSocket）。现有收尾都写在 `server.close()` 回调里，而该回调要等所有连接结束；已升级的 WebSocket 不会被 `closeAllConnections()` 断开，若写进回调，录音中停机会一直挂到被强杀。
 
 ---
@@ -222,7 +222,7 @@ apps/workbench-web/src/
 - **可用性门控**：仅在 `config.enabled && window.isSecureContext && Boolean(navigator.mediaDevices?.getUserMedia)` 全满足时展示语音入口。
 - **首次权限预检**：在用户触发录音前用 try/catch 调用 `navigator.permissions?.query({ name: 'microphone' })`（旧版 iOS Safari 与部分 WebView 不支持，会抛错）；查询失败或状态为 `prompt` 时，首次按下只调用 `getUserMedia` 弹出系统授权、不开始录音，授权后下一次按下才开始录音，避免系统弹窗打断长按手势；`denied` 时轻提示去系统设置开启。
 - **同步唤醒 `AudioContext`**：必须在用户点击/按下手势的同步阶段创建并 `resume()` `AudioContext`、调用 `getUserMedia`，经静音 `GainNode(gain = 0)` 连接至 `destination` 保活音频图，避免 WebKit/Safari/钉钉容器下 `AudioContext` 停在 `suspended` 导致 0 帧。只有 WebSocket 可以推迟建立。
-- **重采样与首包缓冲**：`AudioWorkletProcessor` 将硬件采样率（44.1k/48k）线性重采样为 16kHz / 16-bit / 单声道 PCM，每 100ms（3200B）发送一帧；不支持 `AudioWorklet` 时降级 `ScriptProcessorNode`。建连至 `ready` 期间缓存最多 2 秒 PCM，就绪后顺序刷出，防止吞掉开头两字。
+- **重采样与首包缓冲**：`AudioWorkletProcessor` 将硬件采样率（44.1k/48k）线性重采样为 16kHz / 16-bit / 单声道 PCM，每 100ms（3200B）发送一帧；不支持 `AudioWorklet` 时降级 `ScriptProcessorNode`。建连至 `ready` 期间的 PCM 全部留在浏览器（上限为单次最长时长；真实百炼就绪约 2 秒，服务端就绪前最多收 3 秒），就绪后顺序刷出，松手早于就绪时发完再发 `stop`，防止吞掉开头两字。
 - **彻底释放资源**：结束、取消、出错或页面卸载时，立即停止所有 `MediaStreamTrack`、关闭 `AudioContext` 与 `WebSocket`。
 
 ### 5.3 `TaskComposer.vue` 分端交互设计

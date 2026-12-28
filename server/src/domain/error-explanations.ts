@@ -22,12 +22,6 @@ export interface ErrorExplanationLink {
  */
 export type ErrorLayer = 'platform' | 'model_tool' | 'policy'
 
-export const ERROR_LAYER_LABELS: Record<ErrorLayer, string> = {
-  platform: '平台原因',
-  model_tool: '模型或工具原因',
-  policy: '权限、审批或人为操作',
-}
-
 export interface ErrorExplanation {
   /** 说明所对应的键（错误码、`failure:<类型>` 或 `kind:<类型>`）。 */
   key: string

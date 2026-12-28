@@ -19,11 +19,12 @@
 | 平台基线真实验收（PF-07） | [PF-07 验收手册](../development/pf07-platform-acceptance.md) |
 | 进行中：执行观测、上下文延续与性能 | [Runtime 执行架构渐进优化方案](../design/runtime-execution-optimization-plan.md) |
 | 项目空间产品决策与切片背景（S0～S6、2026-12 改进与 TK-S1～TK-S3 已实现；现行规则以功能规则为准；本机真实 DSH 验收已执行，钉钉真机与定时长时间运行 2026-12-25 结项，未实际验收） | [项目空间方案](../design/project-space-plan.md) |
-| 已实现（CD1～CD9，迁移 0190）：对话删除（单聊按轮删除、删除与 AI 同事的全部对话、群聊从列表移除） | [对话删除方案](../design/chat-delete-plan.md)、[交互原型](../design/chat-delete-prototype.html) |
-| 已实现（迁移 0182）：员工端流式语音输入（云端 ASR，音频不经数据防护、结束自动发送、总开关默认开启） | [语音输入方案](../design/voice-input-plan.md)、[开发计划](../design/voice-input-dev-plan.md)、[交互原型](../design/voice-input-prototype.html) |
+| 已实现（CD1～CD9，迁移 0190）：对话删除（单聊按轮删除、删除与 AI 同事的全部对话、群聊从列表移除） | [对话删除方案](../design/chat-delete-plan.md) |
+| 已实现（迁移 0182）：员工端流式语音输入（云端 ASR，音频不经数据防护、结束自动发送、总开关默认开启） | [语音输入方案](../design/voice-input-plan.md) |
 | 方案已确认（FP-1～FP-5），FP-S0、FP-S1a 已实现，FP-S1b 已实现，FP-S2 不做，FP-S3（扫描件识别）已实现：上传附件统一到容器解析（修复中文 PDF 读不对、大表格取样、长文档截取） | [附件解析方案](../design/attachment-parsing-plan.md) |
 | 已实现（TP-1～TP-6，迁移 0191）：定时任务因权限不足等原因连续 3 次无法执行时自动暂停并通知 | [定时任务自动暂停方案](../design/automation-auto-pause-plan.md) |
-| 已确认，GC-S1～S4 已实现（听懂上下文、回复引用与通知、群里提问与代答、群助手推荐与群知识库，迁移 0192～0194），GC-S5 尚未开发（群助手自动回复）：群聊中员工与 Agent 协作 | [群聊协作方案](../design/group-agent-collaboration-plan.md)、[交互原型](../design/group-agent-collaboration-prototype.html) |
+| 已实现（GC-S1～S5，迁移 0192～0195；连续提问合并或排队，迁移 0197）：群聊中员工与 Agent 协作，发版前须用生产模型跑一遍自动回复样本 | [群聊协作方案](../design/group-agent-collaboration-plan.md) |
+| 已实现（GR1～GR9，迁移 0189）：全局规则，所有 AI 同事共同遵守的企业规则 | [全局规则方案](../design/global-rules-plan.md) |
 | 独立账号登录 | [独立登录](../release/local-authentication.md) |
 | 安装、验证与升级执行内核 | [DSH Runtime](../release/dsh-runtime-delivery.md) |
 | 发布、首次安装、升级、备份、恢复及地址变更 | [Mac mini 部署手册](../release/mac-mini-deployment-runbook.md) |

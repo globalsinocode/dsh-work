@@ -182,10 +182,6 @@ export const defaultAutomationConfig: AutomationModuleConfig = {
   globalPendingLimit: 200,
 }
 
-export interface AutomationRunRequest {
-  idempotencyKey: string
-}
-
 export function frozenConfigToJson(config: FrozenExecutionConfig): JsonObject {
   return JSON.parse(JSON.stringify(config)) as JsonObject
 }

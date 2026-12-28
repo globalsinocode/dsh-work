@@ -18,14 +18,12 @@ import type {
   AutomationSchedule,
   MemberCandidatePage,
   SessionThread,
-  TaskResult,
   TaskRun,
   AgentConversation,
   ConversationLocation,
   ConversationTarget,
   GroupQuestion,
   GroupRecommendation,
-  MentionSummary,
   UserNotification,
   GroupAutoReplyMode,
   GroupAutoReplySettings,
@@ -107,7 +105,6 @@ export const workbenchApi = {
     const params = searchParams(query)
     return request<{ items: PersonalFile[]; nextCursor: string | null }>(`/files?${params}`)
   },
-  getPersonalFile: (id: string) => request<PersonalFile>(`/files/${encodeURIComponent(id)}`),
   removePersonalFile: (id: string) => request<{ id: string; removed: true }>(`/files/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   downloadPersonalFile: (id: string) => requestBlob(`/files/${encodeURIComponent(id)}/download`),
   uploadPersonalFile: (file: File) => request<WorkspaceFile>('/files', { method: 'POST', headers: {
@@ -178,8 +175,6 @@ export const workbenchApi = {
       `/me/conversation-targets/${type}/${encodeURIComponent(id)}/read`,
       { method: 'POST', body: JSON.stringify(upTo ? { upTo } : {}) },
     ),
-  /** D38：本人未读的 @ 提醒（按项目空间与讨论汇总）。 */
-  getMentions: () => request<{ items: MentionSummary[] }>('/me/mentions'),
   /** D38：把本人在该空间（或其中一个讨论）的 @ 提醒标为已读。 */
   markMentionsRead: (workspaceId: string, sessionId?: string) =>
     request<{ workspaceId: string; sessionId: string | null; read: number }>('/me/mentions/read', {
@@ -209,8 +204,6 @@ export const workbenchApi = {
       `/skill-submissions/${encodeURIComponent(submissionId)}/versions/${encodeURIComponent(versionId)}/file?path=${encodeURIComponent(path)}`,
     ),
   getRun: (runId: string) => request<TaskRun>(`/runs/${encodeURIComponent(runId)}`),
-  /** I-06：Run 的版本化任务结果投影（task-result/v1），与 Run 详情同一授权边界。 */
-  getRunResult: (runId: string) => request<TaskResult>(`/runs/${encodeURIComponent(runId)}/result`),
   createSession: (input: { title: string; workspaceId?: string; agentId?: string; skillId?: string; workspaceAgentMemberId?: string }) =>
     // TW-10：团队讨论会话可为 null（首次 @Agent 前不绑定 Agent）。
     request<{ id: string; workspaceId: string; agentVersionId: string | null; title: string; createdAt: string }>('/sessions', {
@@ -389,9 +382,6 @@ export const workbenchApi = {
   getArtifactText: (artifactId: string, version: number) => request<ArtifactTextPreview>(
     `/artifacts/${encodeURIComponent(artifactId)}/versions/${version}/text`,
   ),
-  artifactDownloadUrl: (artifactId: string, version: number) =>
-    `${baseUrl}/artifacts/${encodeURIComponent(artifactId)}/versions/${version}/download`,
-  fileDownloadUrl: (fileId: string) => `${baseUrl}/files/${encodeURIComponent(fileId)}/download`,
   listMemberCandidates: (workspaceId: string, input: { query?: string; cursor?: string; limit?: number } = {}) => {
     const search = new URLSearchParams()
     if (input.query) search.set('query', input.query)
@@ -515,11 +505,6 @@ export const workbenchApi = {
       method: 'PUT',
       body: JSON.stringify({ userId }),
     }),
-  setProjectTaskProgress: (workspaceId: string, taskId: string, progress: string) =>
-    request<ProjectTask>(`/workspaces/${encodeURIComponent(workspaceId)}/project-tasks/${encodeURIComponent(taskId)}/progress`, {
-      method: 'PUT',
-      body: JSON.stringify({ progress }),
-    }),
   resumeProjectTaskSchedule: (workspaceId: string, taskId: string) =>
     request<ProjectTask>(`/workspaces/${encodeURIComponent(workspaceId)}/project-tasks/${encodeURIComponent(taskId)}/schedule/resume`, {
       method: 'POST',
@@ -623,7 +608,6 @@ export const workbenchApi = {
       method: 'POST',
       body: JSON.stringify({ schedule }),
     }),
-  getAutomation: (id: string) => request<Automation>(`/automations/${encodeURIComponent(id)}`),
   updateAutomation: (id: string, input: {
     name?: string
     agentId?: string

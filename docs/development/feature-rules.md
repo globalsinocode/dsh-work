@@ -586,7 +586,7 @@ Agent 是独立 AI 员工，由管理员在 Agent 配置页的“谁能用”与
 
 ## 15. 语音输入
 
-方案见 [语音输入方案](../design/voice-input-plan.md) 与 [开发计划](../design/voice-input-dev-plan.md)。
+方案见 [语音输入方案](../design/voice-input-plan.md)。
 
 - **定位：** 语音只做输入前处理，识别出的文字走既有发送（`submit()` → Run/Attempt → DSH），不另调模型。
 - **可用条件：** 管理端「模型治理 › 语音识别」开关开启且已保存能读出的 API Key、上游地址合规；员工端还要求页面是安全上下文（HTTPS 或本机）、浏览器支持 `getUserMedia` 与 WebSocket。任一不满足就不显示语音入口；Agent 执行中也不显示。

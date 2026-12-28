@@ -1,6 +1,6 @@
 # 群聊中员工与 Agent 协作方案
 
-状态：2026-12-26 用户确认；GC-S1～S5 已实现（迁移 0192～0195）；GC-S5 上线前还须用真实 DSH 跑一遍第 11 节的样本。原型：[group-agent-collaboration-prototype.html](group-agent-collaboration-prototype.html)。
+状态：2026-12-26 用户确认；GC-S1～S5 已实现（迁移 0192～0195）；GC-S5 上线前还须用真实 DSH 跑一遍第 11 节的样本。
 
 ## 1. 目标
 

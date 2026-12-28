@@ -108,12 +108,6 @@ export const useContentStore = defineStore('workbench-content', () => {
     return uploaded
   }
 
-  async function refreshArtifacts() {
-    const current = generation
-    const loaded = await workbenchApi.getArtifacts()
-    if (current === generation) artifacts.value = loaded
-  }
-
   return {
     workspaces,
     reset,
@@ -128,7 +122,6 @@ export const useContentStore = defineStore('workbench-content', () => {
     sync,
     createTeamWorkspace,
     uploadWorkspaceFile,
-    refreshArtifacts,
     refreshAgents,
     refreshSkills,
   }

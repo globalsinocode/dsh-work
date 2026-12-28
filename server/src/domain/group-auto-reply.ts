@@ -12,8 +12,6 @@ export type AutoReplyMode = 'off' | 'idle' | 'now'
 export type ActiveAutoReplyMode = Exclude<AutoReplyMode, 'off'>
 export const autoReplyModes: readonly AutoReplyMode[] = ['off', 'idle', 'now']
 
-export type AutoReplyOutcome = 'answer' | 'recommend' | 'unanswered' | 'silent'
-
 /** “立即”与追问的停顿：容得下分几条输入。 */
 export const autoReplyPauseSeconds = 5
 /** 群助手自动回复后，原提问者在这段时间内接着发言算追问（GC25）。 */

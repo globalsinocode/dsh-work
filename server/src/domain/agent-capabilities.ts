@@ -67,7 +67,6 @@ export const AGENT_CAPABILITIES = [
 ] as const satisfies readonly AgentCapabilityDefinition[]
 
 type Registry = typeof AGENT_CAPABILITIES
-export type AgentCapabilityKey = Registry[number]['key']
 export type AgentCapabilityField = Registry[number]['apiField']
 /** 全部能力开关（API 字段名 → 是否开启）。 */
 export type AgentCapabilityFlags = { [Field in AgentCapabilityField]: boolean }

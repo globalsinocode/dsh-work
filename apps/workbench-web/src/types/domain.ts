@@ -1286,13 +1286,6 @@ export interface UserNotification {
   } | null
 }
 
-export interface MentionSummary {
-  workspaceId: string
-  sessionId: string
-  count: number
-  latestAt: string
-}
-
 /** 一次执行没有加载的个人授权应用（MCP 员工个人授权 UA-S1c），列在该 Run 的回答下方。 */
 export interface McpSkip {
   runId: string

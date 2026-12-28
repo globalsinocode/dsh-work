@@ -55,10 +55,6 @@ export function isTextArtifactType(type: Artifact['type']): boolean {
   return type === 'markdown' || type === 'text' || type === 'csv' || type === 'html'
 }
 
-export function artifactMimeType(type: Artifact['type']): string {
-  return [...FORMATS.values()].find(format => format.type === type)?.mimeType ?? 'application/octet-stream'
-}
-
 /** A name safe to echo back: no control characters, bounded length. */
 export function displayArtifactName(name: string): string {
   const cleaned = [...name].filter(char => char >= ' ' && char !== '\u007f').join('')

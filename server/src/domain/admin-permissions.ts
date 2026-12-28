@@ -107,8 +107,6 @@ export function isManagementPermission(code: string) {
   return code.startsWith('admin:') || code.startsWith('audit:') || code.startsWith('data-protection:')
 }
 
-export const MANAGEMENT_PERMISSION_PREFIXES = ['admin:', 'audit:', 'data-protection:'] as const
-
 /** 每个模块的可用级别，供会话接口返回摘要（前端只用于展示）。 */
 export function adminModuleSummary(permissions: Iterable<string>): Record<AdminModule, AdminLevel | 'none'> {
   const granted = toSet(permissions)
@@ -163,8 +161,6 @@ export const ADMIN_RUN_PURPOSE_MODULES = {
   'admin-agent-manage': 'agent',
   'admin-platform-operations': 'connector',
 } as const satisfies Record<string, AdminModule>
-
-export type AdminDelegatedPurpose = keyof typeof ADMIN_RUN_PURPOSE_MODULES
 
 export function adminModuleForPurpose(purpose: string): AdminModule | null {
   return (ADMIN_RUN_PURPOSE_MODULES as Record<string, AdminModule>)[purpose] ?? null

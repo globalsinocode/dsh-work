@@ -1,6 +1,6 @@
 # 对话删除方案（按轮删除、删除与 AI 同事的全部对话、群聊从列表移除）
 
-状态：2026-12-16 CD1～CD9 全部确认（CD6～CD9 按建议）。原型：[chat-delete-prototype.html](chat-delete-prototype.html)。
+状态：2026-12-16 CD1～CD9 全部确认（CD6～CD9 按建议），已实现（迁移 0190）。
 
 ## 1. 目标
 
@@ -134,7 +134,7 @@
 
 ## 6. 迁移号
 
-上游下一个可用号是 0189，已留给全局规则方案（尚未开发）。本方案用 **0190**；开发时若全局规则仍未合入，按合入顺序重新核对，同步更新 [数据模型](data-model.md) 的编号说明。进入生产仍需同步到下游 `globalsinocode/dsh-work` 并运行 Manual release。
+本方案用 **0190**（0189 用于全局规则）。进入生产仍需同步到下游 `globalsinocode/dsh-work` 并运行 Manual release。
 
 ## 7. 切片
 
