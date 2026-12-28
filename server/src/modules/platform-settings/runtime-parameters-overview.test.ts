@@ -4,6 +4,8 @@ import test from 'node:test'
 import { PLATFORM_SETTING_DEFINITIONS, platformSettingView, type PlatformSettingView } from '../../domain/platform-settings.ts'
 import { dingtalkViews } from './postgres-platform-settings-service.ts'
 import { buildRuntimeParametersOverview, formatDuration, type RuntimeParametersOverviewInput } from './runtime-parameters-overview.ts'
+import { MODEL_ROUTE_RETRY_POLICY } from '../runtime/dsh-attempt-patch.ts'
+import { MAX_CONSECUTIVE_STALLS } from '../model-gateway/model-gateway.ts'
 
 function settings(overrides: Record<string, number> = {}): PlatformSettingView[] {
   const platform = PLATFORM_SETTING_DEFINITIONS.map(definition => platformSettingView(definition,
@@ -69,6 +71,11 @@ test('session, knowledge and model timeouts are platform config items; no item i
   assert.ok(overview.entries.every(entry => ['config', 'other', 'fixed'].includes(entry.group)))
 })
 
+test('the model timeout description states the actual retry count', () => {
+  const definition = PLATFORM_SETTING_DEFINITIONS.find(item => item.key === 'model.headers_timeout_seconds')!
+  assert.ok(definition.description.includes(`最多重试 ${MODEL_ROUTE_RETRY_POLICY.maxRetries} 次，连续超时 ${MAX_CONSECUTIVE_STALLS} 次即停止`))
+})
+
 test('timeout chains show the effective value, the limiting layer and truncated Agents', () => {
   const chains = new Map(buildRuntimeParametersOverview(input()).timeoutChains.map(chain => [chain.id, chain]))
   assert.equal(chains.get('conversation')!.actual, '≤ 3 分钟')
@@ -79,6 +86,7 @@ test('timeout chains show the effective value, the limiting layer and truncated 
   assert.match(chains.get('automation')!.warning!, /1 个已启用任务的运行超时大于 3 分钟/)
   assert.deepEqual({ actual: chains.get('release-trial')!.actual, limiter: chains.get('release-trial')!.limiter }, { actual: '≤ 3 分钟', limiter: 'Runtime 单次执行超时' })
   assert.equal(chains.get('model')!.actual, '2 分钟')
+  assert.ok(chains.get('model')!.layers.includes('已连接但还没输出时最多等 4 分钟'))
 
   // 知识库与模型链路跟随平台配置的值。
   const configured = new Map(buildRuntimeParametersOverview(input({

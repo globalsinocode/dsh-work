@@ -97,6 +97,16 @@ test('runtime checks reject unpinned execution image inputs', t => {
   assert.match(result, /Action 必须固定带版本注释的 Commit SHA：actions\/attest@v4/)
 })
 
+test('runtime checks require the locked version to match a version named in requirements.in', t => {
+  const root = fixture(t)
+  const requirements = join(root, 'deploy/execution-image/requirements.in')
+  const pinned = /^onnxruntime==(\S+)$/m
+  assert.match(readFileSync(requirements, 'utf8'), pinned)
+  assert.doesNotMatch(failures(root, 'runtime'), /requirements\.lock/)
+  writeFileSync(requirements, readFileSync(requirements, 'utf8').replace(pinned, 'onnxruntime==0.0.1'))
+  assert.match(failures(root, 'runtime'), /未包含 onnxruntime==0\.0\.1/)
+})
+
 test('runtime checks reject a release bundle that leaves out runtime config', t => {
   const root = fixture(t)
   const build = join(root, 'scripts/release/build-release.sh')

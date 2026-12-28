@@ -14,6 +14,7 @@ export type PlatformSettingKey =
   | 'web_fetch.max_per_attempt'
   | 'egress.max_upload_mb'
   | 'automation.max_concurrent'
+  | 'auto_reply.idle_wait_minutes'
   | 'notifications.retention_days'
   | 'error_records.retention_days'
   | 'page_views.retention_days'
@@ -115,6 +116,11 @@ export const PLATFORM_SETTING_DEFINITIONS: readonly PlatformSettingDefinition[] 
     unit: '个', defaultValue: 2, min: 1, max: 20, timing: '下次调度',
   },
   {
+    key: 'auto_reply.idle_wait_minutes', storage: 'platform', savePermission: 'config', group: 'run',
+    label: '群助手自动回复等待时间', description: '群里设为“没人回应时”的，提问后这么久仍没人回应才由群助手回复。',
+    unit: '分钟', defaultValue: 5, min: 1, max: 60, timing: '之后的发言',
+  },
+  {
     key: 'notifications.retention_days', storage: 'platform', savePermission: 'config', group: 'retention',
     label: '站内通知保留天数', description: '员工的通知列表与未读数只统计保留期内的通知。',
     unit: '天', defaultValue: 90, min: 30, max: 365, timing: '列表立即生效；删除在下次清理（每天）',
@@ -182,7 +188,7 @@ export const PLATFORM_SETTING_DEFINITIONS: readonly PlatformSettingDefinition[] 
   },
   {
     key: 'model.headers_timeout_seconds', storage: 'platform', savePermission: 'config', group: 'external',
-    label: '模型首个响应超时', description: '全平台一个值：模型在这段时间内没有开始返回即判超时，最多重试 2 次；整次运行仍受运行超时限制。',
+    label: '模型首个响应超时', description: '全平台一个值：模型在这段时间内没有开始返回，或输出中途停住这么久，即判超时；已连接但还没输出时等两倍时间，两者都不超过 285 秒。最多重试 5 次，连续超时 2 次即停止；整次运行仍受运行超时限制。',
     unit: '秒', defaultValue: 120, min: 30, max: 300, timing: '下一次模型请求',
     lowerRisk: '调低后推理较慢的模型更容易判超时并重试，可能导致运行失败。',
   },

@@ -15,6 +15,7 @@ deployment_scripts=(
   scripts/deploy/launchd-job.sh
   scripts/deploy/preflight.sh
   scripts/deploy/render-endpoint-compose.sh
+  scripts/deploy/release-drain.sh
   scripts/deploy/release.sh
   scripts/deploy/restore.sh
   scripts/deploy/rollback.sh

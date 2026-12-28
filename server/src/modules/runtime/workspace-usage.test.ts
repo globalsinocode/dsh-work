@@ -59,14 +59,17 @@ test('an ended Attempt keeps its workspace only when it failed', async t => {
     const attempt = join(root, name!)
     await mkdir(join(attempt, 'workspace', 'work'), { recursive: true })
     await writeFile(join(attempt, 'manifest.json'), '{}')
+    await mkdir(join(attempt, 'images', 'attachments'), { recursive: true })
     await retireAttemptWorkspace(attempt, status!, new Date('2026-10-27T00:00:00Z'))
   }
   const exists = async (path: string) => (await open(path, 'r').then(file => file.close().then(() => true), () => false))
   for (const name of ['done', 'cancelled', 'waiting']) {
     assert.equal(await exists(join(root, name, 'workspace')), false, name)
+    assert.equal(await exists(join(root, name, 'images')), false, `${name} drops the images it read`)
     assert.equal(await exists(join(root, name, 'manifest.json')), true, `${name} keeps its metadata`)
   }
   assert.equal(await exists(join(root, 'failed', 'workspace')), true)
+  assert.equal(await exists(join(root, 'failed', 'images')), true)
 })
 
 test('the sweep removes what the rules no longer keep and skips running Attempts', async t => {
@@ -88,6 +91,8 @@ test('the sweep removes what the rules no longer keep and skips running Attempts
   const historicRecent = await attempt('historic-recent', undefined, recent)
   const running = await attempt('running', undefined, old)
 
+  await mkdir(join(failedLongAgo, 'images'))
+  await utimes(failedLongAgo, old, old)
   const result = await sweepAttemptWorkspaces(root, { now, isActive: directory => directory === running })
   const left = async (directory: string) => (await open(join(directory, 'workspace'), 'r').then(file => file.close().then(() => true), () => false))
   assert.deepEqual({
@@ -95,6 +100,7 @@ test('the sweep removes what the rules no longer keep and skips running Attempts
     historicOld: await left(historicOld), historicRecent: await left(historicRecent), running: await left(running),
   }, { completed: false, failedRecently: true, failedLongAgo: false, historicOld: false, historicRecent: true, running: true })
   assert.deepEqual(result, { inspected: 5, removed: 3 })
+  await assert.rejects(open(join(failedLongAgo, 'images'), 'r'), { code: 'ENOENT' })
 })
 
 test('提示词增强终结时删除 sessions/，保留 manifest 与 attempt-end', async t => {

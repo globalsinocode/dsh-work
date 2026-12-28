@@ -14,7 +14,7 @@ import type { AttemptDispatcher } from './attempt-dispatcher.ts'
 import type { AttemptScheduler } from './attempt-scheduler.ts'
 import type { RunCancellation } from './run-cancellation.ts'
 import { adminContinuationBounds, withContinuationOutputs } from './continuation.ts'
-import { adminSystemPrompt, adminTools, assertPrompt, flattenSkillDependencies, toCapabilityReference, toRuntimeManifestSkill, toRuntimeModelRoute } from './manifest-helpers.ts'
+import { adminSystemPrompt, adminTools, alignImageReading, assertPrompt, flattenSkillDependencies, toCapabilityReference, toRuntimeManifestSkill, toRuntimeModelRoute } from './manifest-helpers.ts'
 import { tenantId, runtimeId, type OrchestrationDependencies } from './orchestration-dependencies.ts'
 
 /** Entry point for admin assistant, Skill installation and Skill test Runs. */
@@ -77,7 +77,7 @@ export class AdminRunEntry implements AdminRunLauncher {
       // root-only reconstruction dropped dependencies and mixed configurations.
       // 模型路由方案 4.2：重试重新解析当前默认路由（修复凭据或更换路由后重试即生效），只有 PF-04 恢复沿用快照。
       const route = await this.deps.models.resolveDefaultRoute()
-      const retried: RuntimeManifest = { ...structuredClone(manifest),
+      const retried: RuntimeManifest = { ...alignImageReading(structuredClone(manifest), route),
         attempt_id: `attempt-${randomUUID()}`, created_at: new Date().toISOString(),
         model_route_id: route.routeId, model_route: toRuntimeModelRoute(route) }
       await this.deps.runtime.assertAvailable?.(retried)
@@ -94,7 +94,7 @@ export class AdminRunEntry implements AdminRunLauncher {
         this.deps.conversations,
         await this.deps.conversations.getConversationHistory(run.sessionId!, run.id),
         run.id,
-        await this.deps.conversations.getRunPrompt(run.id),
+        await this.deps.conversations.getRunQuestion(run.id),
         adminContinuationBounds,
       )
       const retryPurpose: AdminRunPurpose = manifest.purpose && isAdminRunPurpose(manifest.purpose) ? manifest.purpose : 'admin-skill-install'
@@ -153,6 +153,7 @@ export class AdminRunEntry implements AdminRunLauncher {
       manifest.tools = [...new Set(testCatalog.flatMap(skill => skill.tools))].map(toCapabilityReference).concat({ id: 'activate_skill', version: '1.0.0' })
     }
     manifest.budget = await this.budget.manifest(run, manifest.limits)
-    await this.dispatcher.submit(run, manifest, route)
+    // Skill 可声明 read_image：与员工运行一样按当前默认模型决定是否装配。
+    await this.dispatcher.submit(run, alignImageReading(manifest, route), route)
   }
 }

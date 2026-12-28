@@ -1,17 +1,14 @@
 import { inflateRawSync } from 'node:zlib'
 
 const maxZipEntries = 2_048
+const maxZipEntryBytes = 32 * 1024 * 1024
+const maxZipTotalBytes = 64 * 1024 * 1024
 
 /**
  * Bounded ZIP reader for OOXML: entry count, per-entry and total inflated size are capped.
  * Duplicate names and encrypted entries are refused (a duplicate would silently shadow a part).
  */
-export function readZip(bytes: Buffer, profile: 'office' | 'xlsx-upload' = 'office'): Map<string, Buffer> {
-  const entryMiB = profile === 'xlsx-upload' ? 64 : 32
-  const totalMiB = entryMiB * 2
-  const maxZipEntryBytes = entryMiB * 1024 * 1024
-  const maxZipTotalBytes = totalMiB * 1024 * 1024
-  const type = profile === 'xlsx-upload' ? 'Excel' : 'Office'
+export function readZip(bytes: Buffer): Map<string, Buffer> {
   const signature = 0x06054b50
   let eocdOffset = -1
   for (let index = bytes.length - 22; index >= Math.max(0, bytes.length - 65_557); index -= 1) {
@@ -36,15 +33,15 @@ export function readZip(bytes: Buffer, profile: 'office' | 'xlsx-upload' = 'offi
     const extraLength = bytes.readUInt16LE(offset + 30)
     const commentLength = bytes.readUInt16LE(offset + 32)
     const localOffset = bytes.readUInt32LE(offset + 42)
+    assertBufferRange(bytes, offset + 46, nameLength + extraLength + commentLength, 'ZIP_DIRECTORY_INVALID', 'Office 文件目录结构无效')
+    const name = bytes.subarray(offset + 46, offset + 46 + nameLength).toString('utf8')
     if (uncompressedSize > maxZipEntryBytes) {
-      throw zipError('ZIP_ENTRY_TOO_LARGE', `${type} 文件单个 ZIP 条目解压后超过 ${entryMiB} MB 限制`)
+      throw zipError('ZIP_ENTRY_TOO_LARGE', `文件内容过大：${partLabel(name)}展开后约 ${toMegabytes(uncompressedSize)} MB，上限 ${toMegabytes(maxZipEntryBytes)} MB`)
     }
     totalUncompressedBytes += uncompressedSize
     if (totalUncompressedBytes > maxZipTotalBytes) {
-      throw zipError('ZIP_TOTAL_SIZE_LIMIT_EXCEEDED', `${type} 文件 ZIP 条目累计解压后超过 ${totalMiB} MB 限制`)
+      throw zipError('ZIP_TOTAL_SIZE_LIMIT_EXCEEDED', `文件内容过大：全部内容展开后超过 ${toMegabytes(maxZipTotalBytes)} MB 上限`)
     }
-    assertBufferRange(bytes, offset + 46, nameLength + extraLength + commentLength, 'ZIP_DIRECTORY_INVALID', 'Office 文件目录结构无效')
-    const name = bytes.subarray(offset + 46, offset + 46 + nameLength).toString('utf8')
     if (flags & 0x1) throw zipError('ZIP_ENTRY_ENCRYPTED', `Office 文件条目已加密：${name}`)
     if (entries.has(name)) throw zipError('ZIP_DUPLICATE_ENTRY', `Office 文件条目重复：${name}`)
     assertBufferRange(bytes, localOffset, 30, 'ZIP_ENTRY_INVALID', `Office 文件条目无效：${name}`)
@@ -63,7 +60,7 @@ export function readZip(bytes: Buffer, profile: 'office' | 'xlsx-upload' = 'offi
         value = inflateRawSync(compressed, { maxOutputLength: maxZipEntryBytes })
       } catch (cause) {
         if (isOutputLimitExceeded(cause)) {
-          throw zipError('ZIP_ENTRY_TOO_LARGE', `${type} 文件条目解压后超过 ${entryMiB} MB 限制：${name}`)
+          throw zipError('ZIP_ENTRY_TOO_LARGE', `文件内容过大：${partLabel(name)}展开后超过 ${toMegabytes(maxZipEntryBytes)} MB 上限`)
         }
         throw zipError('ZIP_ENTRY_INVALID', `Office 文件条目无法解压：${name}`)
       }
@@ -75,6 +72,18 @@ export function readZip(bytes: Buffer, profile: 'office' | 'xlsx-upload' = 'offi
     offset += 46 + nameLength + extraLength + commentLength
   }
   return entries
+}
+
+/** 大小超限的提示直接给员工看：用工作表、正文等说法，不出现压缩包内部路径。 */
+function partLabel(name: string) {
+  if (/^xl\/worksheets\//i.test(name)) return '单个工作表'
+  if (/^word\/document\.xml$/i.test(name)) return '文档正文'
+  return '单项内容'
+}
+
+/** 向上取整：刚超过上限时不会显示成与上限相同。 */
+function toMegabytes(bytes: number) {
+  return Math.ceil(bytes / 1024 / 1024)
 }
 
 function zipError(code: string, message: string) {

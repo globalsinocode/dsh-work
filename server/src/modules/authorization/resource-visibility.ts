@@ -61,14 +61,6 @@ function grantMatchesUser(sql: Sql, alias: string, userId: string | PendingQuery
   return grantMatchesUserSql(sql, alias, userId)
 }
 
-/** 子查询：该员工可见的某类资源 ID。 */
-export function visibleResourceIdsSql(sql: Sql, type: VisibilityResourceType, userId: string) {
-  return sql`
-    select vg.resource_id from resource_visibility_grants vg
-     where vg.tenant_id = ${tenantId} and vg.resource_type = ${type} and ${grantMatchesUser(sql, 'vg', userId)}
-  `
-}
-
 /** SQL 条件：`resourceIdColumn`（如 a.id）对该员工可见。 */
 export function visibleToUserSql(sql: Sql, type: VisibilityResourceType, resourceIdColumn: string, userId: string) {
   return sql`exists (

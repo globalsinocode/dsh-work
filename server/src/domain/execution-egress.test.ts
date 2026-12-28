@@ -49,7 +49,7 @@ test('EG3：只有员工交互、定时与主动任务可以出站', () => {
   assert.equal(isEgressEligiblePurpose(undefined), true)
   assert.equal(isEgressEligiblePurpose('automation'), true)
   assert.equal(isEgressEligiblePurpose('agent-routine'), true)
-  for (const purpose of ['agent-release-trial', 'admin-assistant', 'admin-skill-test', 'session-summary', 'project-archive']) {
+  for (const purpose of ['agent-release-trial', 'admin-assistant', 'admin-skill-test', 'session-summary', 'group-auto-reply', 'project-archive']) {
     assert.equal(isEgressEligiblePurpose(purpose), false, purpose)
   }
 })

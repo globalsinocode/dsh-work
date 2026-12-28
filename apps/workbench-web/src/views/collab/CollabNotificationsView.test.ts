@@ -66,7 +66,7 @@ describe('CollabNotificationsView', () => {
     await items[0]!.trigger('click')
     await flushPromises()
     expect(workbenchApi.markNotificationRead).toHaveBeenCalledWith('n1')
-    expect(push).toHaveBeenCalledWith({ name: 'collab-group-chat', params: { id: 'w1' } })
+    expect(push).toHaveBeenCalledWith({ name: 'collab-group-chat', params: { id: 'w1' }, query: { message: 'm1' } })
   })
 
   it('shows the empty state', async () => {

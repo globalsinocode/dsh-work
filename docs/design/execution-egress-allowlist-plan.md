@@ -1,6 +1,6 @@
 # 执行容器出站白名单方案
 
-**状态：** 第 3 节 EG1～EG7 与管理端原型全部已确认；EG-S1（PR #281，迁移 `0175_execution_egress`）与 EG-S2（PR #282）均已实现，P1 Docker Desktop 用例与 P0 冒烟已验证；未验收：Linux Docker、P1 受控 DSH 中 `curl -T` 上传（含发布验证拒绝）与 P2 本机 Ferry 完整流程留证（见第 10 节与[架构总览第 10 节](../development/overview.md#未完成与未验收事项)）。<br>
+**状态：** 第 3 节 EG1～EG7 与管理端原型全部已确认；EG-S1（PR #281，迁移 `0175_execution_egress`）与 EG-S2（PR #282）均已实现，P1 Docker Desktop 用例与 P0 冒烟已验证；2026-12-25 结项，未实际验收：Linux Docker、P1 受控 DSH 中 `curl -T` 上传（含发布验证拒绝）与 P2 本机 Ferry 完整流程留证（见第 10 节与[架构总览第 10 节](../development/overview.md#未完成与未验收事项)）。<br>
 **更新日期：** 2026-12-13（同步 EG-S1/EG-S2 已实现状态与待验收项，清理已取消方案链接）；2026-12-10（原型确认：清单改称“出站白名单”；一个主机一个条目、可有多个端口，可编辑端口与备注；非平台管理员只读查看；运行详情的出站连接区块）；2026-12-09（按 PR #278 评审修改：执行镜像加 `curl`；EG6 改为新增只对之后启动的 Attempt 生效；令牌绑定 Attempt 网络；补宿主机访问、DNS 外带、放行判断与代理细节；EG3 写明项目空间可出站）；2026-12-09 首版<br>
 **依据：** 执行容器的启动参数（`server/src/modules/runtime/docker-execution-backend.ts` 的 `buildExecutionContainerArguments`，白名单为空或不符合 EG3 时为 `--network none`）、执行镜像（`deploy/execution-image/Dockerfile`）、读取网页的服务端复核（`web-fetch-check.ts`）；原外部业务应用接入方案的“发送员工身份”已由 [MCP 员工个人授权方案](mcp-user-authorization-plan.md) UA9 取消。<br>
 **关联：** [功能规则第 1 节](../development/feature-rules.md)“工作区容量与保留”“成果登记”、[架构总览第 9 节](../development/overview.md#9-身份安全与数据边界)。
@@ -155,4 +155,4 @@ Ferry 侧（在 Ferry 仓库完成，不属本方案）：给员工签发个人 
 | P1 受控 DSH | 真实 DSH 员工对话中 `bash` 经代理 `curl -T` 上传到假服务成功，发布验证中同一命令被拒，连接日志与运行详情一致 |
 | P2 本机真实验收 | 本机 Ferry：员工对话从模板到上传、发布、拿到访问地址 |
 
-Mock 或 P1 通过不能代替 P2；未完成 P2 前，总览须标注“未真实验收”。
+Mock 或 P1 通过不能代替 P2；P2 已于 2026-12-25 结项，未实际验收，总览按此标注。

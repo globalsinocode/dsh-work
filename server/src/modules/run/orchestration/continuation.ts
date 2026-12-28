@@ -1,3 +1,4 @@
+import { historyMessageSize, tailOf, type HistoryMessage } from '../../../domain/conversation-context.ts'
 import type { PostgresConversationRepository } from '../../workbench/application/postgres-conversation-repository.ts'
 
 /**
@@ -27,23 +28,24 @@ export const adminContinuationBounds: ContinuationBounds = { maxMessages: 12, ma
 
 export async function withContinuationOutputs(
   conversations: Pick<PostgresConversationRepository, 'getRunAssistantOutputs'>,
-  history: Array<{ role: 'user' | 'assistant'; content: string }>,
+  history: HistoryMessage[],
   runId: string,
-  prompt: string,
+  /** The Run's own user message; team Sessions carry its sender and time. */
+  question: HistoryMessage,
   bounds: ContinuationBounds = workbenchContinuationBounds,
-): Promise<{ history: Array<{ role: 'user' | 'assistant'; content: string }>; message: string }> {
+): Promise<{ history: HistoryMessage[]; message: string }> {
   const { maxMessages, maxChars } = bounds
   const outputs = (await conversations.getRunAssistantOutputs(runId)).filter(output => output.content.trim())
   // Index of the oldest entry that may be evicted.
   const evictFrom = bounds.keepFirst && history.length > 0 ? 1 : 0
-  // 没有部分输出时不追加问题：调用方会把 prompt 作为 input.message 单独发送，
+  // 没有部分输出时不追加问题：调用方会把问题作为 input.message 单独发送，
   // 追加会在上下文里重复同一句话。
   const merged = [...history]
   const questionIndex = outputs.length ? merged.length : -1
-  if (questionIndex >= 0) merged.push({ role: 'user' as const, content: prompt })
-  for (const output of outputs) merged.push({ role: 'assistant' as const, content: output.content })
+  if (questionIndex >= 0) merged.push(question)
+  merged.push(...outputs)
   let keptOutputs = outputs.length
-  let used = merged.reduce((total, entry) => total + entry.content.length, 0)
+  let used = merged.reduce((total, entry) => total + historyMessageSize(entry), 0)
   const overBudget = () => used > maxChars || merged.length > maxMessages
   // 淘汰顺序（P2-26）：
   // 1. 较早的部分回答——最新一条是续写的断点，必须保留；
@@ -51,26 +53,26 @@ export async function withContinuationOutputs(
   // 3. 最后截取最新部分回答的结尾。整段丢掉最新输出会让续写退回重新作答。
   const firstOutputIndex = questionIndex + 1
   while (overBudget() && keptOutputs > 1) {
-    used -= merged.splice(firstOutputIndex, 1)[0]!.content.length
+    used -= historyMessageSize(merged.splice(firstOutputIndex, 1)[0]!)
     keptOutputs -= 1
   }
   // 受保护的尾部：原始问题与最新部分回答（无部分输出时是最后一条历史）。
   const protectedTail = keptOutputs > 0 ? 2 : 1
   while (overBudget() && merged.length > evictFrom + protectedTail) {
-    used -= merged.splice(evictFrom, 1)[0]!.content.length
+    used -= historyMessageSize(merged.splice(evictFrom, 1)[0]!)
   }
   while (overBudget() && evictFrom > 0 && merged.length > protectedTail) {
-    used -= merged.splice(0, 1)[0]!.content.length
+    used -= historyMessageSize(merged.splice(0, 1)[0]!)
   }
   if (used > maxChars && merged.length) {
     const last = merged.at(-1)!
     const room = Math.max(0, maxChars - (used - last.content.length))
-    merged[merged.length - 1] = { ...last, content: last.content.slice(-room) }
+    merged[merged.length - 1] = { ...last, content: tailOf(last.content, room) }
   }
   return {
     history: merged.filter(entry => entry.content),
     message: keptOutputs > 0
       ? '上一次回答在输出中途被中断。请从已有内容的断点处继续完成回答，不要重复已输出的部分。'
-      : prompt,
+      : question.content,
   }
 }

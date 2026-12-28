@@ -9,6 +9,7 @@ import type {
   AutomationExecutionKind,
   AutomationExecutionRecord,
   AutomationInputTemplate,
+  AutomationPauseReason,
   AutomationRecord,
   AutomationSchedule,
   AutomationStatus,
@@ -59,6 +60,8 @@ interface AutomationRow {
   confirmedConfigRevision: string
   revision: number
   status: AutomationStatus
+  consecutiveDenials: number
+  pauseReason: AutomationPauseReason | null
   createdAt: Date
   updatedAt: Date
 }
@@ -96,6 +99,8 @@ const AUTOMATION_COLUMNS = `
   agent_automations.scope_ceiling as "scopeCeiling",
   agent_automations.confirmed_config_revision as "confirmedConfigRevision",
   agent_automations.revision, agent_automations.status,
+  agent_automations.consecutive_denials as "consecutiveDenials",
+  agent_automations.pause_reason as "pauseReason",
   agent_automations.created_at as "createdAt", agent_automations.updated_at as "updatedAt"
 `
 
@@ -306,7 +311,7 @@ export class PostgresAutomationRepository {
     return row ? this.getById(row.id) : null
   }
 
-  /** 启用/暂停/停用的条件状态迁移；附带字段在迁移成功时一并写入。 */
+  /** 启用/暂停/停用的条件状态迁移；附带字段在迁移成功时一并写入，连续拒绝次数与自动暂停原因清除。 */
   async transitionStatus(
     id: string,
     expected: AutomationStatus[],
@@ -320,6 +325,8 @@ export class PostgresAutomationRepository {
     const [row] = await this.database<AutomationRow[]>`
       update agent_automations set
         status = ${next},
+        consecutive_denials = 0,
+        pause_reason = null,
         scope_ceiling = case
           when ${fields?.scopeCeiling !== undefined}
           then ${this.database.json((fields?.scopeCeiling ?? {}) as unknown as JsonObject)}
@@ -337,6 +344,23 @@ export class PostgresAutomationRepository {
       returning id
     `
     return row ? this.getById(row.id) : null
+  }
+
+  /** 受理事务内（任务行已锁）记录连续拒绝次数；给出原因时同时自动暂停。 */
+  async recordDenials(
+    tx: DatabaseTransaction,
+    id: string,
+    denials: number,
+    pauseReason: AutomationPauseReason | null = null,
+  ): Promise<void> {
+    await tx`
+      update agent_automations set
+        consecutive_denials = ${denials},
+        status = case when ${pauseReason !== null} then 'paused' else status end,
+        pause_reason = ${pauseReason},
+        updated_at = now()
+      where tenant_id = ${tenantId} and id = ${id}
+    `
   }
 
   async findExecutionByTrigger(
@@ -415,6 +439,8 @@ export class PostgresAutomationRepository {
       admissionStatus: AutomationAdmissionStatus
       reasonCode?: string | null
       retryOfExecutionId?: string | null
+      /** 本次拒绝使任务自动暂停：只发一条暂停通知，不再另发“被跳过”。 */
+      autoPaused?: boolean
     },
   ): Promise<AutomationExecutionRecord | null> {
     const [row] = await tx<ExecutionRow[]>`
@@ -437,7 +463,9 @@ export class PostgresAutomationRepository {
     if (!row) return null
     const execution = mapExecution(row)
     if (input.admissionStatus === 'skipped') {
-      if (input.kind === 'missed') {
+      if (input.autoPaused) {
+        await recordAutomationOutcomeNotification(tx, { executionId: execution.id }, 'paused')
+      } else if (input.kind === 'missed') {
         await recordAutomationOutcomeNotification(tx, { executionId: execution.id }, 'missed')
       } else if (input.kind === 'scheduled' && NOTIFIED_SKIP_REASONS.has(input.reasonCode ?? '')) {
         await recordAutomationOutcomeNotification(tx, { executionId: execution.id }, 'skipped')
@@ -585,6 +613,10 @@ export class PostgresAutomationRepository {
          and not exists (
            select 1 from automation_executions x
             where x.tenant_id = e.tenant_id and x.retry_of_execution_id = e.id)
+         and not exists (
+           select 1 from automation_executions x join runs xr on xr.tenant_id = x.tenant_id and xr.id = x.run_id
+            where x.tenant_id = e.tenant_id and x.automation_id = e.automation_id
+              and x.created_at > e.created_at and xr.status = 'succeeded')
        order by e.created_at asc
     `
     return rows.map(mapExecution)

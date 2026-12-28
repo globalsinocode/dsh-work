@@ -1,9 +1,11 @@
 import { InputTextBudget } from '../../domain/input-text-budget.ts'
 import { normalizeSkillTestScenario } from '../../domain/skill-test-scenario.ts'
+import { carriesGlobalRules, globalRuleLimits, platformRulesSha256, ruleLength } from '../../domain/agent-global-rules.ts'
 import { MODEL_KEY_PATTERN } from '../../domain/model-key.ts'
 import { MAX_SKILL_FILES, MAX_SKILL_BYTES } from '../../domain/skill-package-limits.ts'
 import { SKILL_ARTIFACT_REF_PATTERN } from '../../domain/skill-artifact-ref.ts'
 import { isBuiltinSkillReference } from '../../domain/builtin-skill-ref.ts'
+import { quotedMessageMaxChars } from '../../domain/conversation-context.ts'
 import { canonicalJson, sha256 } from './canonical-json.ts'
 import { isValidTimezone } from '../../domain/execution-time.ts'
 import { isSafeResumeWorkspacePath } from './resume-workspace-path.ts'
@@ -22,13 +24,24 @@ const RESUME_FIELDS = new Set(['strategy', 'checkpoint_id', 'checkpoint_digest',
 const ARTIFACT_REF_PATTERN = SKILL_ARTIFACT_REF_PATTERN
 const SKILL_FIELDS = new Set(['id', 'name', 'description', 'version', 'instructions', 'artifact_ref', 'instructions_sha256', 'dependencies', 'disable_model_invocation', 'files'])
 const SKILL_FILE_FIELDS = new Set(['path', 'content', 'sha256', 'size'])
+const HISTORY_FIELDS = new Set(['role', 'sender', 'sent_at', 'content'])
+const QUOTED_MESSAGE_FIELDS = new Set(['role', 'sender', 'sent_at', 'content', 'truncated'])
+const GROUP_CONTEXT_FIELDS = new Set(['name', 'asker', 'members', 'agents', 'self', 'answered_by'])
 const PROJECT_BRIEF_FIELDS = new Set(['version_id', 'version_no', 'content', 'content_sha256', 'due_date'])
+
+function isUtcTimestamp(value: unknown): boolean {
+  return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/.test(value) && Number.isFinite(Date.parse(value))
+}
+
+function isName(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0
+}
 
 function assertId(name: string, value: string): void {
   if (typeof value !== 'string' || !ID_PATTERN.test(value)) throw new TypeError(`${name} is invalid`)
 }
 
-const MODEL_ROUTE_FIELDS = new Set(['route_id', 'route_key', 'provider_key', 'provider_type', 'model_key', 'base_url', 'credential_ref_id', 'trust_level'])
+const MODEL_ROUTE_FIELDS = new Set(['route_id', 'route_key', 'provider_key', 'provider_type', 'model_key', 'base_url', 'credential_ref_id', 'trust_level', 'image_input'])
 const PROVIDER_KEY_PATTERN = /^[a-z][a-z0-9-]{2,47}$/
 
 /** 模型路由方案 4.2：路由快照的内容校验；结构由 Schema 约束，这里保证生成 patch 与网关转发时安全。 */
@@ -53,6 +66,7 @@ function assertModelRoute(route: NonNullable<RuntimeManifest['model_route']>, ro
   }
   assertId('model_route.credential_ref_id', route.credential_ref_id)
   if (route.trust_level !== 'internal' && route.trust_level !== 'external') throw new TypeError('model_route.trust_level is invalid')
+  if (route.image_input !== undefined && route.image_input !== true) throw new TypeError('model_route.image_input is invalid')
 }
 
 export function compileRuntimeManifest(input: RuntimeManifest): CompiledRuntimeManifest {
@@ -189,7 +203,7 @@ export function compileRuntimeManifest(input: RuntimeManifest): CompiledRuntimeM
       for (const key of Object.keys(item)) {
         if (!['tool', 'reason'].includes(key)) throw new TypeError(`unavailable_tools contains unsupported field: ${key}`)
       }
-      const expectedReason = { web_search: 'model_route_unsupported', web_fetch: 'proxy_configured' }[item.tool as string]
+      const expectedReason = { web_search: 'model_route_unsupported', web_fetch: 'proxy_configured', read_image: 'model_route_unsupported' }[item.tool as string]
       if (!expectedReason) throw new TypeError('unavailable_tools.tool is invalid')
       if (item.reason !== expectedReason) throw new TypeError('unavailable_tools.reason is invalid')
       if (toolIds.has(item.tool)) throw new TypeError(`Tool is both unavailable and assembled: ${item.tool}`)
@@ -202,6 +216,26 @@ export function compileRuntimeManifest(input: RuntimeManifest): CompiledRuntimeM
   const history = input.input.conversation_history ?? []
   if (history.length > 500 || history.some(message => !['user', 'assistant'].includes(message.role) || typeof message.content !== 'string') || history.reduce((size, message) => size + message.content.length, 0) > 64_000) {
     throw new TypeError('conversation_history exceeds the bounded conversation context')
+  }
+  if (history.some(message => Object.keys(message).some(key => !HISTORY_FIELDS.has(key))
+    || (message.sender !== undefined && !isName(message.sender))
+    || (message.sent_at !== undefined && !isUtcTimestamp(message.sent_at)))) {
+    throw new TypeError('conversation_history sender or sent_at is invalid')
+  }
+  const quoted = input.input.quoted_message
+  if (quoted !== undefined) {
+    if (!input.group_context) throw new TypeError('quoted_message requires group_context')
+    if (!quoted || typeof quoted !== 'object' || ('unavailable' in quoted
+      ? quoted.unavailable !== true || Object.keys(quoted).length !== 1
+      : Object.keys(quoted).some(key => !QUOTED_MESSAGE_FIELDS.has(key))
+        || !['user', 'assistant'].includes(quoted.role) || !isName(quoted.sender) || !isUtcTimestamp(quoted.sent_at)
+        || !isName(quoted.content) || quoted.content.length > quotedMessageMaxChars
+        || (quoted.truncated !== undefined && quoted.truncated !== true))) throw new TypeError('quoted_message is invalid')
+  }
+  const unavailableFiles = input.input.unavailable_files
+  if (unavailableFiles !== undefined) {
+    if (!input.group_context) throw new TypeError('unavailable_files requires group_context')
+    if (!Array.isArray(unavailableFiles) || !unavailableFiles.length || !unavailableFiles.every(isName)) throw new TypeError('unavailable_files is invalid')
   }
   const summary = input.input.conversation_summary
   if (summary !== undefined) {
@@ -243,6 +277,11 @@ export function compileRuntimeManifest(input: RuntimeManifest): CompiledRuntimeM
       || input.input.file_mounts.length || history.length || summary !== undefined) {
       throw new TypeError('session-summary runs carry no Agent, Workspace, Session, tools, files or history')
     }
+  }
+  if (input.purpose === 'group-auto-reply'
+    && (!input.agent_version_id || !input.workspace_id || input.session_id !== null
+      || input.tools.length || input.skills.length || input.mcp_connections?.length || input.input.file_mounts.length || history.length)) {
+    throw new TypeError('group-auto-reply runs need an Agent and Workspace and carry no Session, tools, Skills, files or history')
   }
   if (input.input.message.trim().length === 0) throw new TypeError('input.message must not be blank')
   if (input.resume !== undefined) {
@@ -346,6 +385,9 @@ export function compileRuntimeManifest(input: RuntimeManifest): CompiledRuntimeM
   if (input.knowledge_truncated !== undefined && typeof input.knowledge_truncated !== 'boolean') {
     throw new TypeError('knowledge_truncated must be a boolean')
   }
+  if (input.knowledge_group_paused !== undefined && (input.knowledge_group_paused !== true || !input.group_context)) {
+    throw new TypeError('knowledge_group_paused is invalid')
+  }
 
   if ((input.memory_context?.length ?? 0) > 3) throw new RangeError('memory_context must contain at most 3 memories')
   const memoryVersions = new Set<string>()
@@ -361,6 +403,30 @@ export function compileRuntimeManifest(input: RuntimeManifest): CompiledRuntimeM
     if (!memory.excerpt.trim() || memory.excerpt.length > 4000) throw new TypeError('memory excerpt is invalid')
   }
 
+  if (input.project_task_thread !== undefined && input.project_task_thread !== true) throw new TypeError('project_task_thread is invalid')
+  if (input.group_context !== undefined) {
+    const group = input.group_context
+    if (!group || typeof group !== 'object' || Object.keys(group).some(key => !GROUP_CONTEXT_FIELDS.has(key))
+      || !isName(group.name) || !isName(group.asker) || !isName(group.self)
+      || (group.answered_by !== undefined && !isName(group.answered_by))
+      || !Array.isArray(group.members) || !group.members.every(isName)
+      || !Array.isArray(group.agents) || !group.agents.every(isName)) throw new TypeError('group_context is invalid')
+  }
+  if (input.platform_rules !== undefined) {
+    const rules = input.platform_rules
+    if (!carriesGlobalRules(input.purpose)) throw new TypeError('platform_rules is not allowed for this purpose')
+    if (!rules || typeof rules !== 'object' || Object.keys(rules).some(key => !['revision', 'sha256', 'items'].includes(key))
+      || !Number.isInteger(rules.revision) || rules.revision < 1
+      || !Array.isArray(rules.items) || !rules.items.length || rules.items.length > globalRuleLimits.count) throw new TypeError('platform_rules is invalid')
+    for (const item of rules.items) {
+      if (!item || Object.keys(item).some(key => key !== 'id' && key !== 'content')) throw new TypeError('platform_rules item has unknown fields')
+      assertId('platform_rules.items[].id', item.id)
+      if (!isName(item.content) || ruleLength(item.content) > globalRuleLimits.content) throw new TypeError('platform_rules item content is invalid')
+    }
+    if (new Set(rules.items.map(item => item.id)).size !== rules.items.length) throw new TypeError('platform_rules contains duplicate rules')
+    if (rules.items.reduce((sum, item) => sum + ruleLength(item.content), 0) > globalRuleLimits.enabledTotal) throw new TypeError('platform_rules is too long')
+    if (rules.sha256 !== platformRulesSha256(rules.items)) throw new TypeError('platform_rules sha256 does not match items')
+  }
   if (input.project_context !== undefined) {
     const context = input.project_context
     if (!context || typeof context !== 'object' || Object.keys(context).some(key => key !== 'brief')

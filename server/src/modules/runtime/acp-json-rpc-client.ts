@@ -1,4 +1,4 @@
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { StringDecoder } from 'node:string_decoder'
 
 import { redactSensitiveText } from '../../security/safe-observability.ts'
@@ -182,6 +182,10 @@ export class AcpJsonRpcClient {
       stdio: ['pipe', 'pipe', 'pipe'],
     })
 
+    // 必须最先监听：进程起不来时（描述符用尽、程序或目录不存在）只有 error 事件，没有监听就会让整个后端退出。
+    this.process.on('error', (error) => { this.failPending(error) })
+    // 只有描述符用尽（进程或整机）时连管道都没有建立；错误码随后才由 error 事件给出，这里直接写明。
+    if (!(this.process as ChildProcess).stdout) throw new AcpProtocolError('ACP process could not be started: too many open files (EMFILE/ENFILE)')
     this.process.stdout.on('data', (chunk: Buffer) => { this.consume(chunk) })
     this.process.stderr.on('data', (chunk: Buffer) => {
       const diagnostic = chunk.toString('utf8').trim()
@@ -194,9 +198,17 @@ export class AcpJsonRpcClient {
       if (this.stderrLine.trim()) this.handlers.onDiagnosticLine(this.stderrLine)
       this.stderrLine = ''
     })
-    this.process.on('error', (error) => { this.failPending(error) })
+    // 写给刚死掉的 Worker 时，流会另发一次 error 事件；没有监听就成为未捕获的异常，让整个后端退出。
+    // 失败已由每次写入的回调交给调用方。
+    this.process.stdin.on('error', () => undefined)
     this.streamsClosed = new Promise(resolve => { this.process.once('close', () => { resolve() }) })
     this.exitPromise = new Promise(resolve => {
+      // 没有启动起来的进程不会有 exit 事件，关闭时不能等它。
+      this.process.once('error', () => {
+        if (this.process.pid !== undefined) return
+        this.exited = true
+        resolve({ code: null, signal: null })
+      })
       this.process.once('exit', (code, signal) => {
         this.exited = true
         const suffix = this.decoder.end()
@@ -355,7 +367,8 @@ export class AcpJsonRpcClient {
   private handle(message: JsonRpcMessage): void {
     if ('method' in message) {
       if ('id' in message) {
-        void this.handleAgentRequest(message)
+        // 答复写不出去只会是 Worker 已关闭：没有人在等这个答复了。
+        void this.handleAgentRequest(message).catch(() => undefined)
         return
       }
       if (message.method === 'session/update') {

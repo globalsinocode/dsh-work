@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { describe, it } from 'node:test'
 import Ajv2020Module from 'ajv/dist/2020.js'
 import { MAX_SKILL_BYTES } from '../../domain/skill-package-limits.ts'
+import { platformRulesSha256 } from '../../domain/agent-global-rules.ts'
 import { compileRuntimeManifest } from './manifest-compiler.ts'
 import { MODEL_KEY_PATTERN } from '../../domain/model-key.ts'
 import { canonicalJson } from './canonical-json.ts'
@@ -156,6 +157,15 @@ describe('Runtime Manifest Schema / compiler boundary', () => {
     const withTools = structuredClone(summaryRun)
     withTools.tools = [{ id: 'read', version: '1.0.0' }]
     assert.throws(() => compileRuntimeManifest(withTools), /session-summary runs carry no Agent/)
+    // GC-S5：自动回复带空间与群助手的版本，但没有会话、工具、文件和历史。
+    const autoReply = baseManifest()
+    autoReply.purpose = 'group-auto-reply'
+    autoReply.session_id = null
+    autoReply.skills = []
+    autoReply.tools = []
+    assertBothAccept(autoReply, 'group-auto-reply run')
+    autoReply.tools = [{ id: 'read', version: '1.0.0' }]
+    assert.throws(() => compileRuntimeManifest(autoReply), /group-auto-reply/)
     const strayTarget = baseManifest()
     strayTarget.summary_target = { session_id: 's', covered_through_message_id: 'm' }
     assert.throws(() => compileRuntimeManifest(strayTarget), /summary_target is required for and only allowed/)
@@ -511,6 +521,25 @@ describe('Runtime Manifest Schema / compiler boundary', () => {
     assert.throws(() => compileRuntimeManifest(mismatched), /unavailable_tools.reason is invalid/)
   })
 
+  it('记录默认模型不能看图时未装配的读取图片；image_input 只接受 true', () => {
+    const unavailable = baseManifest()
+    unavailable.tools = unavailable.tools.filter(tool => tool.id !== 'read_image')
+    unavailable.unavailable_tools = [{ tool: 'read_image', reason: 'model_route_unsupported' }]
+    assertBothAccept(unavailable, 'unavailable read_image')
+    unavailable.tools.push({ id: 'read_image', version: '1.0.0' })
+    assert.throws(() => compileRuntimeManifest(unavailable), /both unavailable and assembled: read_image/)
+    const route = {
+      route_id: 'route-default', route_key: 'default', provider_key: 'acme-llm', provider_type: 'openai-completions' as const,
+      model_key: 'acme-vision', base_url: 'https://llm.acme.example/v1', credential_ref_id: 'credential-acme', trust_level: 'external' as const,
+    }
+    const vision = baseManifest()
+    vision.model_route_id = route.route_id
+    vision.model_route = { ...route, image_input: true }
+    assertBothAccept(vision, 'image input route')
+    vision.model_route = { ...route, image_input: false as never }
+    assert.throws(() => compileRuntimeManifest(vision), /model_route.image_input is invalid/)
+  })
+
   it('pins model requirements and rejects unknown, repeated or malformed declarations', () => {
     assertBothAccept({ ...baseManifest(), model_requirements: ['long-context', 'structured-output'] }, 'declared requirements')
     assertBothAccept({ ...baseManifest(), model_requirements: [] }, 'no extra requirements')
@@ -585,6 +614,27 @@ describe('Runtime Manifest Schema / compiler boundary', () => {
     } as RuntimeManifest, /contentDigest/, 'invalid memory digest')
   })
 
+  it('全局规则：结构、上限、适用的运行目的与摘要', () => {
+    const items = [{ id: 'agent-rule-1', content: '对外文字用公司全称。' }, { id: 'agent-rule-2', content: '😀'.repeat(2000) }]
+    const rules = (value: typeof items) => ({ revision: 2, sha256: platformRulesSha256(value), items: value })
+    const manifest = { ...baseManifest(), platform_rules: rules(items) }
+    assertBothAccept(manifest, 'platform rules')
+    const invalid = (platform_rules: unknown, label: string) => assertBothReject({ ...manifest, platform_rules } as RuntimeManifest, /platform_rules/, label)
+    invalid(rules([]), 'no rules')
+    invalid({ ...rules(items), revision: 0 }, 'revision')
+    invalid({ ...rules(items), extra: true }, 'unknown field')
+    invalid(rules([{ id: 'agent-rule-1', content: '字'.repeat(2001) }]), 'rule too long')
+    invalid(rules([{ id: 'agent-rule-1', content: ' ' }]), 'blank rule')
+    invalid(rules([{ ...items[0]!, name: '名称' } as typeof items[number]]), 'rule name must not be sent')
+    // 摘要、合计字数、重复与运行目的由编译器检查。
+    const compile = (value: Partial<RuntimeManifest>) => () => compileRuntimeManifest({ ...manifest, ...value })
+    assert.throws(compile({ platform_rules: { ...rules(items), sha256: 'a'.repeat(64) } }), /sha256/)
+    assert.throws(compile({ platform_rules: rules([items[0]!, items[0]!]) }), /duplicate/)
+    assert.throws(compile({ platform_rules: rules([...items, { id: 'agent-rule-3', content: '字'.repeat(2000) }]) }), /too long/)
+    assert.throws(compile({ purpose: 'admin-assistant' }), /not allowed/)
+    assert.doesNotThrow(compile({ purpose: 'automation' }))
+  })
+
   it('项目空间 S1 pins the project brief version with a matching digest', () => {
     const manifest = baseManifest()
     const content = '目标：本季度把华东区缺货率降到 3% 以下。'
@@ -600,6 +650,84 @@ describe('Runtime Manifest Schema / compiler boundary', () => {
       ...manifest,
       project_context: { brief: { ...manifest.project_context.brief!, extra: true } },
     } as unknown as RuntimeManifest, /project_context|brief/, 'unknown brief field')
+  })
+
+  it('GC-S1 历史消息可带 sender 与 sent_at，个人对话可以没有', () => {
+    const withHistory = (message: Record<string, unknown>) => ({
+      ...baseManifest(),
+      input: { message: 'summarize inventory', file_mounts: [], conversation_history: [{ role: 'user', content: '供应商说明天发货', ...message }] },
+    }) as unknown as RuntimeManifest
+    assertBothAccept(withHistory({}), 'history without sender')
+    assertBothAccept(withHistory({ sender: '周启明', sent_at: '2026-12-25T16:30:00.000Z' }), 'history with sender and time')
+    assertBothReject(withHistory({ sender: ' ' }), /sender or sent_at/, 'blank sender')
+    assertBothReject(withHistory({ sent_at: '昨天' }), /sender or sent_at/, 'invalid time')
+    assertBothReject(withHistory({ sent_at: '2026-12-26 00:30' }), /sender or sent_at/, 'local time without zone')
+    assertBothReject(withHistory({ department: '采购部' }), /sender or sent_at/, 'unknown history field')
+  })
+
+  it('GC-S1 group_context 只接受群名、发问人、成员与当前 Agent 的名称', () => {
+    const group = { name: '华东到货跟踪', asker: '林岚', members: ['林岚', '周启明'], agents: ['采购助手'], self: '采购助手' }
+    const withGroup = (context: unknown) => ({ ...baseManifest(), group_context: context }) as unknown as RuntimeManifest
+    assertBothAccept(withGroup(group), 'group context')
+    assertBothReject(withGroup({ ...group, asker: '' }), /group_context/, 'blank asker')
+    assertBothReject(withGroup({ ...group, members: ['林岚', ' '] }), /group_context/, 'blank member')
+    assertBothReject(withGroup({ ...group, self: undefined }), /group_context/, 'missing self')
+    assertBothReject(withGroup({ ...group, departments: ['采购部'] }), /group_context/, 'only names are carried')
+  })
+
+  it('GC-S2 quoted_message 只随群组出现，最多 4000 字；原文不可用时不带其他字段', () => {
+    const group = { name: '华东到货跟踪', asker: '林岚', members: ['林岚', '周启明'], agents: ['采购助手'], self: '采购助手' }
+    const quoted = { role: 'user', sender: '周启明', sent_at: '2026-12-26T06:05:00.000Z', content: '报价 12.5 元' }
+    const withQuote = (value: unknown) => {
+      const manifest = { ...baseManifest(), group_context: group }
+      return { ...manifest, input: { ...manifest.input, quoted_message: value } } as unknown as RuntimeManifest
+    }
+    assertBothAccept(withQuote(quoted), 'quoted message')
+    assertBothAccept(withQuote({ ...quoted, role: 'assistant', content: '长'.repeat(4000), truncated: true }), 'truncated quote')
+    assertBothAccept(withQuote({ unavailable: true }), 'unavailable quote')
+    assertBothReject(withQuote({ ...quoted, content: '长'.repeat(4001) }), /quoted_message/, 'too long')
+    assertBothReject(withQuote({ ...quoted, content: ' ' }), /quoted_message/, 'blank content')
+    assertBothReject(withQuote({ ...quoted, sender: '' }), /quoted_message/, 'blank sender')
+    assertBothReject(withQuote({ ...quoted, sent_at: '昨天' }), /quoted_message/, 'invalid time')
+    assertBothReject(withQuote({ ...quoted, truncated: false }), /quoted_message/, 'truncated only true')
+    assertBothReject(withQuote({ ...quoted, message_id: 'm-1' }), /quoted_message/, 'unknown field')
+    assertBothReject(withQuote({ unavailable: true, content: '原文' }), /quoted_message/, 'unavailable with content')
+    const { group_context: _group, ...personal } = withQuote(quoted)
+    assert.throws(() => compileRuntimeManifest(personal as RuntimeManifest), /quoted_message requires group_context/)
+  })
+
+  it('GC-S3 answered_by 是一个名称；unavailable_files 是非空的文件名列表，只随群组出现', () => {
+    const group = { name: '华东到货跟踪', asker: '林岚', members: ['林岚', '周启明'], agents: ['采购助手'], self: '采购助手' }
+    const withAnswer = (answeredBy: unknown, files?: unknown) => {
+      const manifest = baseManifest()
+      return {
+        ...manifest, group_context: { ...group, answered_by: answeredBy },
+        input: { ...manifest.input, ...(files === undefined ? {} : { unavailable_files: files }) },
+      } as unknown as RuntimeManifest
+    }
+    assertBothAccept(withAnswer('周启明'), 'answered by a colleague')
+    assertBothAccept(withAnswer('周启明', ['报价.pdf']), 'unavailable files')
+    assertBothReject(withAnswer(' '), /group_context/, 'blank answerer')
+    assertBothReject(withAnswer(1), /group_context/, 'answerer is not a name')
+    assertBothReject(withAnswer('周启明', []), /unavailable_files/, 'empty list')
+    assertBothReject(withAnswer('周启明', ['报价.pdf', ' ']), /unavailable_files/, 'blank file name')
+    assertBothReject(withAnswer('周启明', '报价.pdf'), /unavailable_files/, 'not a list')
+    const { group_context: _group, ...personal } = withAnswer('周启明', ['报价.pdf'])
+    assert.throws(() => compileRuntimeManifest(personal as RuntimeManifest), /unavailable_files requires group_context/)
+  })
+
+  it('GC-S4 knowledge_group_paused 只接受 true，只随群组出现', () => {
+    const group = { name: '华东到货跟踪', asker: '林岚', members: ['林岚'], agents: ['群助手'], self: '群助手' }
+    const paused = (value: unknown) => ({ ...baseManifest(), group_context: group, knowledge_group_paused: value }) as unknown as RuntimeManifest
+    assertBothAccept(paused(true), 'some group knowledge bases are paused')
+    assertBothReject(paused(false), /knowledge_group_paused/, 'only true')
+    const { group_context: _group, ...personal } = paused(true)
+    assert.throws(() => compileRuntimeManifest(personal as RuntimeManifest), /knowledge_group_paused/)
+  })
+
+  it('project_task_thread 只接受 true', () => {
+    assertBothAccept({ ...baseManifest(), project_task_thread: true }, 'project task thread')
+    assertBothReject({ ...baseManifest(), project_task_thread: false } as unknown as RuntimeManifest, /project_task_thread/, 'false marker')
   })
 
   it('项目档案已删除：project_context 只接受项目简报', () => {

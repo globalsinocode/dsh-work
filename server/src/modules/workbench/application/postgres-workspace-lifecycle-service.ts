@@ -8,6 +8,7 @@ import {
   activityTransitionToken,
   recordWorkspaceActivity,
 } from './workspace-activity-writer.ts'
+import { cancelGroupAutoReplies } from './postgres-group-auto-reply-service.ts'
 import { workspaceStateConflict } from './workspace-state-conflict-error.ts'
 import { invalidRequest } from '../../../domain/request-errors.ts'
 
@@ -106,6 +107,8 @@ export class PostgresWorkspaceLifecycleService {
           )
         }
       }
+
+      if (target === 'archived') await cancelGroupAutoReplies(transaction, workspaceId)
 
       const archivedAt = target === 'archived' ? new Date() : null
       await transaction`

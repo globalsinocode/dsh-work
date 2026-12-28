@@ -27,6 +27,7 @@ import {
   Lock,
   Checked,
   Promotion,
+  Stamp,
 } from '@element-plus/icons-vue'
 
 import { AppLogo } from '@dsh-work/ui-core'
@@ -81,6 +82,7 @@ const navigationGroups: Array<{ label: string; items: NavigationItem[] }> = [
     label: 'Agent 治理',
     items: [
       { label: 'Agent 管理', path: '/agents', icon: Grid, permission: 'agent' },
+      { label: '全局规则', path: '/global-rules', icon: Stamp, permission: 'agent' },
       { label: 'Skill 管理', path: '/skills', icon: Collection, permission: 'skill' },
       { label: 'MCP 连接器', path: '/connectors', icon: Connection, permission: 'connector' },
       { label: '调用对账', path: '/mcp-reconciliation', icon: Checked, permission: 'connector' },

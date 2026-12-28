@@ -33,6 +33,8 @@ export type BuiltinToolAssembly =
    * 团队空间、定时与主动任务、发布试运行与管理运行不装配，Skill 不能声明。
    */
   | 'personal-conversation'
+  /** 员工发起的对话（功能规则 2.5）：个人对话与群聊；任务对话、定时执行等与上一项一样不装配，Skill 不能声明。 */
+  | 'employee-conversation'
 
 export interface BuiltinTool {
   name: string
@@ -52,7 +54,7 @@ const colleaguesOnly = '只涉及发起员工本人当前可用的 AI 同事，�
 const skillCreationOnly = 'Agent 版本开启“可创建 Skill”时装配，仅个人对话'
 const knowledgeOnly = '仅个人对话，执行前检索成功时装配；只检索会话所选且员工当前可见的知识库'
 const planningOnly = 'Agent 版本开启“复杂任务先出计划”时装配，仅个人对话'
-const askUserOnly = 'Agent 版本开启“可向员工提问”时装配，仅个人对话'
+const askUserOnly = 'Agent 版本开启“可向员工提问”时装配，仅个人对话与群聊'
 const appDeveloperOnly = '仅应用开发专家，仅本人可见'
 
 export const builtinTools: readonly BuiltinTool[] = [
@@ -89,10 +91,13 @@ export const builtinTools: readonly BuiltinTool[] = [
   { name: 'knowledge_search', label: '检索企业知识库', source: 'platform', effect: 'read', risk: 'low', assembly: 'personal-conversation', constraints: [knowledgeOnly, '每次回答最多 6 次，只读'] },
   { name: 'skill_draft_save', label: '保存 Skill 草稿', source: 'platform', effect: 'write', risk: 'low', assembly: 'personal-conversation', constraints: [skillCreationOnly, '只保存草稿，提交审核由员工决定', '按 Skill 包规则校验，不覆盖已有 Skill'] },
   { name: 'propose_plan', label: '提出执行计划', source: 'platform', effect: 'write', risk: 'low', assembly: 'personal-conversation', constraints: [planningOnly, '2～10 步，提出后结束本轮', '员工确认或修改意见作为下一条消息发出'] },
-  { name: 'ask_user', label: '向员工提问', source: 'platform', effect: 'write', risk: 'low', assembly: 'personal-conversation', constraints: [askUserOnly, '每次 1～3 个问题，提问后结束本轮', '员工的回答作为下一条消息发出'] },
+  { name: 'ask_user', label: '向员工提问', source: 'platform', effect: 'write', risk: 'low', assembly: 'employee-conversation', constraints: [askUserOnly, '每次 1～3 个问题，提问后结束本轮', '员工的回答作为下一条消息发出'] },
   { name: 'app_shortcut_save', label: '收录个人应用入口', source: 'platform', effect: 'write', risk: 'low', assembly: 'personal-conversation', constraints: [appDeveloperOnly, '仅个人对话，只写入发起员工本人的应用目录', '按应用名去重更新，仅接受合法 HTTP/HTTPS 网址'] },
   { name: 'app_shortcut_remove', label: '移除个人应用入口', source: 'platform', effect: 'write', risk: 'low', assembly: 'personal-conversation', constraints: [appDeveloperOnly, '仅个人对话，只移除发起员工本人的应用目录入口'] },
 ]
+
+/** 只在员工发起的对话中由平台装配，Skill 不能声明。 */
+const conversationAssemblies: ReadonlySet<BuiltinTool['assembly']> = new Set(['personal-conversation', 'employee-conversation'])
 
 const byName = new Map(builtinTools.map(tool => [tool.name, tool]))
 
@@ -163,11 +168,20 @@ export function projectTaskMarkDoneToolNames(input: {
   return input.mode === 'read-write' && input.thread?.manual && input.thread.status !== 'done' ? ['project_task_mark_done'] : []
 }
 
-/** 推荐工具（功能规则 2.4）：Agent 版本开启且是个人对话中员工发起的交互运行时装配。 */
+/** 内置群助手 ID（迁移 0172 预置时叫规划助手，0194 改名）：不进入 AI 同事目录，只作为项目空间的 Agent 成员。 */
+export const GROUP_ASSISTANT_AGENT_ID = 'agent-project-planner'
+
+/**
+ * 推荐工具（功能规则 2.4）：Agent 版本开启，且是员工在个人对话中发起的交互运行时装配；群聊中只给群助手装配
+ * （GC-S4），任务对话不装配。
+ */
 export const agentRecommendationToolNamesList = ['list_colleague_agents', 'recommend_agents'] as const
 
-export function agentRecommendationToolNames(input: { enabled: boolean; personalConversation: boolean }): string[] {
-  return input.enabled && input.personalConversation ? [...agentRecommendationToolNamesList] : []
+export function agentRecommendationToolNames(input: {
+  enabled: boolean; personalConversation: boolean; groupDiscussion: boolean; agentId?: string
+}): string[] {
+  const allowed = input.personalConversation || (input.groupDiscussion && input.agentId === GROUP_ASSISTANT_AGENT_ID)
+  return input.enabled && allowed ? [...agentRecommendationToolNamesList] : []
 }
 
 /** 计划工具（功能规则 2.6）：Agent 版本开启且是个人对话中员工发起的交互运行时装配。 */
@@ -177,11 +191,11 @@ export function proposePlanToolNames(input: { enabled: boolean; personalConversa
   return input.enabled && input.personalConversation ? [proposePlanToolName] : []
 }
 
-/** 提问工具（功能规则 2.5）：Agent 版本开启且是个人对话中员工发起的交互运行时装配。 */
+/** 提问工具（功能规则 2.5）：Agent 版本开启，且是员工在个人对话或群聊中发起的交互运行时装配；任务对话不装配。 */
 export const askUserToolName = 'ask_user'
 
-export function askUserToolNames(input: { enabled: boolean; personalConversation: boolean }): string[] {
-  return input.enabled && input.personalConversation ? [askUserToolName] : []
+export function askUserToolNames(input: { enabled: boolean; personalConversation: boolean; groupDiscussion: boolean }): string[] {
+  return input.enabled && (input.personalConversation || input.groupDiscussion) ? [askUserToolName] : []
 }
 
 /**
@@ -211,13 +225,13 @@ export function appShortcutToolNames(input: { agentId?: string; personalConversa
 }
 
 /**
- * 知识检索工具（功能规则第 11 节，KO9）：个人对话中、执行前检索结果为 ok（会话添加了可见知识库，
+ * 知识检索工具（功能规则第 11 节，KO9）：个人对话或群聊中、执行前检索结果为 ok（添加了可检索的知识库，
  * 员工与 Agent 都具备查看级别，连接可用）时装配。不需要 Agent 版本开关（KS2）。
  */
 export const knowledgeSearchToolName = 'knowledge_search'
 
-export function knowledgeSearchToolNames(input: { personalConversation: boolean; knowledgeStatus: string | undefined }): string[] {
-  return input.personalConversation && input.knowledgeStatus === 'ok' ? [knowledgeSearchToolName] : []
+export function knowledgeSearchToolNames(input: { personalConversation: boolean; groupDiscussion: boolean; knowledgeStatus: string | undefined }): string[] {
+  return (input.personalConversation || input.groupDiscussion) && input.knowledgeStatus === 'ok' ? [knowledgeSearchToolName] : []
 }
 
 /**
@@ -254,7 +268,7 @@ export function unavailableSkillTools(references: readonly string[], agent: Part
   const problems: string[] = []
   for (const reference of new Set(references)) {
     const tool = parseBuiltinToolReference(reference)
-    if (!tool || tool.assembly === 'purpose' || tool.assembly === 'workspace' || tool.assembly === 'execution-container' || tool.assembly === 'personal-conversation' || tool.name === 'web_fetch' || tool.name === 'delegate_task' || tool.name === 'verify_artifact') problems.push(`${reference}（平台不提供该工具）`)
+    if (!tool || tool.assembly === 'purpose' || tool.assembly === 'workspace' || tool.assembly === 'execution-container' || conversationAssemblies.has(tool.assembly) || tool.name === 'web_fetch' || tool.name === 'delegate_task' || tool.name === 'verify_artifact') problems.push(`${reference}（平台不提供该工具）`)
     else if (tool.assembly === 'agent-opt-in') {
       // 按注册表找到开启该工具的开关，而不是只认联网搜索。
       const capability = capabilityForBuiltinTool(tool.name)
@@ -271,7 +285,7 @@ export function invalidSkillToolReferences(references: readonly string[]): strin
   return [...new Set(references)].filter(reference => {
     const tool = parseBuiltinToolReference(reference)
     return !tool || tool.assembly === 'purpose' || tool.assembly === 'workspace' || tool.assembly === 'execution-container'
-      || tool.assembly === 'personal-conversation' || tool.name === 'propose_memory' || tool.name === 'web_fetch' || tool.name === 'delegate_task' || tool.name === 'verify_artifact'
+      || conversationAssemblies.has(tool.assembly) || tool.name === 'propose_memory' || tool.name === 'web_fetch' || tool.name === 'delegate_task' || tool.name === 'verify_artifact'
   })
 }
 

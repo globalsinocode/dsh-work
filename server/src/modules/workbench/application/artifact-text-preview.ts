@@ -1,8 +1,13 @@
 import type { DatabaseClient } from '../../../infrastructure/postgres/database.ts'
-import { BINARY_TEXT_TYPES, CONTAINER_EXTRACTOR_VERSION } from './container-artifact-text-extractor.ts'
+import { BINARY_TEXT_TYPES } from './container-artifact-text-extractor.ts'
 
-/** Extractions whose text can be mounted as a Run input or previewed: uploads and text artifacts, and binary artifacts (2b-3). */
-export const TEXT_EXTRACTOR_VERSIONS = ['m4-basic-v1', CONTAINER_EXTRACTOR_VERSION]
+/** Parsed in the service process: text and CSV. Until exec-office-v2 also uploaded Office and PDF files. */
+export const SERVICE_EXTRACTOR_VERSION = 'm4-basic-v1'
+/**
+ * Extractions whose text can be mounted as a Run input or previewed. Earlier versions stay listed:
+ * files parsed by them keep that record.
+ */
+export const TEXT_EXTRACTOR_VERSIONS = [SERVICE_EXTRACTOR_VERSION, 'exec-office-v1', 'exec-office-v2']
 
 /** Preview state of an Office/PDF artifact's extracted text (2b-5); null for every other type. */
 export type ArtifactTextPreviewState = 'available' | 'failed' | 'pending'

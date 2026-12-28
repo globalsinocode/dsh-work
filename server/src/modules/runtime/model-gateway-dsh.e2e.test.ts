@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { after, before, describe, it } from 'node:test'
 
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
@@ -10,6 +11,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 
 import { DataProtectionService, MemoryDataProtectionStore } from '../data-protection/data-protection-service.ts'
 import { DshAcpRuntimeAdapter } from './dsh-acp-runtime-adapter.ts'
+import { safeSegment } from './dsh-prompt-rendering.ts'
 import { preflightDshRuntime, resolveDshRuntimeInstallation } from './dsh-runtime-installation.ts'
 import type { RuntimeManifest, RuntimeModelRoute } from './runtime-types.ts'
 import { ModelGateway } from '../model-gateway/model-gateway.ts'
@@ -29,8 +31,9 @@ const skip = process.env.DSH_WORK_MODEL_GATEWAY_E2E !== '1' ? 'DSH_WORK_MODEL_GA
   : !process.env.DSH_RUNTIME_HOME ? 'DSH_RUNTIME_HOME is not set' : false
 const projectRoot = resolve(import.meta.dirname, '../../../..')
 const VENDOR_SECRET = 'sk-p1-vendor-secret'
+const PNG_1X1 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
 
-type Behaviour = { status: number; body?: unknown } | 'answer' | 'search-then-answer' | 'echo-placeholder'
+type Behaviour = { status: number; body?: unknown } | 'answer' | 'search-then-answer' | 'read-image-then-answer' | 'echo-placeholder'
 
 interface UpstreamRequest { path: string; authorization: string | undefined; apiKey: string | undefined; model: string }
 
@@ -39,8 +42,14 @@ describe('受控 DSH 经平台模型网关执行（MR-S2 P1）', { skip, timeout
   let upstream: Server
   let upstreamBase: string
   let behaviour: Behaviour = 'answer'
+  /** 接下来这么多次请求直接断开连接。 */
+  let dropConnections = 0
+  /** 接下来这么多次对话请求输出一点后停住。 */
+  let stallStreams = 0
+  let silenceLimitMs = 120_000
   const requests: UpstreamRequest[] = []
   const upstreamBodies: string[] = []
+  let imageStoredDuringRun = false
   let gateway: ModelGateway
   let log: MemoryModelGatewayRequestLog
   let adapter: DshAcpRuntimeAdapter
@@ -58,6 +67,7 @@ describe('受控 DSH 经平台模型网关执行（MR-S2 P1）', { skip, timeout
     gateway = new ModelGateway({
       dataProtection: new DataProtectionService(new MemoryDataProtectionStore(), Buffer.alloc(32, 1)),
       log,
+      headersTimeoutMs: () => silenceLimitMs,
       credentials: { readSecret: async () => VENDOR_SECRET },
       // 路由的 base_url 用 DeepSeek 官方地址（启用联网搜索与思考格式），转发时改写到本地假上游。
       fetch: (url, init) => fetch(url.replace('https://api.deepseek.com', upstreamBase), init),
@@ -129,6 +139,7 @@ describe('受控 DSH 经平台模型网关执行（MR-S2 P1）', { skip, timeout
     await probeAdapter?.close()
     if (mcpServer) await new Promise<void>(resolveClose => mcpServer.close(() => resolveClose()))
     await gateway?.stop()
+    upstream?.closeAllConnections()
     await new Promise<void>(resolveClose => upstream?.close(() => resolveClose()))
     if (root) await rm(root, { recursive: true, force: true })
   })
@@ -144,6 +155,11 @@ describe('受控 DSH 经平台模型网关执行（MR-S2 P1）', { skip, timeout
       apiKey: request.headers['x-api-key'] as string | undefined,
       model: parsed.model,
     })
+    if (dropConnections > 0) {
+      dropConnections -= 1
+      request.socket.destroy()
+      return
+    }
     if (request.url === '/anthropic/v1/messages') {
       response.writeHead(200, { 'content-type': 'application/json' })
       response.end(JSON.stringify({
@@ -160,15 +176,37 @@ describe('受控 DSH 经平台模型网关执行（MR-S2 P1）', { skip, timeout
     }
     const toolResults = (parsed.messages ?? []).filter(message => message.role === 'tool').length
     const searching = behaviour === 'search-then-answer' && toolResults === 0
-    const delta = searching
+    const readingImage = behaviour === 'read-image-then-answer' && toolResults === 0
+    if (body.includes('data:image/')) imageStoredDuringRun = existsSync(join(imageAttempt(), 'images', 'attachments', 'v1'))
+    if (readingImage) await placeImage()
+    const delta = readingImage
+      ? { role: 'assistant', content: null, tool_calls: [{ index: 0, id: 'call_image', type: 'function', function: { name: 'read_image', arguments: JSON.stringify({ file_path: 'work/page-1.png' }) } }] }
+      : searching
       ? { role: 'assistant', content: null, tool_calls: [{ index: 0, id: 'call_search', type: 'function', function: { name: 'web_search', arguments: JSON.stringify({ queries: ['dsh-work 模型网关'] }) } }] }
       : { role: 'assistant', content: behaviour === 'echo-placeholder' ? `号码是 ${body.match(/\{\{PERSONAL_[a-z2-7]{10}\}\}/)?.[0] ?? '未遮盖'}` : 'P1 回答完成' }
     response.writeHead(200, { 'content-type': 'text/event-stream' })
     const chunk = (choices: unknown[], extra: object = {}) => response.write(`data: ${JSON.stringify({ id: 'x', object: 'chat.completion.chunk', created: 0, model: parsed.model, choices, ...extra })}\n\n`)
+    if (stallStreams > 0) {
+      stallStreams -= 1
+      chunk([{ index: 0, delta: { role: 'assistant', content: '半句' }, finish_reason: null }])
+      return
+    }
     chunk([{ index: 0, delta, finish_reason: null }])
-    chunk([{ index: 0, delta: {}, finish_reason: searching ? 'tool_calls' : 'stop' }])
+    chunk([{ index: 0, delta: {}, finish_reason: searching || readingImage ? 'tool_calls' : 'stop' }])
     chunk([], { usage: { prompt_tokens: 120, completion_tokens: 8, total_tokens: 128, prompt_tokens_details: { cached_tokens: 64 } } })
     response.end('data: [DONE]\n\n')
+  }
+
+  const imageAttempt = () => join(root, 'attempts', ...['tenant-p1', 'run-p1-image-true', 'run-p1-image-true-attempt'].map(safeSegment))
+
+  /** 把一张 PNG 放进正在执行的 Attempt 工作区，相当于 verify_artifact 渲染出的预览图。 */
+  async function placeImage() {
+    const entries = await readdir(join(root, 'attempts'), { recursive: true, withFileTypes: true })
+    for (const output of entries.filter(entry => entry.isDirectory() && entry.name === 'output')) {
+      const work = join(dirname(join(output.parentPath, output.name)), 'work')
+      await mkdir(work, { recursive: true })
+      await writeFile(join(work, 'page-1.png'), Buffer.from(PNG_1X1, 'base64'))
+    }
   }
 
   const route: RuntimeModelRoute = {
@@ -249,7 +287,7 @@ describe('受控 DSH 经平台模型网关执行（MR-S2 P1）', { skip, timeout
   it('429 经 retryPolicy 重试仍失败后以 MODEL_RATE_LIMITED 结束', async () => {
     const { result, requests: seen } = await run('run-p1-429', { status: 429, body: { error: { message: 'slow down', code: 'rate_limit_exceeded' } } })
     assert.equal(result.errorCode, 'MODEL_RATE_LIMITED')
-    assert.equal(seen.length, 3, '1 次请求 + 2 次重试')
+    assert.equal(seen.length, 6, '1 次请求 + 5 次重试')
   })
 
   it('额度类错误以 MODEL_QUOTA_EXHAUSTED 结束且不被重试', async () => {
@@ -261,7 +299,36 @@ describe('受控 DSH 经平台模型网关执行（MR-S2 P1）', { skip, timeout
   it('5xx 重试后以 MODEL_UPSTREAM_UNAVAILABLE 结束', async () => {
     const { result, requests: seen } = await run('run-p1-503', { status: 503 })
     assert.equal(result.errorCode, 'MODEL_UPSTREAM_UNAVAILABLE')
-    assert.equal(seen.length, 3)
+    assert.equal(seen.length, 6)
+  })
+
+  it('连不上厂商时持续重试，短暂中断恢复后照常完成', async () => {
+    dropConnections = 4
+    const { result, requests: seen, records } = await run('run-p1-reconnect', 'answer')
+    assert.equal(result.status, 'completed', result.errorMessage ?? undefined)
+    assert.equal(seen.length, 5, '4 次断开 + 1 次成功')
+    assert.deepEqual(records.map(item => item.outcome), ['failed', 'failed', 'failed', 'failed', 'succeeded'])
+  })
+
+  it('厂商输出中途停住一次后恢复，任务照常完成', async () => {
+    silenceLimitMs = 500
+    stallStreams = 1
+    const { result, requests: seen, records } = await run('run-p1-stall-once', 'answer')
+    silenceLimitMs = 120_000
+    assert.equal(result.status, 'completed', result.errorMessage ?? undefined)
+    assert.equal(seen.length, 2)
+    assert.deepEqual(records.map(item => item.errorCode), ['UPSTREAM_STREAM_STALLED', null])
+  })
+
+  it('厂商一直停住：连续 2 次后停止重试，以 MODEL_UPSTREAM_UNAVAILABLE 结束', async () => {
+    silenceLimitMs = 500
+    stallStreams = 10
+    const { result, requests: seen } = await run('run-p1-stall-always', 'answer')
+    silenceLimitMs = 120_000
+    stallStreams = 0
+    assert.equal(result.errorCode, 'MODEL_UPSTREAM_UNAVAILABLE')
+    assert.match(result.errorMessage ?? '', /UPSTREAM_STREAM_STALLED/)
+    assert.equal(seen.length, 2)
   })
 
   it('联网搜索经网关透传 DeepSeek 搜索接口，使用平台密钥与搜索模型', async () => {
@@ -272,6 +339,26 @@ describe('受控 DSH 经平台模型网关执行（MR-S2 P1）', { skip, timeout
     assert.equal(search.model, 'deepseek-v4-flash')
     assert.equal(search.apiKey, VENDOR_SECRET)
     assert.ok(records.some(record => record.endpoint === 'search' && record.outcome === 'succeeded'))
+  })
+
+  it('路由声明图片输入时 read_image 把图片送到上游，未声明时 DSH 拒绝读取', async () => {
+    for (const imageInput of [true, false]) {
+      const runId = `run-p1-image-${imageInput}`
+      upstreamBodies.length = 0
+      behaviour = 'read-image-then-answer'
+      const input = manifest(runId, ['read_image'], '看一下这张图')
+      if (imageInput) input.model_route = { ...route, image_input: true }
+      const result = await (await adapter.execute(input)).done
+      assert.equal(result.status, 'completed', result.errorMessage ?? undefined)
+      assert.equal(upstreamBodies.at(-1)?.includes('data:image/'), imageInput, upstreamBodies.at(-1)?.slice(-1500))
+      assert.equal(upstreamBodies.at(-1)?.includes('does not declare image input'), !imageInput)
+    }
+    // 看过的图片不留在共享 DSH_HOME，也随 Attempt 工作区删除。
+    assert.equal(existsSync(join(root, 'dsh-home', 'attachments')), false)
+    assert.equal(imageStoredDuringRun, true, '图片写入 Attempt 目录')
+    const attempt = imageAttempt()
+    assert.equal(existsSync(join(attempt, 'manifest.json')), true)
+    assert.equal(existsSync(join(attempt, 'images')), false)
   })
 
   it('工具目录探测与 MCP 连接检查不发出模型请求', async () => {

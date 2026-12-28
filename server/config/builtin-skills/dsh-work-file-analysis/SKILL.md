@@ -1,7 +1,7 @@
 ---
 name: 文件分析（平台内置）
 description: 用户提供了文件（表格、文档、演示稿、PDF、图片）并要求汇总、统计、比较、核对或解读时，先激活本方法再动手：按口径用程序核算数值、排查缺失/重复/合计行口径陷阱，每条结论标注文件与位置出处，写出明细后调用 verify_artifact 自检。即使随后要生成 HTML、Word、Excel 或 PPT 成果，分析部分也按本方法完成。平台内置的通用方法；目录中有更专门的分析类 Skill 时优先使用后者。
-version: 1.2.0
+version: 1.2.1
 allowed-tools: [read, glob, grep]
 ---
 
@@ -28,7 +28,7 @@ allowed-tools: [read, glob, grep]
    - 主动排查极值、突变项、占比 Top 贡献项与拖累项，给出驱动因素分解，而不只罗列原始数字。
 5. **结论先行输出并完成交付自检。**
    - 按“核心结论 → 关键指标与对比表 → 归因与异常发现 → 口径说明与数据局限”组织回答；每条关键结论标注出处（文件名 + Sheet/页码/章节/行号）。
-   - 若将清洗明细或汇总表写入 `output/`（如 `.csv` / `.xlsx`），交付前必须调用 `verify_artifact` 校验合规与数据质量（Excel 建议传 `renderPreview: true`）。
+   - 若将清洗明细或汇总表写入 `output/`（如 `.csv` / `.xlsx`），交付前必须调用 `verify_artifact` 校验合规与数据质量（本次可用 `read_image` 时，Excel 建议传 `renderPreview: true` 并逐页查看）。
 
 ## 完成前自检
 

@@ -8,6 +8,7 @@ import type {
   RuntimeScopeCeiling,
 } from '../authorization/postgres-authorization-service.ts'
 import {
+  AuthorizationDeniedError,
   authorizationDenied,
   isAuthorizationDenial,
   RequestValidationError,
@@ -23,8 +24,10 @@ import type { RunRecord } from '../run/run-types.ts'
 import { RESTART_RETRY_WINDOW_MS } from '../../domain/restart-retry.ts'
 import type { PostgresAutomationRepository } from './postgres-automation-repository.ts'
 import {
+  AUTOMATION_DENIAL_LIMIT,
   AutomationReasonCodes,
   frozenConfigToJson,
+  isAutomationPauseReason,
   type AutomationExecutionRecord,
   type AutomationInputTemplate,
   type AutomationListItem,
@@ -298,11 +301,23 @@ export class AutomationService {
   async enable(ownerUserId: string, id: string): Promise<AutomationRecord> {
     const automation = await this.getMine(ownerUserId, id)
     await this.authorization.resolveAutomationSubject(ownerUserId)
-    const decision = await this.authorizeExecution({
-      userId: ownerUserId,
-      workspaceId: automation.workspaceId,
-      agentVersionId: automation.agentVersionId,
-    })
+    // 与保存时同一检查：词表可能在保存之后变了，不拦截的话启用后只会连续跳过再被自动暂停。
+    await this.assertPromptAllowed(ownerUserId, automation.inputTemplate.prompt)
+    let decision: RuntimeAuthorizationDecision
+    try {
+      decision = await this.authorizeExecution({
+        userId: ownerUserId,
+        workspaceId: automation.workspaceId,
+        agentVersionId: automation.agentVersionId,
+      })
+    } catch (error) {
+      if (error instanceof AuthorizationDeniedError && await this.newerVersionAvailable(automation)) {
+        throw authorizationDenied(error.message, {
+          status: error.status, code: error.code, suggestion: '编辑并保存后可改用最新版本，再重新启用。',
+        })
+      }
+      throw error
+    }
     // 启用时输入文件预检：谓词收敛在 content service（与 prepareRuntimeFiles
     // 单一来源），不在此拦截的话配置可启用但首次触发才在 dispatch 失败。
     await this.content.assertRuntimeFileAccess({
@@ -324,6 +339,17 @@ export class AutomationService {
     if (!updated) throw conflict('自动任务状态已变化，请刷新后重试', 'state_conflict')
     await this.operations?.appendAudit(ownerUserId, 'automation.enable', id, 'success', `trace-automation-${id}`, '员工启用自动任务')
     return updated
+  }
+
+  /** 任务固定的版本已不是所有者当前可用的发布版本：编辑保存会改用后者。只用于补充提示，查不到就不提示。 */
+  private async newerVersionAvailable(automation: AutomationRecord): Promise<boolean> {
+    if (!automation.agentId) return false
+    try {
+      const current = await this.agents.resolveWorkbenchAgentVersion(automation.agentId, automation.ownerUserId)
+      return current !== automation.agentVersionId
+    } catch {
+      return false
+    }
   }
 
   /**
@@ -586,6 +612,9 @@ export class AutomationService {
       }
 
       const skip = async (reasonCode: string) => {
+        const denied = request.kind === 'scheduled' && isAutomationPauseReason(reasonCode) ? reasonCode : null
+        const denials = task.consecutiveDenials + 1
+        const autoPaused = denied !== null && denials >= AUTOMATION_DENIAL_LIMIT
         const execution = await this.automations.insertExecution(transaction, {
           automationId: task.id,
           triggerId: request.triggerId,
@@ -597,7 +626,9 @@ export class AutomationService {
           admissionStatus: 'skipped',
           reasonCode,
           retryOfExecutionId: request.retryOfExecutionId ?? null,
+          autoPaused,
         })
+        if (denied) await this.automations.recordDenials(transaction, task.id, denials, autoPaused ? denied : null)
         await this.advanceCursorInTx(transaction, request, task)
         return { kind: 'recorded' as const, execution }
       }
@@ -702,6 +733,8 @@ export class AutomationService {
         admissionStatus: 'accepted',
         retryOfExecutionId: request.retryOfExecutionId ?? null,
       })
+      // 暂停中的任务试运行成功不清除自动暂停原因，由重新启用清除。
+      if (task.status === 'enabled' && task.consecutiveDenials > 0) await this.automations.recordDenials(transaction, task.id, 0)
       await this.advanceCursorInTx(transaction, request, task)
       if (!execution) throw new Error('执行记录创建失败')
       return { kind: 'recorded' as const, execution, run, decision, timezone: task.schedule.timezone }

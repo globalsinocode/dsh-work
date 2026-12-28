@@ -30,9 +30,31 @@ export const routeCredentialMissing = (providerName: string) => modelRouteNotRea
   '请管理员在管理端“模型治理 → Provider 与模型”中为该 Provider 录入 API Key。',
 )
 
+const AGENT_MODEL_FIELD = '管理端该 Agent 的“能力 → 模型”'
+
+export const agentModelDisabled = (detail: { agentName: string; providerName: string; providerActive: boolean; modelName: string; modelKey: string }) =>
+  modelRouteNotReady(
+    detail.providerActive
+      ? `Agent“${detail.agentName}”指定的模型“${detail.modelName}”（${detail.modelKey}）已停用`
+      : `Agent“${detail.agentName}”指定的模型“${detail.modelName}”所属的 Provider“${detail.providerName}”已停用`,
+    `请管理员在${AGENT_MODEL_FIELD}中改用其他模型，或重新启用该${detail.providerActive ? '模型' : ' Provider'}。`,
+  )
+
+export const agentModelCredentialMissing = (detail: { agentName: string; providerName: string }) => modelRouteNotReady(
+  `Agent“${detail.agentName}”指定的模型所属的 Provider“${detail.providerName}”尚未录入 API Key`,
+  `请管理员在管理端“模型治理 → Provider 与模型”中为该 Provider 录入 API Key，或在${AGENT_MODEL_FIELD}中改用其他模型。`,
+)
+
+export const agentModelNotSelectable = () => stateConflict('该模型当前不可用：模型与其 Provider 须已启用，并已录入 API Key；请刷新后重新选择')
+
+/** 模型仍被 Agent 指定时不能删除：先让这些 Agent 改用其他模型。 */
+export const modelInUseByAgents = (modelName: string, agentNames: string[]) => stateConflict(
+  `模型“${modelName}”正被 Agent${agentNames.map((name) => `“${name}”`).join('、')}使用，不能删除；请先让这些 Agent 改用其他模型`,
+)
+
 /** 模型仍被路由引用时不能删除（含已停用的路由）：先把路由改为指向其他模型。 */
 export const modelInUse = (modelName: string, routeNames: string[]) => stateConflict(
   routeNames.length
     ? `模型“${modelName}”正被模型路由${routeNames.map((name) => `“${name}”`).join('、')}使用，不能删除；请先把这些路由改为指向其他模型`
-    : `模型“${modelName}”正被模型路由使用，不能删除；请刷新后先把相关路由改为指向其他模型`,
+    : `模型“${modelName}”正被模型路由或 Agent 使用，不能删除；请刷新后先让它们改用其他模型`,
 )

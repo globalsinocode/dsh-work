@@ -64,8 +64,8 @@ export function buildActivityDisplayItems(
 }
 
 /**
- * 同一次 Agent 执行连续新建的任务（规划助手拆解项目，方案 14.4）合为一条：
- * safeMetadata.batchCount 为任务数，文案“某人 经 规划助手 新建了 N 个任务”。
+ * 同一次 Agent 执行连续新建的任务（群助手拆解项目，方案 14.4）合为一条：
+ * safeMetadata.batchCount 为任务数，文案“某人 经 群助手 新建了 N 个任务”。
  */
 function groupBatchCreated(items: WorkspaceActivityDisplayItem[]): WorkspaceActivityDisplayItem[] {
   const result: WorkspaceActivityDisplayItem[] = []

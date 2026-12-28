@@ -36,6 +36,8 @@ export interface ConversationTarget {
   muted: boolean
   /** D38：群组中有 @ 本人的未读提醒（不受静音影响）；单聊恒为 false。 */
   mentioned: boolean
+  /** GC-S2：群组中有本人未读的 Agent 执行结果通知（已回复、等待确认、失败）；单聊恒为 false。 */
+  agentNotice: boolean
   /** 对话删除：本人与这位 AI 同事有运行在途的对话（此时不能删除全部对话）；群组恒为 false。 */
   hasActiveRun: boolean
 }

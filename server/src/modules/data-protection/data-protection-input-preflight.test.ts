@@ -26,6 +26,16 @@ describe('输入预检', () => {
     assert.equal(store.inputBlocks.length, 1)
   })
 
+  it('只判断有没有密钥时不记审计；检查不了时按有处理', async () => {
+    const { store, service } = preflight()
+    assert.equal(await service.containsSecrets(SECRET), true)
+    assert.equal(await service.containsSecrets('VPN 密码多久换一次？'), false)
+    assert.equal(store.inputBlocks.length, 0)
+    assert.equal(await preflight(undefined, async () => 'internal').service.containsSecrets(SECRET), false)
+    store.loadPolicy = async () => { throw new Error('读不到策略') }
+    assert.equal(await service.containsSecrets('普通内容'), true)
+  })
+
   it('个人信息不拦截', async () => {
     assert.deepEqual(await preflight().service.check(input('电话 13812345678')), { blocked: false })
   })

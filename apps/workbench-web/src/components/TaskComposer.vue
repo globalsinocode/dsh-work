@@ -23,6 +23,7 @@ import type { PredictionMessage } from '@/utils/promptPrediction'
 import { useMediaQuery } from '@/composables/useMediaQuery'
 import { useSpeechConfig } from '@/composables/useSpeechConfig'
 import { useVoiceInput } from '@/composables/useVoiceInput'
+import { findMentionPositions, MENTION_LEFT_TOKEN, mentionStarts } from '@/utils/mentions'
 
 const props = withDefaults(
   defineProps<{
@@ -38,6 +39,11 @@ const props = withDefaults(
     submitting?: boolean
     running?: boolean
     stopping?: boolean
+    /**
+     * 群聊：本人发起的执行可停止，但执行中仍能发言。没有待发送的内容时发送按钮变为停止，
+     * 有内容时照常发送；不像 `running` 那样禁止提交和语音。
+     */
+    stoppable?: boolean
     selectedSkillName?: string
     selectedAgentName?: string
     /** 单聊：“＋”改为菜单，多出“从我的文件选择”（由调用方打开选择框）。 */
@@ -79,6 +85,7 @@ const props = withDefaults(
     submitting: false,
     running: false,
     stopping: false,
+    stoppable: false,
     selectedSkillName: '',
     selectedAgentName: '',
     canPickMyFiles: false,
@@ -238,15 +245,23 @@ type MentionToken = { id: string; name: string; start: number }
 const appliedMentions = ref<MentionToken[]>([])
 let undoMentions: MentionToken[] = []
 
-const filteredMentions = computed(() => {
+const matchedMentions = computed(() => {
   const query = mentionQuery.value
   if (query === null) return []
   const normalized = query.toLowerCase()
-  return props.mentionOptions.filter(option => option.name.toLowerCase().includes(normalized)).slice(0, 8)
+  return props.mentionOptions.filter(option => option.name.toLowerCase().includes(normalized))
 })
-const mentionOpen = computed(() => mentionQuery.value !== null && filteredMentions.value.length > 0)
-/** 浮层面板本身只要有 `@` 片段就打开（含空态提示）；键盘导航仍按 mentionOpen 收敛。 */
-const mentionPanelOpen = computed(() => mentionQuery.value !== null && props.mentionOptions.length > 0)
+/** 一条消息只交给一个 Agent（功能规则 3.4）：别处已 @ 了 Agent 时，其他 Agent 排在最后、不可选。 */
+const agentsElsewhere = computed(() => new Set([...agentMentions.value].flatMap(([pos, id]) => pos === mentionStart.value ? [] : [id])))
+function isBlockedMention(option: { id: string; kind?: 'agent' | 'member' }) {
+  return option.kind !== 'member' && agentsElsewhere.value.size > 0 && !agentsElsewhere.value.has(option.id)
+}
+const filteredMentions = computed(() => matchedMentions.value.filter(option => !isBlockedMention(option)).slice(0, 8))
+const blockedMentions = computed(() => matchedMentions.value.filter(isBlockedMention).slice(0, 8))
+const mentionOpen = computed(() => mentionQuery.value !== null && matchedMentions.value.length > 0)
+/** 浮层面板本身只要有 `@` 片段就打开（含空态提示）；键盘导航仍按 mentionOpen 收敛。`@` 后已是认得出的名称时不显示空态。 */
+const mentionPanelOpen = computed(() => mentionQuery.value !== null && props.mentionOptions.length > 0
+  && (mentionOpen.value || !mentionStarts(prompt.value, props.mentionOptions).get(mentionStart.value)))
 
 const prediction = usePromptPrediction(
   inputRef, prompt,
@@ -297,33 +312,21 @@ function applyMention(option: { id: string; name: string }) {
     input?.focus()
     input?.setSelectionRange(nextCaret, nextCaret)
   })
+  mentionQuery.value = null
   mentionStart.value = -1
 }
 
-const MENTION_BOUNDARY = String.raw`[\s,，。！？!?；;：:]`
-/** `@` 左侧若是单词字符/`.`/`@`/`-`，说明它嵌在邮箱、句柄等 token 内部，不算提及起点。 */
-const MENTION_LEFT_TOKEN = /[\w.@-]/
-
-function findMentionPositions(text: string, name: string) {
-  const pattern = new RegExp(`@${escapeRegExp(name)}(?=$|${MENTION_BOUNDARY})`, 'g')
-  const positions: number[] = []
-  for (const match of text.matchAll(pattern)) {
-    const pos = match.index ?? 0
-    if (pos > 0 && MENTION_LEFT_TOKEN.test(text.charAt(pos - 1))) continue
-    positions.push(pos)
-  }
-  return positions
-}
-
-function mentionTokens(text: string, selections = appliedMentions.value) {
-  // `@名称` 后必须紧跟空白/中英文标点或结尾，避免「@助手汇总」误命中「@助手」；
+/** 文本里的提及及其位置，按出现顺序，不改动选择记录；`retained` 是仍然有效的下拉选择。 */
+function locateMentions(text: string, selections = appliedMentions.value) {
+  // `@名称` 后必须断开（MENTION_END），避免「@助手汇总」误命中「@助手」；
   // `@` 左侧不能紧跟单词字符，避免 `user@example.com` / `@@助手` 误判。
   const resolved: MentionToken[] = []
+  const retained: MentionToken[] = []
   const claimedPositions = new Set<number>()
   for (const applied of selections) {
     const option = props.mentionOptions.find(item => item.id === applied.id)
     if (!option || option.name !== applied.name) continue
-    const positions = findMentionPositions(text, applied.name)
+    const positions = findMentionPositions(text, applied.name, props.mentionOptions)
     let pos = positions.includes(applied.start) ? applied.start : undefined
     // 文本在提及前插入会导致位置整体漂移；只有该名称在候选成员中唯一时才
     // 跟随。重名成员下，旧位置无法区分「前面插入了文本」和「删掉后又在别处
@@ -339,18 +342,25 @@ function mentionTokens(text: string, selections = appliedMentions.value) {
     }
     if (pos === undefined || claimedPositions.has(pos)) continue
     resolved.push({ ...applied, start: pos })
+    retained.push({ ...applied, start: pos })
     claimedPositions.add(pos)
   }
   // 兜底扫描只用于未登记的提及；同名成员重名时按 mentionOptions 顺序取首个，
   // 下拉选择的提及已通过上面的位置回放/唯一位置跟随消歧到用户实际点击的成员。
   for (const option of props.mentionOptions) {
-    for (const pos of findMentionPositions(text, option.name)) {
+    for (const pos of findMentionPositions(text, option.name, props.mentionOptions)) {
       if (claimedPositions.has(pos)) continue
       resolved.push({ id: option.id, name: option.name, start: pos })
       claimedPositions.add(pos)
     }
   }
-  return resolved.sort((a, b) => a.start - b.start)
+  return { resolved: resolved.sort((a, b) => a.start - b.start), retained }
+}
+
+function resolveMentions(text: string) {
+  const { resolved, retained } = locateMentions(text)
+  appliedMentions.value = retained
+  return [...new Set(resolved.map(item => item.id))]
 }
 
 // 提及决定通知和执行对象。增强请求只带正文，生成的文字也不能凭空指定接收人。
@@ -364,15 +374,51 @@ function withoutMentions(text: string, tokens: MentionToken[]) {
   return (body + text.slice(offset)).trim()
 }
 
-function escapeRegExp(value: string) {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-}
+const ONE_AGENT_HINT = '单条消息只能交给一位 AI 同事'
+/**
+ * 文本里 @ 到的 Agent（位置 → 成员 id），用来限制一条消息只交给一个。比提交时的解析宽：`@A和@B` 后面没有分隔，
+ * 提交时认不出 A，但写的人是在找两个 Agent，要拦下，不能悄悄只交给 B。同一位置以提交时的解析为准（重名已消歧）。
+ */
+const agentMentions = computed(() => {
+  const text = prompt.value
+  const found = new Map<number, string>()
+  if (!text.includes('@') || !props.mentionOptions.length) return found
+  for (const [pos, option] of mentionStarts(text, props.mentionOptions)) if (option) found.set(pos, option.id)
+  for (const { id, start } of locateMentions(text).resolved) found.set(start, id)
+  const colleagues = new Set(props.mentionOptions.filter(item => item.kind === 'member').map(item => item.id))
+  return new Map([...found].filter(([, id]) => !colleagues.has(id)))
+})
+const tooManyAgents = computed(() => new Set(agentMentions.value.values()).size > 1)
+
+/**
+ * 认得出名称、提交时却不算提及的 `@名称`（后面漏了空格，如 `@林岚看下`）：照样发出去对方收不到，拦下并提示。
+ * `@` 菜单还有候选时先让人选，不提示。
+ */
+const unspacedMention = computed(() => {
+  const text = prompt.value
+  if (!text.includes('@') || !props.mentionOptions.length) return undefined
+  const resolved = new Set(locateMentions(text).resolved.map(item => item.start))
+  return [...mentionStarts(text, props.mentionOptions)].find(([pos, option]) => option && !resolved.has(pos))?.[1]?.name
+})
+const mentionHint = computed(() => tooManyAgents.value ? ONE_AGENT_HINT
+  : unspacedMention.value && !mentionOpen.value ? `在“@${unspacedMention.value}”后加一个空格` : '')
 
 const canSubmit = computed(() => (
   prompt.value.trim().length > 0
   && !props.submitting
   && !props.running
   && !props.blockedReason
+  && !tooManyAgents.value
+  && !unspacedMention.value
+))
+/** 发送按钮当前是停止按钮。 */
+const showStop = computed(() => props.running || (
+  props.stoppable
+  && !props.submitting
+  && !prompt.value.trim()
+  && !files.value.length
+  && !props.reservedFileCount
+  && !voiceActive.value
 ))
 const workspaceLabel = computed(() => {
   const selected = props.workspaces.find(workspace => workspace.id === workspaceId.value)
@@ -442,7 +488,7 @@ async function enhancePrompt() {
     await cancelEnhancement()
     return
   }
-  const draft = withoutMentions(prompt.value, mentionTokens(prompt.value))
+  const draft = withoutMentions(prompt.value, locateMentions(prompt.value).resolved)
   if (!draft) {
     ElMessage.info('先输入要增强的提问')
     return
@@ -497,13 +543,13 @@ async function cancelEnhancement() {
 }
 
 function applyEnhancement(text: string) {
-  const body = withoutMentions(text, mentionTokens(text, []))
+  const body = withoutMentions(text, locateMentions(text, []).resolved)
   if (!body) {
     ElMessage.warning('增强结果没有正文，已保留原文')
     return
   }
   // 并发编辑后手动应用时以当前草稿为准。把提及按原顺序移到开头，重新登记同名成员的位置。
-  const tokens = mentionTokens(prompt.value)
+  const tokens = locateMentions(prompt.value).resolved
   enhancementUndo.value = prompt.value
   undoMentions = [...appliedMentions.value]
   let prefix = ''
@@ -569,7 +615,7 @@ function wait(milliseconds: number, signal: AbortSignal) {
 function submit() {
   if (!canSubmit.value) return
   if (enhancing.value) { enhancementRevision++; enhancementAbort?.abort(); enhancing.value = false }
-  const mentions = [...new Set(mentionTokens(prompt.value).map(token => token.id))]
+  const mentions = resolveMentions(prompt.value)
   // 团队会话里带附件的消息必须 @Agent 发起执行；拦截在组件内完成，
   // 保留输入与已选文件，避免发出后才发现附件被丢弃。
   if (props.filesRequireMention && files.value.length > 0 && mentions.length === 0) {
@@ -577,13 +623,27 @@ function submit() {
     return
   }
   prediction.dismiss()
+  const sentText = prompt.value
+  const sentFiles = [...files.value]
   emit('submit', {
-    prompt: prompt.value.trim(),
-    files: [...files.value],
+    prompt: sentText.trim(),
+    files: sentFiles,
     workspaceId: workspaceId.value,
     mentions,
-    confirm: clearComposer,
+    confirm: () => clearSent(sentText, sentFiles),
   })
+}
+
+/** 只清掉已发送的内容：发送期间（附件可能要上传数十秒）继续写的下一句和新加的文件保留。 */
+function clearSent(sentText: string, sentFiles: File[]) {
+  const rest = prompt.value.startsWith(sentText) ? prompt.value.slice(sentText.length).trimStart() : prompt.value
+  const restFiles = files.value.filter(file => !sentFiles.includes(file))
+  clearComposer()
+  if (!rest && !restFiles.length) return
+  prompt.value = rest
+  files.value = restFiles
+  expanded.value = true
+  void nextTick(autosize)
 }
 
 function clearComposer() {
@@ -595,6 +655,7 @@ function clearComposer() {
   files.value = []
   mentionQuery.value = null
   appliedMentions.value = []
+  autoMention.value = undefined
 }
 
 /**
@@ -726,6 +787,7 @@ function onKeydown(event: KeyboardEvent) {
   if (mentionOpen.value) {
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault()
+      if (!filteredMentions.value.length) return
       const delta = event.key === 'ArrowDown' ? 1 : -1
       mentionIndex.value = (mentionIndex.value + delta + filteredMentions.value.length) % filteredMentions.value.length
       return
@@ -744,8 +806,14 @@ function onKeydown(event: KeyboardEvent) {
   submit()
 }
 
+/** Esc 在按下时关闭浮层，松开时不能再按光标位置把它打开。 */
+function onKeyup(event: KeyboardEvent) {
+  if (event.key === 'Escape') prediction.syncCaret()
+  else onCaretChange()
+}
+
 function performPrimaryAction() {
-  if (props.running) {
+  if (showStop.value) {
     if (!props.stopping) emit('stop')
     return
   }
@@ -757,10 +825,11 @@ onBeforeUnmount(() => {
   enhancementAbort?.abort()
 })
 
-/** 由页面填好草稿（2026-12 第 4 步“拆解项目”预填 @规划助手）：替换输入内容，展开并聚焦到末尾，由人确认后发送。 */
+/** 由页面填好草稿（2026-12 第 4 步“拆解项目”预填 @群助手）：替换输入内容，展开并聚焦到末尾，由人确认后发送。 */
 function setDraft(text: string) {
   prompt.value = text
   appliedMentions.value = []
+  autoMention.value = undefined
   expandComposer()
   void nextTick(() => {
     const input = inputRef.value
@@ -768,8 +837,41 @@ function setDraft(text: string) {
   })
 }
 
+/** 回复时自动写在开头的 `@名称 `；员工改动过就不再认作自动内容。 */
+const autoMention = ref<string>()
+/**
+ * 群聊“回复”（GC-S2）：在开头写上被回复的人或 Agent，换一条回复或取消引用时换掉或去掉，员工写的内容保留。
+ * 内容里已经 @ 了同一个对象时不再重复写。
+ */
+function setAutoMention(option: { id: string; name: string } | undefined) {
+  const removed = autoMention.value && prompt.value.startsWith(autoMention.value) ? autoMention.value.length : 0
+  const body = prompt.value.slice(removed)
+  const kept = appliedMentions.value.flatMap(item => item.start < removed ? [] : [{ ...item, start: item.start - removed }])
+  appliedMentions.value = kept
+  const present = option && locateMentions(body).resolved.some(item => item.id === option.id)
+  const prefix = option && !present ? `@${option.name} ` : ''
+  prompt.value = prefix + body
+  appliedMentions.value = [
+    ...(option && prefix ? [{ id: option.id, name: option.name, start: 0 }] : []),
+    ...kept.map(item => ({ ...item, start: item.start + prefix.length })),
+  ]
+  autoMention.value = prefix || undefined
+  mentionQuery.value = null
+  expandComposer()
+  void nextTick(() => {
+    const end = prompt.value.length
+    inputRef.value?.setSelectionRange(end, end)
+  })
+}
+
+/** 当前内容 @ 到的 Agent 成员；@ 了两个时已禁止发送。 */
+const mentionedAgentId = computed<string | undefined>(() => agentMentions.value.values().next().value)
+
 defineExpose({
   setDraft,
+  setAutoMention,
+  tooManyAgents,
+  mentionedAgentId,
   getPrompt: () => prompt.value,
   setPrompt: (value: string) => { prompt.value = value },
 })
@@ -778,7 +880,7 @@ defineExpose({
 <template>
   <section
     class="composer"
-    :class="{ 'composer--compact': compact, 'composer--dragging': isDragging, 'composer--pill': collapsed, 'composer--voice': voiceMode, 'composer--running': running }"
+    :class="{ 'composer--compact': compact, 'composer--dragging': isDragging, 'composer--pill': collapsed, 'composer--voice': voiceMode, 'composer--running': showStop }"
     @dragenter.prevent="isDragging = true"
     @dragover.prevent="isDragging = true"
     @dragleave.prevent="isDragging = false"
@@ -788,6 +890,8 @@ defineExpose({
       <el-icon><Files /></el-icon>
       松开即可添加文件
     </div>
+
+    <p v-if="mentionHint" class="composer__mention-hint" role="alert" data-testid="composer-mention-hint">{{ mentionHint }}</p>
 
     <!-- 录音浮层：只有声波、时长和实时文字。 -->
     <div v-if="voiceActive" class="composer__voice-overlay" :class="{ 'composer__voice-overlay--canceling': holdCanceling }" data-testid="voice-overlay">
@@ -861,7 +965,7 @@ defineExpose({
         @selectionchange="prediction.syncCaret"
         @select="prediction.syncCaret"
         @input="onCaretChange"
-        @keyup="onCaretChange"
+        @keyup="onKeyup"
         @click="onCaretChange"
       ></textarea>
 
@@ -993,19 +1097,19 @@ defineExpose({
             <el-icon :class="{ 'is-loading': enhancing }"><MagicStick /></el-icon>
           </button>
           <button
-            v-if="!voiceMode"
+            v-if="!voiceMode || showStop"
             class="composer__send"
-            :class="{ 'composer__send--stop': running }"
+            :class="{ 'composer__send--stop': showStop }"
             type="button"
-            :aria-label="running ? (stopping ? '正在停止本轮执行' : '停止本轮执行') : '发送消息'"
-            :title="running ? (stopping ? '正在停止' : '停止本轮执行') : '发送消息'"
-            :aria-busy="running ? stopping : submitting"
-            :disabled="running ? stopping : !canSubmit"
+            :aria-label="showStop ? (stopping ? '正在停止本轮执行' : '停止本轮执行') : '发送消息'"
+            :title="showStop ? (stopping ? '正在停止' : '停止本轮执行') : '发送消息'"
+            :aria-busy="showStop ? stopping : submitting"
+            :disabled="showStop ? stopping : !canSubmit"
             @click="performPrimaryAction"
           >
-            <el-icon :class="{ 'is-loading': submitting || stopping }">
-              <Loading v-if="submitting || stopping" />
-              <VideoPause v-else-if="running" />
+            <el-icon :class="{ 'is-loading': submitting || (showStop && stopping) }">
+              <Loading v-if="submitting || (showStop && stopping)" />
+              <VideoPause v-else-if="showStop" />
               <ArrowUp v-else />
             </el-icon>
           </button>
@@ -1061,7 +1165,7 @@ defineExpose({
       :aria-label="hasMemberMentions ? '提及 Agent 或同事' : '提及 Agent'"
       data-testid="mention-options"
     >
-      <template v-if="filteredMentions.length">
+      <template v-if="mentionOpen">
         <button
           v-for="(option, index) in filteredMentions"
           :key="option.id"
@@ -1078,6 +1182,24 @@ defineExpose({
           <span class="composer__mention-name">{{ option.name }}</span>
           <span class="composer__mention-kind">{{ option.kind === 'member' ? '同事' : 'Agent' }}</span>
         </button>
+        <div v-if="blockedMentions.length" class="composer__mention-blocked" role="group" :aria-label="ONE_AGENT_HINT">
+          <p aria-hidden="true">{{ ONE_AGENT_HINT }}</p>
+          <button
+            v-for="option in blockedMentions"
+            :key="option.id"
+            type="button"
+            role="option"
+            tabindex="-1"
+            class="composer__mention-option"
+            aria-disabled="true"
+            aria-selected="false"
+            @mousedown.prevent
+          >
+            <span class="composer__mention-icon"><el-icon><Cpu /></el-icon></span>
+            <span class="composer__mention-name">{{ option.name }}</span>
+            <span class="composer__mention-kind">Agent</span>
+          </button>
+        </div>
       </template>
       <p v-else class="composer__mention-empty">{{ hasMemberMentions ? '没有匹配的 Agent 或同事' : '没有匹配的 Agent' }}</p>
     </div>
@@ -1090,6 +1212,12 @@ defineExpose({
   width: 100%;
   border-radius: 17px;
   transition: box-shadow 160ms ease;
+}
+
+.composer__mention-hint {
+  margin: 0 0 8px;
+  color: var(--dsh-color-warning, #b54708);
+  font-size: var(--dsh-font-size-caption);
 }
 
 .composer__surface {
@@ -1168,6 +1296,25 @@ defineExpose({
   flex: 0 0 auto;
   color: #a4aaa5;
   font-size: var(--dsh-font-size-micro);
+}
+
+.composer__mention-blocked {
+  display: flex;
+  flex-direction: column;
+}
+
+.composer__mention-blocked > p {
+  margin: 0;
+  padding: 8px 9px 4px;
+  color: #6c736d;
+  font-size: var(--dsh-font-size-badge);
+}
+
+.composer__mention-option[aria-disabled='true'] {
+  color: #2c302c;
+  background: transparent;
+  cursor: default;
+  opacity: 0.4;
 }
 
 .composer__mention-empty {

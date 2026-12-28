@@ -52,6 +52,8 @@ export function classifyAttemptModelFailure(records: readonly ModelGatewayReques
   if (!last) return undefined
   const code = classifyGatewayRecord(last)
   if (!code) return undefined
-  const detail = last.origin === 'upstream' && last.httpStatus ? `（厂商返回 ${last.httpStatus}${last.errorCode ? `，${last.errorCode}` : ''}）` : ''
+  const detail = last.origin === 'upstream' && last.httpStatus
+    ? `（厂商返回 ${last.httpStatus}${last.errorCode ? `，${last.errorCode}` : ''}）`
+    : last.origin === 'transport' && last.errorCode ? `（${last.errorCode}）` : ''
   return { code, message: `${messages[code]}${detail}` }
 }

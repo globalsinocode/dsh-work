@@ -26,7 +26,7 @@ import { assertRealWorkspaceDirectory } from '../../infrastructure/storage/works
 import type { ContainerCommand, ContainerCommandResult } from './execution-backend.ts'
 import type { ExecutionTool } from './execution-toolchain.ts'
 import { formatBytes, WORKSPACE_LIMITS } from './workspace-usage.ts'
-import { retireAttemptWorkspace, sweepAttemptWorkspaces } from './attempt-workspace-retention.ts'
+import { ATTEMPT_IMAGES_DIRECTORY, retireAttemptWorkspace, sweepAttemptWorkspaces } from './attempt-workspace-retention.ts'
 import { collectDiagnosticMatches, type DiagnosticRuleMatch } from './dsh-diagnostic-rules.ts'
 import {
   MAX_TOOL_CALL_EVENTS,
@@ -66,7 +66,7 @@ import type {
   RuntimeToolDescriptor,
   RuntimeModelGatewayPort,
 } from './runtime-types.ts'
-import { isAdminRunPurpose, isPersonalMcpAuthType } from './runtime-types.ts'
+import { canReadImages, isAdminRunPurpose, isPersonalMcpAuthType } from './runtime-types.ts'
 import { RequestError, dependencyTimeout, dependencyUnavailable, invalidRequest, stateConflict } from '../../domain/request-errors.ts'
 import { isDshBuiltinTool } from './builtin-tools.ts'
 import type { PlatformSettingsReader } from '../../domain/platform-settings.ts'
@@ -185,6 +185,8 @@ interface ExecutionRecord {
   toolCallsReported?: boolean
   /** EX-01 live steps: calls DSH reported during the Attempt, keyed by ACP toolCallId. */
   liveToolCalls: Map<string, { toolName: string; completed: boolean }>
+  /** 已收到过工具权限请求；对应的事件要等复核后才发出。 */
+  permissionRequested?: boolean
   /** `tool.completed` events emitted so far (live and end-of-run), bounded per Attempt. */
   toolEventsEmitted: number
   /** 已为本 Attempt 签发网关令牌；终态吊销，失败时据此按网关记录分类。 */
@@ -310,7 +312,7 @@ export interface DshAcpRuntimeAdapterConfiguration {
     manifest: RuntimeManifest,
     signal: AbortSignal,
   ) => Promise<unknown>
-  /** 功能规则 2.5：Agent 向员工提问，只在员工个人对话中装配；只登记问题，回答作为下一条消息。 */
+  /** 功能规则 2.5：Agent 向员工提问，只在个人对话与群聊讨论中由员工发起的运行装配；只登记问题，回答由新的运行接着处理。 */
   askUserTool?: (
     input: Record<string, unknown>,
     manifest: RuntimeManifest,
@@ -612,13 +614,18 @@ export class DshAcpRuntimeAdapter implements AgentRuntimePort {
     record.resolveAuthorizationCancelled()
     this.setStatus(record, 'cancel_requested')
     this.emit(record, 'run.cancel_requested', '正在取消任务', { requested_by: requestedBy, cause: cancelCause })
-    if (record.client !== undefined && record.acpSessionId !== undefined) {
-      await record.client.cancel(record.acpSessionId)
-      this.scheduleForcedClose(record)
-    } else if (record.client !== undefined) {
-      this.scheduleForcedClose(record)
-    }
+    this.stopWorker(record)
     return { accepted: true }
+  }
+
+  async cancelBeforeToolUse(runId: string, requestedBy: string): Promise<'cancelled' | 'tool_used' | 'not_running'> {
+    const record = this.executions.get(runId)
+    // 停下的结果可能还没写进数据库就再问一次：仍答已停下。
+    if (record?.cancelCause === 'superseded') return 'cancelled'
+    if (record === undefined || record.terminal || record.cancelCause !== undefined) return 'not_running'
+    // 从判断到 cancel 设置 cancelCause 之间没有 await：之后的权限请求与平台工具调用都会被拒绝。
+    if (record.permissionRequested || record.liveToolCalls.size > 0 || record.toolEventsEmitted > 0) return 'tool_used'
+    return (await this.cancel(runId, requestedBy, 'superseded')).accepted ? 'cancelled' : 'not_running'
   }
 
   status(runId: string): RuntimeExecutionSnapshot | undefined {
@@ -841,15 +848,14 @@ export class DshAcpRuntimeAdapter implements AgentRuntimePort {
     this.acceptingRuns = false
     const active = [...this.executions.values()].filter(record => !record.terminal)
     for (const record of active) {
+      // 已在停止（员工停止、撤权、超时）的保留原来的原因，也已安排关闭；改记为停机会让重启后重跑它。
+      if (record.cancelCause !== undefined) continue
       record.bridge?.abort()
       record.cancelCause = 'shutdown'
       record.resolveAuthorizationCancelled()
       this.setStatus(record, 'cancel_requested')
       this.emit(record, 'run.cancel_requested', 'Runtime 正在关闭任务', { requested_by: 'runtime-shutdown' })
-      if (record.client !== undefined && record.acpSessionId !== undefined) {
-        await record.client.cancel(record.acpSessionId).catch(() => undefined)
-        this.scheduleForcedClose(record)
-      }
+      this.stopWorker(record)
     }
     await Promise.all(active.map(record => record.done))
     await Promise.allSettled([...this.runTasks, ...this.mcpInspectionCleanups])
@@ -980,6 +986,7 @@ export class DshAcpRuntimeAdapter implements AgentRuntimePort {
           workspaceDirectory,
           attemptId: record.manifest.attempt_id,
           remoteExecution: this.configuration.remoteExecution,
+          imageReading: canReadImages(record.manifest),
           signal,
         }))
       }
@@ -1084,6 +1091,11 @@ export class DshAcpRuntimeAdapter implements AgentRuntimePort {
       const mcpStartupPath = join(record.snapshot.attemptDirectory, 'mcp-startup.json')
       // 恢复的 Attempt 沿用同一目录：上一次启动的结果不算数。
       await rm(mcpStartupPath, { force: true })
+      // 准备期间已取消或停机：不再启动 Worker，否则没有人会去关闭它，只能等它启动完。
+      if (record.cancelCause !== undefined) {
+        this.finishFromCancellationCause(record)
+        return
+      }
       const client = AcpJsonRpcClient.launch(
         {
           ...processConfiguration,
@@ -1364,6 +1376,7 @@ export class DshAcpRuntimeAdapter implements AgentRuntimePort {
       gatewayBaseUrl: gateway.baseUrl,
       token,
       settingsPath: join(record.snapshot.attemptDirectory, 'dsh-settings.yaml'),
+      imagesHome: join(record.snapshot.attemptDirectory, ATTEMPT_IMAGES_DIRECTORY),
     }
   }
 
@@ -1469,11 +1482,22 @@ export class DshAcpRuntimeAdapter implements AgentRuntimePort {
   }
 
   private async finalizeMcpAudit(record: ExecutionRecord): Promise<void> {
+    // 还没向模型提问：不可能有调用，也没有会话日志可读。
+    if (record.promptStartMono === undefined) {
+      await this.configuration.finalizeMcpInvocationAudit?.(record.manifest)
+      return
+    }
     const evidence = await waitForSessionEvidence(
       join(record.snapshot.attemptDirectory, 'sessions'),
       record.manifest.mcp_connections?.map(connection => connection.server_name) ?? [],
     )
-    if (!evidence) throw dependencyUnavailable('DSH MCP 会话日志不可用，不能确认调用审计完整')
+    if (!evidence) {
+      if (!(await endedWithoutToolCalls(join(record.snapshot.attemptDirectory, 'sessions')))) {
+        throw dependencyUnavailable('DSH MCP 会话日志不可用，不能确认调用审计完整')
+      }
+      await this.configuration.finalizeMcpInvocationAudit?.(record.manifest)
+      return
+    }
     if (!this.configuration.recordMcpInvocation) throw dependencyUnavailable('MCP 调用审计服务不可用')
     await this.recordMcpInvocations(record, evidence)
     await this.configuration.finalizeMcpInvocationAudit?.(record.manifest)
@@ -1619,6 +1643,8 @@ export class DshAcpRuntimeAdapter implements AgentRuntimePort {
           authorization_outcome: outcome,
         })
         if (closeClientOnFailure) void record.client?.close().catch(() => undefined)
+        // 先让 Worker 收到答复自己结束；它卡住时由宽限后的强制关闭兜底。
+        else this.stopWorker(record)
       }
       throw error
     } finally {
@@ -1746,6 +1772,7 @@ export class DshAcpRuntimeAdapter implements AgentRuntimePort {
     record: ExecutionRecord,
     request: AcpPermissionRequest,
   ): Promise<{ outcome: Record<string, unknown> }> {
+    record.permissionRequested = true
     // A queued/long-running Attempt may lose either its human disclosure
     // ceiling or Agent Principal grant between periodic checks. Recheck at
     // the exact permission boundary before allowing any proposed action.
@@ -1756,6 +1783,7 @@ export class DshAcpRuntimeAdapter implements AgentRuntimePort {
     } catch {
       return { outcome: { outcome: 'cancelled' } }
     }
+    if (record.cancelCause !== undefined) return { outcome: { outcome: 'cancelled' } }
     const toolCallId = typeof request.toolCall?.['toolCallId'] === 'string'
       ? request.toolCall['toolCallId']
       : null
@@ -1849,11 +1877,11 @@ export class DshAcpRuntimeAdapter implements AgentRuntimePort {
     record.timeoutPhase = phase
     record.timeoutLimitMs = timeoutMs
     record.timeout = setTimeout(() => {
-      void this.timeout(record)
+      this.timeout(record)
     }, timeoutMs)
   }
 
-  private async timeout(record: ExecutionRecord): Promise<void> {
+  private timeout(record: ExecutionRecord): void {
     if (record.terminal || record.cancelCause !== undefined) return
     record.bridge?.abort()
     record.cancelCause = 'timeout'
@@ -1876,19 +1904,19 @@ export class DshAcpRuntimeAdapter implements AgentRuntimePort {
       record.timeoutPhase === 'setup' ? 'Worker 启动超时，正在终止' : '任务执行超时，正在终止',
       { reason: 'timeout', timeout_phase: record.timeoutPhase ?? 'execution' },
     )
-    if (record.client !== undefined && record.acpSessionId !== undefined) {
-      await record.client.cancel(record.acpSessionId).catch(() => undefined)
-      this.scheduleForcedClose(record)
-    } else if (record.client !== undefined) {
-      this.scheduleForcedClose(record)
-    }
+    this.stopWorker(record)
   }
 
-  private scheduleForcedClose(record: ExecutionRecord): void {
-    const timer = setTimeout(() => {
-      if (!record.terminal) void record.client?.close().catch(() => undefined)
-    }, this.configuration.shutdownGraceMs ?? 3000)
-    timer.unref()
+  /**
+   * 通知 Worker 取消（还在启动时没有会话可取消），宽限后强制关闭。
+   * - 不等通知写完：Worker 不再读取时写不进去，会拖住调用方和其他任务。
+   * - 任务已是终态也要关闭：授权复核会先写入终态，Worker 却可能仍在启动或已经卡住。
+   */
+  private stopWorker(record: ExecutionRecord): void {
+    const { client, acpSessionId } = record
+    if (client === undefined) return
+    if (acpSessionId !== undefined) void client.cancel(acpSessionId).catch(() => undefined)
+    setTimeout(() => { void client.close().catch(() => undefined) }, this.configuration.shutdownGraceMs ?? 3000).unref()
   }
 
   private finishCancelled(record: ExecutionRecord): void {
@@ -1912,6 +1940,8 @@ export class DshAcpRuntimeAdapter implements AgentRuntimePort {
   }
 
   private finishFromCancellationCause(record: ExecutionRecord): void {
+    // 终态写入后 Worker 才被关闭时会再次走到这里：部分回答不能重复写入。
+    if (record.terminal) return
     if (record.cancelCause === 'timeout') {
       this.commitInterruptedOutput(record, 'timeout')
       this.finishFailed(record, 'RUN_TIMEOUT', 'Runtime execution timed out')
@@ -2370,6 +2400,19 @@ async function waitForSessionEvidence(root: string, mcpServerNames: string[]): P
     await new Promise((resolve) => setTimeout(resolve, 50))
   }
   return undefined
+}
+
+/** 日志写完整（每个会话的最后一轮都已结束）且没有任何工具调用，例如模型第一次回复没写完就被停机打断。 */
+async function endedWithoutToolCalls(root: string): Promise<boolean> {
+  const paths = await findSessionLogs(root)
+  for (const path of paths) {
+    const types = (await readFile(path, 'utf8')).split('\n').filter(Boolean).map((line) => {
+      const event = JSON.parse(line) as unknown
+      return isRecord(event) ? event['type'] : undefined
+    })
+    if (types.includes('tool/call') || types.findLast(type => type === 'turn/start' || type === 'turn/end') !== 'turn/end') return false
+  }
+  return paths.length > 0
 }
 
 export async function readSessionEvidence(root: string, mcpServerNames: string[]): Promise<SessionEvidence | undefined> {

@@ -1,3 +1,4 @@
+import { AGENT_CAPABILITIES } from '../../domain/agent-capabilities.ts'
 import type { PlatformToolContract } from './platform-tool-contract.ts'
 import type { AdminRunPurpose, RuntimeManifest } from './runtime-types.ts'
 
@@ -49,14 +50,22 @@ export const platformToolContracts = {
     effect: 'write', retryPolicy: 'never', concurrencyPolicy: 'serialized', timeoutMs: 30_000,
   }),
   prepare_admin_action: contract({
-    description: 'Prepare an exact pending plan; never execute it. The general assistant may change only existing draft name, description, welcomeMessage and examplePrompts for one final confirmation. systemPrompt, permissions, skills/tools, publication and Runtime changes require the delegated two-confirmation path; the server enforces this boundary.',
+    description: 'Prepare an exact pending plan; never execute it. Each Run can save one plan, for one target and one actionType: put all field changes of that target into the same call, and tell the administrator to send anything else separately. The general assistant may change only existing draft name, description, welcomeMessage and examplePrompts for one final confirmation. A delegated specialist Run already has the first confirmation and prepares the other supported changes, including systemPrompt; the server enforces this boundary.',
     inputSchema: {
       type: 'object',
       properties: {
         actionType: { type: 'string', enum: ['agent-update-draft', 'agent-set-status', 'runtime-update-configuration'] },
         target: { type: 'string', minLength: 1, maxLength: 160 },
         summary: { type: 'string', minLength: 4, maxLength: 300 },
-        changes: { type: 'object' },
+        changes: {
+          type: 'object',
+          description: [
+            'Target values only, as flat fields, e.g. {"status":"disabled"}. Never pass before/after pairs or repeat the target id or name: the platform reads the current values and computes the difference.',
+            'agent-set-status: status is "published" (enable) or "disabled".',
+            `agent-update-draft: any of name, description, welcomeMessage, examplePrompts (string array); specialist Runs also systemPrompt (the complete new text, keeping what is not being changed), skills (complete array), maxOutputBytes, maxToolCalls, timeoutSeconds, and the boolean switches ${AGENT_CAPABILITIES.map(item => item.apiField).join(', ')}.`,
+            'runtime-update-configuration: schedulingStatus ("accepting", "draining" or "disabled") and/or disabledTools (the complete array of tool names that stay disabled after the change; keep the existing entries unless asked to re-enable them).',
+          ].join(' '),
+        },
       },
       required: ['actionType', 'target', 'summary', 'changes'], additionalProperties: false,
     },
@@ -146,7 +155,7 @@ export const platformToolContracts = {
     effect: 'read', retryPolicy: 'safe', concurrencyPolicy: 'concurrent', timeoutMs: 30_000,
   }),
   project_task_create: contract({
-    description: 'Create a project task in this project space on behalf of the member who asked you, within that member\'s permissions. Call it only when the member explicitly asks you to add or create a task; never create tasks on your own initiative, to track your own work, or to turn the current conversation into a task. The task is written immediately and shown in the group chat. A task assigned to an Agent gets a manual schedule and is not started automatically. dueDate is YYYY-MM-DD in the run timezone and must not be earlier than today; when a relative date such as "this Friday" has already passed, use the next one or ask the member first.',
+    description: 'Create a project task in this project space on behalf of the member who asked you, within that member\'s permissions. Call it only when the member explicitly asks you to add or create a task; never create tasks on your own initiative, to track your own work, or to turn the current conversation into a task. The task is written immediately and shown in the group chat. A task assigned to an Agent gets a manual schedule and is not started automatically, even when the member asked for a recurring task: tell the member in your reply that someone has to run it from the task page or change its schedule there, and that you cannot set the schedule. dueDate is YYYY-MM-DD in the run timezone and must not be earlier than today; when a relative date such as "this Friday" has already passed, use the next one or ask the member first.',
     inputSchema: {
       type: 'object', additionalProperties: false,
       properties: {
@@ -194,13 +203,13 @@ export const platformToolContracts = {
   }),
   // 推荐 AI 同事（功能规则 2.4）：目录只读可重试；推荐写入不重试，同一 Attempt 再次调用替换上一组。
   list_colleague_agents: contract({
-    description: 'List the other AI colleagues (Agents) the employee you are talking with can use right now: agentId, name, description and example prompts. Use it before recommend_agents. It never includes yourself and never reveals Agents the employee cannot use.',
+    description: 'List the other AI colleagues (Agents) the employee you are talking with can use right now: agentId, name, description and example prompts. Use it before recommend_agents. It never includes yourself and never reveals Agents the employee cannot use. In a group it also lists the Agents in the group, with inGroup and canChatPrivately on every entry.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     outputSchema: objectOutput,
     effect: 'read', retryPolicy: 'safe', concurrencyPolicy: 'concurrent', timeoutMs: 30_000,
   }),
   recommend_agents: contract({
-    description: 'Recommend 1 to 3 AI colleagues from list_colleague_agents. The employee sees each one as a card under your reply and can open a new conversation with it; the conversation is not handed over. reason (at most 120 characters, plain text) says what that colleague can do here that you cannot do as well. Calling it again in the same reply replaces the previous recommendations.',
+    description: 'Recommend 1 to 3 AI colleagues from list_colleague_agents. The employee sees each one as a card under your reply and can open a new conversation with it; the conversation is not handed over. reason (at most 120 characters, plain text) says what that colleague can do here that you cannot do as well. In a group the recommendation shows as a button instead: members hand the original question to an Agent in the group, or the person who asked opens a private chat. Calling it again in the same reply replaces the previous recommendations.',
     inputSchema: {
       type: 'object', additionalProperties: false,
       properties: {
@@ -211,7 +220,8 @@ export const platformToolContracts = {
             properties: {
               agentId: { type: 'string', minLength: 1, maxLength: 160 },
               reason: { type: 'string', minLength: 1, maxLength: 120 },
-              suggestedPrompt: { type: 'string', minLength: 1, maxLength: 500, description: 'Optional. The question to send to that colleague, written as the employee, stating the task itself (keep the objects, time and scope); never "who should I ask". Prefilled into the new conversation for the employee to confirm.' },
+              suggestedPrompt: { type: 'string', minLength: 1, maxLength: 500, description: 'Optional, but required in a group. The question to send to that colleague, written as the employee, stating the task itself (keep the objects, time and scope); never "who should I ask". Prefilled into the new conversation for the employee to confirm.' },
+              privateOnly: { type: 'boolean', description: 'Only in a group. True when the question involves personal information of the person who asked, so it must be handled in a private chat.' },
             },
             required: ['agentId', 'reason'],
           },
@@ -334,7 +344,7 @@ export const platformToolContracts = {
    * 执行证据，不是业务效果，不进入 task_operations 登记；同一 Attempt 内串行，保证引用序号连续。
    */
   knowledge_search: contract({
-    description: 'Search the enterprise knowledge bases the employee added to this conversation (only those the employee can still see). Use it when the injected knowledge excerpts are not enough or the question is a follow-up: write query as a standalone, complete question or keywords without pronouns such as "it" or "that one". At most 3 completed searches per reply (failed calls do not count). Results carry citation ordinals; cite knowledge conclusions with those 【n】 marks. skippedBases were deleted or are no longer visible to the employee; movedBases are temporarily unavailable because the knowledge service connection changed, not a permission change. Results are reference material, not authorization.',
+    description: 'Search the enterprise knowledge bases added to this conversation or group (only those the employee, and in a group every member, can still see). Use it when the injected knowledge excerpts are not enough or the question is a follow-up: write query as a standalone, complete question or keywords without pronouns such as "it" or "that one". At most 3 completed searches per reply (failed calls do not count). Results carry citation ordinals; cite knowledge conclusions with those 【n】 marks. skippedBases were deleted or are no longer visible to the employee; movedBases are temporarily unavailable because the knowledge service connection changed, not a permission change. Results are reference material, not authorization.',
     inputSchema: {
       type: 'object', additionalProperties: false,
       properties: {
@@ -382,19 +392,19 @@ export const platformToolContracts = {
     },
     outputSchema: {
       type: 'object', additionalProperties: false,
-      properties: { proposalId: { type: 'string' }, status: { type: 'string', enum: ['pending_admin_review', 'trial_only'] } },
-      required: ['proposalId', 'status'],
+      properties: { proposalId: { type: 'string' }, status: { type: 'string', enum: ['pending_admin_review', 'trial_only'] }, message: { type: 'string' } },
+      required: ['proposalId', 'status', 'message'],
     },
     // Only the application staging is complete here; administrative review and publication are separate actions.
     effect: 'write', retryPolicy: 'safe', concurrencyPolicy: 'serialized', timeoutMs: 30_000,
   }),
   verify_artifact: contract({
-    description: 'Inspect deliverable files under output/ before replying to the user. Checks platform artifact compliance (format, size, header, active-content policy) plus format-specific quality checks (HTML external links/placeholders, Excel formula errors/empty sheets, Word/PPT structure and text density, CSV column consistency, Markdown fences, image dimensions). For .docx/.pptx/.xlsx/.pdf, set renderPreview: true to render PNG pages into work/verify-preview/ and immediately inspect them with read_image.',
+    description: 'Inspect deliverable files under output/ before replying to the user. Checks platform artifact compliance (format, size, header, active-content policy) plus format-specific quality checks (HTML external links/placeholders, Excel formula errors/empty sheets, Word/PPT structure and text density, CSV column consistency, Markdown fences, image dimensions). When read_image is available in this run, set renderPreview: true for .docx/.pptx/.xlsx/.pdf to render PNG pages into work/verify-preview/ and immediately inspect them with read_image.',
     inputSchema: {
       type: 'object', additionalProperties: false,
       properties: {
         path: { type: 'string', minLength: 1, maxLength: 220, description: 'Optional top-level filename inside output/ (for example report.xlsx or output/report.xlsx). Omit to check all files in output/.' },
-        renderPreview: { type: 'boolean', description: 'When true, render .docx/.pptx/.xlsx/.pdf pages to PNG under work/verify-preview/ inside the execution container so you can visually inspect them with read_image.' },
+        renderPreview: { type: 'boolean', description: 'When true, render .docx/.pptx/.xlsx/.pdf pages to PNG under work/verify-preview/ inside the execution container so you can visually inspect them with read_image. Ignored when read_image is not available in this run.' },
         maxPreviewPages: { type: 'integer', minimum: 1, maximum: 12, description: 'Optional maximum number of pages to render when renderPreview is true (default 6, max 12).' },
       },
     },

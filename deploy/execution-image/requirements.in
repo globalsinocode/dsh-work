@@ -7,3 +7,8 @@ pandas
 openpyxl
 python-docx
 python-pptx
+# Text recognition for scanned PDFs (attachment parsing plan 4.8). The wheel carries its models, so nothing
+# is downloaded at run time.
+rapidocr==3.10.0
+# Pinned: 1.31 carries a client that reports usage to its vendor; 1.23.2 has none. Check before upgrading.
+onnxruntime==1.23.2

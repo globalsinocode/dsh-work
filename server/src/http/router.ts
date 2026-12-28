@@ -275,7 +275,7 @@ export function classifyHttpError(error: unknown, path: string): { status: numbe
     const explicit = 'suggestion' in error && typeof error.suggestion === 'string' ? error.suggestion : undefined
     const suggestion = explicit
       ?? (['MODEL_CAPABILITY_MISMATCH', 'MODEL_CAPABILITY_UNAVAILABLE'].includes(error.code)
-        ? '请管理员核对 Agent 模型能力要求、默认模型路由及 DSH 支持情况；能力不足时不能直接重试或忽略要求。'
+        ? '请管理员核对 Agent 模型能力要求、所用模型及 DSH 支持情况；能力不足时不能直接重试或忽略要求。'
         : ['RUNTIME_UNAVAILABLE', 'PYTHON_UNAVAILABLE'].includes(error.code)
           ? '请管理员检查对应执行能力；配置修复并重启服务后再提交任务。'
           : status === 503 && error.code.startsWith('skill_')

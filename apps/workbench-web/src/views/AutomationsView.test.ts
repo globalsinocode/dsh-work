@@ -85,6 +85,16 @@ describe('AutomationsView 卡片“下次运行 / 最近一次”与主动任务
     )
   })
 
+  it.each([
+    ['authorization_denied', '权限不足，已自动暂停'],
+    ['subject_invalid', '账号曾不可用，已自动暂停'],
+    ['data_policy_blocked', '任务输入包含密钥，已自动暂停'],
+    [null, '已暂停，启用后恢复'],
+  ] as const)('shows why a paused task stopped (%s)', async (pauseReason, text) => {
+    const wrapper = await mountView([automation({ status: 'paused', pauseReason })])
+    expect(wrapper.find('.automation-card__status').text()).toContain(text)
+  })
+
   it('explains a skipped latest execution with its reason and hides next run while paused', async () => {
     const wrapper = await mountView([automation({
       status: 'paused',

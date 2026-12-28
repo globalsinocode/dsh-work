@@ -13,11 +13,12 @@ class FakeBackend implements ExecutionBackend {
   removeFailures = 0
   private readonly exits = new Map<string, (code: number) => void>()
 
-  async inspectImage() {}
+  readonly checks: string[] = []
+  async inspectImage() { this.checks.push('image') }
   async inspectExecutionImage() { return [] }
   async inspectPythonPackages() { return [] }
-  async detectFeatures() {}
-  async removeOrphans() {}
+  async detectFeatures() { this.checks.push('features') }
+  async removeOrphans() { this.checks.push('orphans') }
   async startExecutionContainer(): Promise<{ keeperPid: number }> { throw new Error('not used by these tests') }
   async quiesce() { return true }
   async exec(): Promise<ContainerCommandResult> { throw new Error('not used by these tests') }
@@ -181,4 +182,30 @@ test('maintenance timer does not keep the process alive and close stops it', () 
   executor.startMaintenance(60_000)
   executor.close()
   executor.close()
+})
+
+test('checking availability while containers run never sweeps them; only the startup check does', async () => {
+  const backend = new FakeBackend()
+  const executor = new ContainerExecutor(backend, { pythonImage: image })
+  await executor.checkAvailable()
+  assert.deepEqual(backend.checks, ['image', 'features'])
+  await executor.preflight()
+  assert.deepEqual(backend.checks, ['image', 'features', 'image', 'features', 'orphans'])
+})
+
+test('a run reports its start only once it has a slot, and passes its resource profile on', async () => {
+  const backend = new FakeBackend()
+  const executor = new ContainerExecutor(backend, { pythonImage: image, maxContainers: 1 })
+  const started: string[] = []
+  const first = executor.runPythonSandbox(request({ onStart: () => started.push('first') }), new AbortController().signal)
+  const second = executor.runPythonSandbox(request({ onStart: () => started.push('second'), profile: 'extraction' }), new AbortController().signal)
+  await until(() => backend.started.length === 1)
+  assert.deepEqual(started, ['first'])
+  backend.exit(0, 0)
+  await first
+  await until(() => backend.started.length === 2)
+  assert.deepEqual(started, ['first', 'second'])
+  assert.deepEqual(backend.started.map(spec => spec.profile), [undefined, 'extraction'])
+  backend.exit(1, 0)
+  await second
 })

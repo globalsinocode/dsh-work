@@ -1,343 +1,202 @@
-import { maxInputTextBytes } from '../../../domain/input-text-budget.ts'
-import { inflateSync } from 'node:zlib'
 import { extname } from 'node:path'
-import { readZip } from '../../../domain/zip-reader.ts'
-
-export { readZip }
-
-const maxExtractedCharacters = 512_000
-const maxSpreadsheetCells = 2_500_000
-// 逐格累计引用展开后的长度，避免共享字符串被重复引用时在 join 前就耗尽内存。
-const maxSpreadsheetCharacters = 16_000_000
-// 单独限制补空数量，扩容密集表不放宽极稀疏表的保护。
-const maxSpreadsheetGaps = 512_000
-const maxCsvRows = 10_000
-const maxPdfInflatedStreamBytes = 8 * 1024 * 1024
-const maxPdfInflatedTotalBytes = 32 * 1024 * 1024
+import { PARTIAL_TEXT_MARK } from '../../../domain/partial-text.ts'
+import { cutUtf8, MAX_EXTRACTED_TEXT_BYTES, normalizeExtractedText } from './extracted-text.ts'
 
 export interface DocumentExtractionResult {
-  detectedType: 'pdf' | 'docx' | 'xlsx' | 'csv' | 'text'
+  detectedType: 'csv' | 'text'
   text: string
-  pageCount: number | null
-  sheetCount: number | null
-  rowCount: number | null
+  rowCount: number
 }
 
+/**
+ * Text and CSV uploads, read in the service process. Office and PDF files go through the extraction
+ * container (`container-artifact-text-extractor.ts`). Long files keep their beginning.
+ */
 export function extractDocument(name: string, bytes: Buffer): DocumentExtractionResult {
   const extension = extname(name).toLowerCase()
-  let result: DocumentExtractionResult
-  if (extension === '.pdf') result = extractPdf(bytes)
-  else if (extension === '.docx') result = extractDocx(bytes)
-  else if (extension === '.xlsx') result = extractXlsx(bytes)
-  else if (extension === '.csv') result = extractCsv(bytes)
-  else if (extension === '.txt' || extension === '.md') result = extractText(bytes)
-  else throw extractionError('FILE_TYPE_UNSUPPORTED', '当前仅支持 PDF、DOCX、XLSX、CSV、TXT 和 Markdown')
-
-  const text = normalizeExtractedText(result.text)
-  if (!text) throw extractionError('FILE_NO_EXTRACTABLE_TEXT', '文件中没有可提取的文本内容')
-  if (result.detectedType === 'xlsx') {
-    if (text.length > maxSpreadsheetCharacters) throw extractedTextTooLarge(maxSpreadsheetCharacters)
-    if (Buffer.byteLength(text) > maxInputTextBytes) {
-      throw extractionError('FILE_EXTRACTED_TEXT_TOO_LARGE', 'Excel 解析文本超过 20 MB，请拆分后重试')
-    }
-  } else if (text.length > maxExtractedCharacters) {
-    throw extractedTextTooLarge()
+  if (extension !== '.csv' && extension !== '.txt' && extension !== '.md') {
+    throw extractionError('FILE_TYPE_UNSUPPORTED', '当前仅支持 PDF、DOCX、XLSX、CSV、TXT 和 Markdown')
   }
-  return { ...result, text }
+  const { text: source, encoding } = decodeText(bytes)
+  if (!source.trim()) throw extractionError('FILE_NO_EXTRACTABLE_TEXT', '文件中没有可提取的文本内容')
+  return extension === '.csv' ? extractCsv(source, encoding) : extractText(source, encoding)
 }
 
-function extractText(bytes: Buffer): DocumentExtractionResult {
-  const text = decodeUtf8(bytes)
-  return { detectedType: 'text', text, pageCount: null, sheetCount: null, rowCount: lineCount(text) }
+function extractText(source: string, encoding: TextEncodingName): DocumentExtractionResult {
+  const text = normalizeExtractedText(source)
+  const rowCount = lineCount(text)
+  if (Buffer.byteLength(text) <= MAX_EXTRACTED_TEXT_BYTES) return { detectedType: 'text', text, rowCount }
+  const notice = `（${PARTIAL_TEXT_MARK}：文件较长，以下为开头部分；完整内容请读取原始文件${encodingNote(encoding, '，')}。）\n\n`
+  return { detectedType: 'text', text: notice + cutUtf8(text, MAX_EXTRACTED_TEXT_BYTES - Buffer.byteLength(notice)), rowCount }
 }
 
-function extractCsv(bytes: Buffer): DocumentExtractionResult {
-  const source = decodeUtf8(bytes)
-  const rows = parseCsv(source)
-  if (rows.length > maxCsvRows) throw extractionError('CSV_ROW_LIMIT_EXCEEDED', `CSV 超过 ${maxCsvRows} 行限制`)
-  if (rows.some(row => row.length > 200)) throw extractionError('CSV_COLUMN_LIMIT_EXCEEDED', 'CSV 超过 200 列限制')
-  const text = [
-    `# CSV 文件摘要\n行数：${rows.length}；最大列数：${Math.max(0, ...rows.map(row => row.length))}`,
-    rows.map(row => row.map(value => value.replaceAll('\t', ' ')).join('\t')).join('\n'),
-  ].join('\n\n')
-  return { detectedType: 'csv', text, pageCount: null, sheetCount: 1, rowCount: rows.length }
+/** Room for the summary in front of the rows. */
+const CSV_SUMMARY_BYTES = 400
+
+function extractCsv(source: string, encoding: TextEncodingName): DocumentExtractionResult {
+  const limit = MAX_EXTRACTED_TEXT_BYTES - CSV_SUMMARY_BYTES
+  const lines: string[] = []
+  let used = 0
+  let rows = 0
+  let columns = 0
+  let partial = false
+  // Rows are counted to the end but kept only up to the limit, so a large file is not held twice.
+  readCsv(source, csvDelimiter(source, encoding), row => {
+    rows += 1
+    columns = Math.max(columns, row.length)
+    if (partial) return
+    const line = row.map(value => value.replaceAll('\t', ' ')).join('\t')
+    const size = Buffer.byteLength(line) + 1
+    if (used + size > limit) {
+      partial = true
+      if (!lines.length) lines.push(cutUtf8(line, limit))
+      return
+    }
+    lines.push(line)
+    used += size
+  })
+  if (!rows) throw extractionError('FILE_NO_EXTRACTABLE_TEXT', '文件中没有可提取的文本内容')
+  const summary = partial
+    ? `# CSV 文件摘要（${PARTIAL_TEXT_MARK}）\n完整数据请读取原始文件。\n行数：${rows}；最大列数：${columns}${encodingNote(encoding, '；')}；以下为前 ${lines.length} 行`
+    : `# CSV 文件摘要\n行数：${rows}；最大列数：${columns}${encodingNote(encoding, '；')}`
+  return { detectedType: 'csv', text: normalizeExtractedText(`${summary}\n\n${lines.join('\n')}`), rowCount: rows }
 }
 
-function extractDocx(bytes: Buffer): DocumentExtractionResult {
-  const archive = readZip(bytes)
-  const document = archive.get('word/document.xml')
-  if (!document) throw extractionError('DOCX_STRUCTURE_INVALID', 'DOCX 缺少 word/document.xml')
-  const text = docxText(document.toString('utf8'))
-  return { detectedType: 'docx', text, pageCount: null, sheetCount: null, rowCount: lineCount(text) }
-}
-
-interface DocxTable { rows: string[][]; row: string[] | null; cell: string[] | null; span: number }
+const DELIMITER_SAMPLE_ROWS = 20
+const DELIMITER_SAMPLE_CHARACTERS = 64 * 1024
 
 /**
- * 正文按段落换行；表格按行输出、单元格以制表符分隔（与 XLSX 文本一致），横向合并（gridSpan）与行首
- * 跳过的网格（gridBefore）补空单元格，使同一列上下对齐。单元格内多个段落以空格连接；嵌套表格压成
- * 一行放进外层单元格。
+ * Excel's "Unicode text" (UTF-16) separates columns with tabs even when the file is named .csv.
+ * Tabs win when more of the first rows have one outside quotes than have a comma; otherwise commas.
  */
-function docxText(xml: string) {
-  const output: string[] = []
-  const tables: DocxTable[] = []
-  const current = () => tables.at(-1)
-  const write = (value: string) => {
-    const table = current()
-    if (table?.cell) table.cell.push(value)
-    else if (!table) output.push(value)
+function csvDelimiter(source: string, encoding: TextEncodingName) {
+  let tabRows = 0
+  let commaRows = 0
+  let rows = 0
+  let quoted = false
+  let tab = false
+  let comma = false
+  const finishRow = () => {
+    if (tab) tabRows += 1
+    if (comma) commaRows += 1
+    if (tab || comma) rows += 1
+    tab = comma = false
   }
-  const cellValue = (value: string) => value.replaceAll(/\s+/g, ' ').trim()
-  // 第二个分支吞掉 XML 声明、注释等其他 <...>，不当作正文。
-  for (const token of xml.matchAll(/<(\/?)([A-Za-z][A-Za-z0-9:]*)\b([^>]*?)(\/?)>|<[^>]*>|([^<]+)/g)) {
-    const [, closing, name, attributes = '', selfClosing, textNode] = token
-    if (textNode !== undefined) { write(decodeXmlEntities(textNode)); continue }
-    if (name === undefined) continue
-    const table = current()
-    if (name === 'w:tab' && selfClosing) write(table ? ' ' : '\t')
-    else if ((name === 'w:br' || name === 'w:cr') && selfClosing) write(table ? ' ' : '\n')
-    else if (name === 'w:p' && closing) write(table ? ' ' : '\n')
-    else if (name === 'w:tbl' && !closing && !selfClosing) tables.push({ rows: [], row: null, cell: null, span: 1 })
-    else if (name === 'w:tbl' && closing && table) {
-      tables.pop()
-      const rendered = table.rows.map(row => row.join('\t'))
-      const parent = current()
-      if (parent?.cell) parent.cell.push(` ${rendered.join(' / ')} `)
-      else if (!parent) output.push(`\n${rendered.join('\n')}\n`)
-    } else if (!table) continue
-    else if (name === 'w:tr' && !closing && !selfClosing) table.row = []
-    else if (name === 'w:tr' && closing && table.row) { table.rows.push(table.row); table.row = null }
-    else if (name === 'w:gridBefore' && table.row && !table.cell) {
-      const count = gridCount(attributes)
-      for (let index = 0; index < count; index += 1) table.row.push('')
-    } else if (name === 'w:tc' && !closing && !selfClosing) { table.cell = []; table.span = 1 }
-    else if (name === 'w:gridSpan' && table.cell) table.span = gridCount(attributes)
-    else if (name === 'w:tc' && closing && table.cell) {
-      table.row ??= []
-      table.row.push(cellValue(table.cell.join('')))
-      for (let index = 1; index < table.span; index += 1) table.row.push('')
-      table.cell = null
-    }
+  for (let index = 0; index < source.length && index < DELIMITER_SAMPLE_CHARACTERS && rows < DELIMITER_SAMPLE_ROWS; index += 1) {
+    const character = source[index]
+    if (character === '"') quoted = !quoted
+    else if (quoted) continue
+    else if (character === '\t') tab = true
+    else if (character === ',') comma = true
+    else if (character === '\n' || character === '\r') finishRow()
   }
-  return output.join('')
+  if (rows < DELIMITER_SAMPLE_ROWS) finishRow()
+  return tabRows > commaRows || (encoding === 'UTF-16' && tabRows > 0 && tabRows === commaRows) ? '\t' : ','
 }
 
-function gridCount(attributes: string) {
-  const value = Number(/\bw:val="(\d+)"/.exec(attributes)?.[1] ?? '1')
-  return Number.isInteger(value) && value >= 1 ? Math.min(value, 64) : 1
-}
-
-function extractXlsx(bytes: Buffer): DocumentExtractionResult {
-  const archive = readZip(bytes, 'xlsx-upload')
-  const sharedStrings = parseSharedStrings(archive.get('xl/sharedStrings.xml'))
-  const sheets = [...archive.entries()]
-    .filter(([path]) => /^xl\/worksheets\/sheet\d+\.xml$/.test(path))
-    .sort(([left], [right]) => left.localeCompare(right, undefined, { numeric: true }))
-  if (!sheets.length) throw extractionError('XLSX_STRUCTURE_INVALID', 'XLSX 中没有可读取的工作表')
-  if (sheets.length > 30) throw extractionError('XLSX_SHEET_LIMIT_EXCEEDED', 'XLSX 超过 30 个工作表限制')
-
-  let totalRows = 0
-  const budget = { cells: 0, gaps: 0, characters: 0 }
-  const sections: string[] = []
-  for (const [path, sheet] of sheets) {
-    const rows = parseSheet(sheet.toString('utf8'), sharedStrings, budget)
-    totalRows += rows.length
-    sections.push(`## ${path.split('/').at(-1)?.replace('.xml', '') ?? '工作表'}\n${rows.join('\n')}`)
-  }
-  const text = `# XLSX 文件摘要\n工作表：${sheets.length}；数据行：${totalRows}；单元格：${budget.cells}\n\n${sections.join('\n\n')}`
-  return { detectedType: 'xlsx', text, pageCount: null, sheetCount: sheets.length, rowCount: totalRows }
-}
-
-function extractPdf(bytes: Buffer): DocumentExtractionResult {
-  if (!bytes.subarray(0, 5).equals(Buffer.from('%PDF-'))) {
-    throw extractionError('PDF_SIGNATURE_INVALID', 'PDF 文件签名无效')
-  }
-  const source = bytes.toString('latin1')
-  const pageCount = (source.match(/\/Type\s*\/Page\b/g) ?? []).length
-  if (pageCount > 200) throw extractionError('PDF_PAGE_LIMIT_EXCEEDED', 'PDF 超过 200 页限制')
-  const parts: string[] = []
-  let inflatedBytes = 0
-  const streamPattern = /stream\r?\n([\s\S]*?)\r?\nendstream/g
-  for (const match of source.matchAll(streamPattern)) {
-    const raw = Buffer.from(match[1] ?? '', 'latin1')
-    const dictionary = source.slice(Math.max(0, (match.index ?? 0) - 500), match.index)
-    let content = raw
-    if (/\/FlateDecode\b/.test(dictionary)) {
-      try {
-        content = inflateSync(raw, { maxOutputLength: maxPdfInflatedStreamBytes })
-      } catch (cause) {
-        if (isOutputLimitExceeded(cause)) {
-          throw extractionError('PDF_DECOMPRESSED_SIZE_LIMIT_EXCEEDED', 'PDF 单个压缩流解压后超过 8 MB 限制')
-        }
-        continue
-      }
-      inflatedBytes += content.length
-      if (inflatedBytes > maxPdfInflatedTotalBytes) {
-        throw extractionError('PDF_DECOMPRESSED_SIZE_LIMIT_EXCEEDED', 'PDF 压缩流累计解压后超过 32 MB 限制')
-      }
-    }
-    parts.push(extractPdfTextOperators(content.toString('latin1')))
-  }
-  if (!parts.some(part => part.trim())) parts.push(extractPdfTextOperators(source))
-  return { detectedType: 'pdf', text: parts.join('\n'), pageCount: pageCount || null, sheetCount: null, rowCount: null }
-}
-
-function extractPdfTextOperators(content: string) {
-  const values: string[] = []
-  for (const match of content.matchAll(/\(((?:\\.|[^\\)])*)\)\s*Tj/g)) values.push(decodePdfLiteral(match[1] ?? ''))
-  for (const match of content.matchAll(/\[((?:.|\r|\n)*?)\]\s*TJ/g)) {
-    const array = match[1] ?? ''
-    const text = [...array.matchAll(/\(((?:\\.|[^\\)])*)\)/g)].map(item => decodePdfLiteral(item[1] ?? '')).join('')
-    if (text) values.push(text)
-  }
-  for (const match of content.matchAll(/<([A-Fa-f0-9\s]+)>\s*Tj/g)) {
-    const hex = (match[1] ?? '').replaceAll(/\s/g, '')
-    if (hex.length % 2 === 0) values.push(decodePdfHex(Buffer.from(hex, 'hex')))
-  }
-  return values.join('\n')
-}
-
-function decodePdfLiteral(value: string) {
-  return value
-    .replaceAll(/\\([0-7]{1,3})/g, (_match, octal: string) => String.fromCharCode(Number.parseInt(octal, 8)))
-    .replaceAll('\\n', '\n')
-    .replaceAll('\\r', '\n')
-    .replaceAll('\\t', '\t')
-    .replaceAll('\\(', '(')
-    .replaceAll('\\)', ')')
-    .replaceAll('\\\\', '\\')
-}
-
-function decodePdfHex(bytes: Buffer) {
-  if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
-    let result = ''
-    for (let index = 2; index + 1 < bytes.length; index += 2) result += String.fromCharCode(bytes.readUInt16BE(index))
-    return result
-  }
-  return bytes.toString('latin1')
-}
-
-function parseSharedStrings(bytes: Buffer | undefined) {
-  if (!bytes) return []
-  const xml = bytes.toString('utf8')
-  const strings: string[] = []
-  for (const match of xml.matchAll(/<si\b[^>]*>([\s\S]*?)<\/si>/g)) {
-    if (strings.length >= maxSpreadsheetCells) throw extractionError('XLSX_STRING_LIMIT_EXCEEDED', `XLSX 共享字符串超过 ${maxSpreadsheetCells} 条，请拆分后重试`)
-    strings.push(decodeXmlEntities(richText(match[1] ?? '')))
-  }
-  return strings
-}
-
-/**
- * XLSX 省略空单元格，单元格按 `r`（如 F3）给出的列号放置，中间缺的补空，否则右侧的值会左移到错误的列。
- * 没有 `r` 的单元格紧接上一个单元格。`cells` 只计实际出现的单元格；`gaps` 另计补入的空格数，
- * 用来拦住“稀疏但列号极大”的表（例如单个单元格位于 XFD 列）在内存与文本中展开。
- */
-function parseSheet(xml: string, sharedStrings: string[], budget: { cells: number; gaps: number; characters: number }) {
-  const rows: string[] = []
-  for (const rowMatch of xml.matchAll(/<row\b[^>]*?(?:\/>|>([\s\S]*?)<\/row>)/g)) {
-    const row: string[] = []
-    for (const cellMatch of (rowMatch[1] ?? '').matchAll(/<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)) {
-      const attributes = cellMatch[1] ?? ''
-      const body = cellMatch[2] ?? ''
-      const reference = /\br="([A-Za-z]{1,3})\d*"/.exec(attributes)?.[1]
-      // 列号不递增（不合规范的生成器）时退回紧接上一个单元格，与修改前一致，不拒收文件。
-      const column = Math.max(reference ? columnIndex(reference) : row.length, row.length)
-      const type = /\bt="([^"]+)"/.exec(attributes)?.[1]
-      const raw = /<v\b[^>]*>([\s\S]*?)<\/v>/.exec(body)?.[1]
-      const inline = type === 'inlineStr' ? richText(body) : undefined
-      let value = decodeXmlEntities(inline ?? raw ?? '')
-      if (type === 's' && raw && Number.isInteger(Number(raw))) value = sharedStrings[Number(raw)] ?? ''
-      if (type === 'b') value = raw === '1' ? 'TRUE' : 'FALSE'
-      if (!value && !cellMatch[2]) continue
-      budget.gaps += column - row.length
-      budget.characters += value.length + 1 + column - row.length
-      budget.cells += 1
-      if (budget.cells > maxSpreadsheetCells) {
-        throw extractionError('XLSX_CELL_LIMIT_EXCEEDED', `XLSX 超过 ${maxSpreadsheetCells} 个单元格限制`)
-      }
-      if (budget.gaps > maxSpreadsheetGaps) {
-        throw extractionError('FILE_EXTRACTED_TEXT_TOO_LARGE', `Excel 跨列补空超过 ${maxSpreadsheetGaps} 格，请移除多余空列`)
-      }
-      if (budget.characters > maxSpreadsheetCharacters) throw extractedTextTooLarge(maxSpreadsheetCharacters)
-      while (row.length < column) row.push('')
-      row.push(value.replaceAll(/[\r\n\t]+/g, ' '))
-    }
-    while (row.length && !row.at(-1)) row.pop()
-    if (row.length) rows.push(row.join('\t'))
-  }
-  return rows
-}
-
-/** A → 0、Z → 25、AA → 26；XLSX 最多到 XFD（16384 列）。 */
-function columnIndex(letters: string) {
-  let index = 0
-  for (const letter of letters.toUpperCase()) index = index * 26 + (letter.charCodeAt(0) - 64)
-  return index - 1
-}
-
-function parseCsv(source: string) {
-  const rows: string[][] = []
+function readCsv(source: string, delimiter: string, onRow: (row: string[]) => void) {
   let row: string[] = []
   let value = ''
   let quoted = false
+  const finishRow = () => {
+    row.push(value)
+    value = ''
+    if (row.some(cell => cell.trim())) onRow(row)
+    row = []
+  }
   for (let index = 0; index < source.length; index += 1) {
     const character = source[index]
     if (quoted && character === '"' && source[index + 1] === '"') { value += '"'; index += 1 }
     else if (character === '"') quoted = !quoted
-    else if (!quoted && character === ',') { row.push(value); value = '' }
+    else if (!quoted && character === delimiter) { row.push(value); value = '' }
     else if (!quoted && (character === '\n' || character === '\r')) {
       if (character === '\r' && source[index + 1] === '\n') index += 1
-      row.push(value); rows.push(row); row = []; value = ''
+      finishRow()
     } else value += character
   }
-  if (value || row.length) { row.push(value); rows.push(row) }
+  if (value || row.length) finishRow()
   if (quoted) throw extractionError('CSV_QUOTE_INVALID', 'CSV 存在未闭合的引号')
-  return rows.filter(candidate => candidate.some(cell => cell.trim()))
 }
 
-function decodeUtf8(bytes: Buffer) {
-  if (bytes.includes(0)) throw extractionError('TEXT_BINARY_CONTENT', '文本文件包含二进制内容')
-  return new TextDecoder('utf-8', { fatal: true }).decode(bytes).replace(/^\uFEFF/, '')
+type TextEncodingName = 'UTF-8' | 'UTF-16' | 'GB18030'
+
+/**
+ * UTF-8, UTF-16 with a byte order mark (Excel's "Unicode text") or GB18030 (the CSV default of
+ * Chinese Excel, GBK included). The original file is mounted unchanged, so its encoding is named
+ * in the extracted text for programs that read it.
+ */
+function decodeText(bytes: Buffer): { text: string; encoding: TextEncodingName } {
+  const utf16 = bytes[0] === 0xff && bytes[1] === 0xfe ? 'utf-16le' : bytes[0] === 0xfe && bytes[1] === 0xff ? 'utf-16be' : null
+  if (utf16) {
+    const text = decodeStrictly(utf16, bytes)
+    if (text === null || text.includes('\0')) throw binaryContent()
+    return { text, encoding: 'UTF-16' }
+  }
+  if (bytes.includes(0)) throw binaryContent()
+  const utf8 = decodeStrictly('utf-8', bytes)
+  if (utf8 !== null) return { text: utf8, encoding: 'UTF-8' }
+  const gb18030 = decodeStrictly('gb18030', bytes)
+  if (gb18030 === null || !isMostlyCommonChinese(bytes) || hasReadableUtf8Line(bytes)) {
+    throw extractionError('TEXT_ENCODING_UNSUPPORTED', '无法识别文件的文字编码，请另存为 UTF-8 编码后重新上传')
+  }
+  return { text: gb18030, encoding: 'GB18030' }
 }
 
-function decodeXmlEntities(value: string) {
-  return value
-    .replaceAll('&lt;', '<')
-    .replaceAll('&gt;', '>')
-    .replaceAll('&quot;', '"')
-    .replaceAll('&apos;', "'")
-    .replaceAll('&amp;', '&')
-    .replaceAll(/&#(\d+);/g, (_match, code: string) => String.fromCodePoint(Number(code)))
-    .replaceAll(/&#x([A-Fa-f0-9]+);/g, (_match, code: string) => String.fromCodePoint(Number.parseInt(code, 16)))
+function decodeStrictly(encoding: string, bytes: Buffer) {
+  try {
+    return new TextDecoder(encoding, { fatal: true }).decode(bytes)
+  } catch {
+    return null
+  }
 }
 
-/** Line endings, trailing blanks and runs of blank lines, as every stored extraction is normalized. */
-export function normalizeExtractedText(value: string) {
-  // 开头只去掉整行空白：首行的前导制表符是空单元格的占位（例如以左上角为空的表格开头的 DOCX），去掉会让该行整体左移。
-  return value.replaceAll('\r\n', '\n').replaceAll('\r', '\n').replaceAll(/[ \t]+\n/g, '\n').replaceAll(/\n{4,}/g, '\n\n\n')
-    .replace(/^\s*\n/, '').trimEnd()
+/**
+ * Western, Japanese and damaged UTF-8 bytes often fit GB18030 too, but as rare characters. Real
+ * Chinese text is mostly level 1 hanzi (B0–D7) and symbols (A1–A9) of GB2312. Expects bytes that
+ * already decoded as GB18030.
+ */
+function isMostlyCommonChinese(bytes: Buffer) {
+  let common = 0
+  let total = 0
+  for (let index = 0; index < bytes.length;) {
+    const lead = bytes[index]!
+    if (lead <= 0x80) { index += 1; continue }
+    const trail = bytes[index + 1]!
+    total += 1
+    if (trail >= 0xa1 && ((lead >= 0xa1 && lead <= 0xa9) || (lead >= 0xb0 && lead <= 0xd7))) common += 1
+    index += trail >= 0x30 && trail <= 0x39 ? 4 : 2
+  }
+  return common * 3 >= total * 2
+}
+
+/** A line that reads as Chinese in UTF-8 means a damaged file or one that mixes both encodings. */
+function hasReadableUtf8Line(bytes: Buffer) {
+  let wide = false
+  let broken = false
+  for (const character of new TextDecoder('utf-8').decode(bytes)) {
+    if (character === '\n') {
+      if (wide && !broken) return true
+      wide = broken = false
+    } else if (character === '\uFFFD') broken = true
+    else if (character >= '\u0800') wide = true
+  }
+  return wide && !broken
+}
+
+function encodingNote(encoding: TextEncodingName, separator: string) {
+  return encoding === 'UTF-8' ? '' : `${separator}原始文件编码：${encoding}`
+}
+
+function binaryContent() {
+  return extractionError('TEXT_BINARY_CONTENT', '文件内容不是文本；如果是 Excel 文件，请以 .xlsx 格式重新上传')
 }
 
 function lineCount(value: string) {
   return value ? value.split(/\r?\n/).length : 0
 }
 
-function extractedTextTooLarge(limit = maxExtractedCharacters) {
-  return extractionError('FILE_EXTRACTED_TEXT_TOO_LARGE', `文件解析后的文本超过 ${limit} 字符，请拆分后重试`)
-}
-
-/** 富文本中的全部文本段；跳过注音（rPh，例如日文假名读音），只保留正文。 */
-function richText(xml: string) {
-  return [...xml.replaceAll(/<rPh\b[\s\S]*?<\/rPh>/g, '').matchAll(/<t\b[^>]*>([\s\S]*?)<\/t>/g)].map(item => item[1] ?? '').join('')
-}
-
 function extractionError(code: string, message: string) {
   const error = new Error(message) as Error & { code?: string }
   error.code = code
   return error
-}
-
-function isOutputLimitExceeded(cause: unknown) {
-  return cause instanceof Error && 'code' in cause && cause.code === 'ERR_BUFFER_TOO_LARGE'
 }

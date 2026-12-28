@@ -192,6 +192,18 @@ test('admin list endpoints paginate and filter on the server', async () => {
   const empty = await operations.getSessions({ query: `trace-${runId}`, status: 'succeeded' })
   assert.ok(empty.items.every((session) => session.status === 'succeeded'))
 
+  // 没有运行的空会话显示“未开始”，不算排队中。
+  const emptySessionId = `session-empty-${runId}`
+  await database`
+    insert into sessions (id, tenant_id, workspace_id, created_by, agent_version_id, title, status)
+    select ${emptySessionId}, s.tenant_id, s.workspace_id, s.created_by, s.agent_version_id, '空会话', 'active'
+      from sessions s join runs r on r.tenant_id = s.tenant_id and r.session_id = s.id where r.id = ${runId}
+  `
+  const notStarted = await operations.getSessions({ query: emptySessionId, status: 'not_started' })
+  assert.deepEqual(notStarted.items.map(session => [session.id, session.status]), [[emptySessionId, 'not_started']])
+  assert.equal((await operations.getSessions({ query: emptySessionId, status: 'queued' })).total, 0)
+  await database`delete from sessions where id = ${emptySessionId}`
+
   // 按员工筛选（运营概览改版方案 6.5）：只列该员工创建或发起过运行的会话，并返回员工姓名供页面显示。
   const byUser = await operations.getSessions({ user: 'U00001', query: `trace-${runId}` })
   assert.ok(byUser.items.some((session) => session.runId === runId))

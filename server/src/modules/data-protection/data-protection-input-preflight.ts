@@ -18,7 +18,7 @@ function dataPolicyUnavailable(): RequestError {
 }
 
 /**
- * 输入预检（方案 5.6.1）：只查员工本条消息正文，只在本轮路由为外部厂商时进行。
+ * 输入预检（方案 5.6.1）：只查员工本条消息正文，只在默认路由或任一 Agent 指定的模型为外部厂商时进行。
  * 路由解析不出来时按外部厂商检查，宁可多查一次；识别或读词表失败则失败即关闭。
  */
 export class DataProtectionInputPreflight {
@@ -43,16 +43,24 @@ export class DataProtectionInputPreflight {
     return dataPolicyBlocked()
   }
 
-  async check(input: { userId: string; entry: DataProtectionInputEntry; sessionId: string | null; text: string; dedupeKey?: string }): Promise<{ blocked: boolean }> {
+  /** 只判断有没有密钥，不拦截、不记审计：用于随本条消息另外带出的旧发言。检查不了时按有处理。 */
+  async containsSecrets(text: string): Promise<boolean> {
+    return this.secretCount(text).then(count => count > 0, () => true)
+  }
+
+  private async secretCount(text: string): Promise<number> {
     const trustLevel = await this.routeTrustLevel().catch(() => 'external' as const)
-    if (trustLevel === 'internal') return { blocked: false }
-    let secretCount: number
+    if (trustLevel === 'internal') return 0
     try {
-      ({ secretCount } = inspectMessageForSecrets(input.text, await this.store.loadPolicy(this.tenantId)))
+      return inspectMessageForSecrets(text, await this.store.loadPolicy(this.tenantId)).secretCount
     } catch (error) {
       this.onError(`data protection preflight failed: ${error instanceof Error ? error.name : 'unknown'}`)
       throw dataPolicyUnavailable()
     }
+  }
+
+  async check(input: { userId: string; entry: DataProtectionInputEntry; sessionId: string | null; text: string; dedupeKey?: string }): Promise<{ blocked: boolean }> {
+    const secretCount = await this.secretCount(input.text)
     if (secretCount === 0) return { blocked: false }
     try {
       // 同一次逻辑请求（重放、事务重试）只记一条。

@@ -35,7 +35,10 @@ export interface ModelGatewayOptions {
   now?: () => number
   /** 请求体上限，默认 64 MiB（含图片）。 */
   maxRequestBytes?: number
-  /** 等待厂商响应头的时限，默认 120 秒；之后的流式正文不设总时限，由 DSH 的空闲超时约束。 */
+  /**
+   * 厂商无响应的时限，默认 120 秒：等响应头，或输出中途没有新数据（保活注释也算数据）。已返回响应头但还没输出时
+   * 放宽到两倍，从收到请求算起（自建模型先回响应头再处理长提示词，本机实测最长 183 秒）。输出后不限制总时长。
+   */
   upstreamHeadersTimeoutMs?: number
   /** 平台配置“模型首个响应超时”（毫秒），每次请求时读取；`upstreamHeadersTimeoutMs` 显式给出时以它为准（测试用）。 */
   headersTimeoutMs?: () => number
@@ -44,6 +47,17 @@ export interface ModelGatewayOptions {
 
 const DEFAULT_MAX_REQUEST_BYTES = 64 * 1024 * 1024
 export const DEFAULT_HEADERS_TIMEOUT_MS = 120_000
+/** 同一 Attempt 的对话请求连续卡住这么多次后不再转发，避免按重试次数等满整个运行时限。 */
+export const MAX_CONSECUTIVE_STALLS = 2
+/** 模型已开始输出：与 pi-ai 产生输出事件的条件一致（正文、推理非空或出现工具调用），DSH 的空闲超时也由这些事件重置。 */
+const MODEL_OUTPUT = /"(?:content|reasoning|reasoning_content|reasoning_text)":\s*"[^"]|"tool_calls":\s*\[\s*\{/
+/** DSH 从发出请求起 300 秒没有输出就自行断开；网关须先断开，才能记录原因并计入连续卡住次数。 */
+const MAX_SILENCE_MS = 285_000
+
+/** 由“模型首个响应超时”得出两种等待上限：等响应头或输出中途、从请求到开始输出。 */
+export function silenceLimits(configuredMs: number): { idleMs: number; firstOutputMs: number } {
+  return { idleMs: Math.min(configuredMs, MAX_SILENCE_MS), firstOutputMs: Math.min(configuredMs * 2, MAX_SILENCE_MS) }
+}
 const MAX_ERROR_BODY_BYTES = 64 * 1024
 /** 需要还原的非流式回复要整体缓冲，超过此上限按失败处理。 */
 const MAX_RESTORED_JSON_BYTES = 32 * 1024 * 1024
@@ -64,6 +78,8 @@ export class ModelGateway {
   private readonly attemptTokens = new Map<string, string>()
   /** 读取网页方案 6.2：本 Attempt 搜索回复中结构化结果条目的网址，供 web_fetch 来源复核；随令牌吊销清除。 */
   private readonly searchResultUrlsByAttempt = new Map<string, Set<string>>()
+  /** 每个 Attempt 的对话请求连续卡住次数；成功一次即清零。 */
+  private readonly stallsByAttempt = new Map<string, number>()
   private server: Server | undefined
   private rootUrl: string | undefined
 
@@ -109,6 +125,7 @@ export class ModelGateway {
     this.rootUrl = undefined
     this.bindings.clear()
     this.attemptTokens.clear()
+    this.stallsByAttempt.clear()
     if (!server) return
     server.closeAllConnections()
     await new Promise<void>(resolve => server.close(() => resolve()))
@@ -149,6 +166,7 @@ export class ModelGateway {
 
   /** Attempt 终态即吊销（模型路由方案 4.5）。 */
   revokeToken(attemptId: string): void {
+    this.stallsByAttempt.delete(attemptId)
     this.searchResultUrlsByAttempt.delete(attemptId)
     const digest = this.attemptTokens.get(attemptId)
     if (!digest) return
@@ -178,6 +196,7 @@ export class ModelGateway {
           this.attemptTokens.delete(binding.attemptId)
           // 未正常吊销（例如 Attempt 崩溃）的令牌过期清理时，一并清掉该 Attempt 的搜索结果网址。
           this.searchResultUrlsByAttempt.delete(binding.attemptId)
+          this.stallsByAttempt.delete(binding.attemptId)
         }
       }
     }
@@ -201,6 +220,7 @@ export class ModelGateway {
       return
     }
     const startedAt = new Date(this.now()).toISOString()
+    const receivedAt = performance.now()
     const record = (fields: {
       modelKey: string
       origin: ModelGatewayOrigin
@@ -273,6 +293,13 @@ export class ModelGateway {
       return
     }
 
+    if (endpoint === 'chat' && (this.stallsByAttempt.get(binding.attemptId) ?? 0) >= MAX_CONSECUTIVE_STALLS) {
+      this.stallsByAttempt.delete(binding.attemptId)
+      // 403 不被 DSH 重试。不写记录：失败分类以最后一条记录为准，保留上一次卡住的原因。
+      this.reject(response, 403, 'MODEL_UPSTREAM_UNAVAILABLE', '模型厂商连续无响应，已停止重试')
+      return
+    }
+
     let secret: string
     try {
       secret = await this.options.credentials.readSecret(binding.tenantId, binding.route.credentialRefId)
@@ -334,18 +361,29 @@ export class ModelGateway {
       await save(record({ modelKey, origin: 'transport', outcome: 'aborted', httpStatus: null, errorCode: null }))
       return
     }
-    const headersTimeout = this.options.upstreamHeadersTimeoutMs ?? this.options.headersTimeoutMs?.() ?? DEFAULT_HEADERS_TIMEOUT_MS
-    const headersTimer = setTimeout(() => controller.abort(), headersTimeout)
+    const { idleMs, firstOutputMs } = silenceLimits(this.options.upstreamHeadersTimeoutMs ?? this.options.headersTimeoutMs?.() ?? DEFAULT_HEADERS_TIMEOUT_MS)
+    const untilFirstOutput = () => Math.max(0, firstOutputMs - (performance.now() - receivedAt))
+    let stalled = false
+    const onStall = () => {
+      stalled = true
+      controller.abort()
+    }
+    const countStall = () => {
+      if (endpoint === 'chat') this.stallsByAttempt.set(binding.attemptId, (this.stallsByAttempt.get(binding.attemptId) ?? 0) + 1)
+    }
+    const headersTimer = setTimeout(onStall, Math.min(idleMs, untilFirstOutput()))
     let upstream: Response
     try {
       upstream = await this.fetchImpl(target, { method: 'POST', headers, body: new Uint8Array(outbound), signal: controller.signal, redirect: 'error' })
-    } catch {
+    } catch (error) {
       clearTimeout(headersTimer)
       if (clientGone) {
         await save(record({ modelKey, origin: 'transport', outcome: 'aborted', httpStatus: null, errorCode: null }))
         return
       }
-      await save(record({ modelKey, origin: 'transport', outcome: 'failed', httpStatus: null, errorCode: 'UPSTREAM_UNREACHABLE' }))
+      if (stalled) countStall()
+      const errorCode = stalled ? 'UPSTREAM_HEADERS_TIMEOUT' : withNetworkCause('UPSTREAM_UNREACHABLE', error)
+      await save(record({ modelKey, origin: 'transport', outcome: 'failed', httpStatus: null, errorCode }))
       // 502 归入 DSH retryPolicy 的 SERVER，按次数重试。
       this.reject(response, 502, 'MODEL_UPSTREAM_UNAVAILABLE', '无法连接模型厂商')
       return
@@ -354,11 +392,13 @@ export class ModelGateway {
 
     if (upstream.status >= 400) {
       // 错误正文同样受时限约束：厂商发完响应头后卡住时不让网关一直挂起。
-      const bodyTimer = setTimeout(() => controller.abort(), headersTimeout)
+      const bodyTimer = setTimeout(onStall, Math.min(idleMs, untilFirstOutput()))
       const errorBody = await readLimited(upstream, MAX_ERROR_BODY_BYTES).finally(() => clearTimeout(bodyTimer))
       response.off('close', onClose)
+      if (stalled) countStall()
       await save(record({
-        modelKey, origin: 'upstream', outcome: 'failed', httpStatus: upstream.status, errorCode: vendorErrorCode(errorBody),
+        modelKey, origin: 'upstream', outcome: 'failed', httpStatus: upstream.status,
+        errorCode: vendorErrorCode(errorBody) ?? (stalled ? 'UPSTREAM_STREAM_STALLED' : null),
       }))
       // 厂商错误原样透传给 DSH（状态码、正文），由 DSH 按 retryPolicy 决定是否重试。
       response.writeHead(upstream.status, passthroughHeaders(upstream))
@@ -375,10 +415,14 @@ export class ModelGateway {
     let jsonBytes = 0
     let outcome: ModelGatewayOutcome = 'succeeded'
     let origin: ModelGatewayOrigin = 'upstream'
+    let interruption: string | null = null
+    let outputStarted = false
     try {
       if (upstream.body) {
-        for await (const chunk of upstream.body as unknown as AsyncIterable<Uint8Array>) {
+        const body = upstream.body as unknown as AsyncIterable<Uint8Array>
+        for await (const chunk of withStallTimer(body, () => outputStarted ? idleMs : untilFirstOutput(), onStall)) {
           const text = streaming ? decoder.decode(chunk, { stream: true }) : ''
+          outputStarted ||= MODEL_OUTPUT.test(text)
           if (streaming) usage.acceptSseChunk(text)
           else if (restoring && jsonBytes + chunk.byteLength > MAX_RESTORED_JSON_BYTES) {
             // 超限时失败关闭：不能把含占位符的原文发给 DSH。
@@ -412,12 +456,17 @@ export class ModelGateway {
           response.write(isObject ? JSON.stringify(restoreJsonResponse(reply as Record<string, unknown>, encode => restoring.createRestorer(encode))) : replyText)
         }
       }
-    } catch {
+    } catch (error) {
       outcome = clientGone ? 'aborted' : 'failed'
-      if (!clientGone) origin = 'transport'
+      if (!clientGone) {
+        origin = 'transport'
+        if (stalled) countStall()
+        interruption = stalled ? 'UPSTREAM_STREAM_STALLED' : withNetworkCause('UPSTREAM_STREAM_INTERRUPTED', error)
+      }
     } finally {
       response.off('close', onClose)
     }
+    if (outcome === 'succeeded' && endpoint === 'chat') this.stallsByAttempt.delete(binding.attemptId)
     const finalUsage = usage.finish()
     // 200 流中途出现厂商错误事件（如 overloaded_error）：按厂商失败记录，不当成功。
     const streamError = outcome === 'succeeded' ? usage.streamError : null
@@ -427,7 +476,7 @@ export class ModelGateway {
       origin,
       outcome: streamError ? 'failed' : outcome,
       httpStatus: upstream.status,
-      errorCode: streamError ?? (outcome === 'failed' ? 'UPSTREAM_STREAM_INTERRUPTED' : null),
+      errorCode: streamError ?? interruption,
       usage: finalUsage,
     }))
     if (outcome === 'succeeded') response.end()
@@ -462,6 +511,28 @@ export class ModelGateway {
     })
     response.end(body)
   }
+}
+
+/** 逐块读取回复；只在等待厂商的下一块数据时计时，等 DSH 消费的时间不算。 */
+async function* withStallTimer(body: AsyncIterable<Uint8Array>, limitMs: () => number, onStall: () => void): AsyncGenerator<Uint8Array> {
+  const iterator = body[Symbol.asyncIterator]()
+  try {
+    while (true) {
+      const timer = setTimeout(onStall, limitMs())
+      const next = await iterator.next().finally(() => clearTimeout(timer))
+      if (next.done) return
+      yield next.value
+    }
+  } finally {
+    await iterator.return?.()
+  }
+}
+
+/** 在平台错误码后附上网络错误码（如 `:ECONNREFUSED`）；只取代码，不取可能含地址的错误消息。 */
+function withNetworkCause(code: string, error: unknown): string {
+  const cause = error instanceof Error ? error.cause as { code?: unknown; errors?: Array<{ code?: unknown }> } | undefined : undefined
+  const network = cause?.code ?? cause?.errors?.[0]?.code
+  return typeof network === 'string' && /^[A-Z][A-Z0-9_]{1,60}$/.test(network) ? `${code}:${network}` : code
 }
 
 function tokenDigest(token: string): string {

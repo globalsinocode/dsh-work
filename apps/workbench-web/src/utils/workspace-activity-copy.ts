@@ -10,6 +10,7 @@
  */
 
 import type { WorkspaceActivityKind } from '@/types/domain'
+import { autoReplyModeLabels } from './group-assistant'
 
 export type { WorkspaceActivityKind }
 
@@ -110,6 +111,9 @@ export function describeWorkspaceActivity(input: WorkspaceActivityDescriptor): s
     case 'owner_transferred':
       return subject ? `${actor} 将创建人转交给 ${subject}` : `${actor} 转交了创建人`
     case 'agent_member_added':
+      // 群助手开着自动回复加入（GC-S5）：写明它会回复。
+      if (subject && metadata['autoReplyMode'] === 'idle') return `${subject} 加入了群组，没人回应的提问由它回复`
+      if (subject && metadata['autoReplyMode'] === 'now') return `${subject} 加入了群组，提问由它回复`
       return subject ? `${actor} 添加了 Agent ${subject}` : `${actor} 添加了 Agent 成员`
     case 'agent_member_removed':
       return subject ? `${actor} 移除了 Agent ${subject}` : `${actor} 移除了 Agent 成员`
@@ -133,6 +137,11 @@ export function describeWorkspaceActivity(input: WorkspaceActivityDescriptor): s
     case 'brief_updated': {
       const version = versionLabel(metadata['versionNo'])
       return version ? `${actor} 更新了项目简报（${version}）` : `${actor} 更新了项目简报`
+    }
+    case 'auto_reply_changed': {
+      if (metadata['mode'] === 'off') return `${actor} 关闭了群助手自动回复`
+      const label = metadata['mode'] === 'idle' || metadata['mode'] === 'now' ? autoReplyModeLabels[metadata['mode']] : null
+      return metadata['previousMode'] === 'off' || !label ? `${actor} 开启了群助手自动回复` : `${actor} 把群助手自动回复改为“${label}”`
     }
     case 'project_task_created': {
       const batch = typeof metadata['batchCount'] === 'number' ? metadata['batchCount'] : 0

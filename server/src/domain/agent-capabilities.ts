@@ -61,13 +61,12 @@ export const AGENT_CAPABILITIES = [
   },
   {
     key: 'askUser', apiField: 'askUserEnabled', label: '向员工提问', switchLabel: '可向员工提问',
-    description: '开启后，员工在个人对话中提出的要求缺少关键信息或有几种做法可选时，该 Agent 可在回复下给出提问卡片（单选、多选或补充说明），而不是自行假设；员工作答后作为下一条消息发出，Agent 接着处理。团队空间、定时任务与发布验证不装配。',
+    description: '开启后，员工在个人对话或群聊中提出的要求缺少关键信息或有几种做法可选时，该 Agent 可在回复下给出提问卡片（单选、多选或补充说明），而不是自行假设；作答后 Agent 接着处理。群聊里的卡片全体成员可见，其他成员也可以代答。任务对话、定时任务与发布验证不装配。',
     introducedAfterEvidence: true, builtinTools: [],
   },
 ] as const satisfies readonly AgentCapabilityDefinition[]
 
 type Registry = typeof AGENT_CAPABILITIES
-export type AgentCapabilityKey = Registry[number]['key']
 export type AgentCapabilityField = Registry[number]['apiField']
 /** 全部能力开关（API 字段名 → 是否开启）。 */
 export type AgentCapabilityFlags = { [Field in AgentCapabilityField]: boolean }

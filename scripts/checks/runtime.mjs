@@ -77,7 +77,11 @@ function checkExecutionImage(check) {
     check.assert(/^[a-z0-9][a-z0-9._-]*==[^=\s]+$/i.test(requirement), `执行镜像依赖必须固定版本：${requirement}`)
     check.assert(/--hash=sha256:[0-9a-f]{64}/.test(entry), `执行镜像依赖缺少哈希：${requirement}`)
   }
-  const locked = new Set(entries.map(entry => entry.split('==')[0].toLowerCase()))
+  // A name alone accepts any locked version; `name==version` must be locked at exactly that version.
+  const locked = new Set(entries.flatMap(entry => {
+    const requirement = entry.split(/\s/)[0].toLowerCase()
+    return [requirement, requirement.split('==')[0]]
+  }))
   for (const name of check.read('deploy/execution-image/requirements.in').split('\n').map(line => line.trim()).filter(line => line && !line.startsWith('#'))) {
     check.assert(locked.has(name.toLowerCase()), `requirements.lock 未包含 ${name}，请重新生成`)
   }

@@ -316,7 +316,7 @@ openssl x509 -in "${DWP_ROOT}/certs/server.crt" -noout -checkend 2592000
 | `DSH_WORK_MODEL_GATEWAY_HOST`、`DSH_WORK_MODEL_GATEWAY_PORT` | 平台模型网关监听地址，保持 `127.0.0.1` 与 `0`（系统分配端口）；只供本机 DSH Worker 访问，不在 Nginx 中暴露。启动日志 `dsh-work model gateway listening on …` 一行给出实际地址 |
 | `DSH_EXPECTED_VERSION`、`DSH_EXPECTED_COMMIT` | 生产主 Runtime Lock：`0.1.2-rc.1` 和 `76fda729799fe9b3848dbe2c211d4b231032b81e` |
 | `DSH_RUNTIME_COMPATIBILITY` | 必须保持未设置；这是本地开发专用开关 |
-| `DSH_WORK_EXECUTION_IMAGE` | **必填**（执行隔离方案 4.9：执行容器为必需）。所有 DSH 子进程、员工侧运行的 `bash` 与 `python_execute` 都在每 Attempt 的执行容器内运行，所有已发布 Agent 的员工侧运行都具备运行命令的能力。镜像须按摘要锁定并通过启动时的工具链检查（必需 `bash`、`rg`、LibreOffice `soffice`、`pdftoppm` 与 `curl`，`python_execute` 另需 `python3`；服务日志 `execution container toolchain:` 一行列出检查到的工具与版本），服务须以非 root 账号运行，需要 Docker 26 及以上。当前镜像为 `ghcr.io/tonycc/dsh-work/execution@sha256:a59f988be919b4332a79d5a4ad92fff3af542e56cbffbb58dc47bf6be195f42c`（2026-10-27 构建，GHCR 包为公开，无需登录即可拉取）。正式执行镜像由 [执行镜像工作流](../../.github/workflows/execution-image.yml) 从 [deploy/execution-image](../../deploy/execution-image/Dockerfile) 构建、检查并推送 GHCR（附来源证明），运行摘要见该次运行的 Summary；在 Mac mini 上按摘要拉取一次（`docker pull ghcr.io/<owner>/<repo>/execution@sha256:…`，可先用 `gh attestation verify oci://<同一引用> --repo <owner>/<repo>` 核对来源），再把同一引用填入本项。服务以 `--pull never` 运行，不联网拉取；部署预检在镜像未设置、未按摘要锁定或本机不存在时拒绝部署。更换镜像时先拉取新镜像，再部署改了引用的配置。启动检查（含 DSH 工具调度的独占性核对）失败时服务照常启动，但不在宿主执行 DSH：所有 Agent 运行在创建前以“执行容器不可用”失败，`/health` 的 `executionCapabilities.executionContainer` 与管理端 Runtime 页面显示不可用，原因见服务日志；修复后重启服务。服务运行中执行镜像被删除（例如清理 Docker 腾空间）时，`/health` 与管理端约 15 秒内转为“不可用”，新的 Agent 运行在创建前被拒绝，服务日志记录 `execution image is missing`；按摘要重新拉取同一镜像后自动恢复，无需重启。只有 docker 明确答复镜像不存在才按缺失处理；检查本身超时或出错时保留上一次结论并记录 `execution image check failed`。Office/PDF 成果的解析文本另由同一镜像的一次性容器（`dsh-py-*`，最多 2 个）生成，失败只记日志；镜像须以 `名称@sha256:` 引用（本地镜像 ID 不能用于解析容器）。运行中的执行容器以 `dsh-exec-*` 命名，启动时与 `dsh-py-*` 一并清扫。每个 Attempt 工作区上限 2 GB；数据卷剩余空间低于 10 GB 或 10% 时不运行命令（`/health` 的 `executionCapabilities.executionContainer.diskLow` 与管理端 Runtime 页面告警）。`<数据根>/dsh-attempts/` 下的 Attempt 工作区在 Attempt 结束后删除（失败的保留 3 天），服务启动后与每 6 小时按同一规则清扫历史目录，`manifest.json` 等元数据文件保留。C 档 P2 已于 2026-10-28 验收通过，复验运行随 Release 发布的 `scripts/acceptance/c-tier-p2.mjs` |
+| `DSH_WORK_EXECUTION_IMAGE` | **必填**（执行隔离方案 4.9：执行容器为必需）。所有 DSH 子进程、员工侧运行的 `bash` 与 `python_execute` 都在每 Attempt 的执行容器内运行，所有已发布 Agent 的员工侧运行都具备运行命令的能力。镜像须按摘要锁定并通过启动时的工具链检查（必需 `bash`、`rg`、LibreOffice `soffice`、`pdftoppm` 与 `curl`，`python_execute` 另需 `python3`；服务日志 `execution container toolchain:` 一行列出检查到的工具与版本），服务须以非 root 账号运行，需要 Docker 26 及以上。当前镜像为 `ghcr.io/tonycc/dsh-work/execution@sha256:d22a7030ddfc04f4bb6bc7fc2189e2120eff73626746426d60131617ef83491c`（2026-12-25 构建，GHCR 包为公开，无需登录即可拉取）。正式执行镜像由 [执行镜像工作流](../../.github/workflows/execution-image.yml) 从 [deploy/execution-image](../../deploy/execution-image/Dockerfile) 构建、检查并推送 GHCR（附来源证明），运行摘要见该次运行的 Summary；在 Mac mini 上按摘要拉取一次（`docker pull ghcr.io/<owner>/<repo>/execution@sha256:…`，可先用 `gh attestation verify oci://<同一引用> --repo <owner>/<repo>` 核对来源），再把同一引用填入本项。服务以 `--pull never` 运行，不联网拉取；部署预检在镜像未设置、未按摘要锁定或本机不存在时拒绝部署。更换镜像时先拉取新镜像，再部署改了引用的配置。启动检查（含 DSH 工具调度的独占性核对）失败时服务照常启动，但不在宿主执行 DSH：所有 Agent 运行在创建前以“执行容器不可用”失败，`/health` 的 `executionCapabilities.executionContainer` 与管理端 Runtime 页面显示不可用，原因见服务日志；修复后重启服务。服务运行中执行镜像被删除（例如清理 Docker 腾空间）时，`/health` 与管理端约 15 秒内转为“不可用”，新的 Agent 运行在创建前被拒绝，服务日志记录 `execution image is missing`；按摘要重新拉取同一镜像后自动恢复，无需重启。只有 docker 明确答复镜像不存在才按缺失处理；检查本身超时或出错时保留上一次结论并记录 `execution image check failed`。Office/PDF 成果的解析文本另由同一镜像的一次性容器（`dsh-py-*`，最多 2 个）生成，失败只记日志；镜像须以 `名称@sha256:` 引用（本地镜像 ID 不能用于解析容器）。运行中的执行容器以 `dsh-exec-*` 命名，启动时与 `dsh-py-*` 一并清扫。每个 Attempt 工作区上限 2 GB；数据卷剩余空间低于 10 GB 或 10% 时不运行命令（`/health` 的 `executionCapabilities.executionContainer.diskLow` 与管理端 Runtime 页面告警）。`<数据根>/dsh-attempts/` 下的 Attempt 工作区在 Attempt 结束后删除（失败的保留 3 天），服务启动后与每 6 小时按同一规则清扫历史目录，`manifest.json` 等元数据文件保留。C 档 P2 已于 2026-10-28 验收通过，复验运行随 Release 发布的 `scripts/acceptance/c-tier-p2.mjs` |
 | `DSH_WORK_EXECUTION_CONTAINER`、`DSH_WORK_PYTHON_IMAGE`、`DSH_WORK_PYTHON_PACKAGES`、`DSH_WORK_PYTHON_USER`、`DSH_WORK_EXECUTION_MAX_CONTAINERS` | 已删除（执行隔离方案 4.9），从 `runtime.env` 中移除。仍设置时服务只在启动日志提示被忽略；把开关改为 `off` 不会回到宿主执行，需要回退时部署上一个 Release |
 | `DSH_WORK_TLS_CERT_FILE`、`DSH_WORK_TLS_KEY_FILE` | `<dsh-work 根目录>/certs/server.crt`、`<dsh-work 根目录>/certs/server.key` |
 | `DSH_WORK_CA_CERT_FILE`、`NODE_EXTRA_CA_CERTS` | 两者均为 `<dsh-work 根目录>/certs/root-ca.crt` |
@@ -777,8 +777,13 @@ bash "${DWP_ROOT}/current/scripts/deploy/rollback.sh" "${DWP_ROLLBACK_VERSION}" 
 1. 验证不可变 Release、Release 资产、Sigstore 构建来源和 SHA-256；从已验证归档提取 `release.json` 的目录外可信摘要，完整审计 staging 的文件 hash/bytes/type 与精确 symlink 目标后，才建立非活动 Release 目录；
 2. 校验 macOS/ARM64、Docker Desktop、Node、证书、身份配置、发布包的 DSH
    Lock，并与宿主机已安装的 DSH 做一次真实 ACP 启动握手；
-3. 已有版本时先停止旧后端，并使用旧版本 Compose 生成数据库与持久文件备份；首次部署
-   则直接初始化 PostgreSQL；
+3. 已有版本时先停止领取新任务（员工新发起的任务照常排队），等执行中的任务跑完再停止旧后端，最多等
+   `DSH_WORK_RELEASE_DRAIN_SECONDS`（默认 300 秒，0 为不等；`rollback.sh` 默认不等）。到时仍没跑完的会被中断，
+   发版照常继续；后端没有响应（`/health/live`）时不等。旧后端停止后、备份前即恢复接收任务，排队的任务由新版本接着
+   执行；管理员原本设的“排空”或“停用”不改动，等待期间改过调度状态的也以管理员的为准。等待期间 Runtime
+   页面显示的“排空”是临时的，要长期排空请在发版后再设。脚本被强制结束时由下一次发版、手工备份或后端启动
+   恢复，也可在管理端 Runtime 页面切回。停止后使用旧版本 Compose 生成数据库与持久文件备份；首次部署则直接
+   初始化 PostgreSQL；
 4. 将备份打包复制到 NAS/异机挂载点，重新校验 SHA-256 并原子写入
    `.verified.json` 回执；只有异机验证成功后才应用候选 PostgreSQL Compose；
 5. 执行向前数据库迁移；
@@ -1121,7 +1126,120 @@ DSH_WORK_MCP_OAUTH_ALLOW_INTERNAL_HTTP=true
 1. 按第 12 节常规升级。
 2. **升级后检查：** 平台管理员打开“模型治理 › 语音识别”，状态与 Key 末四位符合预期。配好 Key 后，员工端 `GET /api/workbench/v1/speech/config` 返回 `enabled: true`。
 
-### 12.13 发起对话 403：不是空间成员（2026-12-03）
+### 12.13 上传附件改由容器解析与扫描件识别（FP-S1b、FP-S3b，无迁移）
+
+适用于升级到包含 `exec-office-v2` 解析的版本（[附件解析方案](../design/attachment-parsing-plan.md)）。员工上传的 PDF、Word 与表格改在执行镜像的一次性容器中解析，须先换用带中文编码数据与文字识别工具的执行镜像，否则使用 GBK 预定义编码的 PDF 仍读不出文字，扫描件仍提示无法读取。
+
+1. 升级前在 Mac mini 上拉取 `DSH_WORK_EXECUTION_IMAGE` 配置项说明中的当前镜像，并把 `runtime.env` 的 `DSH_WORK_EXECUTION_IMAGE` 改为同一引用。
+2. 按第 12 节常规升级。
+3. **升级后检查：** `/health` 的 `executionCapabilities.fileExtraction.status` 为 `available`；上传一份中文 PDF 提问，回答能引用正文；再上传一份扫描件，回答能引用正文并提醒核对原件。为 `unavailable` 时员工上传 PDF、Word、表格会提示“暂时无法解析文件”，Docker 或镜像恢复后最多 30 秒自动可用，无需重启。
+
+上传解析最多同时运行 2 个容器，每个 1 核、512 MB；扫描件识别另用 1 个容器，2 核、1.5 GB。
+
+**此前上传的 PDF 不会重新解析**，其中多数没有读对，AI 同事引用时可能据此答错。升级后用下面的只读查询列出上传人与文件名，请他们重新上传：
+
+```bash
+docker compose --env-file "${DWP_ROOT}/runtime.env" \
+  -f "${DWP_ROOT}/current/deploy/compose.yaml" \
+  -f "${DWP_ROOT}/generated/compose.endpoints.yaml" \
+  exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atc "
+    select u.display_name, f.original_name, min(f.created_at)::date, count(*)
+      from file_objects f
+      join file_extractions fe on fe.tenant_id = f.tenant_id and fe.file_id = f.id
+      join users u on u.tenant_id = f.tenant_id and u.id = f.uploaded_by
+     where fe.detected_type = '\''pdf'\'' and fe.extractor_version = '\''m4-basic-v1'\''
+       and fe.status = '\''succeeded'\'' and f.removed_at is null
+     group by u.display_name, f.original_name, f.sha256 order by 1, 3;"'
+```
+
+通知时说明：
+
+- 群组的共享文件用“上传新版本”。扫描件重新上传后会识别文字，只识别前 10 页；识别不出时提示失败，旧版本会继续被引用，须换成带文字的 PDF 或 Word，没有可用版本的移除旧文件。
+- 项目任务固定引用所选的文件版本，上传新版本后不会自动更换，须由成员编辑任务、改选新版本。用下面的只读查询列出还在引用旧 PDF 的未完成任务（含定时执行的任务）：
+
+```bash
+docker compose --env-file "${DWP_ROOT}/runtime.env" \
+  -f "${DWP_ROOT}/current/deploy/compose.yaml" \
+  -f "${DWP_ROOT}/generated/compose.endpoints.yaml" \
+  exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atc "
+    select w.name, t.title, u.display_name, f.original_name
+      from project_task_files tf
+      join project_tasks t on t.tenant_id = tf.tenant_id and t.id = tf.task_id
+      join workspaces w on w.tenant_id = t.tenant_id and w.id = t.workspace_id
+      join users u on u.tenant_id = t.tenant_id and u.id = t.created_by
+      join file_objects f on f.tenant_id = tf.tenant_id and f.id = tf.file_object_id
+      join file_extractions fe on fe.tenant_id = f.tenant_id and fe.file_id = f.id
+     where tf.purpose = '\''input'\'' and t.removed_at is null and t.status <> '\''done'\''
+       and fe.detected_type = '\''pdf'\'' and fe.extractor_version = '\''m4-basic-v1'\''
+       and fe.status = '\''succeeded'\'' and f.removed_at is null
+     order by 1, 2;"'
+```
+
+### 12.14 读取图片随模型能力装配（无迁移）
+
+升级后，没有标注“图片理解”的模型不再装配 `read_image`，也不再生成成果预览图。默认模型支持图片时，在“模型治理”对该模型“编辑能力”，加选“图片理解”，之后新建的运行生效；不支持图片时不用操作。
+
+### 12.15 定时任务自动暂停（迁移 0191）
+
+只加两列，不改已有任务的状态，可与上一版本同时运行。升级前已在连续跳过的定时任务从 0 开始计数，再被拒 3 次后自动暂停，并通知所有者。
+
+### 12.16 群聊回复与执行通知（迁移 0192）
+
+只加列、通知类型与索引，不回填历史，可与上一版本同时运行。升级前已打开的页面不认识新的通知类型，通知面板可能打不开，刷新即可。
+
+如需回退到上一版本，旧页面同样不认识这三类通知；回退前先删除它们，业务数据不受影响：
+
+```sql
+delete from user_notifications where kind in ('agent_replied', 'agent_waiting', 'agent_run_failed');
+```
+
+### 12.17 群里提问与代答（迁移 0193）
+
+只加列与约束，不回填历史，可与上一版本同时运行。历史提问都在个人对话中，行为不变。
+
+回退到上一版本不需要改数据。回退期间：
+
+- 回退时仍在排队的代答执行会失败：上一版本不认识其中的“代答人”“缺少的附件”两个 Manifest 字段。由成员点“重试”接着执行。
+- 群里的提问卡片不再显示；Agent 只提问、没有写回复的执行显示“没有生成回复”。
+- 在卡片上作答的内容作为回答人的普通消息出现在群聊里，并计入未读。
+
+再次升级后卡片和并入显示恢复。例外是回退期间对回答发起的执行点过“重试”的：新执行按重试的人的普通发言记录，升级后也不变。
+
+### 12.18 群助手（迁移 0194）
+
+加列、加表，并把内置“规划助手”改为“群助手”：生成新版本并启用，所有项目空间里的这个成员改用新版本。可与上一版本同时运行。管理员改过的名称、说明、欢迎语或指令保留，只开启“可推荐其他 AI 同事”、批准“检索企业知识库”；正在编辑的草稿同样更换，待发布的候选版本不改。
+
+- **待发布的候选版本：** 升级前先在 Agent 管理中看这个 Agent 有没有等待发布的版本。升级后再发布它，名称和能力会改回去；应撤回，按新版本重新建草稿。
+- 升级后群里没有知识库，需要的由成员在“群信息 → 知识库”中添加。
+
+回退到上一版本不需要改数据，名称仍是“群助手”，拆解项目照常可用。回退期间：
+
+- 群里的推荐按钮和“某人 已交给 某某”不再显示，已交出的问题和回复保留。
+- 群聊不检索知识库；添加的知识库保留，再次升级后恢复。
+- 回退时仍在排队、带有“群里有知识库暂停检索”标记的执行会失败：上一版本不认识这个 Manifest 字段。由成员点“重试”接着执行。
+- 没有 Agent 的群不显示输入框，提示先添加 Agent。
+
+### 12.19 群助手自动回复（迁移 0195）
+
+加列、加表并放宽动态类型，不回填历史，可与上一版本同时运行。已有的群保持关闭，由创建人在“群信息 → 群助手自动回复”中打开；升级后新建的群默认为“没人回应时”。“没人回应时”的等待时间在“安全与运维 → 平台配置”中修改，默认 5 分钟。
+
+**升级前先跑样本：** 新群默认开启，发版前须用生产所用的模型跑一遍脱敏群聊样本并通过（`pnpm eval:group-auto-reply`），见[群聊协作方案第 11 节](../design/group-agent-collaboration-plan.md#11-实施步骤)。
+
+回退到上一版本不需要改数据。回退期间不自动回复，群信息没有这项设置；已发出的回复保留，但不显示来源与“请协助”。回退时仍在排队的自动回复执行会失败，不影响群聊。再次升级后，回退前没处理完的记录按过期或失败结束，不补发回复。
+
+### 12.20 Agent 指定模型（迁移 0196）
+
+加一个可空列，可与上一版本同时运行。升级后所有 Agent 仍跟随平台默认模型，需要时在 Agent 配置页“能力 → 模型”中选择。
+
+回退到上一版本不需要改数据，但上一版本不读取该设置：所有 Agent 改用平台默认模型，再次升级后恢复。默认模型为内部部署、又有 Agent 指定了外部厂商时，回退期间上一版本不预检消息中的密钥，此时消息也只发给内部模型。被 Agent 指定的模型在上一版本中仍不能删除，只提示“正被模型路由使用”。
+
+### 12.21 群聊连续提问合并（迁移 0197）
+
+给 `runs` 加可空列与索引，不回填历史，可与上一版本同时运行。
+
+回退到上一版本不需要改数据。回退时还在排队等前一次结束的提问会失败，由员工重新发送；已并入后一次执行的会在群聊时间线里显示为已停止，再次升级后恢复隐藏。
+
+### 12.22 发起对话 403：不是空间成员（2026-12-03）
 
 适用于员工从项目空间发起对话被 403 拒绝，且提示“工作空间不存在、已归档或当前用户无权访问”（错误码 `workspace_access_denied`）。该错误对用户不可区分四种原因：空间不存在、空间已归档、他人个人空间、当前用户不是该空间成员。
 
@@ -1131,9 +1249,9 @@ DSH_WORK_MCP_OAUTH_ALLOW_INTERNAL_HTTP=true
 - **通用规则：** 角色（含部门负责人、平台管理员）不等于空间成员，需要显式加入；归档空间只能查看历史内容，恢复活跃后才可预期新建会话成功。2026-12-02 生产回填显示 `department_manager` 当前 0 名持有人，不能把此类 403 归因于该角色。
 - **验收：** 非成员/不存在/他人个人空间/已归档团队空间返回完全相同的 403 body；加入活跃空间后同一请求恢复 201。
 
-### 12.14 对话删除（CD-S1，迁移 0190）
+### 12.23 对话删除（CD-S1，迁移 0190）
 
-适用于升级到包含迁移 `0190_chat_delete` 的版本（[对话删除方案](../design/chat-delete-plan.md)）。迁移随服务启动自动执行，不需要改 `runtime.env`；只加列、约束与部分索引，可与上一版本同时运行。0189 由上游全局规则方案预留，迁移账本跳过它属正常。
+适用于升级到包含迁移 `0190_chat_delete` 的版本（[对话删除方案](../design/chat-delete-plan.md)）。迁移随服务启动自动执行，不需要改 `runtime.env`；只加列、约束与部分索引，可与上一版本同时运行。已执行 0190、未执行 0189 的库会在升级时补执行 0189，两者互不依赖。
 
 **影响：** 员工可在个人对话中按轮删除问答、从列表移除群组；删除只做逻辑标记，管理端排障与审计照旧能看到。
 

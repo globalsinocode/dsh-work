@@ -37,6 +37,7 @@ describe('WorkspaceMemberDialog', () => {
   beforeEach(() => {
     vi.spyOn(workbenchApi, 'listMemberCandidates').mockResolvedValue({ items: [], nextCursor: null })
     vi.spyOn(workbenchApi, 'previewMemberDisclosureImpact').mockResolvedValue([])
+    vi.spyOn(workbenchApi, 'previewKnowledgePause').mockResolvedValue({ names: [] })
   })
 
   it('renders the employee segment with a close footer', async () => {
@@ -195,6 +196,27 @@ describe('WorkspaceMemberDialog', () => {
 
     expect(panel.findAll('[data-testid="member-remove"]')).toHaveLength(0)
     expect(panel.find('[data-testid="member-add-employee"]').exists()).toBe(false)
+  })
+
+  it('加入会让知识库暂停检索时先列出，取消则不添加（GC-S4）', async () => {
+    vi.mocked(workbenchApi.listMemberCandidates).mockResolvedValue({ items: [{ id: 'u-new', displayName: '何雨', department: '采购部' }], nextCursor: null })
+    vi.mocked(workbenchApi.previewKnowledgePause).mockResolvedValue({ names: ['行政办公指南'] })
+    const confirm = vi.spyOn(ElMessageBox, 'confirm').mockReset().mockRejectedValueOnce(new Error('cancel')).mockResolvedValue('confirm' as never)
+    const addMember = vi.spyOn(workbenchApi, 'addWorkspaceMember').mockReset().mockResolvedValue({} as never)
+    const wrapper = mountDialog()
+    await flushPromises()
+    await panelOf(wrapper).get('[data-testid="member-add-employee"]').trigger('click')
+    await flushPromises()
+    const add = async () => {
+      await panelOf(wrapper).get('[data-testid="member-candidate-row"] button').trigger('click')
+      await flushPromises()
+    }
+    await add()
+    expect(workbenchApi.previewKnowledgePause).toHaveBeenCalledWith('ws-team', ['u-new'])
+    expect(confirm.mock.calls[0]?.[0]).toBe('「行政办公指南」因部分成员无权访问，加入后将暂停检索')
+    expect(addMember).not.toHaveBeenCalled()
+    await add()
+    expect(addMember).toHaveBeenCalledWith('ws-team', { userId: 'u-new', role: 'member' })
   })
 
   it('confirms removal before calling the API', async () => {

@@ -150,7 +150,7 @@ const rules = [
   { category: '密钥', what: 'API Key、私钥、JWT、Bearer Token、连接串密码、“密码为 / token:”等字段', from: '内置', message: '拦截', messageTone: 'danger', other: '遮盖', otherTone: 'warning' },
   { category: '个人信息', what: '手机号、身份证号、银行卡号、邮箱', from: '内置', message: '遮盖', messageTone: 'warning', other: '遮盖', otherTone: 'warning' },
   { category: '保密词表', what: '项目代号、客户名、内部域名等', from: '管理员维护', message: '遮盖', messageTone: 'warning', other: '遮盖', otherTone: 'warning' },
-  { category: '图片与扫描件', what: '不识别图中文字', from: '—', message: '放行并记录', messageTone: 'neutral', other: '放行并记录', otherTone: 'neutral' },
+  { category: '图片', what: '不识别图中文字', from: '—', message: '放行并记录', messageTone: 'neutral', other: '放行并记录', otherTone: 'neutral' },
 ]
 const providers = ref<ModelProvider[]>([])
 

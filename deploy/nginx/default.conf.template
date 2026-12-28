@@ -30,6 +30,13 @@ map $request_uri $dsh_work_referrer_policy {
   ~^/oauth/mcp/callback\? "strict-origin";
 }
 
+# Compression is switched on only in the static file locations below. Proxied responses stay as sent:
+# live updates must not be held back, and responses with user data should not be compressed over TLS.
+gzip_types text/css application/javascript application/json image/svg+xml;
+gzip_min_length 1024;
+gzip_comp_level 5;
+gzip_vary on;
+
 upstream dsh_work_server {
   # Point the host backend at one IPv4 address (production). On Docker Desktop the default name
   # also resolves to an unreachable ULA IPv6 gateway; a connect failure marks the only upstream
@@ -114,10 +121,12 @@ server {
   # opened before the upgrade: answer 404 (not index.html as HTML-with-200) so the page sees a real
   # load failure and reloads once. No add_header here, so the server-level headers stay inherited.
   location /assets/ {
+    gzip on;
     try_files $uri =404;
   }
 
   location / {
+    gzip on;
     try_files $uri $uri/ /index.html;
   }
 }
@@ -184,10 +193,12 @@ server {
   # opened before the upgrade: answer 404 (not index.html as HTML-with-200) so the page sees a real
   # load failure and reloads once. No add_header here, so the server-level headers stay inherited.
   location /assets/ {
+    gzip on;
     try_files $uri =404;
   }
 
   location / {
+    gzip on;
     try_files $uri $uri/ /index.html;
   }
 }

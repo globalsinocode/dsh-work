@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import type { RuntimeManifest } from '../../runtime/runtime-types.ts'
+import type { RuntimeEvent, RuntimeManifest } from '../../runtime/runtime-types.ts'
 import type { RunRecord } from '../run-types.ts'
 import type { AttemptBudget } from './attempt-budget.ts'
 import type { OrchestrationDependencies } from './orchestration-dependencies.ts'
@@ -131,3 +131,53 @@ test('后台车道容量不足不额外终结有 Session 的验证运行（P2-4�
   assert.deepEqual(transitions, ['attempt', 'run'])
   assert.deepEqual(finalized, [], '验证运行由案例轮询收敛，不由系统终结器处理')
 })
+
+for (const [name, attemptWritten, expected] of [
+  ['Attempt 终态没写入：收为失败', false, { attempt: 'failed', run: 'failed', errorCode: 'RUNTIME_EXECUTION_FAILED' }],
+  ['Attempt 已是成功：Run 跟随它', true, { attempt: 'succeeded', run: 'succeeded', errorCode: undefined }],
+] as const) {
+  test(`执行结束但终态因断线以外的错误没能写入，${name}`, async () => {
+    const state: { attempt: string; run: string; errorCode: string | undefined } = { attempt: 'running', run: 'running', errorCode: undefined }
+    const statementTimeout = () => Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' })
+    let failing = true
+    let listener: (event: RuntimeEvent) => void = () => undefined
+    const deps = permissive<OrchestrationDependencies>({
+      runs: permissive({
+        claimAttempt: async () => true,
+        getRun: async () => ({ ...run, status: state.run }),
+        getAttempt: async () => ({ id: 'attempt-1', status: state.attempt }),
+        appendEvent: async (input: unknown) => input,
+        transitionAttempt: async (_tenant: string, _id: string, to: string, errorCode?: string) => {
+          if (failing && !attemptWritten) { failing = false; throw statementTimeout() }
+          state.attempt = to
+          state.errorCode = errorCode
+        },
+        transitionRun: async (_tenant: string, _id: string, to: string) => {
+          if (failing) { failing = false; throw statementTimeout() }
+          state.run = to
+        },
+      }),
+      runtime: permissive({
+        assertAvailable: undefined,
+        execute: async () => ({ done: (async () => {
+          await new Promise(resolve => setTimeout(resolve, 5))
+          listener({ event_id: 'event-1', run_id: run.id, attempt_id: 'attempt-1', sequence: 1, event_type: 'run.completed',
+            display_message: '', safe_metadata: {}, trace_id: 'trace-1', occurred_at: '2026-10-18T00:00:00.000Z' } as RuntimeEvent)
+        })() }),
+        subscribe: (_run: string, next: typeof listener) => { listener = next; return () => undefined },
+      }),
+      sessionSummaries: permissive({}), operations: undefined, persistentWait: undefined, modelUsage: undefined,
+      automationMaxConcurrent: 2, timezone: 'Asia/Shanghai',
+    })
+    const gate = new ExecutionAuthorizationGate(deps)
+    gate.recheckExecutionAuthorization = async () => ({ denied: false })
+    const scheduler = new AttemptScheduler(deps, gate, new RunEventRecorder(deps, permissive<AttemptBudget>()))
+    try {
+      scheduler.enqueue(run, manifest)
+      await waitFor(() => state.run !== 'running', '执行结果收敛')
+    } finally {
+      await scheduler.close()
+    }
+    assert.deepEqual(state, expected)
+  })
+}

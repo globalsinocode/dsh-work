@@ -184,7 +184,7 @@ test('file authorization and parser failures are fail-closed and traceable', asy
 
   await assert.rejects(
     content.storeSessionFile(session.id, 'disguised.pdf', 'application/pdf', Buffer.from('not a real pdf'), 'U00001'),
-    /PDF_SIGNATURE_INVALID/,
+    /文件需要密码或已损坏/,
   )
   const [failure] = await database<{ status: string; errorCode: string }[]>`
     select status, error_code as "errorCode" from file_extractions
@@ -192,7 +192,7 @@ test('file authorization and parser failures are fail-closed and traceable', asy
      order by created_at desc limit 1
   `
   assert.equal(failure?.status, 'failed')
-  assert.equal(failure?.errorCode, 'PDF_SIGNATURE_INVALID')
+  assert.equal(failure?.errorCode, 'FILE_UNREADABLE')
 })
 
 async function waitForTask(runId: string) {

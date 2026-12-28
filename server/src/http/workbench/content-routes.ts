@@ -81,20 +81,20 @@ export function registerContentRoutes(
     const identity = requireRequestIdentity(context, 'workbench')
     const userId = identity.userId
     const access = await authorization.authorizeWorkbench({ userId, ...sessionAuthorizationContext(identity) })
-    const body = await readJsonBody<{ name: string; description?: string; agentIds?: unknown; memberUserIds?: unknown }>(request)
+    const body = await readJsonBody<{ name: string; description?: string; agentIds?: unknown; memberUserIds?: unknown; autoReply?: unknown }>(request)
+    if (body.autoReply !== undefined && typeof body.autoReply !== 'boolean') throw routeValidationFailed('autoReply 必须是布尔值')
     if (typeof body.name !== 'string' || body.name.trim().length < 2) throw invalidRequest('工作空间名称至少需要 2 个字符')
     const bodyAgentIds = optionalStringArray(body.agentIds, 'agentIds 必须是 Agent 标识数组')
     const memberUserIds = optionalStringArray(body.memberUserIds, 'memberUserIds 必须是员工标识数组') ?? []
     if (memberUserIds.length && !agentMembers) throw invalidRequest('当前环境不支持创建时加入同事')
     const input = { name: body.name, description: body.description ?? '' }
-    // 方案 12.8 / 功能规则 3.3：新建的项目空间至少有一个 Agent 成员，创建与 Agent 加入在同一事务中
-    // 完成；任一 Agent 不能加入则整个创建失败，不再降级为“无 Agent”空间。未指定 agentIds 的旧调用
-    // 按平台默认 Agent 加入，同样失败即不创建。
+    // 创建与 Agent 加入在同一事务中完成，任一所选 Agent 不能加入则整个创建失败（功能规则 3.3）。空数组表示不选
+    // AI 同事；没有带 agentIds 的旧调用按平台默认 Agent 加入。
     let workspace
     if (agentMembers) {
       const agentIds = bodyAgentIds ?? [DEFAULT_WORKBENCH_AGENT_ID]
       const workspaceId = await agentMembers.createTeamWorkspace(
-        input, agentIds, userId, access?.roleIds ?? identity.roleIds, memberUserIds)
+        input, agentIds, userId, access?.roleIds ?? identity.roleIds, memberUserIds, { autoReply: body.autoReply })
       workspace = (await content.listWorkspaces(userId, { status: 'active' })).find(item => item.id === workspaceId)
     } else {
       workspace = await content.createWorkspace(input, userId)

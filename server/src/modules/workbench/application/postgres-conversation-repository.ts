@@ -9,16 +9,20 @@ import type { JsonObject, RunState } from '../../../domain/run-state.ts'
 import { PostgresWorkspaceService, readableWorkspacePredicate } from './postgres-workspace-service.ts'
 import { authorizationDenied, requestInvalid, workspaceAccessDenied } from '../../../domain/authorization-errors.ts'
 import { workspaceStateConflict } from './workspace-state-conflict-error.ts'
+import { recordMentions } from './message-mentions.ts'
 import {
   artifactTextPreviewColumns,
   artifactTextPreviewJoinSql,
   artifactTextPreviewSelectSql,
   withTextPreview,
   type ArtifactTextPreviewState,
+  TEXT_EXTRACTOR_VERSIONS,
 } from './artifact-text-preview.ts'
 import { notFound, stateConflict } from '../../../domain/request-errors.ts'
-import type { ContextMessage, MessagePosition, StoredConversationSummary } from '../../../domain/conversation-context.ts'
-import { recordMentionNotifications } from '../../notification/user-notification-writer.ts'
+import { quotedMessage, tailOf, type ContextMessage, type HistoryMessage, type MessagePosition, type QuotedMessage, type StoredConversationSummary } from '../../../domain/conversation-context.ts'
+import { groupDiscussionPredicate } from '../../notification/group-discussion.ts'
+import { visibleBaseIdsSql } from '../../knowledge/knowledge-access.ts'
+import { RECONCILED_RECEIPT_KEY } from '../../task/task-types.ts'
 import { stripCitationFooters } from '../../../domain/citation-footer.ts'
 import { formatHourMinuteZh, formatMonthDayTimeZh } from '../../../domain/date-format.ts'
 import { notifyWorkspaceActivity } from '../../../infrastructure/events/workspace-activity-notifier.ts'
@@ -155,9 +159,24 @@ interface MessageRow {
   mentionedUserIds: string[]
 }
 
-export interface ConversationHistoryMessage {
+/** 交给模型的消息行：团队空间另有发言人与发送时间。 */
+interface AttributedMessageRow {
   role: 'user' | 'assistant'
   content: string
+  team: boolean | null
+  /** 员工消息为发言人姓名，Agent 消息为 Agent 名称。 */
+  senderName: string | null
+  createdAt: string
+}
+
+/** 发言人与时间单独成字段，不拼进正文，避免模型照抄；个人与管理会话不带这两项。 */
+function toHistoryMessage(row: AttributedMessageRow): HistoryMessage {
+  return {
+    role: row.role,
+    ...(row.team && row.senderName?.trim() ? { sender: row.senderName } : {}),
+    ...(row.team ? { sent_at: new Date(row.createdAt).toISOString() } : {}),
+    content: row.content,
+  }
 }
 
 interface EventRow {
@@ -217,6 +236,8 @@ export interface AgentRecommendationReader {
 
 export interface AgentUserQuestionReader {
   loadForRuns(runIds: string[], viewerUserId: string): Promise<AgentUserQuestionView[]>
+  /** 这次执行提出的问题与选项；引用 Agent 的提问时附在原文后面（GC-S3）。 */
+  describeForRun(runId: string): Promise<string | null>
 }
 
 export interface AgentPlanReader {
@@ -225,6 +246,25 @@ export interface AgentPlanReader {
 
 export interface McpSkipReader {
   loadForRuns(runIds: string[], viewerUserId: string): Promise<McpSkipView[]>
+}
+
+/** 群聊提问及并入它的提问（{@link PostgresConversationRepository.getGroupQuestion}）。 */
+export interface GroupQuestionInput {
+  agentMemberId: string
+  textLength: number
+  fileIds: string[]
+  quotedMessageIds: string[]
+  carriesFiles: boolean
+}
+
+/** 见 `getRunOrigin`。 */
+export interface RunOrigin {
+  askerId: string
+  questionMessageId: string | null
+  replyToMessageId: string | null
+  answererId: string | null
+  /** 由“交给它”（GC-S4）发起：并入的消息就是原问题。 */
+  handedOff: boolean
 }
 
 export class PostgresConversationRepository {
@@ -276,7 +316,7 @@ export class PostgresConversationRepository {
       exists (
         select 1 from file_extractions fe
          where fe.tenant_id = f.tenant_id and fe.file_id = f.id
-           and fe.status = 'succeeded' and fe.extractor_version = 'm4-basic-v1'
+           and fe.status = 'succeeded' and fe.extractor_version = any(${TEXT_EXTRACTOR_VERSIONS})
       )
       or a.artifact_type in ('xlsx', 'docx', 'pptx', 'pdf', 'png', 'jpg')
     ))`
@@ -660,13 +700,19 @@ export class PostgresConversationRepository {
     mentionedUserIds?: string[]
     /** 输入预检拦截的消息：不进入会话历史（数据防护 D10）。 */
     notSentToModel?: boolean
+    /** GC-S2：回复的消息；调用方已用 assertQuotableMessage 核对，或从原执行的提问带过来。 */
+    replyToMessageId?: string | null
+    /** GC-S3：并入提问卡片的回答；群聊里不单独显示，不计未读、不进预览。 */
+    merged?: boolean
+    /** GC-S4：“交给它”转出的原问题，与原消息重复，不进后续历史。 */
+    handedOff?: boolean
   }) {
     const id = input.messageId ?? `message-${randomUUID()}`
     const workspaceId = await this.database.begin(async (transaction) => {
       await transaction`
-        insert into messages (id, tenant_id, session_id, run_id, role, content, sender_user_id, not_sent_to_model)
+        insert into messages (id, tenant_id, session_id, run_id, role, content, sender_user_id, not_sent_to_model, reply_to_message_id, merged, handed_off)
         values (${id}, ${tenantId}, ${input.sessionId}, ${input.runId ?? null}, ${input.role}, ${input.content},
-                ${input.senderUserId ?? null}, ${input.notSentToModel ?? false})
+                ${input.senderUserId ?? null}, ${input.notSentToModel ?? false}, ${input.replyToMessageId ?? null}, ${input.merged ?? false}, ${input.handedOff ?? false})
         on conflict (id) do nothing
       `
       const [sessionRow] = await transaction<{ workspaceId: string | null }[]>`
@@ -699,6 +745,8 @@ export class PostgresConversationRepository {
     messageId: string
     /** D38：@ 的同事；只为现任成员登记提醒。 */
     mentionedUserIds?: string[]
+    /** GC-S2：回复的消息，调用方已用 assertQuotableMessage 核对。 */
+    replyToMessageId?: string | null
     /** 新消息写入后、同一事务内执行（如项目任务的自动推进与当前进展）；抛错时消息一并回滚。重放不执行。 */
     afterInsert?: (transaction: DatabaseTransaction) => Promise<void>
   }): Promise<{ messageId: string; created: boolean }> {
@@ -730,8 +778,9 @@ export class PostgresConversationRepository {
         throw authorizationDenied('当前空间身份没有权限在该会话中发言')
       }
       const [inserted] = await transaction<{ id: string }[]>`
-        insert into messages (id, tenant_id, session_id, run_id, role, content, sender_user_id)
-        values (${input.messageId}, ${tenantId}, ${input.sessionId}, null, 'user', ${input.content}, ${input.userId})
+        insert into messages (id, tenant_id, session_id, run_id, role, content, sender_user_id, reply_to_message_id)
+        values (${input.messageId}, ${tenantId}, ${input.sessionId}, null, 'user', ${input.content}, ${input.userId},
+                ${input.replyToMessageId ?? null})
         on conflict (id) do nothing
         returning id
       `
@@ -754,8 +803,9 @@ export class PostgresConversationRepository {
         senderId: string | null
         role: string
         content: string
+        replyToMessageId: string | null
       }[]>`
-        select session_id as "sessionId", sender_user_id as "senderId", role, content
+        select session_id as "sessionId", sender_user_id as "senderId", role, content, reply_to_message_id as "replyToMessageId"
           from messages
          where tenant_id = ${tenantId} and id = ${input.messageId}
       `
@@ -763,7 +813,8 @@ export class PostgresConversationRepository {
         || existing.sessionId !== input.sessionId
         || existing.senderId !== input.userId
         || existing.role !== 'user'
-        || existing.content !== input.content) {
+        || existing.content !== input.content
+        || existing.replyToMessageId !== (input.replyToMessageId ?? null)) {
         throw workspaceStateConflict('幂等键已被其他消息占用，请更换 idempotencyKey 后重试')
       }
       return { messageId: input.messageId, created: false, workspaceId: null as string | null }
@@ -792,14 +843,193 @@ export class PostgresConversationRepository {
     return row?.removed ?? false
   }
 
-  async getRunPrompt(runId: string) {
-    const [row] = await this.database<{ content: string }[]>`
-      select content from messages
-       where tenant_id = ${tenantId} and run_id = ${runId} and role = 'user'
-       order by created_at asc limit 1
+  /**
+   * GC-S2：核对回复的消息属于同一个群的讨论（可以在另一段讨论里），不能是任务对话或其他空间的消息。
+   * 原消息已删除、所在讨论已删除或未发送给模型时仍可回复，显示与执行时说明原文不可用。
+   */
+  async assertQuotableMessage(messageId: string, workspaceId: string): Promise<void> {
+    const [row] = await this.database<{ id: string }[]>`
+      select m.id from messages m
+        join sessions s on s.tenant_id = m.tenant_id and s.id = m.session_id
+       where m.tenant_id = ${tenantId} and m.id = ${messageId} and m.role in ('user', 'assistant')
+         and s.workspace_id = ${workspaceId} and ${groupDiscussionPredicate(this.database)}
     `
-    if (!row) throw new Error(`Run 没有关联的用户消息：${runId}`)
-    return row.content
+    if (!row) throw requestInvalid('只能回复本群讨论中的消息')
+  }
+
+  /** 会话是群聊里的讨论（不是任务对话）：群聊的附件延续与回复只在这里适用（GC-S2）。 */
+  async isGroupDiscussion(sessionId: string): Promise<boolean> {
+    const [row] = await this.database<{ id: string }[]>`
+      select s.id from sessions s
+       where s.tenant_id = ${tenantId} and s.id = ${sessionId} and ${groupDiscussionPredicate(this.database)}
+    `
+    return Boolean(row)
+  }
+
+  /**
+   * GC-S2：这次执行最初由谁提问、提问时回复了哪条消息；他人重试时带到新的执行。`answererId`：由提问卡片上的回答
+   * （GC-S3）或“交给它”（GC-S4）发起时是并入的消息算谁说的，重试后仍是这个人，不变成重试的人的发言；其他执行为 null。
+   */
+  async getRunOrigin(runId: string): Promise<RunOrigin> {
+    const [row] = await this.database<RunOrigin[]>`
+      select coalesce(r.original_asker_id, r.requested_by) as "askerId", question.id as "questionMessageId",
+             coalesce(question.reply_to_message_id, (
+               select m.reply_to_message_id from messages m
+                where m.tenant_id = r.tenant_id and m.run_id in (${this.supersededRunIdsSql(runId)}) and m.role = 'user'
+                  and m.reply_to_message_id is not null
+                order by m.created_at desc, m.id desc limit 1
+             )) as "replyToMessageId",
+             case when question.merged then question.sender_user_id end as "answererId",
+             coalesce(question.handed_off, false) as "handedOff"
+        from runs r
+        left join lateral (
+          select m.id, m.reply_to_message_id, m.merged, m.sender_user_id, m.handed_off, m.created_at from messages m
+           where m.tenant_id = r.tenant_id and m.run_id = r.id and m.role = 'user'
+          union all
+          -- 自动回复的执行没有自己的提问消息，取它所答的那条发言（GC-S5）。
+          select m.id, m.reply_to_message_id, m.merged, m.sender_user_id, m.handed_off, m.created_at
+            from group_auto_replies gar
+            join messages m on m.tenant_id = gar.tenant_id and m.id = gar.trigger_message_id
+           where gar.tenant_id = r.tenant_id and gar.run_id = r.id
+           order by created_at, id limit 1
+        ) question on true
+       where r.tenant_id = ${tenantId} and r.id = ${runId}
+    `
+    if (!row) throw notFound(`Run 不存在：${runId}`)
+    return row
+  }
+
+  /**
+   * GC-S2：这次提问引用的原文，执行时读取。没有引用时为 null；原消息已删除、所在讨论已删除或未发送给
+   * 模型时只说明不可用。Agent 回复去掉平台追加的资料页脚，与历史消息一致。
+   *
+   * “交给它”（GC-S4）并入的消息指向原问题，内容也是原问题：改取原问题自己引用的那条。并入本次的提问带的引用同样有效，
+   * 引用了不同消息的提问不会合并。
+   */
+  async getRunQuotedMessage(runId: string): Promise<QuotedMessage | null> {
+    const [row] = await this.database<Array<AttributedMessageRow & { available: boolean; runId: string | null }>>`
+      select m.role, m.content, m.run_id as "runId", ${this.attributionColumns()},
+             m.removed_at is null and not m.not_sent_to_model and s.status = 'active' as available
+        from messages question
+        join messages replied on replied.tenant_id = question.tenant_id and replied.id = question.reply_to_message_id
+        join messages m on m.tenant_id = question.tenant_id
+          and m.id = case when question.merged and replied.role = 'user' then coalesce(replied.reply_to_message_id, (
+            -- 来源的提问是几条合并的：引用可能在并入的那条上。
+            select merged_question.reply_to_message_id from messages merged_question
+             where merged_question.tenant_id = ${tenantId} and merged_question.role = 'user' and merged_question.reply_to_message_id is not null
+               and merged_question.run_id in (${this.supersededRunIdsSql(this.database`replied.run_id`)})
+             order by merged_question.created_at desc limit 1
+          )) else replied.id end
+        ${this.attributionJoins()}
+       where question.tenant_id = ${tenantId} and question.role = 'user'
+         and (question.run_id = ${runId} or question.run_id in (${this.supersededRunIdsSql(runId)}))
+       order by question.run_id = ${runId} desc, question.created_at desc, question.id desc
+       limit 1
+    `
+    if (!row) return null
+    if (!row.available) return { unavailable: true }
+    // 提问写在卡片里，不在消息正文中：引用 Agent 的提问时附上问题与选项（GC-S3）。
+    const asked = row.role === 'assistant' && row.runId ? await this.userQuestions?.describeForRun(row.runId) : null
+    return quotedMessage(toHistoryMessage(row), asked)
+  }
+
+  async getRunPrompt(runId: string) {
+    return (await this.getRunQuestion(runId)).content
+  }
+
+  /**
+   * The Run's own user message as history carries it (sender and time in team Sessions). 自动回复的执行没有自己的提问消息，
+   * 取它合并的几条发言（GC-S5）。群聊里并入本次的前几条提问按先后接在前面。
+   */
+  async getRunQuestion(runId: string): Promise<HistoryMessage> {
+    const [question] = await this.runMessages(runId, 'user')
+    if (question) {
+      const earlier = await this.database<{ content: string }[]>`
+        select m.content from messages m
+         where m.tenant_id = ${tenantId} and m.run_id in (${this.supersededRunIdsSql(runId)}) and m.role = 'user' and m.removed_at is null
+         order by m.created_at, m.id
+      `
+      return earlier.length ? { ...question, content: [...earlier, question].map(message => message.content).join('\n\n') } : question
+    }
+    const [autoReply] = await this.database<{ messageIds: string[] }[]>`
+      select message_ids as "messageIds" from group_auto_replies where tenant_id = ${tenantId} and run_id = ${runId}
+    `
+    const said = autoReply ? await this.getMessagesByIds(autoReply.messageIds) : []
+    if (!said.length) throw new Error(`Run 没有关联的用户消息：${runId}`)
+    return { ...said[said.length - 1]!, content: said.map(message => message.content).join('\n') }
+  }
+
+  /** 直接或间接并入这次执行的提问的执行（群聊连续提问合并）。`runId` 也可以是外层查询的列。 */
+  private supersededRunIdsSql(runId: string | ReturnType<DatabaseClient>) {
+    return this.database`
+      with recursive superseded as (
+        select id from runs where tenant_id = ${tenantId} and superseded_by_run_id = ${runId}
+        union
+        select earlier.id from runs earlier
+          join superseded on earlier.tenant_id = ${tenantId} and earlier.superseded_by_run_id = superseded.id
+      )
+      select id from superseded
+    `
+  }
+
+  /**
+   * 群聊里直接 @ Agent 的提问，连同已并入它的提问：合并前核对上限、轮到它时重新准备执行。`carriesFiles`：其中有没选附件也没带
+   * 引用的，照常沿用本人以前的附件；它前面的提问已选过附件时，沿用的就是那几份，不再往前找。
+   */
+  async getGroupQuestion(runId: string): Promise<GroupQuestionInput | null> {
+    const [row] = await this.database<GroupQuestionInput[]>`
+      with asked as (
+        select r.id, r.created_at, r.question_file_ids, m.content, m.reply_to_message_id
+          from runs r
+          join messages m on m.tenant_id = r.tenant_id and m.run_id = r.id and m.role = 'user' and m.removed_at is null
+         where r.tenant_id = ${tenantId} and (r.id = ${runId} or r.id in (${this.supersededRunIdsSql(runId)}))
+      )
+      select r.question_agent_member_id as "agentMemberId",
+             coalesce((select sum(length(content) + 2)::integer from asked), 0) as "textLength",
+             array(select distinct file_id from asked, unnest(question_file_ids) file_id) as "fileIds",
+             array(select distinct reply_to_message_id from asked where reply_to_message_id is not null) as "quotedMessageIds",
+             exists (select 1 from asked where question_file_ids = '{}' and reply_to_message_id is null and not exists (
+               select 1 from asked before
+                where before.question_file_ids <> '{}' and (before.created_at, before.id) < (asked.created_at, asked.id)
+             )) as "carriesFiles"
+        from runs r
+       where r.tenant_id = ${tenantId} and r.id = ${runId} and r.question_agent_member_id is not null
+    `
+    return row ?? null
+  }
+
+  /** 按时间顺序取这几条消息；已删除或未发送给模型的不取。 */
+  async getMessagesByIds(messageIds: string[]): Promise<HistoryMessage[]> {
+    const rows = await this.database<AttributedMessageRow[]>`
+      select m.role, m.content, ${this.attributionColumns()}
+        from messages m
+        ${this.attributionJoins()}
+       where m.tenant_id = ${tenantId} and m.id = any(${messageIds}) and m.removed_at is null and not m.not_sent_to_model
+       order by m.created_at, m.id
+    `
+    return rows.map(toHistoryMessage)
+  }
+
+  /** 自动回复（GC-S5）看懂问题用的讨论：同一段讨论里，截至这几条发言的最后一条、最近的 30 条，不含它们自己。 */
+  async getDiscussionBefore(messageIds: string[]): Promise<HistoryMessage[]> {
+    const rows = await this.database<AttributedMessageRow[]>`
+      select m.role, m.content, ${this.attributionColumns()}
+        from (
+          select session_id, created_at, id from messages
+           where tenant_id = ${tenantId} and id = any(${messageIds}) order by created_at desc, id desc limit 1
+        ) last
+        join messages m on m.tenant_id = ${tenantId} and m.session_id = last.session_id
+          and (m.created_at, m.id) < (last.created_at, last.id)
+        ${this.attributionJoins()}
+       where m.id <> all(${messageIds}) and m.role in ('user', 'assistant')
+         and m.removed_at is null and not m.not_sent_to_model and not m.handed_off
+         and not (m.merged and mr.current_attempt_id is null and coalesce(mr.status in ('failed', 'cancelled'), false))
+       order by m.created_at desc, m.id desc limit 30
+    `
+    return rows.reverse().map(row => {
+      const message = toHistoryMessage(row)
+      return message.role === 'assistant' ? { ...message, content: stripCitationFooters(message.content) } : message
+    })
   }
 
   /**
@@ -808,33 +1038,70 @@ export class PostgresConversationRepository {
    * getConversationHistory this intentionally returns the Run's own messages
    * so a retry can continue from the confirmed partial output as ordinary
    * conversation context (not a checkpoint resume of the old Attempt).
+   * 只取模型写的回答（RunEventRecorder 写入的 `message-assistant-*`）：管理助手取消、失败时平台补写的提示不是中断的回答。
    */
-  async getRunAssistantOutputs(runId: string): Promise<ConversationHistoryMessage[]> {
-    return this.database<ConversationHistoryMessage[]>`
-      select role, content from messages
-       where tenant_id = ${tenantId} and run_id = ${runId} and role = 'assistant'
-       order by created_at asc, id asc
+  async getRunAssistantOutputs(runId: string): Promise<HistoryMessage[]> {
+    return this.runMessages(runId, 'assistant', this.database`and m.id like 'message-assistant-%'`)
+  }
+
+  private async runMessages(runId: string, role: 'user' | 'assistant', condition = this.database``): Promise<HistoryMessage[]> {
+    const rows = await this.database<AttributedMessageRow[]>`
+      select m.role, m.content, ${this.attributionColumns()}
+        from messages m
+        ${this.attributionJoins()}
+       where m.tenant_id = ${tenantId} and m.run_id = ${runId} and m.role = ${role} ${condition}
+       order by m.created_at asc, m.id asc
+    `
+    return rows.map(toHistoryMessage)
+  }
+
+  /**
+   * 发言人与时间（{@link AttributedMessageRow}）：Agent 名与群聊时间线同一取法，与 @ 用的名称一致。
+   * 由别人重试的提问仍算原提问者说的（GC-S2）；在提问卡片上代答的写明谁替谁回答（GC-S3）；没有执行的并入消息
+   * 是提问者点“请协助”写下的，就是本人说的（GC-S5）。
+   */
+  private attributionColumns() {
+    return this.database`
+      (w.workspace_type = 'team') as team,
+      case when m.role = 'assistant' then ag.name
+           when m.merged and m.sender_user_id <> su.id then answerer.display_name || '（替 ' || su.display_name || ' 回答）'
+           else su.display_name end as "senderName",
+      to_char(m.created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as "createdAt"
+    `
+  }
+
+  private attributionJoins() {
+    return this.database`
+      left join sessions s on s.tenant_id = m.tenant_id and s.id = m.session_id
+      left join workspaces w on w.tenant_id = s.tenant_id and w.id = s.workspace_id
+      left join runs mr on mr.tenant_id = m.tenant_id and mr.id = m.run_id
+      left join users su on su.tenant_id = m.tenant_id
+        and su.id = coalesce(mr.original_asker_id, case when not m.merged or m.run_id is null then m.sender_user_id end, mr.requested_by, s.created_by)
+      left join users answerer on m.merged and answerer.tenant_id = m.tenant_id and answerer.id = m.sender_user_id
+      left join run_attempts ma on ma.tenant_id = mr.tenant_id and ma.id = mr.current_attempt_id
+      left join agent_versions mav on mav.tenant_id = mr.tenant_id and mav.id = ma.manifest_agent_version_id
+      left join agents ag on ag.tenant_id = mav.tenant_id and ag.id = mav.agent_id
     `
   }
 
   /**
    * Returns the causal product-Session context that existed before a Run was
-   * created. The current Run is excluded so its prompt remains the single
+   * created. Admin Sessions belong to no workspace. The current Run is excluded so its prompt remains the single
    * authoritative `input.message`, and a retry receives the same preceding
    * conversation instead of later messages from the Session.
    */
-  async getConversationHistory(sessionId: string, beforeRunId: string): Promise<ConversationHistoryMessage[]> {
+  async getConversationHistory(sessionId: string, beforeRunId: string): Promise<HistoryMessage[]> {
     // TW-10：团队会话的讨论消息（run_id 为空）同样进入上下文窗口——@ 触发时
     // Agent 需要看到讨论语境；为区分多位发言人，团队空间里的 user 消息统一加
     // 「发送者：」前缀（个人会话发送者唯一，不加前缀以保持既有契约不变）。
-    const recent = await this.database<(ConversationHistoryMessage & { senderName: string | null; team: boolean })[]>`
+    const recent = await this.database<(HistoryMessage & { senderName: string | null; team: boolean })[]>`
       select m.role, m.content, su.display_name as "senderName",
-             (w.workspace_type = 'team') as team
+             coalesce(w.workspace_type = 'team', false) as team
         from messages m
         join runs current_run
           on current_run.tenant_id = m.tenant_id and current_run.id = ${beforeRunId}
         join sessions s on s.tenant_id = m.tenant_id and s.id = m.session_id
-        join workspaces w on w.tenant_id = s.tenant_id and w.id = s.workspace_id
+        left join workspaces w on w.tenant_id = s.tenant_id and w.id = s.workspace_id
         left join runs mr on mr.tenant_id = m.tenant_id and mr.id = m.run_id
         left join users su
           on su.tenant_id = m.tenant_id
@@ -862,7 +1129,7 @@ export class PostgresConversationRepository {
         : ''
       const contentBudget = remaining - prefix.length
       const content = contentBudget > 0
-        ? `${prefix}${message.content.slice(-contentBudget)}`
+        ? `${prefix}${tailOf(message.content, contentBudget)}`
         : ''
       remaining -= content.length
       return { role: message.role, content }
@@ -872,23 +1139,18 @@ export class PostgresConversationRepository {
   /**
    * EX-02: messages of a workbench Session in chronological order, as input for
    * buildConversationContext. With `beforeRunId` only messages that existed before
-   * that Run (excluding its own) are returned, like getConversationHistory; without
+   * that Run (excluding its own) are returned, like getConversationHistory. A group question that waited for the
+   * same person's earlier questions to the same Agent also sees their answers, and not the questions merged into it; without
    * it the whole Session is returned (used after a Run to decide on a summary).
-   * The first user message and the newest 500 messages are loaded; team Sessions
-   * prefix user messages with the sender's name.
+   * The first user message and the newest 500 messages are loaded; messages of team
+   * Sessions carry the sender's name (employee or Agent) and time.
    */
   async getConversationMessages(sessionId: string, beforeRunId: string | null): Promise<ContextMessage[]> {
-    const rows = await this.database<Array<ContextMessage & { senderName: string | null; team: boolean }>>`
+    const rows = await this.database<Array<AttributedMessageRow & { id: string }>>`
       with scoped as (
-        select m.id, m.role, m.content, m.created_at, su.display_name as "senderName",
-               (w.workspace_type = 'team') as team
+        select m.id, m.role, m.content, m.created_at, ${this.attributionColumns()}
           from messages m
-          join sessions s on s.tenant_id = m.tenant_id and s.id = m.session_id
-          join workspaces w on w.tenant_id = s.tenant_id and w.id = s.workspace_id
-          left join runs mr on mr.tenant_id = m.tenant_id and mr.id = m.run_id
-          left join users su
-            on su.tenant_id = m.tenant_id
-           and su.id = coalesce(m.sender_user_id, mr.requested_by, s.created_by)
+          ${this.attributionJoins()}
           left join runs current_run
             on current_run.tenant_id = m.tenant_id and current_run.id = ${beforeRunId}
          where m.tenant_id = ${tenantId}
@@ -897,27 +1159,29 @@ export class PostgresConversationRepository {
            and m.role in ('user', 'assistant')
            and not m.not_sent_to_model
            and m.removed_at is null
+           -- “交给它”转出的问题在原处已有一条（GC-S4）。
+           and not m.handed_off
+           -- 没有开始执行的回答不算数：提问恢复可答，会有另一份回答（GC-S3）。
+           and not (m.merged and mr.current_attempt_id is null and coalesce(mr.status in ('failed', 'cancelled'), false))
            and (${beforeRunId}::text is null or (
              current_run.session_id = ${sessionId}
              and m.run_id is distinct from current_run.id
-             and m.created_at < current_run.created_at))
+             and (m.run_id is null or m.run_id not in (${this.supersededRunIdsSql(beforeRunId ?? '')}))
+             and (m.created_at < current_run.created_at or (
+               mr.session_id = current_run.session_id and mr.requested_by = current_run.requested_by
+               and mr.question_agent_member_id = current_run.question_agent_member_id
+               and mr.created_at < current_run.created_at))))
       ),
       selected as (
         (select * from scoped where role = 'user' order by created_at, id limit 1)
         union
         (select * from scoped order by created_at desc, id desc limit 500)
       )
-      select id, role, content, "senderName", team,
-             to_char(created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as "createdAt"
+      select id, role, content, team, "senderName", "createdAt"
         from selected
        order by created_at, id
     `
-    return rows.map(row => ({
-      id: row.id,
-      createdAt: row.createdAt,
-      role: row.role,
-      content: row.team && row.role === 'user' && row.senderName ? `${row.senderName}：${row.content}` : row.content,
-    }))
+    return rows.map(row => ({ id: row.id, createdAt: row.createdAt, ...toHistoryMessage(row) }))
   }
 
   /**
@@ -1086,7 +1350,7 @@ export class PostgresConversationRepository {
              s.last_active_at as "lastActiveAt",
              to_char(s.last_active_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as "cursorTimestamp",
              (select count(*)::integer from runs r
-               where r.tenant_id = s.tenant_id and r.session_id = s.id) as "runCount",
+               where r.tenant_id = s.tenant_id and r.session_id = s.id and r.superseded_by_run_id is null) as "runCount",
              latest.id as "latestRunId", latest.status as "latestRunStatus",
              pt.id as "projectTaskId"
         from sessions s
@@ -1162,7 +1426,7 @@ export class PostgresConversationRepository {
              to_char(s.last_active_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as "cursorTimestamp", w.id as "workspaceId", w.name as "workspaceName",
              w.workspace_type as "workspaceType", w.status as "workspaceStatus",
              (select count(*)::integer from runs r where r.tenant_id = s.tenant_id and r.session_id = s.id
-                and r.removed_at is null) as "runCount",
+                and r.removed_at is null and r.superseded_by_run_id is null) as "runCount",
              latest.id as "latestRunId", latest.status as "latestRunStatus",
              a.id as "agentId", coalesce(cur.agent_spec #>> '{metadata,name}', a.name) as "agentName",
              (w.status = 'active' and (w.workspace_type = 'personal' or exists (
@@ -1244,7 +1508,7 @@ export class PostgresConversationRepository {
           on selected_skill.tenant_id = s.tenant_id and selected_skill.id = s.selected_skill_version_id
        where r.tenant_id = ${tenantId} and r.requested_by = ${userId}
          and s.status = 'active' and s.audience = 'workbench'
-         and r.removed_at is null
+         and r.removed_at is null and r.superseded_by_run_id is null
        order by r.created_at desc
        limit 50
     `
@@ -1306,14 +1570,23 @@ export class PostgresConversationRepository {
     return row ? (await this.mapTasks([row], userId, { skipResultEvidence: options.justAccepted === true }))[0] ?? null : null
   }
 
-  /** A retry must not repeat an external action that is unreconciled or reconciled as already applied. */
+  /** 管理员核对为已生效的平台写操作（`task_operations`）。 */
+  private reconciledAsAppliedSql() {
+    return this.database`(status = 'completed' and receipt->>${RECONCILED_RECEIPT_KEY} = 'true')`
+  }
+
+  /**
+   * A retry must not repeat an external action that is unreconciled or reconciled as already applied.
+   * 只在 Run 已失败或取消时调用：此时仍为 `accepted` 的写入可能还在落库，也可能随进程中断丢了结果，效果同样未知。
+   */
   async hasUnresolvedExternalEffects(runId: string, attemptId: string): Promise<boolean> {
     const [row] = await this.database<{ pending: boolean }[]>`
       select (
         exists (
           select 1 from task_operations
            where tenant_id = ${tenantId} and run_id = ${runId}
-             and attempt_id = ${attemptId} and status = 'unknown'
+             and attempt_id = ${attemptId}
+             and (status in ('accepted', 'unknown') or ${this.reconciledAsAppliedSql()})
         ) or exists (
           select 1 from mcp_invocation_audits
            where tenant_id = ${tenantId} and run_id = ${runId}
@@ -1577,7 +1850,19 @@ export class PostgresConversationRepository {
     const byRun = new Map<string, MessageRow[]>()
     if (!rows.length) return byRun
     const personalSessionIds = [...new Set(rows.filter(row => row.workspaceType !== 'team').map(row => row.sessionId))]
-    const teamRunIds = rows.filter(row => row.workspaceType === 'team').map(row => row.id)
+    // 群聊里并入这次执行的提问由它一起回答，一并显示。
+    const teamRows = rows.filter(row => row.workspaceType === 'team').map(row => row.id)
+    const merged = teamRows.length ? await this.database<{ id: string; into: string }[]>`
+      with recursive superseded as (
+        select id, superseded_by_run_id as into_id from runs where tenant_id = ${tenantId} and superseded_by_run_id = any(${teamRows})
+        union
+        select earlier.id, superseded.into_id from runs earlier
+          join superseded on earlier.tenant_id = ${tenantId} and earlier.superseded_by_run_id = superseded.id
+      )
+      select id, into_id as "into" from superseded
+    ` : []
+    const mergedInto = new Map(merged.map(run => [run.id, run.into]))
+    const teamRunIds = [...teamRows, ...mergedInto.keys()]
     const messages = await this.queryMessageRows(
       this.database`(${personalSessionIds.length ? this.database`m.session_id = any(${personalSessionIds})` : this.database`false`}
          or ${teamRunIds.length ? this.database`m.run_id = any(${teamRunIds})` : this.database`false`})`,
@@ -1593,7 +1878,7 @@ export class PostgresConversationRepository {
       }
       sessionList.push(message)
       if (message.runId) {
-        const key = `${message.sessionId}\u0000${message.runId}`
+        const key = `${message.sessionId}\u0000${mergedInto.get(message.runId) ?? message.runId}`
         let runList = byTeamRun.get(key)
         if (!runList) {
           runList = []
@@ -1827,6 +2112,7 @@ export class PostgresConversationRepository {
     threadArtifactRunIds: string[]
     attachmentRunIds: string[]
     multiTurnSessionIds: string[]
+    viewerUserId?: string
   }): Promise<LoadedTaskBundles> {
     const {
       evidenceRunIds,
@@ -1911,6 +2197,9 @@ export class PostgresConversationRepository {
              where ${evidenceRunIds.length > 0 && evidenceAttemptIds.length > 0}
                and tenant_id = ${tenantId} and run_id = any(${evidenceRunIds}::text[])
                and attempt_id = any(${evidenceAttemptIds}::text[])
+               -- 群里的执行全体成员都能看，摘录只给现在仍能看那个知识库的人（GC-S4）；个人对话是本人的执行，照旧。
+               and (run_id <> all(${input.rows.filter(row => row.workspaceType === 'team').map(row => row.id)}::text[])
+                 or knowledge_base_id in (${visibleBaseIdsSql(this.database, input.viewerUserId ?? '')}))
              order by ordinal
           ) src
         ), '[]'::jsonb) as sources,
@@ -1926,12 +2215,17 @@ export class PostgresConversationRepository {
         ), '[]'::jsonb) as "toolAudits",
         coalesce((
           select jsonb_agg(to_jsonb(op)) from (
-            select 'unknown'::text as kind, id, action_ref as "actionRef",
-                   run_id as "runId", attempt_id as "attemptId"
+            select case when status = 'completed' then 'applied'::text else 'unknown'::text end as kind,
+                   id, action_ref as "actionRef", run_id as "runId", attempt_id as "attemptId"
               from task_operations
              where ${evidenceRunIds.length > 0 && evidenceAttemptIds.length > 0}
                and tenant_id = ${tenantId} and run_id = any(${evidenceRunIds}::text[])
-               and attempt_id = any(${evidenceAttemptIds}::text[]) and status = 'unknown'
+               and attempt_id = any(${evidenceAttemptIds}::text[])
+               and (status = 'unknown' or ${this.reconciledAsAppliedSql()}
+                 -- 执行中的写入本来就是 accepted，只有 Run 已失败或取消时才算效果未知。
+                 or (status = 'accepted' and exists (
+                   select 1 from runs where runs.tenant_id = task_operations.tenant_id
+                      and runs.id = task_operations.run_id and runs.status in ('failed', 'cancelled'))))
             union all
             select case when resolved_result is null then 'unknown'::text else 'applied'::text end as kind,
                    id, concat('MCP ', capability_name, ' (', connector_id, ')') as "actionRef",
@@ -1972,7 +2266,7 @@ export class PostgresConversationRepository {
               left join users stopper on stopper.tenant_id = r.tenant_id and stopper.id = r.cancel_requested_by
              where ${multiTurnSessionIds.length > 0}
                and r.tenant_id = ${tenantId} and r.session_id = any(${multiTurnSessionIds}::text[])
-               and r.removed_at is null
+               and r.removed_at is null and r.superseded_by_run_id is null
              order by r.created_at asc
           ) sr
         ), '[]'::jsonb) as "sessionRuns"
@@ -2081,7 +2375,7 @@ export class PostgresConversationRepository {
         join users ru on ru.tenant_id = r.tenant_id and ru.id = r.requested_by
         left join users stopper on stopper.tenant_id = r.tenant_id and stopper.id = r.cancel_requested_by
        where r.tenant_id = ${tenantId} and r.session_id = any(${sessionIds})
-         and r.removed_at is null
+         and r.removed_at is null and r.superseded_by_run_id is null
        order by r.created_at asc
     `
   }
@@ -2173,6 +2467,7 @@ export class PostgresConversationRepository {
       multiTurnSessionIds: [...new Set(
         contexts.filter(context => context.multiTurnPersonal).map(context => context.row.sessionId),
       )],
+      viewerUserId,
     })
     return Promise.all(contexts.map((context) => {
       const committed = new Set(
@@ -2411,7 +2706,7 @@ export const EMPLOYEE_RUN_ERRORS: Record<string, Omit<TaskRunError, 'code' | 'ob
   MODEL_ROUTE_UNAVAILABLE: {
     message: '模型路由不可用',
     reason: '本轮请求的模型与平台为本次运行固定的模型路由不符，或本次运行创建于模型路由生效之前。',
-    suggestion: '重新执行即可按当前默认模型路由运行；若持续失败，请管理员检查模型管理中的默认路由。',
+    suggestion: '重新执行即可按当前模型设置运行；若持续失败，请管理员检查默认模型路由或该 Agent 指定的模型。',
     retryable: true,
   },
   MODEL_CREDENTIAL_INVALID: {
@@ -2423,7 +2718,7 @@ export const EMPLOYEE_RUN_ERRORS: Record<string, Omit<TaskRunError, 'code' | 'ob
   MODEL_QUOTA_EXHAUSTED: {
     message: '模型厂商额度已用尽',
     reason: '模型厂商返回额度或余额不足。',
-    suggestion: '请管理员充值或更换默认模型路由，处理后重新执行。',
+    suggestion: '请管理员充值或更换模型，处理后重新执行。',
     retryable: true,
   },
   MODEL_RATE_LIMITED: {
@@ -2435,7 +2730,7 @@ export const EMPLOYEE_RUN_ERRORS: Record<string, Omit<TaskRunError, 'code' | 'ob
   MODEL_UPSTREAM_UNAVAILABLE: {
     message: '模型服务暂时不可用',
     reason: '连接模型厂商失败、超时或厂商服务端出错。',
-    suggestion: '稍后重新执行；若持续失败，请管理员检查模型厂商状态或更换默认模型路由。',
+    suggestion: '稍后重新执行；若持续失败，请管理员检查模型厂商状态或更换模型。',
     retryable: true,
   },
   RUNTIME_UNAVAILABLE: {
@@ -2651,31 +2946,4 @@ function decodeSessionCursor(cursor: string): { lastActiveAt: string; id: string
   } catch {
     throw requestInvalid('无效的分页游标')
   }
-}
-
-/**
- * D38：为一条消息登记 @ 提醒。接收人只取消息所在团队空间的现任成员（账号有效），
- * 发送者本人与非成员被忽略；按“消息 + 接收人”去重，幂等重放不重复登记。
- */
-async function recordMentions(
-  sql: DatabaseTransaction,
-  messageId: string,
-  sessionId: string,
-  senderUserId: string,
-  mentionedUserIds: string[],
-) {
-  const candidates = [...new Set(mentionedUserIds)].filter(userId => userId !== senderUserId)
-  if (!candidates.length) return
-  await sql`
-    insert into message_mentions (tenant_id, message_id, mentioned_user_id, workspace_id, session_id, sender_user_id)
-    select ${tenantId}, ${messageId}, wm.user_id, s.workspace_id, s.id, ${senderUserId}
-      from sessions s
-      join workspaces w on w.tenant_id = s.tenant_id and w.id = s.workspace_id and w.workspace_type = 'team'
-      join workspace_members wm on wm.tenant_id = s.tenant_id and wm.workspace_id = s.workspace_id
-      join users u on u.tenant_id = wm.tenant_id and u.id = wm.user_id and u.status = 'active'
-     where s.tenant_id = ${tenantId} and s.id = ${sessionId}
-       and wm.user_id in ${sql(candidates)}
-    on conflict do nothing
-  `
-  await recordMentionNotifications(sql, messageId)
 }

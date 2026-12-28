@@ -1,11 +1,13 @@
-import { ApiError, errorReporter } from '@dsh-work/ui-core'
+import { errorReporter } from '@dsh-work/ui-core'
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 
 import { workbenchApi } from '../api/client'
-import type { RunStatus, TaskRun } from '../types/domain'
+import type { AutoReplyPrompt, RunStatus, TaskRun } from '../types/domain'
+import { AttachmentUploadError, SESSION_UPLOAD_CONCURRENCY, leavesEmptySession, type AttachmentFailure } from '@/utils/attachment-upload'
 import { isMissingResource } from '@/utils/missing-resource'
 import { runAgentName } from '@/utils/run-agent-name'
+import { settleInOrder } from '@/utils/settle-in-order'
 
 /** 实时回复的 AI 同事名称；只能退回 dsh-work 时留空，等完成事件或快照再补，不把占位名写死在消息上。 */
 function liveAgentName(task: TaskRun) {
@@ -26,8 +28,31 @@ interface RuntimeEvent {
 }
 
 const streams = new Map<string, EventSource>()
+/** 运行事件流关闭后等待重连的运行；重新连上后移除。 */
+const runRetries = new Map<string, { failures: number; timer: ReturnType<typeof setTimeout> }>()
+
+interface WorkspaceStream {
+  source?: EventSource
+  refs: number
+  since?: string
+  /** 连续没连上的次数，连上后清零。 */
+  failures: number
+  retryTimer?: ReturnType<typeof setTimeout>
+}
 /** 空间级会话活动流按 workspaceId 共享一条连接，多个视图（线程/历史列表）引用计数复用。 */
-const sessionStreams = new Map<string, { source: EventSource; refs: number }>()
+const sessionStreams = new Map<string, WorkspaceStream>()
+
+/**
+ * 应答不是 200（后端重启时代理返回 502 等）时，浏览器关闭 EventSource 且不再自动重连，由这里接着重连：
+ * 等 3、6、12、24 秒，之后每 30 秒一次。
+ */
+const RECONNECT_FIRST_MS = 3_000
+const RECONNECT_MAX_MS = 30_000
+/** 前四次重连（约 45 秒）都没连上时上报。 */
+const RECONNECT_REPORT_AT = 5
+function reconnectDelay(failures: number) {
+  return Math.min(RECONNECT_MAX_MS, RECONNECT_FIRST_MS * 2 ** (failures - 1))
+}
 /** 会话活动标记的单调序号：保证每个事件产生唯一标记字符串。 */
 let sessionEventSeq = 0
 const runtimeEventTypes = [
@@ -44,14 +69,16 @@ export const useTaskStore = defineStore('tasks', () => {
   let generation = 0
   function reset() {
     generation++
-    for (const id of streams.keys()) closeStream(id)
+    for (const id of [...streams.keys(), ...runRetries.keys()]) closeStream(id)
     // 空间会话活动流同属本账号的连接：账号切换时必须一并关闭并清标记，
     // 否则旧凭据的 SSE 继续挂着消耗服务端轮询、还会向新账号视图写标记。
-    for (const entry of sessionStreams.values()) entry.source.close()
+    for (const entry of sessionStreams.values()) closeWorkspaceStream(entry)
     sessionStreams.clear()
     runtimeEventQueues.clear()
     sessionActivity.value = {}
     workspaceActivity.value = {}
+    autoReplyPrompts.value = {}
+    closedWorkspaceStreams.value = new Set()
     tasks.value = []; loading.value = false; initialized.value = false
   }
   function requireGeneration(value: number) {
@@ -67,6 +94,10 @@ export const useTaskStore = defineStore('tasks', () => {
    * 视图（群聊时间线、空间对话列表）监听这里，其他空间的事件不会触发它们重取。
    */
   const workspaceActivity = ref<Record<string, string>>({})
+  /** 群助手自动回复的提示（GC-S5），由会话活动流推送；没有连接时不含该空间。 */
+  const autoReplyPrompts = ref<Record<string, AutoReplyPrompt | null>>({})
+  /** 活动流已断开、正在等待重连的空间；连上后移除。 */
+  const closedWorkspaceStreams = ref<ReadonlySet<string>>(new Set())
 
   const activeTasks = computed(() =>
     tasks.value.filter((task) => ['queued', 'running', 'awaiting_approval'].includes(task.status)),
@@ -89,7 +120,9 @@ export const useTaskStore = defineStore('tasks', () => {
     try {
       const loaded = await workbenchApi.getTasks()
       if (current !== generation) return
-      tasks.value = loaded
+      // 列表返回前可能已按详情读过其中几条；列表不带草稿、推荐等卡片，保留已读到的。
+      const listed = new Set(loaded.map(task => task.id))
+      tasks.value = [...tasks.value.filter(task => !listed.has(task.id)), ...loaded.map(task => getTask(task.id) ?? task)]
       initialized.value = true
       for (const task of activeTasks.value) subscribe(task.id)
     } finally {
@@ -106,11 +139,13 @@ export const useTaskStore = defineStore('tasks', () => {
     return localAttemptId === null || localAttemptId === attemptId
   }
 
-  async function loadTask(id: string, terminalAttemptId?: string) {
+  /** `wanted`：响应回来时已不需要这次重取的，不写入页面，也不据此移出缓存。 */
+  async function loadTask(id: string, terminalAttemptId?: string, wanted: () => boolean = () => true) {
     const current = generation
     try {
       const task = await workbenchApi.getRun(id)
       requireGeneration(current)
+      if (!wanted()) return null
       if (terminalAttemptId !== undefined && (
         !isTerminal(task.status)
         || task.attemptId !== terminalAttemptId
@@ -122,7 +157,7 @@ export const useTaskStore = defineStore('tasks', () => {
     } catch (cause) {
       // 只有服务端答复不存在或已无权访问时才移出缓存；服务暂时不可用时保留已有内容，
       // 正在查看的对话不会因一次刷新失败变成“未找到对话”。
-      if (current === generation && isMissingResource(cause)) {
+      if (current === generation && wanted() && isMissingResource(cause)) {
         tasks.value = tasks.value.filter(item => item.id !== id)
         closeStream(id)
       }
@@ -171,8 +206,8 @@ export const useTaskStore = defineStore('tasks', () => {
       workspaceAgentMemberId,
       mentionedUserIds,
     }).catch(async (cause: unknown) => {
-      // 首条消息被数据防护拦截时还没有 Run，服务端不保存正文并已清掉标题；这里移走打不开的空对话，正文仍在输入框。
-      if ((cause as { code?: string }).code === 'DATA_POLICY_BLOCKED') await workbenchApi.deleteSession(session.id).catch(() => undefined)
+      // 首条消息没发出（被数据防护拦截或附件上传失败）时还没有 Run；这里移走刚建的空对话，正文仍在输入框。
+      if (leavesEmptySession(cause)) await workbenchApi.deleteSession(session.id).catch(() => undefined)
       throw cause
     })
     requireGeneration(current)
@@ -206,9 +241,9 @@ export const useTaskStore = defineStore('tasks', () => {
   /**
    * TW-10 讨论消息：不产生 Run，仅写入共享消息流。返回后由调用方刷新线程。
    */
-  async function postSessionMessage(sessionId: string, content: string, mentionedUserIds: string[] = []) {
+  async function postSessionMessage(sessionId: string, content: string, mentionedUserIds: string[] = [], replyToMessageId?: string) {
     const current = generation
-    const result = await workbenchApi.postSessionMessage(sessionId, content, crypto.randomUUID(), mentionedUserIds)
+    const result = await workbenchApi.postSessionMessage(sessionId, content, crypto.randomUUID(), mentionedUserIds, replyToMessageId)
     requireGeneration(current)
     return result
   }
@@ -228,37 +263,16 @@ export const useTaskStore = defineStore('tasks', () => {
 
   async function uploadSessionFiles(sessionId: string, attachments: File[]) {
     const current = generation
-    const results = await Promise.allSettled(
-      attachments.map(file => workbenchApi.uploadSessionFile(sessionId, file)),
-    )
+    const results = await settleInOrder(attachments, SESSION_UPLOAD_CONCURRENCY, file => workbenchApi.uploadSessionFile(sessionId, file))
     requireGeneration(current)
     const fileIds: string[] = []
-    const failures: string[] = []
-    let firstApiError: ApiError | undefined
+    const failures: AttachmentFailure[] = []
     results.forEach((result, index) => {
-      const name = attachments[index]?.name ?? '未知文件'
-      if (result.status === 'fulfilled') {
-        if (result.value?.id) fileIds.push(result.value.id)
-        else failures.push(`「${name}」服务器未返回文件编号`)
-        return
-      }
-      const cause: unknown = result.reason
-      if (cause instanceof ApiError) firstApiError ??= cause
-      const reason = cause instanceof ApiError && cause.status === 413 ? '请求过大，单文件上限为 20 MB'
-        : cause instanceof TypeError ? '网络连接失败，请检查网络后重试'
-        : cause instanceof Error && cause.message ? cause.message : '未收到有效响应'
-      failures.push(`「${name}」${reason}`)
+      const id = result.status === 'fulfilled' ? result.value.id : ''
+      if (id) fileIds.push(id)
+      else failures.push({ name: attachments[index]?.name ?? '未知文件', cause: result.status === 'rejected' ? result.reason : undefined })
     })
-    if (failures.length) {
-      throw Object.assign(new Error(`文件上传失败：${failures.join('；')}`), {
-        uploadedFileIds: fileIds,
-        traceId: firstApiError?.traceId,
-        suggestion: firstApiError?.suggestion,
-        code: firstApiError?.code,
-        status: firstApiError?.status,
-        endpoint: firstApiError?.endpoint,
-      })
-    }
+    if (failures.length) throw new AttachmentUploadError(failures, fileIds)
     return fileIds
   }
 
@@ -273,6 +287,8 @@ export const useTaskStore = defineStore('tasks', () => {
     workspaceAgentMemberId?: string
     /** D38：同时 @ 的同事，只登记站内提醒。 */
     mentionedUserIds?: string[]
+    /** GC-S2：回复的群聊消息。 */
+    replyToMessageId?: string
   }) {
     const current = generation
     let uploadedFileIds: string[] = []
@@ -285,15 +301,14 @@ export const useTaskStore = defineStore('tasks', () => {
         fileIds: [...new Set([...(input.referencedFileIds ?? []), ...uploadedFileIds])],
         ...(input.workspaceAgentMemberId ? { workspaceAgentMemberId: input.workspaceAgentMemberId } : {}),
         ...(input.mentionedUserIds?.length ? { mentionedUserIds: input.mentionedUserIds } : {}),
+        ...(input.replyToMessageId ? { replyToMessageId: input.replyToMessageId } : {}),
       })
       if (!task) throw new Error('Run 创建失败')
       requireGeneration(current)
       upsert(task)
       return task
     } catch (error) {
-      const partialUploadIds = error instanceof Error && 'uploadedFileIds' in error
-        ? (error as Error & { uploadedFileIds?: string[] }).uploadedFileIds ?? []
-        : []
+      const partialUploadIds = error instanceof AttachmentUploadError ? error.uploadedFileIds : []
       await discardSessionFiles(sessionId, uploadedFileIds.length ? uploadedFileIds : partialUploadIds)
       throw error
     }
@@ -341,9 +356,11 @@ export const useTaskStore = defineStore('tasks', () => {
   function subscribe(runId: string, replace = false) {
     if (replace) closeStream(runId)
     if (streams.has(runId)) return
+    clearTimeout(runRetries.get(runId)?.timer)
     const current = generation
     const stream = new EventSource(workbenchApi.runEventsUrl(runId), { withCredentials: true })
     streams.set(runId, stream)
+    stream.onopen = () => { runRetries.delete(runId) }
     for (const eventType of runtimeEventTypes) {
       stream.addEventListener(eventType, (message) => {
         if (current !== generation) return
@@ -367,12 +384,34 @@ export const useTaskStore = defineStore('tasks', () => {
     }
     stream.onerror = () => {
       if (isTerminal(getTask(runId)?.status)) closeStream(runId)
-      // 服务端拒绝时 EventSource 置 CLOSED、不再自动重连：员工看不到后续进度，按“实时流”问题上报。
-      else if (stream.readyState === EventSource.CLOSED) errorReporter()?.report({
-        kind: 'stream', message: '运行进度实时流已断开且不再重连', runId,
-        endpoint: { method: 'GET', path: `/runs/${encodeURIComponent(runId)}/events` },
-      })
+      else if (stream.readyState === EventSource.CLOSED && streams.get(runId) === stream) {
+        streams.delete(runId)
+        retryRunStream(runId)
+      }
     }
+  }
+
+  /**
+   * 运行事件流关闭后重连。先重取这次运行再订阅：新连接从头推送事件，接在已显示的正文后面会重复；
+   * 断开期间可能已经结束或换了 Attempt。
+   */
+  function retryRunStream(runId: string) {
+    const failures = (runRetries.get(runId)?.failures ?? 0) + 1
+    // 员工一直看不到后续进度，按“实时流”问题上报；每次断开只报一次。
+    if (failures === RECONNECT_REPORT_AT) errorReporter()?.report({
+      kind: 'stream', message: '运行进度实时流断开后未能重连', runId,
+      endpoint: { method: 'GET', path: `/runs/${encodeURIComponent(runId)}/events` },
+    })
+    const timer = setTimeout(() => {
+      // 账号切换、对话删除、重试执行或别处已重新订阅，都让这次等待失效：迟到的结果不能盖掉它们。
+      // 已删除或无权查看时 loadTask 会关掉等待。
+      const waiting = () => runRetries.get(runId)?.timer === timer && !streams.has(runId)
+      loadTask(runId, undefined, waiting).then(
+        () => { if (waiting()) closeStream(runId) },
+        () => { if (waiting()) retryRunStream(runId) },
+      )
+    }, reconnectDelay(failures))
+    runRetries.set(runId, { failures, timer })
   }
 
   /**
@@ -384,17 +423,24 @@ export const useTaskStore = defineStore('tasks', () => {
     // 无 SSE 能力的环境（旧浏览器/测试环境）优雅降级为无实时更新，页面仍可手动刷新。
     if (typeof EventSource === 'undefined') return
     const entry = sessionStreams.get(workspaceId)
-    // 服务端拒绝（如成员/读权限撤销返回非 2xx）会把连接置为 CLOSED 且不再
-    // 自动重连。死连接不能继续加引用——否则新订阅者挂到一条永远收不到事件
-    // 的连接上。同一条目上原地重建，原消费者的引用计数随之转移到新连接。
-    if (entry && entry.source.readyState !== EventSource.CLOSED) {
+    if (entry) {
       entry.refs += 1
+      // 正在等待重连时不让新订阅者跟着等：立即重连。
+      if (entry.source?.readyState === EventSource.CLOSED) openWorkspaceStream(workspaceId, entry)
       return
     }
+    const created: WorkspaceStream = { refs: 1, since, failures: 0 }
+    sessionStreams.set(workspaceId, created)
+    openWorkspaceStream(workspaceId, created)
+  }
+
+  /** 建立连接，或在关闭后原地重建：引用计数不变，原消费者随之转到新连接。 */
+  function openWorkspaceStream(workspaceId: string, entry: WorkspaceStream) {
+    clearTimeout(entry.retryTimer)
     // since：客户端「会话状态为最新」的水位线（二审残留）。首拉列表到流
     // 建立之间归档的会话，服务端按此水位线补推 session.archived；不传则
     // 归档增量从流起点起算（不补历史）。
-    const source = new EventSource(workbenchApi.workspaceSessionEventsUrl(workspaceId, since), { withCredentials: true })
+    const source = new EventSource(workbenchApi.workspaceSessionEventsUrl(workspaceId, entry.since), { withCredentials: true })
     const bump = (sessionId: string, kind: string) => {
       // 标记必须对每个事件唯一：同一毫秒的连续事件若产生相同字符串，
       // 视图的 watch 不会触发、刷新会被静默丢弃。
@@ -412,21 +458,34 @@ export const useTaskStore = defineStore('tasks', () => {
     // EventSource 自动重连时服务端首轮只重建基线不补推——断开期间发生的
     // 变更永远不会到达。第二次及以后的 onopen 视为重连，用通配标记让
     // 各订阅视图整体重取一次当前状态。原地重建的死连接同样按重连处理：
-    // 旧连接死掉到重新订阅之间的事件无从知晓，必须补一次整体重取。
-    let connected = entry !== undefined
+    // 旧连接死掉到重新连上之间的事件无从知晓，必须补一次整体重取。
+    let connected = entry.source !== undefined
+    entry.source = source
     source.onopen = () => {
+      entry.failures = 0
+      reopenWorkspaceStream(workspaceId)
       if (connected) bump('*', 'resync')
       connected = true
     }
-    // 非 2xx（权限撤销等）时 EventSource 置 CLOSED 且不再自动重连；网络
-    // 断开则停在 CONNECTING 交给内置重连，重连成功由上面的 onopen 用
-    // resync 补缺口。CLOSED 条目留在 map 中，下次订阅按 readyState 重建。
+    // 网络断开停在 CONNECTING，交给内置重连；应答不是 200 时置 CLOSED，由这里定时重连。
+    // 两种情况连上后都由上面的 onopen 用 resync 补缺口。已被移出空间的成员会一直连不上，离开页面即停。
     source.onerror = () => {
-      if (source.readyState === EventSource.CLOSED) source.close()
+      if (source.readyState !== EventSource.CLOSED) return
+      source.close()
+      if (sessionStreams.get(workspaceId)?.source !== source) return
+      // 推送的提示行不会再更新，不能一直盖住重取时间线读到的。
+      dropAutoReplyPrompt(workspaceId)
+      closedWorkspaceStreams.value = new Set(closedWorkspaceStreams.value).add(workspaceId)
+      entry.failures += 1
+      entry.retryTimer = setTimeout(() => openWorkspaceStream(workspaceId, entry), reconnectDelay(entry.failures))
     }
     source.addEventListener('session.updated', (message) => {
       const event = parseMarker(message)
       if (event?.session_id) bump(event.session_id, `updated:${event.activity_at ?? ''}`)
+    })
+    source.addEventListener('auto_reply.prompt', (message) => {
+      const { prompt } = JSON.parse((message as MessageEvent<string>).data) as { prompt: AutoReplyPrompt | null }
+      if (sessionStreams.get(workspaceId)?.source === source) autoReplyPrompts.value = { ...autoReplyPrompts.value, [workspaceId]: prompt }
     })
     source.addEventListener('session.archived', (message) => {
       const event = parseMarker(message)
@@ -438,12 +497,11 @@ export const useTaskStore = defineStore('tasks', () => {
     source.addEventListener('session.resync', () => {
       bump('*', 'resync')
     })
-    if (entry) {
-      entry.source = source
-      entry.refs += 1
-    } else {
-      sessionStreams.set(workspaceId, { source, refs: 1 })
-    }
+  }
+
+  function closeWorkspaceStream(entry: WorkspaceStream) {
+    clearTimeout(entry.retryTimer)
+    entry.source?.close()
   }
 
   function unsubscribeWorkspaceSessions(workspaceId: string) {
@@ -451,9 +509,21 @@ export const useTaskStore = defineStore('tasks', () => {
     if (!entry) return
     entry.refs -= 1
     if (entry.refs <= 0) {
-      entry.source.close()
+      closeWorkspaceStream(entry)
       sessionStreams.delete(workspaceId)
+      dropAutoReplyPrompt(workspaceId)
+      reopenWorkspaceStream(workspaceId)
     }
+  }
+
+  function dropAutoReplyPrompt(workspaceId: string) {
+    const { [workspaceId]: _dropped, ...rest } = autoReplyPrompts.value
+    autoReplyPrompts.value = rest
+  }
+
+  function reopenWorkspaceStream(workspaceId: string) {
+    if (!closedWorkspaceStreams.value.has(workspaceId)) return
+    closedWorkspaceStreams.value = new Set([...closedWorkspaceStreams.value].filter(id => id !== workspaceId))
   }
 
   async function applyEvent(event: RuntimeEvent) {
@@ -591,10 +661,12 @@ export const useTaskStore = defineStore('tasks', () => {
   function closeStream(runId: string) {
     streams.get(runId)?.close()
     streams.delete(runId)
+    clearTimeout(runRetries.get(runId)?.timer)
+    runRetries.delete(runId)
   }
 
   return {
-    tasks, loading, initialized, activeTasks, recentTasks, sessionActivity, workspaceActivity, reset, load, getTask, loadTask,
+    tasks, loading, initialized, activeTasks, recentTasks, sessionActivity, workspaceActivity, autoReplyPrompts, closedWorkspaceStreams, reset, load, getTask, loadTask,
     createTask, sendMessage, postSessionMessage, loadSessionThread, loadEarlierThreadMessages, uploadSessionFiles,
     startRunWithSessionFiles, cancelTask, retryTask, deleteConversation, removeRound, refreshRun,
     upsert, subscribe, subscribeWorkspaceSessions, unsubscribeWorkspaceSessions,

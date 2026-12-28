@@ -11,11 +11,11 @@ import '@/styles/conversation-thread.css'
  * 群聊中一次还没有回复的执行（MODE-E2E-09）：执行记录不再单独占一行，而是以 Agent 条目出现在
  * 回复的位置——执行中显示步骤与计时，等待确认、失败、停止说明原因；回复写入后由回复取代本条目。
  * 步骤来自 Run 详情的实时事件（`task`），拿不到详情时只显示状态。
+ * 只提问或只推荐同事、没有写回复的执行在默认插槽里放提问卡片与推荐按钮，代替“没有生成回复”的说明（GC-S3、GC-S4）。
  */
 const props = defineProps<{
   status: string
   agentName: string | null
-  requesterName: string
   stoppedByName: string | null
   time: string
   task?: TaskRun
@@ -63,7 +63,7 @@ const stepSummary = computed(() => {
   return [done ? `已完成 ${done} 步` : '', failed ? `${failed} 步失败` : ''].filter(Boolean).join(' · ')
 })
 const notice = computed(() => {
-  if (props.status === 'queued') return '排队中，即将开始执行。'
+  if (props.status === 'queued') return '排队中，稍后开始执行。'
   if (props.status === 'running') return '正在执行…'
   if (awaiting.value) return '等待确认后继续执行，可在执行详情中处理。'
   if (props.status === 'cancel_requested') return '正在停止这次执行…'
@@ -89,20 +89,21 @@ const liveAnnouncement = computed(() => showSteps.value
         <span class="assistant-avatar">{{ name.slice(0, 1) }}</span>
         <div>
           <strong>{{ name }}</strong>
-          <span>{{ time }} · 由 {{ requesterName }} 发起</span>
+          <span>{{ time }}</span>
         </div>
       </div>
       <StatusTag v-if="!showSteps" :status="tagStatus" :label="chipLabel" dot />
     </div>
-    <!-- 执行中只留步骤与操作一行，不再套卡片；等待、失败、停止等需要说明原因时仍用卡片。 -->
-    <div class="collab-run-entry__body" :class="showSteps ? 'collab-run-entry__body--live' : 'assistant-answer'">
+    <div v-if="$slots.quote" class="collab-run-entry__quote"><slot name="quote" /></div>
+    <!-- 执行中只留步骤与操作一行，提问卡片自带边框，都不再套卡片；等待、失败、停止等需要说明原因时仍用卡片。 -->
+    <div class="collab-run-entry__body" :class="showSteps ? 'collab-run-entry__body--live' : ['assistant-answer', { 'assistant-reply': $slots.default }]">
       <RunProgressSteps
         v-if="showSteps"
         :rows="currentRows"
         :now="now"
         :clock-offset-ms="offset"
       />
-      <p v-else class="collab-run-entry__notice">{{ notice }}</p>
+      <slot v-else><p class="collab-run-entry__notice">{{ notice }}</p></slot>
       <p v-if="active" class="run-progress-sr" role="status">{{ liveAnnouncement }}</p>
       <div class="collab-run-entry__actions">
         <span v-if="showSteps && stepSummary" class="collab-run-entry__done">{{ stepSummary }}</span>
@@ -148,6 +149,8 @@ const liveAnnouncement = computed(() => showSteps.value
   margin-top: 0;
   padding-bottom: 4px;
 }
+
+.collab-run-entry__quote { margin: 6px 0 0 42px; }
 
 .collab-run-entry__notice {
   margin: 0;

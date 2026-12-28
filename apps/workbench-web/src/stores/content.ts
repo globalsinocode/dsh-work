@@ -86,12 +86,13 @@ export const useContentStore = defineStore('workbench-content', () => {
     return current === generation ? loaded : []
   }
 
-  /** 新建项目空间（群组）：必须带至少一个 Agent 成员，创建与 Agent 加入在服务端同一事务中完成。 */
+  /** 新建项目空间（群组）：可以不选 Agent；所选 Agent 与创建在服务端同一事务中加入。 */
   async function createTeamWorkspace(input: {
     name: string
     description: string
     agentIds: string[]
     memberUserIds?: string[]
+    autoReply?: boolean
   }) {
     const current = generation
     const workspace = await workbenchApi.createWorkspace({
@@ -99,6 +100,7 @@ export const useContentStore = defineStore('workbench-content', () => {
       description: input.description || '团队共享的对话、文件与成果协作空间。',
       agentIds: input.agentIds,
       ...(input.memberUserIds?.length ? { memberUserIds: input.memberUserIds } : {}),
+      ...(input.autoReply === undefined ? {} : { autoReply: input.autoReply }),
     })
     if (current !== generation) throw new Error('账号已切换，请重新操作')
     workspaces.value.unshift(workspace)
@@ -112,12 +114,6 @@ export const useContentStore = defineStore('workbench-content', () => {
     const workspace = workspaces.value.find((item) => item.id === workspaceId)
     if (workspace) workspace.files.unshift(uploaded)
     return uploaded
-  }
-
-  async function refreshArtifacts() {
-    const current = generation
-    const loaded = await workbenchApi.getArtifacts()
-    if (current === generation) artifacts.value = loaded
   }
 
   return {
@@ -135,7 +131,6 @@ export const useContentStore = defineStore('workbench-content', () => {
     sync,
     createTeamWorkspace,
     uploadWorkspaceFile,
-    refreshArtifacts,
     refreshAgents,
     refreshSkills,
     refreshSkillCategories,

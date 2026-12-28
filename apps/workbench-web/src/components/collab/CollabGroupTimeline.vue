@@ -1,61 +1,73 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
-import { ArrowDown, Close, Document } from '@element-plus/icons-vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { ArrowDown, Close, Document, Paperclip } from '@element-plus/icons-vue'
 import TaskComposer from '@/components/TaskComposer.vue'
 import { describeWorkspaceActivity } from '@/utils/workspace-activity-copy'
 import { joinsSystemGroup, systemGroupSummary, type SystemTimelineItem } from '@/utils/group-system-records'
 
 import ConversationMessageItem from '@/components/conversation/ConversationMessageItem.vue'
+import MessageQuote from '@/components/conversation/MessageQuote.vue'
 import CollabGroupRunEntry from './CollabGroupRunEntry.vue'
+import GroupAutoReplyDetails from './GroupAutoReplyDetails.vue'
+import GroupQuestionCard from './GroupQuestionCard.vue'
+import GroupRecommendations from './GroupRecommendations.vue'
 import { workbenchApi } from '@/api/client'
 import { spaceRoutes } from '@/composables/space-routes'
 import { useAuthStore } from '@/stores/auth'
 import { useCollabConversationStore } from '@/stores/collab-conversations'
 import { useTaskStore } from '@/stores/tasks'
-import type { WorkspaceFile, WorkspaceTimelineItem } from '@/types/domain'
+import type { AutoReplyPrompt, GroupRecommendation, QuestionResponse, TimelineMessageQuote, WorkspaceFile, WorkspaceTimelineItem } from '@/types/domain'
+import { leavesEmptySession } from '@/utils/attachment-upload'
 import { notifyActionFailure } from '@/utils/feedback'
-import { mentionsUser, splitMentions, type MentionOption } from '@/utils/mentions'
+import { useLongPress } from '@/composables/useLongPress'
+import { useOpenAgentChat } from '@/composables/useOpenRecommendedAgent'
+import { useSendLock } from '@/composables/useSendLock'
+import { colleagueMentionId, mentionsUser, readMentions, splitMentions, type MentionOption } from '@/utils/mentions'
 import { scheduleLabel } from '@/utils/project-task-schedule'
 import '@/styles/conversation-thread.css'
 
 /**
  * 群聊（S5d，D26～D28）：一个群组的讨论话题连续显示（段首“话题 · 时间”，已加载的第一段话题名就是
  * 首条消息时不再重复），任务以卡片出现，夹有系统记录；连续的建群、添加成员与 Agent 合为一行，点开看逐条
- * （docs/development/feature-rules.md 3.7，SM1～SM8）。执行记录并入 Agent 回复：已有回复的执行只由回复（“由某人发起”“查看执行详情”）
- * 表示，还没有回复的执行以 Agent 条目显示进度或结果。发言规则与 A 的共享讨论一致（3.4）：不 @ 是讨论，@ Agent 才执行，
- * 只有一个可发起的 Agent 时预选它且可取消；发送续写最近一段讨论，没有讨论时开启第一段。
- * @ 同事只登记站内提醒、不执行（D38），可与 @Agent 同时出现；只 @ 同事时不交给预选的 Agent；
+ * （docs/development/feature-rules.md 3.7，SM1～SM8）。执行记录并入 Agent 回复：已有回复的执行只由回复（“查看执行详情”）
+ * 表示，还没有回复的执行以 Agent 条目显示进度或结果；它们不紧跟所答的问题时，上方显示一行引用（GC-S2）。
+ * 每条消息可“回复”：引用原文，回复 Agent 即交给它，回复同事只提醒对方。发言规则与 A 的共享讨论一致（3.4）：不 @ 是讨论，@ Agent 才执行，
+ * 群里只有自己和一个工作 Agent 时预选它且可取消，一条消息只交给一个 Agent；发送续写最近一段讨论，没有讨论时开启第一段。
+ * @ 同事只登记站内提醒、不执行（D38），可与 @Agent 同时出现；
  * @ 本人的发言标注“@了你”。
+ * 群助手的自动回复（GC-S5）带来源与“请协助”，没有执行详情；只给提问者看的进展写在输入区上方。
  * 任务卡片进入群组的任务详情，执行记录进入群组内的执行详情（与 A 同一页面）。
  */
 const props = defineProps<{
   workspaceId: string
   canWrite: boolean
   archived: boolean
-  /** 服务端角色已确定（名册加载完成）；之前不提示“没有 Agent”。 */
-  roleKnown: boolean
   mentionOptions: Array<{ id: string; name: string }>
   /** D38：可 @ 的群内同事（不含本人），@ 只提醒。 */
   colleagueOptions?: MentionOption[]
-  hasAgentMembers: boolean
   focusSessionId?: string
+  /** 通知带来的执行：定位到它的回复或执行条目并高亮（GC-S2）。 */
+  focusRunId?: string
+  /** @ 通知带来的消息：定位并高亮（GC-S5）。 */
+  focusMessageId?: string
   /** 文件页签“引用到对话”带来的空间文件。 */
   pendingFile: WorkspaceFile | null
-  /** 内置规划助手成员：只在拆解项目时 @，不作为“只有一个 Agent 时预选”的对象。 */
+  /** 群助手成员：不算工作 Agent，不预选（3.4）。 */
   plannerMemberId?: string | null
   /** 头部“拆解项目”：每次 seq 递增时把 text 填进输入框，由人发送。 */
   draftRequest?: { seq: number; text: string } | null
   /** 宿主每次加一时重取最新一页：成员与群组状态变动的系统消息不经会话活动流推送。 */
   refreshRequest?: number
 }>()
-const emit = defineEmits<{ 'clear-file': []; 'open-info': []; 'draft-applied': [] }>()
+const emit = defineEmits<{ 'clear-file': []; 'draft-applied': []; focused: []; 'open-brief': [] }>()
 
 const router = useRouter()
 const authStore = useAuthStore()
 const taskStore = useTaskStore()
 const conversations = useCollabConversationStore()
+const { sending, sendOnce } = useSendLock(() => `workspace:${props.workspaceId}`)
 
 /** 已加载的时间线，新到旧（与接口一致）。 */
 const items = ref<WorkspaceTimelineItem[]>([])
@@ -76,9 +88,9 @@ watch([() => props.draftRequest, composer], ([request, instance]) => {
   emit('draft-applied')
 }, { immediate: true })
 
-/** 只有一个可发起的 Agent 成员时预选它（3.4）；用户可取消改为纯讨论。 */
+/** 群里只有自己和一个工作 Agent 时预选它（3.4）；用户可取消改为纯讨论。 */
 const workAgents = computed(() => props.mentionOptions.filter(option => option.id !== props.plannerMemberId))
-const singleAgent = computed(() => workAgents.value.length === 1 ? workAgents.value[0] : undefined)
+const singleAgent = computed(() => !props.colleagueOptions?.length && workAgents.value.length === 1 ? workAgents.value[0] : undefined)
 const composerOptions = computed<MentionOption[]>(() => [
   ...props.mentionOptions.map(option => ({ ...option, kind: 'agent' as const })),
   ...(props.colleagueOptions ?? []),
@@ -86,19 +98,81 @@ const composerOptions = computed<MentionOption[]>(() => [
 const preselect = ref(true)
 watch(singleAgent, () => { preselect.value = true })
 
+/** 正在回复的消息（GC-S2）。`unavailableAgent` 是已停用、已移出或本人不能使用的被回复 Agent：只引用，不交给任何 Agent。 */
+interface ReplyDraft {
+  messageId: string
+  quote: Pick<TimelineMessageQuote, 'senderName' | 'text'>
+  files: Array<{ id: string; name: string }>
+  unavailableAgent?: string
+}
+const reply = ref<ReplyDraft>()
+/** 没有 @ Agent 时默认交给的那一个；回复不可用的 Agent 时只作为讨论发送。 */
+const presetAgent = computed(() => reply.value?.unavailableAgent ? undefined : singleAgent.value)
+/** 附件只随交给 Agent 的消息提交：员工删掉自动带上的 @ 后不显示，也不发送。 */
+const replyFiles = computed(() =>
+  composer.value?.mentionedAgentId || (preselect.value && presetAgent.value) ? reply.value?.files ?? [] : [])
+const replyNotice = computed(() => reply.value?.unavailableAgent && !composer.value?.mentionedAgentId && !composer.value?.tooManyAgents
+  ? `${reply.value.unavailableAgent}不可用，这条只作为讨论发送` : '')
+
+/** 发送途中不能换引用、取消引用或增减附件：已提交的内容不会跟着变。 */
+function startReply(item: MessageItem) {
+  pressMenu.value = undefined
+  if (sending.value) return
+  const text = item.content.replace(/\s+/g, ' ').trim()
+  const target = item.role === 'assistant'
+    ? props.mentionOptions.find(option => option.id === item.agentMemberId)
+    : isOwnMessage(item) ? undefined : props.colleagueOptions?.find(option => option.id === colleagueMentionId(item.senderId))
+  const senderName = (item.role === 'assistant' ? item.agentName : item.senderName) ?? (item.role === 'assistant' ? 'Agent' : '成员')
+  reply.value = {
+    messageId: messageIdOf(item),
+    quote: { senderName, text },
+    files: item.role === 'assistant' && target ? [...item.files ?? []] : [],
+    unavailableAgent: item.role === 'assistant' && !target ? senderName : undefined,
+  }
+  composer.value?.setAutoMention(target)
+}
+
+function cancelReply() {
+  if (!reply.value) return
+  reply.value = undefined
+  composer.value?.setAutoMention(undefined)
+}
+
+function removeReplyFile(fileId: string) {
+  if (reply.value) reply.value = { ...reply.value, files: reply.value.files.filter(file => file.id !== fileId) }
+}
+
+async function copyMessage(item: MessageItem) {
+  pressMenu.value = undefined
+  try {
+    await navigator.clipboard.writeText(item.content)
+    ElMessage.success('消息已复制')
+  } catch {
+    ElMessage.warning('复制失败，请重试')
+  }
+}
+
+/** 手机上长按员工的消息弹出“回复”“复制”（长按不再选中文字）；Agent 的回复在底部一直显示“回复”。 */
+const { open: pressMenu, cancel: cancelPress, onPointerDown, onPointerMove, onContextMenu } = useLongPress<MessageItem>()
+/** 菜单显示在手指上方，不超出屏幕。 */
+const pressMenuStyle = computed(() => pressMenu.value && {
+  left: `${Math.min(Math.max(8, pressMenu.value.x - 76), window.innerWidth - 164)}px`,
+  top: `${Math.max(8, pressMenu.value.y - 60)}px`,
+})
+
 type MessageItem = Extract<WorkspaceTimelineItem, { kind: 'message' }>
 /** 显示条目：消息带格式化好的时间，可直接作为消息组件的 props。 */
 type TaskItem = Extract<WorkspaceTimelineItem, { kind: 'task' }>
-/** 同一次 Agent 执行新建的多个任务（规划助手拆解项目）合为一张汇总卡片（方案 14.4）。 */
+/** 同一次 Agent 执行新建的多个任务（群助手拆解项目）合为一张汇总卡片（方案 14.4）。 */
 interface TaskBatchItem { kind: 'task-batch'; id: string; at: string; actorName: string | null; viaAgentName: string | null; tasks: TaskItem[] }
 /** 系统消息：一条或按 SM8 合并的连续几条（SM1）。 */
 interface SystemGroupItem { kind: 'system-group'; id: string; at: string; entries: SystemTimelineItem[] }
 /**
  * `divider` 是段首的“话题 · 时间”；`segmentStart` 标出换到另一段会话的第一条，不插入分隔时
- * 跳转锚点（`data-session-id`）挂在这一条上（SM5）。
+ * 跳转锚点（`data-session-id`）挂在这一条上（SM5）。`showQuestion`：Agent 的回复或执行没有紧跟所答的问题。
  */
 type DisplayItem = (Exclude<WorkspaceTimelineItem, { kind: 'message' }> | (MessageItem & { createdAt: string }) | TaskBatchItem | SystemGroupItem)
-  & { divider?: string; segmentStart?: boolean }
+  & { divider?: string; segmentStart?: boolean; showQuestion?: boolean }
 type RunItem = Extract<WorkspaceTimelineItem, { kind: 'run' }>
 
 /** 已加载范围内有 Agent 回复的执行：执行记录由回复代表，不再单独显示。 */
@@ -144,8 +218,34 @@ const displayItems = computed<DisplayItem[]>(() => {
     return displayItem(item, `${item.sessionTitle} · ${formatTime(item.at)}`, true)
   })
   // 先收拢同一执行新建的任务：原本只隔着这些任务卡片的系统消息随之相邻，再按 SM8 合并。
-  return groupSystemRecords(groupCreatedTasks(list))
+  return groupSystemRecords(groupCreatedTasks(list)).map((item, index, all) => {
+    const question = item.kind === 'message' || item.kind === 'run' ? item.question : undefined
+    return question && all[index - 1]?.id !== timelineMessageId(question.messageId) ? withQuestion(item) : item
+  })
 })
+
+/** 与 displayCache 一样按对象缓存，历史条目不因别处刷新而换成新对象。 */
+const questionCache = new WeakMap<DisplayItem, DisplayItem>()
+function withQuestion(item: DisplayItem): DisplayItem {
+  let next = questionCache.get(item)
+  if (!next) questionCache.set(item, next = { ...item, showQuestion: true })
+  return next
+}
+
+/** 时间线里消息条目的 id 是消息 id 加前缀。 */
+function timelineMessageId(messageId: string) {
+  return `m:${messageId}`
+}
+function messageIdOf(item: MessageItem) {
+  return item.id.slice(timelineMessageId('').length)
+}
+
+/** 所答问题的单行显示：去掉开头交给这个 Agent 的 @，它的名字就在上方。 */
+function questionQuote(item: { agentName: string | null; question?: TimelineMessageQuote | null }) {
+  const question = item.question!
+  const text = item.agentName ? question.text?.replace(`@${item.agentName}`, '').trim() : undefined
+  return text ? { ...question, text } : question
+}
 
 /** 系统消息统一显示为一组；紧挨着的、满足 SM8 的并入同一组（SM1、SM7）。 */
 function groupSystemRecords(list: DisplayItem[]): DisplayItem[] {
@@ -320,12 +420,14 @@ function replyTag(item: Extract<WorkspaceTimelineItem, { kind: 'message' }>) {
 /**
  * 还在进行的执行读取 Run 详情并订阅其事件，Agent 条目据此显示步骤与计时；本人发起的执行
  * 已在发送时订阅。读取失败时条目只显示状态。
+ * 已缓存为结束、群聊里却在进行的，可能在别处重新执行过（沿用同一个 Run），重新读取。
  */
 watch(
   () => items.value.flatMap(item => item.kind === 'run' && activeRunStatuses.includes(item.status) ? [item.runId] : []),
   (runIds) => {
     for (const runId of runIds) {
-      if (!taskStore.getTask(runId)) void taskStore.loadTask(runId).catch(() => undefined)
+      const cached = taskStore.getTask(runId)
+      if (!cached || ['succeeded', 'failed', 'cancelled'].includes(cached.status)) void taskStore.loadTask(runId).catch(() => undefined)
     }
   },
 )
@@ -346,6 +448,145 @@ async function stopRun(item: RunItem) {
     stoppingRunIds.value = next
   }
 }
+
+/**
+ * 输入框的停止按钮针对本人正在执行的那一次，都在排队时为最近发起的；其他人发起的在各自的条目上停止。
+ * 执行详情先于群聊状态收到结束或等待确认时，不再显示停止。
+ */
+function isOwnStoppable(item: WorkspaceTimelineItem): item is RunItem {
+  if (item.kind !== 'run' || !['queued', 'running'].includes(item.status)) return false
+  const task = taskStore.getTask(item.runId)
+  return task?.requestedBy === authStore.user.id && ['queued', 'running'].includes(task.status)
+}
+const ownActiveRun = computed(() => {
+  if (!props.canWrite || props.archived) return undefined
+  const own = items.value.filter(isOwnStoppable)
+  return own.find(item => item.status === 'running') ?? own[0]
+})
+
+/** 与单聊一样先确认：发送按钮刚变成停止按钮时，连点不会误停。 */
+async function confirmStopOwnRun() {
+  const run = ownActiveRun.value
+  if (!run) return
+  try {
+    await ElMessageBox.confirm('停止后这一轮不会继续执行，已有对话和结果会保留。', `停止 ${run.agentName ?? 'Agent'} 的执行？`, {
+      confirmButtonText: '停止本轮执行', cancelButtonText: '继续等待', type: 'warning',
+    })
+  } catch {
+    return
+  }
+  // 确认期间可能已经结束，或停下来等待确认：不再停止。
+  if (!items.value.some(item => item.id === run.id && isOwnStoppable(item))) {
+    ElMessage.info('这次执行已结束或正在等待确认')
+    return
+  }
+  await stopRun(run)
+}
+
+/** 能回答提问：在群里能发言，且能使用提问的 Agent（回答会交给它继续执行）。 */
+function canAnswer(item: MessageItem | RunItem) {
+  return props.canWrite && props.mentionOptions.some(option => option.id === item.agentMemberId)
+}
+
+const answeringQuestionIds = ref(new Set<string>())
+
+/** 在提问卡片上作答（GC-S3）：先用返回的卡片替换本地的那张——它可能在已展开的更早内容里，重取最新一页取不到。 */
+async function answerQuestion(questionId: string, responses: QuestionResponse[]) {
+  if (answeringQuestionIds.value.has(questionId)) return
+  const mentions = readMentions(responses.map(response => response.note).join('\n'), composerOptions.value)
+  if (mentions.unspaced) {
+    ElMessage.warning(`在“@${mentions.unspaced}”后加一个空格`)
+    return
+  }
+  const current = generation
+  answeringQuestionIds.value = new Set(answeringQuestionIds.value).add(questionId)
+  try {
+    const { accepted, question } = await workbenchApi.answerAgentQuestion(
+      props.workspaceId, questionId, responses, splitMentions(mentions.ids).userIds,
+    )
+    if (current !== generation) return
+    items.value = items.value.map(item =>
+      (item.kind === 'message' || item.kind === 'run') && item.userQuestion?.id === questionId ? { ...item, userQuestion: question } : item)
+    if (!accepted) {
+      ElMessage.info(question.answer ? `${question.answer.userName}已经回答了` : '没能发送回答，请重试')
+      return
+    }
+    await reloadNewest().catch(() => undefined)
+    if (current === generation) await scrollToBottom()
+    void conversations.refresh()
+  } catch (cause) {
+    notifyActionFailure('发送回答', '群聊', cause, '稍后重试，已选和已填的内容仍在卡片上。')
+  } finally {
+    const next = new Set(answeringQuestionIds.value)
+    next.delete(questionId)
+    answeringQuestionIds.value = next
+  }
+}
+
+const handingOffRunIds = ref(new Set<string>())
+
+/** 把推荐时的原问题交给群里的 Agent（GC-S4）。与作答一样先用返回的结果替换本地的，按钮可能在已展开的更早内容里。 */
+async function handOff(runId: string, recommendation: GroupRecommendation) {
+  if (handingOffRunIds.value.has(runId)) return
+  const current = generation
+  handingOffRunIds.value = new Set(handingOffRunIds.value).add(runId)
+  try {
+    const { accepted, recommendations } = await workbenchApi.handOffRecommendation(props.workspaceId, recommendation.id)
+    if (current !== generation) return
+    items.value = items.value.map(item =>
+      (item.kind === 'message' || item.kind === 'run') && item.runId === runId && item.recommendations ? { ...item, recommendations } : item)
+    if (!accepted) {
+      const handed = recommendations.find(item => item.handedOffBy)
+      ElMessage.info(handed ? `${handed.handedOffBy!.userName}已经交给${handed.name}了` : '没能交出，请重试')
+      return
+    }
+    await reloadNewest().catch(() => undefined)
+    if (current === generation) await scrollToBottom()
+    void conversations.refresh()
+  } catch (cause) {
+    notifyActionFailure(`交给${recommendation.name}`, '群聊', cause, '稍后重试。')
+    if (current === generation) void reloadNewest().catch(() => undefined)
+  } finally {
+    const next = new Set(handingOffRunIds.value)
+    next.delete(runId)
+    handingOffRunIds.value = next
+  }
+}
+
+const askingHelperIds = ref(new Set<string>())
+
+/** 群助手答不上，提问者请同事协助（GC-S5）；只受理一次。 */
+async function askHelper(autoReplyId: string, helperName: string) {
+  if (askingHelperIds.value.has(autoReplyId)) return
+  const current = generation
+  askingHelperIds.value = new Set(askingHelperIds.value).add(autoReplyId)
+  try {
+    await workbenchApi.askAutoReplyHelper(props.workspaceId, autoReplyId)
+    if (current !== generation) return
+    // 按钮可能在已展开的更早内容里，重取最新一页取不到：先替换本地的。
+    items.value = items.value.map(item => item.kind === 'message' && item.autoReply?.id === autoReplyId
+      ? { ...item, autoReply: { ...item.autoReply, helper: null, asked: { askerName: authStore.user.name, helperName } } }
+      : item)
+  } catch (cause) {
+    notifyActionFailure('请同事协助', helperName, cause, '稍后重试，或直接 @ 对方。')
+    if (current === generation) void reloadNewest().catch(() => undefined)
+  } finally {
+    const next = new Set(askingHelperIds.value)
+    next.delete(autoReplyId)
+    askingHelperIds.value = next
+  }
+}
+
+/** 输入区上方的提示：连着活动流时以推送为准，否则取最近一次读到的。 */
+const loadedPrompt = ref<AutoReplyPrompt | null>(null)
+const autoReplyPrompt = computed(() => {
+  const pushed = taskStore.autoReplyPrompts[props.workspaceId]
+  if (pushed !== undefined) return pushed
+  // 活动流断开后等不到结果，不能一直显示“正在查找”。
+  return loadedPrompt.value?.searching && taskStore.closedWorkspaceStreams.has(props.workspaceId) ? null : loadedPrompt.value
+})
+
+const openAgentChat = useOpenAgentChat()
 
 function openTask(item: Extract<WorkspaceTimelineItem, { kind: 'task' }>) {
   if (item.task.removed) {
@@ -371,8 +612,11 @@ async function load() {
     if (current !== generation) return
     items.value = page.items
     nextCursor.value = page.nextCursor
+    loadedPrompt.value = page.autoReplyPrompt ?? null
     loading.value = false
-    if (props.focusSessionId) await focusSession(props.focusSessionId, current)
+    if (props.focusRunId) await focusRun(props.focusRunId, current)
+    else if (props.focusMessageId) await focusMessage(props.focusMessageId, current)
+    else if (props.focusSessionId) await focusSession(props.focusSessionId, current)
     else await scrollToBottom('auto')
   } catch (cause) {
     if (current === generation) loadError.value = cause instanceof Error ? cause.message : '群聊加载失败'
@@ -381,17 +625,48 @@ async function load() {
   }
 }
 
-/** 重取最新一页并与已展开的更早内容合并。 */
-async function reloadNewest() {
-  const current = generation
+/** 断线期间新增的超过一页时，最多往前补这么多页。 */
+const CATCH_UP_PAGES = 10
+let reloadSequence = 0
+let appliedReload = 0
+
+/** 取最新一页；与已有内容之间还有没取到的，继续往前取到相接为止。 */
+async function fetchNewest(current: number) {
   const page = await workbenchApi.getWorkspaceTimeline(props.workspaceId)
-  if (current !== generation) return
+  const { autoReplyPrompt } = page
+  const fetched = [...page.items]
+  let cursor = page.nextCursor
+  const newest = items.value[0]
+  // 任务执行的条目按更新时间排序，会移到更新的位置：时间没变才说明接上了。
+  const reaches = () => !newest || !cursor || fetched.some(item => item.at < newest.at || (item.id === newest.id && item.at === newest.at))
+  for (let count = 1; count < CATCH_UP_PAGES && current === generation && !reaches(); count++) {
+    const earlier = await workbenchApi.getWorkspaceTimeline(props.workspaceId, cursor!)
+    const known = new Set(fetched.map(item => item.id))
+    fetched.push(...earlier.items.filter(item => !known.has(item.id)))
+    cursor = earlier.nextCursor
+  }
+  return { items: fetched, nextCursor: cursor, autoReplyPrompt, connected: reaches() }
+}
+
+/** 重取最新一页并与已展开的更早内容合并。`follow`：换上新内容前停在底部的，随后贴底。 */
+async function reloadNewest(options: { follow?: boolean } = {}) {
+  const current = generation
+  const sequence = ++reloadSequence
+  const page = await fetchNewest(current)
+  // 较晚发起的重取已经换上：这次的内容更旧。
+  if (current !== generation || sequence < appliedReload) return
+  appliedReload = sequence
+  // 请求期间可能已上翻，或首次加载刚按通知定位好：以这一刻的位置为准。首次加载自己决定停在哪里。
+  const stick = options.follow && !loading.value && isNearBottom()
+  loadedPrompt.value = page.autoReplyPrompt ?? null
   const fresh = new Set(page.items.map(item => item.id))
   const oldestFresh = page.items.at(-1)
   // 服务端按微秒时间与 id 排序，这里的时间只到毫秒：与这一页最后一条同一毫秒、却不在这一页里的条目排在它之后，也属于更早内容。
-  const older = oldestFresh ? items.value.filter(item => !fresh.has(item.id) && item.at <= oldestFresh.at) : []
+  // 补了多页仍接不上的，不留缺口：只保留新内容，更早的从这里往前加载。
+  const older = oldestFresh && page.connected ? items.value.filter(item => !fresh.has(item.id) && item.at <= oldestFresh.at) : []
   items.value = [...reuseUnchanged(page.items), ...older]
   if (!older.length) nextCursor.value = page.nextCursor
+  if (stick) await scrollToBottom('auto')
 }
 
 /** 实时刷新重取的最新一页里，内容没变的条目沿用已有对象，未变的消息不重渲染。 */
@@ -424,13 +699,64 @@ async function loadEarlier() {
   }
 }
 
-async function focusSession(sessionId: string, current: number) {
-  const present = () => items.value.some(item => (item.kind === 'message' || item.kind === 'run') && item.sessionId === sessionId)
+/** 向前翻页直到已加载的内容里有要找的条目，最多 10 页；期间换了群组时返回 false。 */
+async function loadUntil(present: () => boolean, current: number) {
   for (let page = 0; page < 10 && !present() && nextCursor.value; page++) {
     await loadEarlier()
-    if (current !== generation) return
+    if (current !== generation) return false
   }
   await nextTick()
+  return true
+}
+
+/** 跳转后短暂高亮的条目。 */
+const highlightedId = ref('')
+let highlightTimer: ReturnType<typeof setTimeout> | undefined
+
+/** 找到条目后滚动到中间并高亮；引用与通知共用。 */
+async function jumpTo(find: () => string | undefined, current = generation) {
+  if (!await loadUntil(() => Boolean(find()), current)) return true
+  const id = find()
+  const element = id ? scroller.value?.querySelector<HTMLElement>(`[data-entry-id="${CSS.escape(id)}"]`) : undefined
+  if (!id || !element) return false
+  element.scrollIntoView({ block: 'center' })
+  highlightedId.value = id
+  if (highlightTimer) clearTimeout(highlightTimer)
+  highlightTimer = setTimeout(() => { highlightedId.value = '' }, 1800)
+  return true
+}
+
+async function jumpToMessage(messageId: string) {
+  const id = timelineMessageId(messageId)
+  if (!await jumpTo(() => items.value.some(item => item.id === id) ? id : undefined)) ElMessage.info('没有找到原消息')
+}
+
+/** 通知指向的执行：有回复时定位到回复，否则定位到执行条目。 */
+function focusRun(runId: string, current: number) {
+  return focusEntry(() => (items.value.find(item => item.kind === 'message' && item.role === 'assistant' && item.runId === runId)
+    ?? items.value.find(item => item.kind === 'run' && item.runId === runId))?.id, '没有找到这次执行', current)
+}
+
+/** @ 通知指向的消息。 */
+function focusMessage(messageId: string, current: number) {
+  const id = timelineMessageId(messageId)
+  return focusEntry(() => items.value.some(item => item.id === id) ? id : undefined, '没有找到原消息', current)
+}
+
+async function focusEntry(find: () => string | undefined, missing: string, current: number) {
+  // 群聊已打开时，刚写入的内容可能还没有随活动流刷新出来。
+  if (!find()) await reloadNewest().catch(() => undefined)
+  if (current !== generation) return
+  if (!await jumpTo(find, current)) {
+    ElMessage.info(missing)
+    await scrollToBottom('auto')
+  }
+  if (current === generation) emit('focused')
+}
+
+async function focusSession(sessionId: string, current: number) {
+  const present = () => items.value.some(item => (item.kind === 'message' || item.kind === 'run') && item.sessionId === sessionId)
+  if (!await loadUntil(present, current)) return
   const element = scroller.value?.querySelector<HTMLElement>(`[data-session-id="${CSS.escape(sessionId)}"]`)
   if (element) element.scrollIntoView({ block: 'start' })
   else await scrollToBottom('auto')
@@ -449,15 +775,19 @@ function isNearBottom() {
 }
 
 async function submit(payload: { prompt: string; files: File[]; workspaceId: string; mentions: string[]; confirm: () => void }) {
-  if (!props.canWrite || !props.hasAgentMembers) return
+  if (!props.canWrite) return
+  const replying = reply.value
   const allowed = new Set(props.mentionOptions.map(option => option.id))
   const { agentMemberIds, userIds } = splitMentions(payload.mentions)
   const mentioned = agentMemberIds.find(id => allowed.has(id))
-  // 只 @ 同事的消息是对同事说的：不交给预选的 Agent，作为讨论发送并提醒同事（D38）。
-  const memberId = mentioned ?? (preselect.value && !userIds.length ? singleAgent.value?.id : undefined)
-  const references = props.pendingFile ? [props.pendingFile.id] : []
+  const memberId = mentioned ?? (preselect.value ? presetAgent.value?.id : undefined)
+  const references = [...new Set([...(props.pendingFile ? [props.pendingFile.id] : []), ...(memberId ? replying?.files.map(file => file.id) ?? [] : [])])]
   if (!memberId && (payload.files.length || references.length)) {
     ElMessage.warning('带附件或引用文件的消息需要 @Agent 发起执行；纯讨论消息不支持附件。')
+    return
+  }
+  if (payload.files.length + references.length > 5) {
+    ElMessage.warning('每次对话最多添加 5 个文件')
     return
   }
   let createdSessionId: string | undefined
@@ -472,19 +802,21 @@ async function submit(payload: { prompt: string; files: File[]; workspaceId: str
         referencedFileIds: references,
         workspaceAgentMemberId: memberId,
         mentionedUserIds: userIds,
+        replyToMessageId: replying?.messageId,
       })
       taskStore.subscribe(run.id)
     } else {
-      await taskStore.postSessionMessage(sessionId, payload.prompt, userIds)
+      await taskStore.postSessionMessage(sessionId, payload.prompt, userIds, replying?.messageId)
     }
     payload.confirm()
-    if (references.length) emit('clear-file')
+    if (reply.value === replying) reply.value = undefined
+    if (props.pendingFile) emit('clear-file')
     await reloadNewest()
     await scrollToBottom()
     void conversations.refresh()
   } catch (cause) {
-    // 第一段讨论的首条消息被拦截：不留下没有内容的空讨论。
-    if (createdSessionId && (cause as { code?: string }).code === 'DATA_POLICY_BLOCKED') await workbenchApi.deleteSession(createdSessionId).catch(() => undefined)
+    // 第一段讨论的首条消息被拦截或附件上传失败：不留下没有内容的空讨论。
+    if (createdSessionId && leavesEmptySession(cause)) await workbenchApi.deleteSession(createdSessionId).catch(() => undefined)
     notifyActionFailure('发送消息', '群聊', cause, '检查输入、附件与所 @ 的 Agent 后重试；已有讨论内容不会丢失。')
   }
 }
@@ -497,52 +829,55 @@ watch(() => [props.workspaceId, taskStore.workspaceActivity[props.workspaceId]] 
   if (!marker || workspaceId !== previousWorkspaceId) return
   if (refreshTimer) clearTimeout(refreshTimer)
   refreshTimer = setTimeout(() => {
-    void reloadNewest().catch(() => undefined)
+    void followNewest()
     void conversations.refresh()
   }, 300)
 })
 
-// 添加或移除成员与 Agent、转交创建人、归档与恢复由宿主通知：重取最新一页，原本停在底部时贴底，
-// 新的系统消息随即可见。
-watch(() => props.refreshRequest, async () => {
-  const stick = isNearBottom()
-  try {
-    await reloadNewest()
-  } catch {
-    return
-  }
-  if (stick) await scrollToBottom()
-})
+/** 重取最新一页；停在底部时贴底，新的内容随即可见。取不到时等下一次变化。首次加载没成功的重新加载。 */
+const followNewest = () => loadError.value ? load() : reloadNewest({ follow: true }).catch(() => undefined)
 
-// 输入区在滚动区之外：恢复群组、加入第一个 Agent 等让它在提示与输入框之间切换，高度随之改变。
+// 添加或移除成员与 Agent、转交创建人、归档与恢复由宿主通知。
+watch(() => props.refreshRequest, () => void followNewest())
+
+// 输入区在滚动区之外：归档与恢复、出现预选的 Agent 会改变它的高度。
 // 原本停在底部的在更新后再贴底，刚出现的系统消息不被挤到可见区下方（与上面的重取谁先完成都一样）。
 const dockLayout = computed(() => {
-  if (props.canWrite && props.hasAgentMembers) return singleAgent.value ? 'composer-preset' : 'composer'
-  if (props.archived) return 'archived'
-  return props.roleKnown && !props.hasAgentMembers ? 'no-agent' : 'none'
+  if (props.canWrite) return singleAgent.value ? 'composer-preset' : 'composer'
+  return props.archived ? 'archived' : 'none'
 })
-// 回调在更新 DOM 之前执行：按切换前的输入区判断是否停在底部。
-watch(dockLayout, () => {
+// 回调在更新 DOM 之前执行：按切换前的输入区判断是否停在底部。出现引用、附件与自动回复的提示时同样会变高。
+watch([dockLayout, reply, () => replyFiles.value.length, () => Boolean(autoReplyPrompt.value)], () => {
   if (isNearBottom()) void scrollToBottom('auto')
 })
 
 watch(() => props.workspaceId, (workspaceId, previous) => {
   if (previous) taskStore.unsubscribeWorkspaceSessions(previous)
   taskStore.subscribeWorkspaceSessions(workspaceId, new Date().toISOString())
+  cancelReply()
+  pressMenu.value = undefined
+  loadedPrompt.value = null
   void load()
 }, { immediate: true })
 watch(() => props.focusSessionId, (sessionId) => {
   if (sessionId && !loading.value) void focusSession(sessionId, generation)
 })
+watch(() => props.focusRunId, (runId) => {
+  if (runId && !loading.value) void focusRun(runId, generation)
+})
+watch(() => props.focusMessageId, (messageId) => {
+  if (messageId && !loading.value) void focusMessage(messageId, generation)
+})
 onBeforeUnmount(() => {
   if (refreshTimer) clearTimeout(refreshTimer)
+  if (highlightTimer) clearTimeout(highlightTimer)
   taskStore.unsubscribeWorkspaceSessions(props.workspaceId)
 })
 </script>
 
 <template>
   <section class="collab-group-timeline" aria-label="群聊">
-    <div ref="scroller" class="collab-group-timeline__scroll">
+    <div ref="scroller" class="collab-group-timeline__scroll" @scroll.passive="cancelPress">
       <div class="collab-group-timeline__thread">
         <el-skeleton v-if="loading" :rows="6" animated />
         <el-alert v-else-if="loadError" type="error" :closable="false" :title="loadError">
@@ -572,23 +907,72 @@ onBeforeUnmount(() => {
             <div
               v-if="item.kind === 'message'"
               class="collab-group-timeline__message"
+              :class="{ 'is-highlighted': highlightedId === item.id, 'is-pressable': canWrite && item.role === 'user' }"
+              :data-entry-id="item.id"
               :data-session-id="item.segmentStart && !item.divider ? item.sessionId : undefined"
+              @pointerdown="canWrite && item.role === 'user' && onPointerDown($event, item)"
+              @pointermove="onPointerMove"
+              @pointerup="cancelPress"
+              @pointercancel="cancelPress"
+              @contextmenu="onContextMenu"
             >
-              <ConversationMessageItem :message="item" :own="isOwnMessage(item)" :tag="messageTag(item)">
-                <button
-                  v-if="item.runId"
-                  type="button"
-                  class="collab-group-timeline__run-link"
-                  @click="openRun(item.runId)"
-                >查看执行详情</button>
+              <ConversationMessageItem :message="item" :own="isOwnMessage(item)" :tag="messageTag(item)" :show-requester="false">
+                <template #identity-actions>
+                  <button
+                    v-if="canWrite && item.role === 'user'"
+                    type="button"
+                    class="collab-group-timeline__reply"
+                    :aria-label="`回复 ${item.senderName ?? '成员'}`"
+                    title="回复"
+                    :disabled="sending"
+                    @click="startReply(item)"
+                  >
+                    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 7 4 12l5 5" /><path d="M4 12h10a6 6 0 0 1 6 6v1" /></svg>
+                  </button>
+                </template>
+                <template #quote>
+                  <MessageQuote v-if="item.replyTo" :quote="item.replyTo" @jump="jumpToMessage(item.replyTo.messageId)" />
+                  <MessageQuote v-else-if="item.showQuestion" :quote="questionQuote(item)" @jump="jumpToMessage(item.question!.messageId)" />
+                </template>
+                <GroupAutoReplyDetails
+                  v-if="item.autoReply"
+                  :reply="item.autoReply"
+                  :can-ask="canWrite"
+                  :sending="askingHelperIds.has(item.autoReply.id)"
+                  @ask-helper="askHelper(item.autoReply!.id, item.autoReply!.helper!.name)"
+                  @open-brief="emit('open-brief')"
+                />
+                <GroupQuestionCard
+                  v-if="item.userQuestion"
+                  :question="item.userQuestion"
+                  :viewer-id="authStore.user.id"
+                  :agent-name="item.agentName"
+                  :can-answer="canAnswer(item)"
+                  :sending="answeringQuestionIds.has(item.userQuestion.id)"
+                  @answer="responses => answerQuestion(item.userQuestion!.id, responses)"
+                />
+                <GroupRecommendations
+                  v-if="item.runId && item.recommendations?.length"
+                  :recommendations="item.recommendations"
+                  :can-hand-off="canWrite"
+                  :sending="handingOffRunIds.has(item.runId)"
+                  @handoff="recommendation => handOff(item.runId!, recommendation)"
+                  @chat="recommendation => openAgentChat(recommendation.agentId, recommendation.suggestedPrompt)"
+                />
+                <div v-if="canWrite || item.runId" class="collab-group-timeline__links">
+                  <button v-if="canWrite" type="button" class="collab-group-timeline__run-link" :disabled="sending" @click="startReply(item)">回复</button>
+                  <button v-if="item.autoReply" type="button" class="collab-group-timeline__run-link" @click="copyMessage(item)">复制</button>
+                  <button v-else-if="item.runId" type="button" class="collab-group-timeline__run-link" @click="openRun(item.runId)">查看执行详情</button>
+                </div>
               </ConversationMessageItem>
             </div>
 
             <CollabGroupRunEntry
               v-else-if="item.kind === 'run'"
+              :class="{ 'is-highlighted': highlightedId === item.id }"
+              :data-entry-id="item.id"
               :status="item.status"
               :agent-name="item.agentName"
-              :requester-name="item.requesterName"
               :stopped-by-name="item.stoppedByName"
               :time="formatTime(item.at)"
               :task="taskStore.getTask(item.runId)"
@@ -596,7 +980,30 @@ onBeforeUnmount(() => {
               :stopping="stoppingRunIds.has(item.runId)"
               @open="openRun(item.runId)"
               @stop="stopRun(item)"
-            />
+            >
+              <template v-if="item.showQuestion" #quote>
+                <MessageQuote :quote="questionQuote(item)" @jump="jumpToMessage(item.question!.messageId)" />
+              </template>
+              <template v-if="item.userQuestion || item.recommendations?.length" #default>
+                <GroupQuestionCard
+                  v-if="item.userQuestion"
+                  :question="item.userQuestion"
+                  :viewer-id="authStore.user.id"
+                  :agent-name="item.agentName"
+                  :can-answer="canAnswer(item)"
+                  :sending="answeringQuestionIds.has(item.userQuestion.id)"
+                  @answer="responses => answerQuestion(item.userQuestion!.id, responses)"
+                />
+                <GroupRecommendations
+                  v-if="item.recommendations?.length"
+                  :recommendations="item.recommendations"
+                  :can-hand-off="canWrite"
+                  :sending="handingOffRunIds.has(item.runId)"
+                  @handoff="recommendation => handOff(item.runId, recommendation)"
+                  @chat="recommendation => openAgentChat(recommendation.agentId, recommendation.suggestedPrompt)"
+                />
+              </template>
+            </CollabGroupRunEntry>
 
             <article
               v-else-if="item.kind === 'task-batch'"
@@ -684,14 +1091,18 @@ onBeforeUnmount(() => {
 
     <div class="collab-group-timeline__dock">
       <div class="collab-group-timeline__dock-inner">
-        <template v-if="canWrite && hasAgentMembers">
+        <template v-if="canWrite">
+          <p v-if="autoReplyPrompt" class="collab-group-timeline__auto-reply" role="status" data-testid="group-auto-reply-prompt">
+            <span v-if="autoReplyPrompt.searching" class="run-progress-step__spinner" aria-hidden="true"></span>{{ autoReplyPrompt.text }}
+          </p>
           <div v-if="pendingFile" class="referenced-artifacts" data-testid="group-referenced-file">
             <span>引用文件</span>
             <el-tag closable effect="plain" @close="emit('clear-file')">{{ pendingFile.name }}</el-tag>
           </div>
-          <p v-if="singleAgent" class="collab-group-timeline__preset">
+          <p v-if="replyNotice" class="collab-group-timeline__reply-notice" role="status">{{ replyNotice }}</p>
+          <p v-if="presetAgent && !composer?.tooManyAgents" class="collab-group-timeline__preset">
             <span v-if="preselect" class="collab-group-timeline__preset-chip is-on" data-testid="group-preset">
-              @{{ singleAgent.name }}
+              @{{ presetAgent.name }}
               <button
                 type="button"
                 class="collab-group-timeline__preset-toggle"
@@ -706,12 +1117,12 @@ onBeforeUnmount(() => {
               v-else
               type="button"
               class="collab-group-timeline__preset-chip collab-group-timeline__preset-toggle"
-              :aria-label="`交给 @${singleAgent.name}`"
-              :title="`交给 @${singleAgent.name}`"
+              :aria-label="`交给 @${presetAgent.name}`"
+              :title="`交给 @${presetAgent.name}`"
               data-testid="group-preset"
               @click="preselect = true"
             >
-              @{{ singleAgent.name }}
+              @{{ presetAgent.name }}
             </button>
           </p>
           <TaskComposer
@@ -721,21 +1132,47 @@ onBeforeUnmount(() => {
             :mention-options="composerOptions"
             :prediction-scope="`${workspaceId}:${latestSessionId}:${focusSessionId}`"
             :prediction-messages="predictionMessages"
-            :files-require-mention="!(preselect && singleAgent)"
-            placeholder="发消息，@ Agent 让它执行，@ 同事提醒对方"
-            @submit="submit"
-          />
+            :files-require-mention="!(preselect && presetAgent)"
+            :pin-expanded="Boolean(reply)"
+            :reserved-file-count="replyFiles.length + (pendingFile ? 1 : 0)"
+            :placeholder="mentionOptions.length ? '发消息，@ Agent 让它执行，@ 同事提醒对方' : '发消息，@ 同事提醒对方'"
+            :submitting="sending"
+            :stoppable="Boolean(ownActiveRun)"
+            :stopping="Boolean(ownActiveRun && stoppingRunIds.has(ownActiveRun.runId))"
+            @stop="confirmStopOwnRun"
+            @submit="payload => sendOnce(() => submit(payload))"
+          >
+            <template #attachments>
+              <div v-if="reply" class="collab-group-timeline__context" data-testid="group-reply-context">
+                <div class="collab-group-timeline__context-quote">
+                  <MessageQuote plain :quote="reply.quote" />
+                  <button type="button" aria-label="取消引用" title="取消引用" :disabled="sending" @click="cancelReply"><el-icon><Close /></el-icon></button>
+                </div>
+                <div v-if="replyFiles.length" class="collab-group-timeline__context-files" aria-label="引用的附件">
+                  <span v-for="file in replyFiles" :key="file.id">
+                    <el-icon><Paperclip /></el-icon>
+                    <span :title="file.name">{{ file.name }}</span>
+                    <button type="button" :aria-label="`移除 ${file.name}`" :disabled="sending" @click="removeReplyFile(file.id)"><el-icon><Close /></el-icon></button>
+                  </span>
+                </div>
+              </div>
+            </template>
+          </TaskComposer>
         </template>
         <p v-else-if="archived" class="collab-group-timeline__notice" data-testid="group-archived-notice">
           该群组已归档，仅保留有权限的只读查看与下载；无法发言或发起执行。
         </p>
-        <p v-else-if="roleKnown && !hasAgentMembers" class="collab-group-timeline__notice" data-testid="group-no-agent-notice">
-          该群组还没有 Agent 成员，请先添加 Agent 再发消息。
-          <el-button link type="primary" @click="emit('open-info')">打开群信息</el-button>
-        </p>
         <p class="collab-group-timeline__disclaimer"><span class="collab-group-timeline__disclaimer-full">AI 生成内容可能存在误差，重要业务结论请结合来源与企业制度确认。</span><span class="collab-group-timeline__disclaimer-short">AI 内容可能有误，重要结论请核实来源与制度。</span></p>
       </div>
     </div>
+
+    <Teleport v-if="pressMenu" to="body">
+      <div class="collab-group-timeline__press-scrim" @pointerdown="pressMenu = undefined"></div>
+      <div class="collab-group-timeline__press-menu" role="menu" :style="pressMenuStyle" data-testid="group-press-menu">
+        <button type="button" role="menuitem" :disabled="sending" @click="startReply(pressMenu.target)">回复</button>
+        <button type="button" role="menuitem" @click="copyMessage(pressMenu.target)">复制</button>
+      </div>
+    </Teleport>
   </section>
 </template>
 
@@ -821,8 +1258,14 @@ onBeforeUnmount(() => {
   list-style: none;
 }
 
-.collab-group-timeline__run-link {
+.collab-group-timeline__links {
+  display: flex;
+  align-items: center;
+  gap: 16px;
   margin-top: 8px;
+}
+
+.collab-group-timeline__run-link {
   padding: 0;
   border: 0;
   color: var(--el-color-primary);
@@ -1016,5 +1459,157 @@ onBeforeUnmount(() => {
   /* 手机窄屏：免责提示改为一行短句（完整说明保留在宽屏）。 */
   .collab-group-timeline__disclaimer-full { display: none; }
   .collab-group-timeline__disclaimer-short { display: inline; }
+}
+
+/* 回复（GC-S2）：同事的消息悬停或聚焦时在身份行出现。 */
+.collab-group-timeline__reply {
+  display: inline-grid;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  place-items: center;
+  border: 0;
+  border-radius: 7px;
+  color: #7e837e;
+  background: transparent;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+
+.collab-group-timeline__message:hover .collab-group-timeline__reply,
+.collab-group-timeline__reply:focus-visible { opacity: 1; }
+
+.collab-group-timeline__reply:hover {
+  color: #175e4d;
+  background: #eff6f3;
+}
+
+/* 触屏没有悬停：宽屏一直显示；手机上长按消息出现“回复”，按钮只留给读屏。 */
+@media (hover: none) {
+  .collab-group-timeline__reply { opacity: 1; }
+}
+
+@media (hover: none) and (max-width: 820px) {
+  .collab-group-timeline__reply {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .is-pressable :deep(.message-bubble) {
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+}
+
+.collab-group-timeline__press-scrim {
+  position: fixed;
+  z-index: 40;
+  inset: 0;
+}
+
+.collab-group-timeline__press-menu {
+  position: fixed;
+  z-index: 41;
+  display: flex;
+  padding: 4px;
+  border: 1px solid var(--dsh-color-border);
+  border-radius: 10px;
+  background: #fff;
+  box-shadow: 0 8px 24px rgb(16 24 40 / 16%);
+}
+
+.collab-group-timeline__press-menu button {
+  min-width: 72px;
+  min-height: 40px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: 7px;
+  color: var(--dsh-color-ink);
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+}
+
+.collab-group-timeline__press-menu button:disabled { opacity: .45; }
+
+/* 跳转到的消息或执行短暂高亮。 */
+.collab-group-timeline__message { position: relative; border-radius: 12px; }
+
+.is-highlighted {
+  border-radius: 12px;
+  animation: collab-group-highlight 1.8s ease;
+}
+
+@keyframes collab-group-highlight {
+  0%, 55% { background: #fff6d8; box-shadow: 0 0 0 8px #fff6d8; }
+}
+
+.collab-group-timeline__auto-reply {
+  display: flex; align-items: center; gap: 8px; margin: 0 0 8px;
+  color: var(--dsh-color-muted); font-size: var(--dsh-font-size-caption);
+}
+.collab-group-timeline__auto-reply .run-progress-step__spinner { flex: none; }
+
+.collab-group-timeline__reply-notice {
+  margin: 0;
+  color: var(--dsh-color-warning, #b54708);
+  font-size: var(--dsh-font-size-caption);
+}
+
+/* 输入框里的引用与随它带上的附件。 */
+.collab-group-timeline__context { padding: 10px 11px 0; }
+
+.collab-group-timeline__context-quote {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.collab-group-timeline__context-quote .message-quote { margin: 0; }
+
+.collab-group-timeline__context button {
+  display: grid;
+  width: 20px;
+  height: 20px;
+  flex: none;
+  padding: 0;
+  place-items: center;
+  border: 0;
+  border-radius: 5px;
+  color: #818681;
+  background: transparent;
+  cursor: pointer;
+}
+
+.collab-group-timeline__context-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-top: 8px;
+}
+
+.collab-group-timeline__context-files > span {
+  display: inline-flex;
+  max-width: 280px;
+  min-height: 29px;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 5px 3px 8px;
+  border: 1px solid #dedfdd;
+  border-radius: 7px;
+  color: #4e554f;
+  background: #f7f8f6;
+  font-size: var(--dsh-font-size-caption);
+}
+
+.collab-group-timeline__context-files > span > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 </style>

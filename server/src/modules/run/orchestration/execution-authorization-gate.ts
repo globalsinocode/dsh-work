@@ -124,6 +124,10 @@ export class ExecutionAuthorizationGate {
         ? { denied: false }
         : { denied: true, reason: '会话已移除或空间已归档，摘要未执行' }
     }
+    // 自动回复（GC-S5）启动前先复核记录：已取消、关闭或有人回应的不再执行；通过后仍走下面的授权复核。
+    if (manifest.purpose === 'group-auto-reply' && !await this.deps.autoReplies?.recheck(run.id)) {
+      return { denied: true, reason: '自动回复已取消' }
+    }
     if (isRetiredArchiveRun(manifest)) return { denied: true, reason: ARCHIVE_RETIRED }
     // 管理目的（admin-*）与发布试运行（agent-release-trial）都在执行时复核平台
     // 权限：试运行 Run 无 workspace_id，若只靠入队时校验，排队期间管理员被撤权
@@ -268,11 +272,12 @@ export class ExecutionAuthorizationGate {
       safeMetadata: { error_code: errorCode, reason },
       traceId: `trace-${run.id}`,
     })
-    // 无 Session 的系统运行（会话摘要）没有会话可回放终态：直接交给入口收敛，
+    // 无 Session 的系统运行（会话摘要、群助手自动回复）没有会话可回放终态：直接交给入口收敛，
     // 不再等事件回放或过期清理。终结器失败不影响已落库的终态。
     if (!run.sessionId) {
       try {
         await this.deps.sessionSummaries?.onRunTerminal(run, 'failed', '')
+        await this.deps.autoReplies?.onRunTerminal(run, 'failed', '')
       } catch (error) {
         console.error('system run finalizer failed', run.id, error)
       }

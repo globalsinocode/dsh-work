@@ -297,3 +297,74 @@ test('提示词增强的 assistant.completed 不把正文写入 run_events', asy
   assert.equal(stored[0]?.displayMessage, '提示词增强结果已生成')
   assert.doesNotMatch(JSON.stringify(stored), /增强正文/)
 })
+
+const lostConnection = () => Object.assign(new Error('write CONNECTION_CLOSED'), { code: 'CONNECTION_CLOSED' })
+
+/** 第 `at` 次调用时先生效再断线，模拟“已提交但没有收到确认”。 */
+function losingAck<A extends unknown[], R>(at: number, work: (...args: A) => R) {
+  let calls = 0
+  return async (...args: A): Promise<R> => {
+    const result = work(...args)
+    calls += 1
+    if (calls === at) throw lostConnection()
+    return result
+  }
+}
+
+test('写入终态途中断线：重做整个事件，不把自己上次写入的终态当成迟到', async () => {
+  const state = { attempt: 'running', run: 'running' }
+  const late: string[] = []
+  const messages = new Map<string, string>()
+  const noted: unknown[] = []
+  const deps = permissive<OrchestrationDependencies>({
+    runs: permissive({
+      getRun: async () => ({ ...run, status: state.run }),
+      getAttempt: async () => ({ id: 'attempt-1', status: state.attempt }),
+      appendEvent: async (input: unknown) => input,
+      markEventLate: async (_tenant: string, id: string) => { late.push(id) },
+      transitionAttempt: losingAck(1, (_tenant: string, _id: string, to: string) => { state.attempt = to }),
+      transitionRun: losingAck(1, (_tenant: string, _id: string, to: string) => { state.run = to }),
+    }),
+    conversations: permissive({
+      appendMessage: losingAck(1, (input: { messageId: string; content: string }) => { messages.set(input.messageId, input.content) }),
+      getRunPrompt: async () => '分析缺货原因',
+    }),
+    knowledge: undefined, memory: undefined, modelUsage: undefined, operations: undefined, sessionSummaries: undefined, persistentWait: undefined,
+    projectTasks: permissive({ noteTaskRunTerminal: async (_session: string, status: string, detail: { output?: string }) => { noted.push([status, detail.output]) } }),
+  })
+  const recorder = new RunEventRecorder(deps, permissive<AttemptBudget>())
+  recorder.record(run, event(1, 'assistant.completed', '缺货集中在饮料类目。'))
+  recorder.record(run, event(2, 'run.completed'))
+  await recorder.flush(run.id)
+  assert.deepEqual(state, { attempt: 'succeeded', run: 'succeeded' })
+  assert.deepEqual([...messages], [['message-assistant-event-1', '缺货集中在饮料类目。']])
+  assert.deepEqual(late, [])
+  assert.deepEqual(noted, [['succeeded', '缺货集中在饮料类目。']], '后续处理只触发一次，正文不重复')
+})
+
+test('断线期间 Attempt 被平台结束：重做时仍补标 late，不改终态', async () => {
+  let attempt = 'running'
+  const late: string[] = []
+  const transitions: string[] = []
+  let marks = 0
+  const deps = permissive<OrchestrationDependencies>({
+    runs: permissive({
+      getRun: async () => run,
+      getAttempt: async () => ({ id: 'attempt-1', status: attempt }),
+      // 事件落库后、复查之前，平台取消了这次执行；库中这一行没有 late 标记。
+      appendEvent: async (input: { safeMetadata: object }) => { attempt = 'cancelled'; return { ...input, safeMetadata: {} } },
+      markEventLate: async (_tenant: string, id: string) => {
+        marks += 1
+        if (marks === 1) throw lostConnection()
+        late.push(id)
+      },
+      transitionAttempt: async (_tenant: string, _id: string, to: string) => { transitions.push(to) },
+    }),
+    operations: undefined, sessionSummaries: undefined, persistentWait: undefined, modelUsage: undefined,
+  })
+  const recorder = new RunEventRecorder(deps, permissive<AttemptBudget>())
+  recorder.record(run, { ...event(1, 'run.completed'), event_id: 'event-late' })
+  await recorder.flush(run.id)
+  assert.equal(late.length, 1)
+  assert.deepEqual(transitions, [])
+})

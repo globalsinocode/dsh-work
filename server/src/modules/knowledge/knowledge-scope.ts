@@ -1,5 +1,5 @@
 import type { DatabaseClient } from '../../infrastructure/postgres/database.ts'
-import { visibleBaseIdsSql } from './knowledge-access.ts'
+import { visibleBaseIdsSql, visibleToAllMembersSql } from './knowledge-access.ts'
 import { maxSessionKnowledgeBases } from './knowledge-base-service.ts'
 
 const tenantId = 'tenant-dsh-work'
@@ -53,13 +53,22 @@ interface ScopeRow {
  */
 export async function expandKnowledgeScope(
   database: DatabaseClient,
-  input: { userId: string; selectedBaseIds: string[]; connectionId?: string },
+  input: {
+    userId: string
+    /** 群聊所在的群（GC-S4）：根库与子库都改按“在职成员都能看”判断，不看发起人本人。 */
+    workspaceId?: string
+    selectedBaseIds: string[]
+    connectionId?: string
+  },
 ): Promise<KnowledgeScope> {
   // 去重但保留会话选择的先后顺序（会话表按 added_at、id 读取）。
   const selectedBaseIds = [...new Set(input.selectedBaseIds)]
   const includedCounts = new Map<string, number>()
   if (!selectedBaseIds.length) return { bases: [], total: 0, truncated: false, includedCounts }
   const connectionId = input.connectionId ?? null
+  const visible = (id: ReturnType<DatabaseClient>) => input.workspaceId
+    ? visibleToAllMembersSql(database, input.workspaceId, [], id)
+    : database`${id} in (${visibleBaseIdsSql(database, input.userId)})`
   const rows = await database<ScopeRow[]>`
     with recursive roots as (
       select kb.id, kb.external_id, kb.name, kb.parent_id, kb.created_at,
@@ -69,7 +78,7 @@ export async function expandKnowledgeScope(
           on kb.tenant_id = ${tenantId} and kb.id = sel.id
        where kb.status = 'active'
          and (${connectionId}::text is null or kb.connection_id = ${connectionId})
-         and kb.id in (${visibleBaseIdsSql(database, input.userId)})
+         and ${visible(database`kb.id`)}
     ), tree as (
       select id, external_id, name, parent_id, created_at, root_id, depth, root_order
         from roots
@@ -82,7 +91,7 @@ export async function expandKnowledgeScope(
        where child.status = 'active'
          and tree.depth < ${maxScopeDepth}
          and (${connectionId}::text is null or child.connection_id = ${connectionId})
-         and child.id in (${visibleBaseIdsSql(database, input.userId)})
+         and ${visible(database`child.id`)}
     )
     select root_id as "rootId", id, external_id as "externalId", name, depth, parent_id as "parentId"
       from tree

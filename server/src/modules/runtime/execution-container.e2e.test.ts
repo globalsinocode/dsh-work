@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { test } from 'node:test'
 import { AcpJsonRpcClient } from './acp-json-rpc-client.ts'
+import { verifyWorkspaceArtifacts } from './artifact-verifier.ts'
 import { AttemptExecutionContainers, resolveExecutionContainerUser } from './attempt-execution-containers.ts'
 import { DockerExecutionBackend } from './docker-execution-backend.ts'
 import { preflightDshRuntime, resolveDshRuntimeInstallation, withExecutionContainerOverlay } from './dsh-runtime-installation.ts'
@@ -272,7 +273,7 @@ test('2b-3: binary artifact text is extracted by the platform script in a dispos
       { name: '报告.pdf', type: 'pdf', bytes: await read('report.pdf') },
       { name: '损坏.pdf', type: 'pdf', bytes: Buffer.from('%PDF-1.7 broken') },
     ])
-    const texts = results.map(result => result.ok ? result.text : `failed:${result.code}`)
+    const texts = results.map(result => result?.ok ? result.text : `failed:${result?.code}`)
     assert.match(texts[0]!, /季度经营报告\n华东区收入同比增长 12%。/)
     assert.match(texts[1]!, /^# XLSX 文件摘要\n工作表：1；数据行：3/)
     assert.match(texts[1]!, /## 营收\n区域\t收入\n华东\t1200\n合计\t=SUM\(B2:B2\)/, 'a formula without a cached value shows the formula')
@@ -329,6 +330,35 @@ test('1b②: a Skill script runs inside the Attempt container and finds its path
     assert.equal(fixed.stdout.trim(), 'ABSENT')
   } finally {
     await containers.release('py-e2e-attempt').catch(() => undefined)
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('verify_artifact renders the preview pages of an Office file in the Attempt container', { skip: extractionSkip, timeout: 180_000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-verify-container-e2e-'))
+  const workspace = join(root, 'workspace')
+  const backend = new DockerExecutionBackend()
+  await backend.detectFeatures()
+  const containers = new AttemptExecutionContainers(backend, {
+    image: image!, user: resolveExecutionContainerUser(),
+    usage: { measure: dir => measureWorkspace(dir), freeSpace: async () => ({ freeBytes: Number.MAX_SAFE_INTEGER, totalBytes: Number.MAX_SAFE_INTEGER, low: false }) },
+  })
+  try {
+    await mkdir(join(workspace, 'output'), { recursive: true })
+    const made = await containers.exec('verify-e2e-attempt', workspace, {
+      argv: ['python3', '-c', 'import openpyxl; book = openpyxl.Workbook(); book.active.append(["区域", "收入"]); book.active.append(["华东", 1200]); book.save("output/营收.xlsx")'],
+      cwd: workspace, maxOutputBytes: 4096, timeoutMs: 30_000,
+    }, new AbortController().signal)
+    assert.equal(made.exitCode, 0, made.stderr)
+    const result = await verifyWorkspaceArtifacts({ path: '营收.xlsx', renderPreview: true }, {
+      workspaceDirectory: workspace, attemptId: 'verify-e2e-attempt', remoteExecution: containers, imageReading: true, signal: new AbortController().signal,
+    })
+    assert.equal(result.files[0]?.previewError, undefined)
+    assert.equal(result.files[0]?.previewImages.length, 1)
+    const image = await readFile(join(workspace, result.files[0]!.previewImages[0]!))
+    assert.equal(image.subarray(1, 4).toString('latin1'), 'PNG')
+  } finally {
+    await containers.release('verify-e2e-attempt').catch(() => undefined)
     await rm(root, { recursive: true, force: true })
   }
 })

@@ -24,11 +24,16 @@ import { testApiAuthenticator } from '../../testing/test-identity.ts'
 import type { AgentRuntimePort } from '../../modules/runtime/runtime-types.ts'
 import { registerWorkbenchAgentRoutes } from '../../http/workbench/agent-routes.ts'
 import { registerConversationTargetRoutes } from '../../http/workbench/conversation-target-routes.ts'
+import { registerWorkspaceKnowledgeRoutes } from '../../http/workbench/workspace-knowledge-routes.ts'
 import { registerWorkspaceTimelineRoutes } from '../../http/workbench/workspace-timeline-routes.ts'
+import { PostgresOperationsService } from '../../modules/admin/application/postgres-operations-service.ts'
+import { PostgresKnowledgeConnection } from '../../modules/knowledge/knowledge-connection.ts'
+import { PostgresWorkspaceKnowledgeService } from '../../modules/knowledge/postgres-workspace-knowledge-service.ts'
 import { PostgresWorkspaceTimelineService } from '../../modules/workbench/application/postgres-workspace-timeline-service.ts'
 import { PostgresConversationTargetService } from '../../modules/workbench/application/postgres-conversation-target-service.ts'
 import { Router, envelope, requireRequestIdentity } from '../../http/router.ts'
 import { AgentRecommendationService } from '../../modules/agent/agent-recommendation-service.ts'
+import { AgentUserQuestionService } from '../../modules/agent/agent-user-question-service.ts'
 import { registerConversationRoutes } from '../../http/workbench/conversation-routes.ts'
 import { registerConversationDeletionRoutes } from '../../http/workbench/conversation-deletion-routes.ts'
 import { PostgresConversationDeletionService } from '../../modules/workbench/application/postgres-conversation-deletion-service.ts'
@@ -54,6 +59,9 @@ import { registerWorkspaceActivityRoutes } from '../../http/workbench/workspace-
 import { registerWorkspaceUsageRoutes } from '../../http/workbench/workspace-usage-routes.ts'
 import { registerSkillSubmissionRoutes } from '../../http/workbench/skill-submission-routes.ts'
 import { registerUserNotificationRoutes } from '../../http/workbench/user-notification-routes.ts'
+import { PostgresAutoReplySettingsService } from '../../modules/workbench/application/postgres-auto-reply-settings-service.ts'
+import { PostgresGroupAutoReplyService } from '../../modules/workbench/application/postgres-group-auto-reply-service.ts'
+import { registerGroupAutoReplyRoutes } from '../../http/workbench/group-auto-reply-routes.ts'
 import { PostgresUserNotificationService } from '../../modules/workbench/application/postgres-user-notification-service.ts'
 import { registerAppShortcutRoutes } from '../../http/workbench/app-shortcut-routes.ts'
 import { PostgresAppShortcutService } from '../../modules/workbench/application/postgres-app-shortcut-service.ts'
@@ -75,16 +83,22 @@ export async function personalWorkbenchFixture(prefix: string, options: {
   artifactTextExtractor?: ArtifactTextExtractorPort
   /** 提示词增强 P1：提供 HMAC 密钥后由夹具创建业务服务并接系统运行入口。 */
   promptEnhancementDigestKey?: string
+  /** 上传 Office、PDF 的解析；未传时这类上传提示稍后重试。 */
+  uploadTextExtractor?: ArtifactTextExtractorPort
 } = {}) {
   const db = await createThrowawayDatabase({ namePrefix: prefix, maxConnections: 6 })
   const root = await mkdtemp(join(tmpdir(), prefix))
   const auth = new PostgresAuthorizationService(db.client)
-  const content = new PostgresContentService(db.client, new LocalObjectStorage(root), auth, undefined, undefined, { artifactTextExtractor: options.artifactTextExtractor })
+  const content = new PostgresContentService(db.client, new LocalObjectStorage(root), auth, undefined, undefined, {
+    artifactTextExtractor: options.artifactTextExtractor, uploadTextExtractor: options.uploadTextExtractor,
+  })
   const conversations = new PostgresConversationRepository(db.client)
   const runs = new PostgresRunRepository(db.client)
   const agents = new PostgresAgentService(db.client)
   const recommendations = new AgentRecommendationService(db.client, agents, auth)
   conversations.setRecommendationReader(recommendations)
+  const agentQuestions = new AgentUserQuestionService(db.client)
+  conversations.setUserQuestionReader(agentQuestions)
   // SKC-01：Skill 草稿按真实包规则保存在本次夹具的临时目录中；合成运行经服务登记草稿。
   const skillSubmissions = new SkillSubmissionService({
     database: db.client, skills: new PostgresSkillService(db.client), authorization: auth,
@@ -108,14 +122,18 @@ export async function personalWorkbenchFixture(prefix: string, options: {
   const promptEnhancementService = options.promptEnhancementDigestKey
     ? new PromptEnhancementServiceImpl(db.client, options.promptEnhancementDigestKey)
     : undefined
+  const autoReplies = options.projectSpace ? new PostgresGroupAutoReplyService(db.client, { idleWaitMinutes: () => 5 }) : undefined
   const orchestration = new RunOrchestrationService(runs, conversations,
     new ModelGovernanceService(new PostgresModelGovernanceRepository(db.client)), runtime,
     content, undefined, agents, await options.knowledge?.(db.client), auth, {
       automationMaxConcurrent: options.automationMaxConcurrent,
       automationStatusLookup: runId => automationRepository.automationStatusForRun(runId),
       agentMembers: workspaceAgentMembers,
+      agentQuestions,
+      agentRecommendations: recommendations,
       tasks: new PostgresTaskRepository(db.client),
       projectTasks: projects,
+      autoReplies,
       inputPolicy,
       ...(promptEnhancementService ? { promptEnhancementService } : {}),
     })
@@ -135,13 +153,18 @@ export async function personalWorkbenchFixture(prefix: string, options: {
   )
   const router = new Router({ authenticateApi: async (request, audience) => {
     const identity = await testApiAuthenticator(request, audience)
-    const user = request.headers['x-test-user-id']
-    return user ? { ...identity, userId: String(user) } : identity
+    const header = request.headers['x-test-user-id']
+    if (!header) return identity
+    // 页面里的登录人与接口身份一致：群聊按登录人区分本人与他人。
+    const userId = String(header)
+    const [user] = await db.client<{ name: string }[]>`select display_name as name from users where tenant_id = ${testTenant} and id = ${userId}`
+    const name = user?.name ?? identity.profile.name
+    return { ...identity, userId, profile: { ...identity.profile, id: userId, name, avatarText: name.slice(0, 1) } }
   } })
-  registerConversationRoutes(router, conversations, orchestration, runs, agents, auth)
+  registerConversationRoutes(router, conversations, orchestration, runs, agents, auth, undefined, undefined, workspaceAgentMembers, autoReplies)
   // 对话删除（CD-S1）：按轮删除、删除 AI 同事全部对话、群组从本人列表移除。
   registerConversationDeletionRoutes(router, new PostgresConversationDeletionService(conversations, new PostgresConversationTargetService(db.client, agents)), { authorization: auth })
-  registerContentRoutes(router, content, auth)
+  registerContentRoutes(router, content, auth, workspaceAgentMembers)
   registerSkillSubmissionRoutes(router, skillSubmissions)
   // 站内通知（NC-S1/S2）：两种模式的铃铛都会请求，与 main.ts 一致挂上。
   registerUserNotificationRoutes(router, new PostgresUserNotificationService(db.client), auth)
@@ -166,7 +189,10 @@ export async function personalWorkbenchFixture(prefix: string, options: {
     registerWorkspaceLifecycleRoutes(router, lifecycle, auth)
     registerWorkspaceActivityRoutes(router, activity, auth)
     registerWorkspaceUsageRoutes(router, usage, auth)
-    registerWorkspaceTimelineRoutes(router, new PostgresWorkspaceTimelineService(db.client, workspaceService), auth)
+    registerWorkspaceTimelineRoutes(router, new PostgresWorkspaceTimelineService(db.client, workspaceService, agentQuestions, recommendations, autoReplies), auth)
+    registerGroupAutoReplyRoutes(router, new PostgresAutoReplySettingsService(db.client, () => orchestration.wakeAutoReplies()), autoReplies!, auth)
+    // 夹具没有配置知识库连接：群知识库为空，添加成员前的预检照常可用（GC-S4）。
+    registerWorkspaceKnowledgeRoutes(router, new PostgresWorkspaceKnowledgeService(db.client, new PostgresOperationsService(db.client), new PostgresKnowledgeConnection(db.client)), auth)
     projectResources = { workspaceAgentMembers, projects, workspaceMembers, lifecycle, activity, usage }
   }
   if (options.browser) {

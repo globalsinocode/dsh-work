@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { workbenchApi } from '@/api/client'
 import type { KnowledgeBase } from '@/types/knowledge'
+import KnowledgeDocumentPreview from '@/components/KnowledgeDocumentPreview.vue'
 import KnowledgeBaseDetailView from './KnowledgeBaseDetailView.vue'
 
 const router = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn() }))
@@ -239,5 +240,26 @@ it('只对疑似扫描件显示抽样警告，保留解析状态和文档操作'
   expect(wrapper.text().match(/疑似无可检索文本/g)).toHaveLength(1)
   expect(wrapper.text()).toContain('已完成')
   expect(wrapper.findAll('button').filter(button => button.text() === '预览')).toHaveLength(3)
+  wrapper.unmount()
+})
+
+it('点“预览”打开文档内容并显示所在位置，可以关闭', async () => {
+  const wrapper = await mountView(base())
+  vi.mocked(workbenchApi.listKnowledgeDocuments).mockResolvedValue({ items: [{ id: 'doc-1', title: '员工休假管理办法', fileName: '休假.docx', fileSize: 1, status: 'completed', errorMessage: null, uploadedBy: null, updatedAt: null }], total: 1, page: 1, pageSize: 20 })
+  vi.mocked(workbenchApi.previewKnowledgeDocument).mockResolvedValue({ text: '未休完的年假可以顺延', truncated: false })
+  routeState.params = { id: 'kb-2' }
+  vi.mocked(workbenchApi.getKnowledgeBase).mockResolvedValue(base({ id: 'kb-2' }))
+  await flushPromises()
+
+  await wrapper.findAll('button').find(button => button.text() === '预览')!.trigger('click')
+  await flushPromises()
+  expect(workbenchApi.previewKnowledgeDocument).toHaveBeenCalledWith('kb-2', 'doc-1')
+  const preview = wrapper.getComponent(KnowledgeDocumentPreview)
+  expect(preview.text()).toContain('员工休假管理办法')
+  expect(preview.text()).toContain('未休完的年假可以顺延')
+  expect(preview.text()).toMatch(/所在位置：.*父库.*当前库/)
+  preview.vm.$emit('close')
+  await flushPromises()
+  expect(preview.props('preview')).toBeNull()
   wrapper.unmount()
 })

@@ -16,6 +16,7 @@ export function fixtureAgentSpec(input: {
   skills?: string[]
   webSearchEnabled?: boolean
   projectTasksEnabled?: boolean
+  askUserEnabled?: boolean
   timeoutSeconds?: number
   maxToolCalls?: number
   maxOutputBytes?: number
@@ -30,6 +31,7 @@ export function fixtureAgentSpec(input: {
     skills: input.skills ?? [],
     webSearchEnabled: input.webSearchEnabled ?? false,
     projectTasksEnabled: input.projectTasksEnabled ?? false,
+    askUserEnabled: input.askUserEnabled ?? false,
     agentRecommendationEnabled: false,
     timeoutSeconds: input.timeoutSeconds ?? 300,
     maxToolCalls: input.maxToolCalls ?? 20,

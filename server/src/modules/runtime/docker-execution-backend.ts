@@ -7,11 +7,13 @@ import {
   EXECUTION_CONTAINER_HOME,
   EXECUTION_CONTAINER_LIMITS,
   PYTHON_SANDBOX_LIMITS,
+  PYTHON_SANDBOX_RESOURCES,
   type ContainerCommand,
   type ContainerCommandResult,
   type ExecutionBackend,
   type ExecutionContainerSpec,
   type PythonModuleIndex,
+  type PythonSandboxProfile,
   type PythonSandboxSpec,
   type RunningSandbox,
 } from './execution-backend.ts'
@@ -104,6 +106,7 @@ export interface PythonSandboxArgumentOptions {
   memorySwap: boolean
   /** Add `apparmor=docker-default` only when the daemon reports AppArmor. */
   apparmor: boolean
+  profile?: PythonSandboxProfile
 }
 
 export interface CommandResult {
@@ -256,6 +259,7 @@ export class DockerExecutionBackend implements ExecutionBackend {
       user: spec.user,
       memorySwap: this.memorySwap,
       apparmor: this.apparmor,
+      ...(spec.profile ? { profile: spec.profile } : {}),
     })
     const child = spawn(this.command, args, { env: dockerCommandEnv(), stdio: ['ignore', 'pipe', 'pipe'] })
     const stdout = boundedUtf8Collector()
@@ -302,16 +306,17 @@ export function buildPythonSandboxArguments(
   for (const mountPath of [skillRoot, inputRoot, outputRoot]) {
     if (mountPath.includes(',') || mountPath.includes('\0')) throw invalidRequest('Python 沙箱挂载路径无效')
   }
+  const resources = PYTHON_SANDBOX_RESOURCES[options.profile ?? 'default']
   return [
     'run', '--rm', '--name', options.name, '--label', SANDBOX_LABEL, '--init', '--pull', 'never',
     '--network', 'none', '--read-only', '--cap-drop', 'ALL',
     '--security-opt', 'no-new-privileges', '--security-opt', 'seccomp=builtin',
     ...(options.apparmor ? ['--security-opt', 'apparmor=docker-default'] : []),
     '--pids-limit', PYTHON_SANDBOX_LIMITS.pidsLimit,
-    '--memory', PYTHON_SANDBOX_LIMITS.memory,
-    ...(options.memorySwap ? ['--memory-swap', PYTHON_SANDBOX_LIMITS.memory] : []),
+    '--memory', resources.memory,
+    ...(options.memorySwap ? ['--memory-swap', resources.memory] : []),
     '--shm-size', PYTHON_SANDBOX_LIMITS.shmSize,
-    '--cpus', PYTHON_SANDBOX_LIMITS.cpus,
+    '--cpus', resources.cpus,
     // One byte above the largest artifact we keep, so a write stopped by the ulimit is discarded.
     '--ulimit', `fsize=${FSIZE_LIMIT}:${FSIZE_LIMIT}`,
     '--user', options.user,

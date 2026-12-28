@@ -1,3 +1,5 @@
+import type { PlatformRules } from '../../domain/agent-global-rules.ts'
+import type { HistoryMessage, QuotedMessage } from '../../domain/conversation-context.ts'
 import type { SkillTestScenario } from '../../domain/skill-test-scenario.ts'
 
 export type RuntimeRunStatus =
@@ -58,13 +60,15 @@ export interface RuntimeModelRoute {
   /** 平台加密凭据引用，只供网关解析；不含密钥值。 */
   credential_ref_id: string
   trust_level: 'internal' | 'external'
+  /** 模型标注了“图片理解”能力时为 true；不支持或升级前创建的快照没有这个字段。 */
+  image_input?: true
 }
 
 export interface RuntimeManifest {
   manifest_version: '1.0'
   /** Admin-authored, immutable expectations for one trial scenario. */
   test_scenario?: SkillTestScenario
-  purpose?: AdminRunPurpose | 'automation' | 'agent-routine' | 'session-summary' | 'prompt-enhancement'
+  purpose?: AdminRunPurpose | 'automation' | 'agent-routine' | 'session-summary' | 'prompt-enhancement' | 'group-auto-reply'
   /** EX-02: the Session and last message a `session-summary` run summarizes. */
   summary_target?: { session_id: string; covered_through_message_id: string }
   /** 提示词增强系统运行的目标业务记录与可选对象。 */
@@ -95,6 +99,8 @@ export interface RuntimeManifest {
       files?: Array<{ path: string; content?: string; sha256: string; size: number }>
     }>
   }
+  /** 全局规则（全局规则方案 4.3）：创建 Attempt 时已启用的企业规则；恢复执行沿用，重试取最新。 */
+  platform_rules?: PlatformRules
   /** 平台内置 Skill 中本次未装配的：被本次 Skill 覆盖或被 Runtime 紧急停用（功能规则 5.5）。 */
   builtin_skill_exclusions?: Array<{
     skill: string
@@ -109,16 +115,17 @@ export interface RuntimeManifest {
     missing: string[]
   }>
   /**
-   * 平台工具本次未装配的原因（数据防护方案 D12 补充）：默认路由既不是 DeepSeek 官方、模型也不是 DeepSeek 模型时联网搜索不可用。
+   * 平台工具本次未装配的原因（数据防护方案 D12 补充）：本次路由既不是 DeepSeek 官方、模型也不是 DeepSeek 模型时联网搜索不可用。
    * 运行说明告知模型，避免假装已经搜索。
    */
   /**
-   * Agent 开启了但本次没有装配的工具：默认路由不支持联网搜索（D12 补充），或 DSH 有代理配置时
-   * 不装配读取网页（读取网页方案 6.3：走代理时 DSH 不做公网地址校验）。
+   * Agent 开启了但本次没有装配的工具：本次模型不支持联网搜索（D12 补充），或 DSH 有代理配置时
+   * 不装配读取网页（读取网页方案 6.3：走代理时 DSH 不做公网地址校验）；本次模型没有标注“图片理解”时不装配读取图片。
    */
   unavailable_tools?: Array<
     | { tool: 'web_search'; reason: 'model_route_unsupported' }
     | { tool: 'web_fetch'; reason: 'proxy_configured' }
+    | { tool: 'read_image'; reason: 'model_route_unsupported' }
   >
   user_context: {
     user_id: string
@@ -166,10 +173,28 @@ export interface RuntimeManifest {
    * 只是知识片段数组，不承载该标记）；只用于回答页脚，不进入提示词。
    */
   knowledge_truncated?: boolean
+  /** 群聊（GC-S4）：群里有知识库因部分成员无权访问而没有检索，写入“本轮上下文”；不带名称，回复全群可见。 */
+  knowledge_group_paused?: true
   /** PF-05 reviewed, ACL-filtered memory versions fixed for this Attempt. */
   memory_context?: RuntimeControlledMemory[]
   /**
-   * 项目空间 S1/S2：项目任务线程的执行固定当时的项目简报版本。参考资料，不是操作授权。
+   * 群组中由员工发起的执行（群聊与任务对话）：群名、发问人与成员，只有名称，写入“本轮上下文”。
+   * 个人对话与定时执行没有这一项。
+   */
+  group_context?: {
+    name: string
+    asker: string
+    /** 在职的员工成员，含发问人。 */
+    members: string[]
+    /** 可用的 Agent 成员。 */
+    agents: string[]
+    /** 本次执行的 Agent 的名称：历史里其他 Agent 的回复也是 assistant，靠它分辨哪些是自己说的。 */
+    self: string
+    /** GC-S3：当前消息是对 Agent 提问的回答，且由这位成员替发问人作答时的名称。 */
+    answered_by?: string
+  }
+  /**
+   * 项目空间的群聊与任务对话固定当时的项目简报版本。参考资料，不是操作授权。
    */
   project_context?: {
     brief?: {
@@ -180,6 +205,8 @@ export interface RuntimeManifest {
       due_date: string | null
     }
   }
+  /** 本次执行在项目任务的任务对话中：最终回复首句会写入当前进展（功能规则 3.9）。 */
+  project_task_thread?: true
   model_route_id?: string | null
   /**
    * 模型路由方案 4.2：本 Attempt 固定的模型路由快照（不含密钥）。Adapter 据此生成 pi-ai 路由，
@@ -190,9 +217,14 @@ export interface RuntimeManifest {
   model_requirements?: Array<'long-context' | 'structured-output'>
   input: {
     message: string
-    conversation_history?: Array<{ role: 'user' | 'assistant'; content: string }>
+    /** 群组会话的消息带发言人名称与发送时间（ISO，UTC），个人对话没有这两项。 */
+    conversation_history?: HistoryMessage[]
     /** EX-02: DSH-generated summary of the conversation between the first message and the recent history. */
     conversation_summary?: { content: string; covered_message_count: number; sha256: string }
+    /** GC-S2：群聊中当前消息回复的原消息，执行时读取；原文已删除或未发送给模型时只标明不可用。 */
+    quoted_message?: QuotedMessage
+    /** GC-S3：回答 Agent 的提问时，提问那次执行用过、现在已不可用的附件名称。 */
+    unavailable_files?: string[]
     file_mounts: FileMount[]
     /**
      * 执行隔离 2b-4：装配 bash 时，输入文件的原始字节另挂在 input/original/。Manifest 只带引用与摘要，
@@ -426,7 +458,7 @@ export interface RuntimeToolDescriptor {
 
 export type RuntimeEventListener = (event: RuntimeEvent) => void
 
-export type RuntimeCancelCause = 'user' | 'system_revoke'
+export type RuntimeCancelCause = 'user' | 'system_revoke' | 'superseded'
 
 export interface AgentRuntimePort {
   /** Optional capability admission gate; negative ports must fail without accepting work. */
@@ -447,6 +479,11 @@ export interface AgentRuntimePort {
    * before — only the recorded cause changes.
    */
   cancel(runId: string, requestedBy: string, cancelCause?: RuntimeCancelCause): Promise<{ accepted: boolean }>
+  /**
+   * 只在这次执行还没有调用过工具时停止（群聊连续提问合并），判断与停止不可分割。`not_running`：还没登记或已结束。
+   * 未实现时视为已调用过工具，不停止。
+   */
+  cancelBeforeToolUse?(runId: string, requestedBy: string): Promise<'cancelled' | 'tool_used' | 'not_running'>
   status(runId: string): RuntimeExecutionSnapshot | undefined
   health(): Promise<RuntimeHealth>
   /** Return the model-facing tools registered by the active DSH deployment. */
@@ -488,4 +525,9 @@ export interface RuntimeModelGatewayPort {
   }>
   /** 读取网页方案 6.2：本 Attempt 联网搜索回复中结构化结果条目的网址。 */
   searchResultUrls?(attemptId: string): ReadonlySet<string>
+}
+
+/** 本次运行能否让模型看图：模型支持图片输入，且装配了 read_image。 */
+export function canReadImages(manifest: Pick<RuntimeManifest, 'model_route' | 'tools'>): boolean {
+  return manifest.model_route?.image_input === true && manifest.tools.some(tool => tool.id === 'read_image')
 }

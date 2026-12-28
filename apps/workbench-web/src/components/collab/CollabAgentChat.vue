@@ -9,6 +9,7 @@ import RunMessageList from '@/components/conversation/RunMessageList.vue'
 import { useContainerPageTitle } from '@/composables/useContainerPageTitle'
 import { useMediaQuery } from '@/composables/useMediaQuery'
 import { useRunActions } from '@/composables/useRunActions'
+import { useSendLock } from '@/composables/useSendLock'
 import { useOpenRecommendedAgent } from '@/composables/useOpenRecommendedAgent'
 import { takeRecommendationPrefill } from '@/utils/recommendation-prefill'
 import { workbenchApi } from '@/api/client'
@@ -176,16 +177,8 @@ const previewArtifact = ref<Artifact | null>(null)
 const previewDocked = useMediaQuery('(min-width: 1280px)', true)
 const previewKey = computed(() => previewArtifact.value ? `${previewArtifact.value.id}@${previewArtifact.value.version}` : null)
 /** 功能规则 2.5：提问卡片的回答作为最近一段会话的下一条消息，走与输入框相同的发送入口。 */
-const answeringQuestions = ref(false)
-
-async function answerQuestions(prompt: string) {
-  if (answeringQuestions.value) return
-  answeringQuestions.value = true
-  try {
-    await submit({ prompt, files: [], workspaceId: '', mentions: [], confirm: () => undefined })
-  } finally {
-    answeringQuestions.value = false
-  }
+function answerQuestions(prompt: string) {
+  return sendOnce(() => submit({ prompt, files: [], workspaceId: '', mentions: [], confirm: () => undefined }))
 }
 
 /** 预览中成果所在的会话：移除那段对话时一并关闭预览。 */
@@ -213,7 +206,7 @@ function segmentLink(segment: AgentConversationSegment) {
 /** 删除在途：一次只删一轮，期间“删除”置灰。 */
 const removing = ref(false)
 /** 发送请求在途：新一轮尚未进入列表，这时不允许删除（否则可能删光正在续写的会话）。 */
-const sending = ref(false)
+const { sending, sendOnce } = useSendLock(() => `agent:${props.agentId}`)
 
 /**
  * 删除一轮（对话删除方案 4.1）：这条消息所在的提问与回答一起删除。删的是这一段最近一轮时，这一段改为显示
@@ -426,7 +419,6 @@ async function submit(payload: { prompt: string; files: File[]; workspaceId: str
   recommendationPrefill.value = ''
   skillPrefill.value = ''
   const references = referencedArtifacts.value.map(item => item.fileId)
-  sending.value = true
   try {
     const skill = selectedSkill.value
     const sessionId = skill ? null : continueSessionId.value
@@ -468,9 +460,14 @@ async function submit(payload: { prompt: string; files: File[]; workspaceId: str
   } catch (cause) {
     if ((cause as { code?: string }).code === 'DATA_POLICY_BLOCKED') await reloadNewest().catch(() => undefined)
     notifyActionFailure('发送消息', `与“${agent.value?.name ?? 'AI 同事'}”的对话`, cause, '检查输入和附件后重试；已有对话内容不会丢失。')
-  } finally {
-    sending.value = false
   }
+}
+
+// 切走再回来时上一次发送仍在途：由原来的页面完成发送，这里在结束后取回新的一轮。
+if (sending.value) {
+  watch(sending, () => {
+    void reloadNewest().then(() => scrollToBottom()).catch(() => undefined)
+  }, { once: true })
 }
 
 watch(() => props.agentId, () => {
@@ -580,7 +577,7 @@ watch(() => latestTask.value?.messages.at(-1)?.content.length, (length, previous
                 @retry="retryRun"
             @retry-knowledge="retryKnowledge"
                 @open-recommended-agent="openRecommendedAgent"
-                :answering-questions="answeringQuestions"
+                :answering-questions="sending"
                 removable-rounds
                 :removing="removing || sending"
                 @answer-questions="answerQuestions"
@@ -601,6 +598,7 @@ watch(() => latestTask.value?.messages.at(-1)?.content.length, (length, previous
             v-if="canSend"
             :key="`${agentId}-${composerKey}`"
             :referenced-artifacts="referencedArtifacts"
+            :submitting="sending"
             :running="running && canOperate"
             :stopping="stopping"
             :placeholder="`发消息给 ${agent?.name ?? 'AI 同事'}`"
@@ -614,7 +612,7 @@ watch(() => latestTask.value?.messages.at(-1)?.content.length, (length, previous
             @pick-my-files="openMyFiles"
             @clear-skill="emit('skill-cleared')"
             @remove-reference="removeReferencedArtifact"
-            @submit="submit"
+            @submit="payload => sendOnce(() => submit(payload))"
             @stop="stopRun"
           >
             <template v-if="showKnowledge" #composer-attachments>

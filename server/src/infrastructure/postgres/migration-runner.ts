@@ -56,6 +56,7 @@ export const renamedMigrations: ReadonlyArray<readonly [string, string]> = [
 const upstreamWorkspaceActivityChecksums: Readonly<Record<string, string>> = {
   '0170_project_task_activity.sql': 'db8ff8b13355bf0a8416f72b76d54c1e6c96b0171c452e294b44d071e1ccf7e6',
   '0171_project_task_progress.sql': 'd89441748af72c75e38c20945c65b651e6d0c26dabe48e896101f861bb1c3910',
+  '0195_group_auto_reply.sql': 'e2ceccbecd1c883605e0b318e9c1323b405ae5d658541ad2b0d1c3a54499108f',
 }
 
 function upgradeWorkspaceActivitySql(version: string, checksum: string, sql: string): string {

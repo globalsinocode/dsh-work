@@ -182,9 +182,9 @@ test('authorization is fail-closed and compiles the effective identity into Runt
   })
   assert.deepEqual(manifest?.data_scopes, [])
   assert.deepEqual(manifest?.skills, [{ id: 'skill-document', version: '1.0.0' }])
-  // 内置工具由平台统一装配：默认工具 + 激活 Skill + 成果质检；联网搜索默认关闭。
+  // 内置工具由平台统一装配：默认工具 + 激活 Skill + 成果质检；联网搜索默认关闭；默认模型没有标注图片理解，不装配 read_image。
   assert.deepEqual(manifest?.tools.map(tool => tool.id), [
-    'read', 'glob', 'grep', 'read_image', 'write', 'edit', 'str_replace_editor', 'todo_write', 'bash', 'activate_skill', 'verify_artifact',
+    'read', 'glob', 'grep', 'write', 'edit', 'str_replace_editor', 'todo_write', 'bash', 'activate_skill', 'verify_artifact',
   ])
   assert.ok(manifest?.tools.every(tool => tool.version === '1.0.0'))
 

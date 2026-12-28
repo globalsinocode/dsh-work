@@ -26,7 +26,8 @@ service_target="gui/${UID}/${label}"
 # launchctl bootout returns before the job has fully left the domain. Bootstrapping during that
 # window fails with "Bootstrap failed: 5: Input/output error" (seen on 2026-11-26 after migrations
 # had already been applied, which leaves the service stopped). Wait for the job to disappear and
-# retry the bootstrap a bounded number of times instead of failing on the first race.
+# retry the bootstrap a bounded number of times instead of failing on the first race. The wait must
+# stay above ExitTimeOut in the launchd template (25), or a slow shutdown leaves the service stopped.
 unload_wait_seconds=${DSH_WORK_LAUNCHD_UNLOAD_WAIT_SECONDS:-30}
 bootstrap_attempts=${DSH_WORK_LAUNCHD_BOOTSTRAP_ATTEMPTS:-5}
 retry_delay_seconds=${DSH_WORK_LAUNCHD_RETRY_DELAY_SECONDS:-2}

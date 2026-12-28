@@ -76,7 +76,7 @@ describe('ErrorReporter', () => {
     const hidden = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
     reporter.reportApiFailure({ status: 503, code: 'EXECUTION_CONTAINER_UNAVAILABLE', traceId, request: { method: 'GET', path: '/runs/run-1/events', elapsedMs: 12 } })
     hidden.mockRestore()
-    reporter.report({ kind: 'stream', message: '运行进度实时流已断开且不再重连', runId: 'run-1', endpoint: { method: 'GET', path: '/runs/run-1/events' } })
+    reporter.report({ kind: 'stream', message: '运行进度实时流断开后未能重连', runId: 'run-1', endpoint: { method: 'GET', path: '/runs/run-1/events' } })
     reporter.reportApiFailure({ networkError: true, request: { method: 'GET', path: '/sessions?q=客户', elapsedMs: 1 } })
     reporter.flush()
     const reports = captured(transport)[0]!.reports

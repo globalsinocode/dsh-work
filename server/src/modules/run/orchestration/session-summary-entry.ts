@@ -99,7 +99,7 @@ export class SessionSummaryEntry {
   }
 
   private async dispatch(run: RunRecord, sessionId: string, request: SummaryRequest) {
-    const prompt = summaryRunPrompt(request)
+    const prompt = summaryRunPrompt(request, this.deps.timezone)
     const route = await this.deps.models.resolveDefaultRoute()
     const runtimePolicy = await this.deps.operations?.getRuntimePolicy(runtimeId)
     const limits = {

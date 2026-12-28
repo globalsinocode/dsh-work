@@ -63,16 +63,3 @@ export interface DingTalkDirectory {
   /** “钉钉集成”页的连接检查：凭据能否换取 access_token。 */
   checkCredentials(): Promise<void>
 }
-
-/** 没有配置钉钉应用时的端口：所有调用明确报告不可用，不降级。 */
-export class UnconfiguredDingTalkDirectory implements DingTalkDirectory {
-  readonly corpId = ''
-  private fail(): never {
-    throw new DingTalkDirectoryError('configuration_invalid', '钉钉应用未配置')
-  }
-  async exchangeAuthCode(): Promise<DingTalkAuthCodeIdentity> { this.fail() }
-  async findUserIdByMobile(): Promise<string> { this.fail() }
-  async getMember(): Promise<DingTalkMemberDetail> { this.fail() }
-  async getDepartmentName(): Promise<string> { this.fail() }
-  async checkCredentials(): Promise<void> { this.fail() }
-}

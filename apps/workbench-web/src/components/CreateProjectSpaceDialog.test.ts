@@ -64,16 +64,29 @@ beforeEach(() => {
 afterEach(() => vi.clearAllMocks())
 
 describe('CreateProjectSpaceDialog', () => {
-  it('没有选择 AI 同事时不能提交并提示', async () => {
+  it('可以不选 AI 同事：传空的 agentIds，而不是省略（GC-S4）', async () => {
+    vi.mocked(workbenchApi.createWorkspace).mockResolvedValue({ id: 'w9', name: '采购协同' } as never)
+    const wrapper = mountDialog()
+    await flushPromises()
+    expect(wrapper.text()).toContain('新建群组')
+    expect(submitButton(wrapper).attributes('disabled')).toBeDefined()
+    await wrapper.get('input[aria-label="群组名称"]').setValue('采购协同')
+    await checkbox(wrapper, '周衡').setValue(true)
+    await submitButton(wrapper).trigger('click')
+    await flushPromises()
+    expect(workbenchApi.createWorkspace).toHaveBeenCalledWith(expect.objectContaining({ agentIds: [], memberUserIds: ['u2'], autoReply: true }))
+  })
+
+  it('群助手自动回复默认开启，可以关掉（GC-S5）', async () => {
+    vi.mocked(workbenchApi.createWorkspace).mockResolvedValue({ id: 'w9', name: '采购协同' } as never)
     const wrapper = mountDialog()
     await flushPromises()
     await wrapper.get('input[aria-label="群组名称"]').setValue('采购协同')
-    expect(submitButton(wrapper).attributes('disabled')).toBeDefined()
-    expect(wrapper.text()).toContain('至少选择一位 AI 同事')
-    expect(wrapper.text()).toContain('新建群组')
-    // 只选同事仍不能提交。
-    await checkbox(wrapper, '周衡').setValue(true)
-    expect(submitButton(wrapper).attributes('disabled')).toBeDefined()
+    expect(wrapper.get('[role="switch"]').attributes('aria-checked')).toBe('true')
+    await wrapper.get('[role="switch"]').trigger('click')
+    await submitButton(wrapper).trigger('click')
+    await flushPromises()
+    expect(workbenchApi.createWorkspace).toHaveBeenCalledWith(expect.objectContaining({ autoReply: false }))
   })
 
   it('只有一位 AI 同事时默认选中', async () => {
@@ -144,7 +157,7 @@ describe('CreateProjectSpaceDialog', () => {
     await submitButton(wrapper).trigger('click')
     await flushPromises()
     expect(workbenchApi.previewNewSpaceDisclosureImpact).not.toHaveBeenCalled()
-    expect(workbenchApi.createWorkspace).toHaveBeenCalledWith({ name: '采购协同', description: '跟进采购', agentIds: ['a2'] })
+    expect(workbenchApi.createWorkspace).toHaveBeenCalledWith({ name: '采购协同', description: '跟进采购', agentIds: ['a2'], autoReply: true })
     expect(wrapper.emitted('created')?.[0]).toEqual([created])
     expect(wrapper.emitted('update:modelValue')?.[0]).toEqual([false])
   })
@@ -160,7 +173,7 @@ describe('CreateProjectSpaceDialog', () => {
     await flushPromises()
     expect(workbenchApi.previewNewSpaceDisclosureImpact).not.toHaveBeenCalled()
     expect(confirm).not.toHaveBeenCalled()
-    expect(workbenchApi.createWorkspace).toHaveBeenCalledWith({ name: '采购协同', description: '团队共享的对话、文件与成果协作空间。', agentIds: ['a1'], memberUserIds: ['u2'] })
+    expect(workbenchApi.createWorkspace).toHaveBeenCalledWith({ name: '采购协同', description: '团队共享的对话、文件与成果协作空间。', agentIds: ['a1'], memberUserIds: ['u2'], autoReply: true })
   })
 
   it('同事加载失败不影响只选 AI 同事创建', async () => {

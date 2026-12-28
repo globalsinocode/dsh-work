@@ -9,6 +9,8 @@ import { join } from 'node:path'
  * (`manifest.json`, `sessions/`, the approval log) stay.
  */
 export const FAILED_WORKSPACE_RETENTION_MS = 3 * 24 * 60 * 60 * 1000
+/** Images DSH stored for `read_image` during the Attempt (`imagesHome` in the Attempt patch); kept and removed with the workspace. */
+export const ATTEMPT_IMAGES_DIRECTORY = 'images'
 const END_MARKER = 'attempt-end.json'
 
 interface AttemptEnd { status: string; endedAt: string }
@@ -22,9 +24,15 @@ export async function retireAttemptWorkspace(
 ) {
   const end: AttemptEnd = { status, endedAt: now.toISOString() }
   await writeFile(join(attemptDirectory, END_MARKER), `${JSON.stringify(end)}\n`)
-  if (status !== 'failed') await rm(join(attemptDirectory, 'workspace'), { recursive: true, force: true })
+  if (status !== 'failed') await removeAttemptFiles(attemptDirectory)
   // 提示词增强不在 DSH sessions/ 中保留正文；保留 manifest 与 attempt-end 供审计。
   if (options.removeSessions) await rm(join(attemptDirectory, 'sessions'), { recursive: true, force: true })
+}
+
+/** Images go first: the sweep finds leftovers by `workspace/`, so an interrupted removal is retried. */
+async function removeAttemptFiles(attemptDirectory: string) {
+  await rm(join(attemptDirectory, ATTEMPT_IMAGES_DIRECTORY), { recursive: true, force: true })
+  await rm(join(attemptDirectory, 'workspace'), { recursive: true, force: true })
 }
 
 /**
@@ -53,7 +61,7 @@ export async function sweepAttemptWorkspaces(runtimeRoot: string, options: {
         const endedAt = end ? Date.parse(end.endedAt) : (await lstat(attempt)).mtimeMs
         const keep = end?.status === 'failed' || !end ? now - endedAt < retention : false
         if (keep) continue
-        await rm(workspace, { recursive: true, force: true })
+        await removeAttemptFiles(attempt)
         removed += 1
       }
     }

@@ -171,7 +171,7 @@ export class PostgresControlledMemoryService {
 
   /** A DSH tool can only stage text. It cannot grant scope, publish memory or set retention. */
   async proposeFromAttempt(input: { kind: MemoryKind; title: string; content: string }, manifest: RuntimeManifest, signal: AbortSignal): Promise<{
-    proposalId: string; status: 'pending_admin_review' | 'trial_only'
+    proposalId: string; status: 'pending_admin_review' | 'trial_only'; message: string
   }> {
     signal.throwIfAborted()
     const title = input.title.trim()
@@ -187,6 +187,7 @@ export class PostgresControlledMemoryService {
       return {
         proposalId: `trial-memory-proposal-${createHash('sha256').update(`${manifest.attempt_id}\n${input.kind}\n${title}\n${content}`).digest('hex').slice(0, 32)}`,
         status: 'trial_only',
+        message: '发布验证中不保存经验申请，本次没有保存任何内容。请在回答中说明没有保存、正式使用时才会提交申请，不要说已保存或已记住。',
       }
     }
     const [source] = await this.database<{
@@ -232,7 +233,8 @@ export class PostgresControlledMemoryService {
     if (!created && (!existing || existing.status !== 'proposed' || existing.expiresAt.getTime() <= Date.now())) {
       throw new RequestError(409, 'MEMORY_PROPOSAL_CONFLICT', '相同记忆提案已提交或已过期')
     }
-    return { proposalId: (created ?? existing)!.id, status: 'pending_admin_review' }
+    return { proposalId: (created ?? existing)!.id, status: 'pending_admin_review',
+      message: '经验申请已提交，管理员审核通过后才生效。请在回答中如实说明，不要说已保存或已记住。' }
   }
 
   async listOwnProposals(userId: string, attemptId: string): Promise<AgentMemoryProposal[]> {

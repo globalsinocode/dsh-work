@@ -10,6 +10,7 @@ vi.mock('@/api/client', () => ({
     listWorkspaceAgentCandidates: vi.fn(),
     listMemberCandidates: vi.fn(),
     previewMemberDisclosureImpact: vi.fn(),
+    previewKnowledgePause: vi.fn(),
     addWorkspaceAgentMember: vi.fn(),
     addWorkspaceMember: vi.fn(),
   },
@@ -49,6 +50,7 @@ beforeEach(() => {
     nextCursor: null,
   })
   vi.mocked(workbenchApi.previewMemberDisclosureImpact).mockResolvedValue([])
+  vi.mocked(workbenchApi.previewKnowledgePause).mockResolvedValue({ names: [] })
   vi.mocked(workbenchApi.addWorkspaceAgentMember).mockResolvedValue({} as never)
   vi.mocked(workbenchApi.addWorkspaceMember).mockResolvedValue({} as never)
 })
@@ -84,6 +86,30 @@ describe('AddGroupMembersDialog', () => {
     expect(workbenchApi.previewMemberDisclosureImpact).not.toHaveBeenCalled()
     expect(confirm).not.toHaveBeenCalled()
     expect(workbenchApi.addWorkspaceMember).toHaveBeenCalled()
+  })
+
+  it('选中同事后列出加入会暂停检索的知识库，仍可继续添加；查不到时不妨碍添加（GC-S4）', async () => {
+    let answer: (names: string[]) => void = () => {}
+    vi.mocked(workbenchApi.previewKnowledgePause)
+      .mockReturnValueOnce(new Promise(resolve => { answer = names => resolve({ names }) }))
+      .mockRejectedValueOnce(new Error('暂不可用'))
+    const wrapper = mountDialog()
+    await flushPromises()
+    const notice = () => wrapper.find('[data-testid="knowledge-pause-notice"]')
+    await checkbox(wrapper, '库存助手').setValue(true)
+    expect(workbenchApi.previewKnowledgePause).not.toHaveBeenCalled()
+    await checkbox(wrapper, '赵宁').setValue(true)
+    expect(workbenchApi.previewKnowledgePause).toHaveBeenCalledWith('ws-1', ['u3'])
+    expect(addButton(wrapper).attributes('disabled'), '结果出来前不能确认').toBeDefined()
+    answer(['行政办公指南', '采购制度'])
+    await flushPromises()
+    expect(notice().text()).toBe('「行政办公指南」「采购制度」因部分成员无权访问，加入后将暂停检索')
+    expect(addButton(wrapper).attributes('disabled')).toBeUndefined()
+
+    await checkbox(wrapper, '周衡').setValue(true)
+    await flushPromises()
+    expect(notice().exists()).toBe(false)
+    expect(addButton(wrapper).attributes('disabled')).toBeUndefined()
   })
 
   it('部分失败时列出未加入的成员并保留其选择', async () => {

@@ -39,7 +39,7 @@ test('administrator creates an Agent from the first step without a dialog, then 
   await page.getByRole('button', { name: '下一步：能力' }).click()
   await expect(page).toHaveURL(/section=capabilities$/)
   const capabilities = page.getByRole('region', { name: '能力' })
-  await expect(capabilities.getByRole('tab')).toHaveText([/Skill\s*0/, /MCP 连接\s*0/, /高级配置/])
+  await expect(capabilities.getByRole('tab')).toHaveText([/Skill\s*0/, /MCP 连接\s*0/, /高级配置/, /模型/])
   // 新建 Agent 的能力开关默认全部开启。
   await capabilities.getByRole('tab', { name: /高级配置/ }).click()
   for (const toggle of await capabilities.getByRole('switch').all()) await expect(toggle).toBeChecked()

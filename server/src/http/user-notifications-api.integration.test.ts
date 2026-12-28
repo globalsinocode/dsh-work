@@ -264,6 +264,11 @@ test('NC-04 项目 Agent 任务的定时执行被暂停或停止时通知跟进�
 
   // 连续失败达到上限：定时执行自动暂停。
   const failing = await createTask('每日舆情汇总')
+  // 被服务停止打断的不是任务自身的失败，不计入。
+  for (let index = 0; index < SCHEDULE_FAILURE_LIMIT; index++) {
+    await projects.noteTaskRunTerminal(failing.sessionId, 'failed', { id: `run-shutdown-${index}`, requestedBy: ws.owner, errorCode: 'SERVICE_SHUTDOWN' })
+  }
+  assert.equal((await notifications(ws.owner)).filter(item => item.kind === 'task_schedule_stopped').length, 0)
   for (let index = 0; index < SCHEDULE_FAILURE_LIMIT; index++) await projects.noteTaskRunTerminal(failing.sessionId, 'failed')
   const [paused] = (await notifications(ws.owner)).filter(item => item.kind === 'task_schedule_stopped')
   assert.equal(paused?.objectName, '每日舆情汇总')

@@ -21,4 +21,6 @@ if [[ -r "${deploy_root}/active-release" ]]; then
   fi
 fi
 
+# A rollback is usually urgent: do not wait for running tasks unless asked to.
+export DSH_WORK_RELEASE_DRAIN_SECONDS=${DSH_WORK_RELEASE_DRAIN_SECONDS:-0}
 exec "${script_directory}/release.sh" "${version}" "${deploy_root}"

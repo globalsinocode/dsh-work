@@ -25,10 +25,13 @@ const categoryCounts = computed(() => {
 const categoryCount = (category: string) => category === '全部' ? contentStore.skills.length : categoryCounts.value.get(category) ?? 0
 
 /**
- * “创建 Skill”入口（功能规则 5.6）：员工可用的 AI 同事中第一个开启“可创建 Skill”的；
- * 没有时不显示。AI 同事列表读取失败只是不显示入口，不影响 Skill 列表。
+ * “创建 Skill”入口（功能规则 5.6）：员工可用的 AI 同事中第一个开启“可创建 Skill”的，
+ * 优先不会再推荐别人的专门同事；没有时不显示。AI 同事列表读取失败只是不显示入口，不影响 Skill 列表。
  */
-const skillCreator = computed(() => contentStore.agents.find(agent => agent.canCreateSkills))
+const skillCreator = computed(() => {
+  const creators = contentStore.agents.filter(agent => agent.canCreateSkills)
+  return creators.find(agent => !agent.canRecommendAgents) ?? creators[0]
+})
 const openAgentChat = useOpenAgentChat()
 
 function createSkill() {

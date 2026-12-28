@@ -245,18 +245,6 @@ function normalizeHeaderOrigin(value: string) {
   }
 }
 
-/**
- * A top-level GET navigation carries no Origin header, so it cannot be checked like a
- * POST. Browsers label it with Sec-Fetch-Site; reject navigations started by another
- * site. Same-origin links, typed URLs and non-browser clients are unaffected.
- */
-export function rejectCrossSiteNavigation(request: IncomingMessage) {
-  const site = request.headers['sec-fetch-site']
-  if ((Array.isArray(site) ? site : [site]).some(value => value?.trim().toLowerCase() === 'cross-site')) {
-    throw new IdentityAccessError(403, 'csrf_check_failed', '请求来源校验失败')
-  }
-}
-
 function isUnsafeMethod(method: string | undefined) {
   return !['GET', 'HEAD', 'OPTIONS'].includes(method ?? 'GET')
 }

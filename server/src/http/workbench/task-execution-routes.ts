@@ -5,6 +5,7 @@ import type { RunOrchestrationService } from '../../modules/run/run-orchestratio
 import type { JsonObject } from '../../modules/run/run-types.ts'
 import type { PostgresTaskQueryService } from '../../modules/run/postgres-task-query-service.ts'
 import type { TaskRepository } from '../../modules/task/task-repository.ts'
+import { RECONCILED_RECEIPT_KEY } from '../../modules/task/task-types.ts'
 import type { TaskBudgetInput } from '../../modules/task/task-budget-types.ts'
 import { envelope, httpResult, readJsonBody, requireRequestIdentity, requestTerminal, sessionAuthorizationContext, type Router } from '../router.ts'
 
@@ -111,7 +112,7 @@ export function registerTaskOperationAdminRoutes(
       tenantId,
       operationId: operation.id,
       status: body.status,
-      receipt: JSON.parse(JSON.stringify(body.receipt)) as JsonObject,
+      receipt: { ...JSON.parse(JSON.stringify(body.receipt)) as JsonObject, [RECONCILED_RECEIPT_KEY]: true },
       errorCode: typeof body.errorCode === 'string' ? body.errorCode : undefined,
     })
     return envelope('admin', resolved, 'postgres')

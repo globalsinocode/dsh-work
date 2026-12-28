@@ -37,7 +37,7 @@ import { buildRuntimeSnapshot, type RuntimeAgentSnapshot, type RuntimeSnapshotRu
 import { normalizeVisibility, replaceVisibility } from '../authorization/resource-visibility.ts'
 
 export { AGENT_APPROVAL_MODE, type RuntimeAgentSnapshot } from './agent-runtime-snapshot.ts'
-export { DEFAULT_WORKBENCH_AGENT_ID, PROJECT_PLANNER_AGENT_ID, type WorkbenchAgentDefinition, type WorkspaceAgentCandidate } from './agent-workbench-directory.ts'
+export { DEFAULT_WORKBENCH_AGENT_ID, GROUP_ASSISTANT_AGENT_ID, type WorkbenchAgentDefinition, type WorkspaceAgentCandidate } from './agent-workbench-directory.ts'
 export { splitSkillReferences } from './agent-rows.ts'
 
 export interface AgentJoinedWorkspaceRecord {

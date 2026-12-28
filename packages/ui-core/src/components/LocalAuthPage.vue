@@ -186,7 +186,7 @@ onMounted(() => void initialize())
 
 <style scoped>
 :global(body:has(.local-auth-page)) { min-width: 320px; }
-.local-auth-page { min-height: 100dvh; display: grid; place-items: center; padding: 24px; background: var(--dsh-color-canvas); }
+.local-auth-page { min-height: 100vh; min-height: 100dvh; display: grid; place-items: center; padding: 24px; background: var(--dsh-color-canvas); }
 .local-auth-layout { width: 100%; max-width: 440px; }
 .local-auth-card { display: grid; gap: 20px; width: 100%; padding: 32px; background: var(--dsh-color-panel); border: 1px solid var(--dsh-color-border); border-radius: var(--dsh-radius-lg); box-shadow: var(--dsh-shadow-panel); }
 .local-auth-logo { margin-bottom: 12px; }

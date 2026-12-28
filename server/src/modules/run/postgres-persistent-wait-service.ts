@@ -11,6 +11,7 @@ import type { RuntimeManifest, RuntimeResumeCheckpointContext } from '../runtime
 import type { JsonObject, RunRecord } from './run-types.ts'
 import { PostgresRunRepository } from './postgres-run-repository.ts'
 import { RequestError, notFound, stateConflict } from '../../domain/request-errors.ts'
+import { lockWorkspaceForRunNotification, recordAgentRunNotification } from '../notification/user-notification-writer.ts'
 
 
 export type ApprovalDecision = 'approved' | 'rejected'
@@ -258,6 +259,7 @@ export class PostgresPersistentWaitService {
       // All PF-04 resolution paths serialize on the Run first. Keep that lock
       // order here before touching Attempt or approval rows to avoid a cycle
       // with reject/expire/cancel and resumed-Attempt creation.
+      await lockWorkspaceForRunNotification(transaction, input.runId)
       const [run] = await transaction<{ status: string; currentAttemptId: string | null }[]>`
         select status, current_attempt_id as "currentAttemptId" from runs
          where tenant_id = ${tenantId} and id = ${input.runId} for update
@@ -289,6 +291,7 @@ export class PostgresPersistentWaitService {
         update run_approval_requests set status = 'pending'
          where tenant_id = ${tenantId} and id = ${input.approvalId} and status = 'preparing'
       `
+      await recordAgentRunNotification(transaction, input.runId, { kind: 'agent_waiting', waitKey: input.approvalId })
       return true
     })
   }
@@ -524,6 +527,7 @@ export class PostgresPersistentWaitService {
     `
     if (!target) return
     await this.database.begin(async (transaction) => {
+      await lockWorkspaceForRunNotification(transaction, target.runId)
       const [run] = await transaction<{ status: string; currentAttemptId: string | null }[]>`
         select status, current_attempt_id as "currentAttemptId" from runs
          where tenant_id = ${tenantId} and id = ${target.runId} for update
@@ -550,12 +554,14 @@ export class PostgresPersistentWaitService {
         '动作审批已过期，任务未继续执行',
         { error_code: 'APPROVAL_EXPIRED', approval_id: approvalId },
       )
+      await recordAgentRunNotification(transaction, approval.runId, { kind: 'agent_run_failed' })
       return { runId: approval.runId, attemptId: approval.sourceAttemptId }
     })
   }
 
   private async reject(current: ApprovalRow, input: { actor: string; resolutionKey: string; comment?: string }): Promise<PersistentApprovalRecord> {
     const rejected = await this.database.begin(async (transaction) => {
+      await lockWorkspaceForRunNotification(transaction, current.runId)
       await transaction`select id from runs where tenant_id = ${tenantId} and id = ${current.runId} for update`
       const [approval] = await transaction<{ status: string }[]>`
         select status from run_approval_requests where tenant_id = ${tenantId} and id = ${current.id} for update
@@ -580,6 +586,7 @@ export class PostgresPersistentWaitService {
         '动作审批已被拒绝，任务未继续执行',
         { error_code: 'APPROVAL_REJECTED', approval_id: current.id, resolved_by: input.actor },
       )
+      await recordAgentRunNotification(transaction, current.runId, { kind: 'agent_run_failed' })
       return true
     })
     if (rejected) return (await this.get(current.id))!

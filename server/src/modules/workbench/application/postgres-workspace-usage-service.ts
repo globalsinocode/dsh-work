@@ -59,7 +59,7 @@ interface UsageDayRow {
  *
  * 只读聚合面：空间成员可读，读取轨（归档空间仍可读），个人空间 422，
  * 非成员与不存在空间不可枚举。数据源是 `model_usage_events`（每次 attempt 的对话一行、联网搜索另一行，
- * 由 DSH 上报或平台估算），严格按该空间会话所属 Run 过滤；不展示金额、币种、
+ * 由 DSH 上报或平台估算），严格按该空间会话所属 Run（以及群助手自动回复的执行）过滤；不展示金额、币种、
  * provider/model 或员工身份（最小必要面）。
  *
  * 授权每次都从数据库重新解析（`resolveReadableWorkspace` + `requireTeamRole`），
@@ -100,16 +100,21 @@ export class PostgresWorkspaceUsageService {
     // 这里只统计 success/failed，保证 callCount === successCount + failedCount 恒成立、
     // estimatedCount ⊆ callCount；将来真出现第三个状态时也不会出现「总数与分项对不上」。
     const rows = await this.database<UsageDayRow[]>`
-      with workspace_usage_events as (
+      with workspace_runs as (
+        select r.id from sessions s
+          join runs r on r.tenant_id = s.tenant_id and r.session_id = s.id
+         where s.tenant_id = ${tenantId} and s.workspace_id = ${workspaceId}
+        union all
+        -- 群助手自动回复的执行没有会话，按所在的群计入（GC-S5）。
+        select run_id from group_auto_replies
+         where tenant_id = ${tenantId} and workspace_id = ${workspaceId} and run_id is not null
+      ),
+      workspace_usage_events as (
         select mu.attempt_id, mu.occurred_at, mu.input_tokens, mu.output_tokens, mu.status, mu.estimated
-          from sessions s
-          join runs r
-            on r.tenant_id = s.tenant_id and r.session_id = s.id
+          from workspace_runs r
           join model_usage_events mu
-            on mu.tenant_id = r.tenant_id and mu.run_id = r.id
-         where s.tenant_id = ${tenantId}
-           and s.workspace_id = ${workspaceId}
-           and mu.status in ('success', 'failed')
+            on mu.tenant_id = ${tenantId} and mu.run_id = r.id
+         where mu.status in ('success', 'failed')
            and mu.occurred_at >= current_date - make_interval(days => ${rangeDays - 1})
            and mu.occurred_at < current_date + interval '1 day'
       ),

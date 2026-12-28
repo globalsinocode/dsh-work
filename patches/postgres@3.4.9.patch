@@ -1,0 +1,207 @@
+diff --git a/src/connection.js b/src/connection.js
+index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..fd2d67b9f1f380db6284edc64b4cddce088986ba 100644
+--- a/src/connection.js
++++ b/src/connection.js
+@@ -118,6 +118,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+     execute,
+     cancel,
+     end,
++    release,
+     count: 0,
+     id
+   }
+@@ -252,6 +253,11 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+   }
+ 
+   function nextWrite(fn) {
++    // dsh-work: nothing may be written once the session is gone; closed() has settled its queries
++    if (!socket) {
++      chunk = nextWriteTimer = null
++      return true
++    }
+     const x = socket.write(chunk, fn)
+     nextWriteTimer !== null && clearImmediate(nextWriteTimer)
+     chunk = nextWriteTimer = null
+@@ -419,6 +425,17 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+     )
+   }
+ 
++  // dsh-work: end() only takes note while the connection is reserved (max_lifetime, or the pool is
++  // closing), so it has to be finished on release. A statement in flight ends it in ReadyForQuery.
++  function release() {
++    if (!ending)
++      return false
++
++    onend(connection)
++    !initial && !query && sent.length === 0 && terminate()
++    return true
++  }
++
+   function terminate() {
+     terminated = true
+     if (stream || query || initial || sent.length)
+@@ -438,6 +455,8 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+     remaining = 0
+     incomings = null
+     clearImmediate(nextWriteTimer)
++    // dsh-work: unsent bytes and a FATAL belong to the ended session, not to the next one
++    chunk = nextWriteTimer = errorResponse = null
+     socket.removeListener('data', data)
+     socket.removeListener('connect', connected)
+     idleTimer.cancel()
+@@ -447,14 +466,29 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+     socket.removeAllListeners()
+     socket = null
+ 
+-    if (initial)
++    if (initial) {
++      // dsh-work: only the driver's own type query can be in flight here
++      query && queryError(query, Errors.connection('CONNECTION_CLOSED', options, socket))
++      resetQuery()
+       return reconnect()
++    }
+ 
+-    !hadError && (query || sent.length) && error(Errors.connection('CONNECTION_CLOSED', options, socket))
++    // dsh-work: also after a socket error; a ROLLBACK sent between 'error' and 'close' is still queued
++    if (query || sent.length)
++      error(Errors.connection('CONNECTION_CLOSED', options, socket))
++    resetQuery()
+     closedTime = performance.now()
+     hadError && options.shared.retries++
+     delay = (typeof backoff === 'function' ? backoff(options.shared.retries) : backoff) * 1000
+     onclose(connection, Errors.connection('CONNECTION_CLOSED', options, socket))
++    // dsh-work: end() waits for the in-flight query; it died with the session
++    ended && !initial && terminate()
++  }
++
++  function resetQuery() {
++    query = results = null
++    result = new Result()
++    rows = 0
+   }
+ 
+   /* Handlers */
+@@ -561,7 +595,9 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+ 
+       if (needsTypes) {
+         initial.reserve && (initial = null)
+-        return fetchArrayTypes()
++        // dsh-work: nobody awaits this; a failure must not surface as an unhandled rejection.
++        // On a live connection arrays would stay unparsed, so drop it and let the pool reconnect.
++        return fetchArrayTypes().catch(() => { socket && socket.destroy() })
+       }
+ 
+       initial && !initial.reserve && execute(initial)
+diff --git a/src/index.js b/src/index.js
+index c7fba3dace20173f4cb13f3f138bb6d213b43683..91f0a42ef6c7e2185a52ebb0b14ec3993d360563 100644
+--- a/src/index.js
++++ b/src/index.js
+@@ -205,26 +205,42 @@ function Postgres(a, b) {
+     const c = open.length
+       ? open.shift()
+       : await new Promise((resolve, reject) => {
+-        const query = { reserve: resolve, reject }
++        // dsh-work: a rejected waiter must leave the queue, or a later connection is handed to it and lost
++        const query = { reserve: resolve, reject: e => (queries.remove(query), reject(e)) }
+         queries.push(query)
+         closed.length && connect(closed.shift(), query)
+       })
+ 
++    let closedError = null
++
+     move(c, reserved)
+     c.reserved = () => queue.length
+       ? c.execute(queue.shift())
+       : move(c, reserved)
+     c.reserved.release = true
++    // dsh-work: the reservation ends with its session. Later statements must not reach the
++    // session this connection opens next, and release() must not mark it as open.
++    c.reserved.closed = e => {
++      closedError = e
++      while (queue.length)
++        queue.shift().reject(e)
++    }
+ 
+     const sql = Sql(handler)
+     sql.release = () => {
++      if (closedError)
++        return
++      // dsh-work: from here on the connection belongs to the pool, or is being finished
++      closedError = Errors.generic('CONNECTION_RELEASED', 'a reserved connection cannot be used after release()')
+       c.reserved = null
+-      onopen(c)
++      c.release() || onopen(c)
+     }
+ 
+     return sql
+ 
+     function handler(q) {
++      if (closedError)
++        return q.reject(closedError)
+       c.queue === full
+         ? queue.push(q)
+         : c.execute(q) || move(c, full)
+@@ -237,12 +253,21 @@ function Postgres(a, b) {
+     let savepoints = 0
+       , connection
+       , prepare = null
++      , closedError = null
+ 
+     try {
+       await sql.unsafe('begin ' + options.replace(/[^a-z ]/ig, ''), [], { onexecute }).execute()
+       return await Promise.race([
+         scope(connection, fn),
+-        new Promise((_, reject) => connection.onclose = reject)
++        // dsh-work: the transaction ends with its session, but the callback keeps running. Its later
++        // statements (including scope's own ROLLBACK) must reject instead of being written to the
++        // dead socket or run outside the transaction on the session the pool opens next.
++        new Promise((_, reject) => connection.onclose = e => {
++          closedError = e
++          while (queries.length)
++            queries.shift().reject(e)
++          reject(e)
++        })
+       ])
+     } catch (error) {
+       throw error
+@@ -290,6 +315,8 @@ function Postgres(a, b) {
+ 
+       function handler(q) {
+         q.catch(e => uncaughtError || (uncaughtError = e))
++        if (closedError)
++          return q.reject(closedError)
+         c.queue === full
+           ? queries.push(q)
+           : c.execute(q) || move(c, full)
+@@ -383,6 +410,13 @@ function Postgres(a, b) {
+ 
+   async function destroy(resolve) {
+     await Promise.all(connections.map(c => c.terminate()))
++    // dsh-work: a peer that never answers does not close the socket either, so transactions and
++    // reservations (with the statements they still queue) must end here, not in onclose()
++    const destroyed = Errors.connection('CONNECTION_DESTROYED', options)
++    connections.forEach(c => {
++      c.reserved && c.reserved.closed && c.reserved.closed(destroyed)
++      c.onclose && (c.onclose(destroyed), c.onclose = null)
++    })
+     while (queries.length)
+       queries.shift().reject(Errors.connection('CONNECTION_DESTROYED', options))
+     resolve()
+@@ -420,10 +454,16 @@ function Postgres(a, b) {
+ 
+   function onclose(c, e) {
+     move(c, closed)
++    c.reserved && c.reserved.closed && c.reserved.closed(e)
+     c.reserved = null
+     c.onclose && (c.onclose(e), c.onclose = null)
+     options.onclose && options.onclose(c.id)
+-    queries.length && connect(c, queries.shift())
++    if (queries.length) {
++      const query = queries.shift()
++      // dsh-work: reserve() waiters are served by onopen from the queue; connecting only triggers it
++      query.reserve && queries.push(query)
++      connect(c, query)
++    }
+   }
+ }
+ 

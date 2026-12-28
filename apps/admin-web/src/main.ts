@@ -1,3 +1,4 @@
+import '@dsh-work/ui-core/legacy-browser'
 import { createApp } from 'vue'
 // Element Plus 组件按需引入（见 vite.config.ts）；样式整体引入并排在设计令牌与 base.css 之前，覆盖顺序不变。
 import 'element-plus/dist/index.css'

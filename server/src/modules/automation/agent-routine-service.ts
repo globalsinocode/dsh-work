@@ -595,6 +595,11 @@ export class AgentRoutineService {
          and not exists (
            select 1 from agent_routine_executions x
             where x.tenant_id = e.tenant_id and x.retry_of_execution_id = e.id)
+         -- 事件各自独立，后来的成功不能代替它；只有定时触发适用。
+         and (e.kind <> 'scheduled' or not exists (
+           select 1 from agent_routine_executions x join runs xr on xr.tenant_id = x.tenant_id and xr.id = x.run_id
+            where x.tenant_id = e.tenant_id and x.routine_id = e.routine_id
+              and x.created_at > e.created_at and xr.status = 'succeeded'))
        order by e.created_at asc
     `
     let retried = 0

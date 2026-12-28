@@ -7,11 +7,13 @@ import { createThrowawayDatabase, type ThrowawayDatabase } from './test-database
 import { PostgresPersistentWaitService } from '../../modules/run/postgres-persistent-wait-service.ts'
 import { PostgresRunRepository } from '../../modules/run/postgres-run-repository.ts'
 import { PostgresTaskRepository } from '../../modules/task/postgres-task-repository.ts'
+import { platformRulesSha256 } from '../../domain/agent-global-rules.ts'
 import { compileRuntimeManifest } from '../../modules/runtime/manifest-compiler.ts'
 import { canonicalJson } from '../../modules/runtime/canonical-json.ts'
 import type { RuntimeManifest } from '../../modules/runtime/runtime-types.ts'
 import type { JsonObject, RunRecord } from '../../modules/run/run-types.ts'
 
+const globalRules = [{ id: 'agent-rule-1', content: '对外文字用公司全称。' }]
 const tenantId = 'tenant-dsh-work'
 let database: DatabaseClient
 let throwaway: ThrowawayDatabase
@@ -75,6 +77,8 @@ test('PF-04 approval releases the source Attempt and resumes exactly once with a
   assert.equal(enqueued[0]?.manifest.resume?.checkpoint_digest, wait.checkpointDigest)
   assert.equal(enqueued[0]?.manifest.resume?.parameter_digest, requested.parameterDigest)
   assert.deepEqual(enqueued[0]?.manifest.resume?.checkpoint_context, requested.checkpointState)
+  assert.ok(fixture.manifest.platform_rules)
+  assert.deepEqual(enqueued[0]?.manifest.platform_rules, fixture.manifest.platform_rules, '恢复执行沿用原来的全局规则')
   assert.equal((await runs.getRun(tenantId, fixture.run.id))?.status, 'queued')
   await assert.rejects(
     rejectLoadedApproval.call(service, staleRejectView, {
@@ -272,27 +276,144 @@ test('PF-04 rejection, expiry, cancellation and restart reconciliation converge 
   }
 })
 
-async function runningFixture(label: string) {
+test('GC-S2 群聊审批：每次等待各通知发起人一次；被拒绝或过期时通知原提问者与发起人', async () => {
+  const group = await groupFixture('group-approval')
+  const fixture = await runningFixture('group-approval', group)
+  const enqueued: RuntimeManifest[] = []
+  const service = new PostgresPersistentWaitService(database, runs, {
+    reauthorize: async () => undefined,
+    enqueue: (_run, manifest) => { enqueued.push(manifest) },
+  }, 'test-runtime-1')
+  const waitOn = async (manifest: RuntimeManifest, marker: string) => {
+    const wait = await service.decidePermission(manifest, permission('erp.update', marker))
+    if (typeof wait === 'string') throw new Error('expected durable wait')
+    const activation = { approvalId: wait.approvalId, runId: fixture.run.id, attemptId: manifest.attempt_id }
+    assert.equal(await service.activateWaiting(activation), true)
+    assert.equal(await service.activateWaiting(activation), true, '重复激活不重复登记')
+    return wait.approvalId
+  }
+  const first = await waitOn(fixture.manifest, 'first')
+  assert.deepEqual(await group.notified(fixture.run.id), [`${group.requester}:agent_waiting`])
+
+  const approved = await service.resolve({ approvalId: first, decision: 'approved', actor: group.requester, resolutionKey: randomUUID() })
+  await runs.transitionAttempt(tenantId, approved.resumedAttemptId!, 'running')
+  await runs.transitionRun(tenantId, fixture.run.id, 'running')
+  const second = await waitOn(enqueued[0]!, 'second')
+  assert.deepEqual(await group.notified(fixture.run.id), [`${group.requester}:agent_waiting`, `${group.requester}:agent_waiting`])
+
+  await service.resolve({ approvalId: second, decision: 'rejected', actor: group.requester, resolutionKey: randomUUID() })
+  assert.deepEqual(await group.notified(fixture.run.id), [
+    `${group.requester}:agent_run_failed`, `${group.requester}:agent_waiting`, `${group.requester}:agent_waiting`,
+    `${group.asker}:agent_run_failed`,
+  ])
+
+  const expiring = await runningFixture('group-expiry', group)
+  const wait = await service.decidePermission(expiring.manifest, permission('erp.update', 'expiry'))
+  if (typeof wait === 'string') throw new Error('expected durable wait')
+  await service.activateWaiting({ approvalId: wait.approvalId, runId: expiring.run.id, attemptId: expiring.manifest.attempt_id })
+  await database`
+    update run_approval_requests set expires_at = now() - interval '1 second'
+     where tenant_id = ${tenantId} and id = ${wait.approvalId}
+  `
+  await service.expireDue()
+  assert.deepEqual(await group.notified(expiring.run.id), [
+    `${group.requester}:agent_run_failed`, `${group.requester}:agent_waiting`, `${group.asker}:agent_run_failed`,
+  ])
+})
+
+test('GC-S2 群聊执行被服务重启中断：通知失败，正在超时终止的也通知；员工已请求停止的不通知', async () => {
+  const group = await groupFixture('group-restart')
+  const interrupted = await runningFixture('group-restart', group)
+  const requestStop = async (fixture: Awaited<ReturnType<typeof runningFixture>>, metadata: Record<string, string>) => {
+    const attemptId = fixture.manifest.attempt_id
+    await runs.appendEvent({
+      id: `event-${randomUUID()}`, tenantId, runId: fixture.run.id, attemptId, sequence: 1,
+      eventType: 'run.cancel_requested', displayMessage: '正在取消', safeMetadata: metadata, traceId: 'trace-stop', occurredAt: new Date().toISOString(),
+    })
+    await runs.transitionRun(tenantId, fixture.run.id, 'cancel_requested')
+  }
+  const stopping = await runningFixture('group-stopping', group)
+  await requestStop(stopping, { cause: 'user' })
+  const timingOut = await runningFixture('group-timing-out', group)
+  await requestStop(timingOut, { reason: 'timeout' })
+  // Attempt 已失败、Run 还没收尾时重启：一条照常通知，一条在员工请求停止之后。
+  const unsettled = await runningFixture('group-unsettled', group)
+  await runs.transitionAttempt(tenantId, unsettled.manifest.attempt_id, 'failed', 'RUNTIME_EXECUTION_FAILED')
+  const stoppedLate = await runningFixture('group-stopped-late', group)
+  await requestStop(stoppedLate, { cause: 'user' })
+  await runs.transitionAttempt(tenantId, stoppedLate.manifest.attempt_id, 'failed', 'RUNTIME_EXECUTION_FAILED')
+  const timedOut = await runningFixture('group-timed-out', group)
+  await requestStop(timedOut, { reason: 'timeout' })
+  await runs.transitionAttempt(tenantId, timedOut.manifest.attempt_id, 'failed', 'RUN_TIMEOUT')
+  // 已受理、还没建立 Attempt。
+  const undispatched = await runs.createRun({
+    tenantId, sessionId: group.sessionId, requestedBy: group.requester, idempotencyKey: `undispatched-${randomUUID()}`,
+  })
+
+  await runs.recoverAfterRestart(tenantId, 'runtime-local-01')
+
+  const both = [`${group.requester}:agent_run_failed`, `${group.asker}:agent_run_failed`]
+  assert.deepEqual(await group.notified(interrupted.run.id), both)
+  assert.deepEqual(await group.notified(unsettled.run.id), both)
+  assert.deepEqual(await group.notified(timingOut.run.id), both)
+  assert.deepEqual(await group.notified(timedOut.run.id), both)
+  assert.deepEqual(await group.notified(undispatched.id), [`${group.requester}:agent_run_failed`])
+  assert.deepEqual(await group.notified(stopping.run.id), [])
+  assert.deepEqual(await group.notified(stoppedLate.run.id), [])
+})
+
+/** 群聊讨论里由 `asker` 提问、`requester` 代为发起的执行（GC-S2）。 */
+async function groupFixture(label: string) {
+  const workspaceId = `ws-${label}-${randomUUID()}`
+  const sessionId = `session-${label}-${randomUUID()}`
+  const asker = 'U00008'
+  const requester = 'U00001'
+  await database`
+    insert into workspaces (id, tenant_id, name, description, workspace_type, created_by, status)
+    values (${workspaceId}, ${tenantId}, ${label}, '', 'team', ${requester}, 'active')
+  `
+  for (const [userId, role] of [[requester, 'owner'], [asker, 'member']]) {
+    await database`
+      insert into workspace_members (tenant_id, workspace_id, user_id, member_role, added_by)
+      values (${tenantId}, ${workspaceId}, ${userId!}, ${role!}, ${requester})
+    `
+  }
+  await database`
+    insert into sessions (id, tenant_id, workspace_id, created_by, title, audience, status)
+    values (${sessionId}, ${tenantId}, ${workspaceId}, ${requester}, ${label}, 'workbench', 'active')
+  `
+  const notified = async (runId: string) => (await database<{ recipient: string; kind: string }[]>`
+    select recipient_user_id as recipient, kind from user_notifications
+     where tenant_id = ${tenantId} and object_type = 'run' and object_id = ${runId}
+     order by recipient_user_id, kind
+  `).map(row => `${row.recipient}:${row.kind}`)
+  return { workspaceId, sessionId, asker, requester, notified }
+}
+
+async function runningFixture(label: string, group?: { workspaceId: string; sessionId: string; asker: string; requester: string }) {
   const unique = `${label}-${randomUUID()}`
-  const task = await tasks.createTask({
+  const task = group ? null : await tasks.createTask({
     tenantId, requestedBy: 'U00001', sourceType: 'api', correlationKey: unique,
     workspaceId: 'ws-personal-U00001',
   })
-  const run = await runs.createRun({
-    tenantId, taskId: task.id, sessionId: null, workspaceId: task.workspaceId,
-    requestedBy: task.requestedBy, idempotencyKey: unique,
-  })
+  const run = await runs.createRun(group
+    ? { tenantId, sessionId: group.sessionId, requestedBy: group.requester, originalAskerId: group.asker, idempotencyKey: unique }
+    : {
+      tenantId, taskId: task!.id, sessionId: null, workspaceId: task!.workspaceId,
+      requestedBy: task!.requestedBy, idempotencyKey: unique,
+    })
   const manifest: RuntimeManifest = {
     manifest_version: '1.0', run_id: run.id, attempt_id: `attempt-${randomUUID()}`,
-    task_id: task.id, session_id: null, workspace_id: task.workspaceId!,
+    task_id: run.taskId, session_id: group?.sessionId ?? null, workspace_id: group?.workspaceId ?? task!.workspaceId!,
     agent_version_id: 'agent-version-dsh-work-assistant-1',
     agent_configuration: { system_prompt: 'You are a controlled test agent for durable waiting.', skill_instructions: [] },
-    user_context: { user_id: task.requestedBy, tenant_id: tenantId, role_ids: ['employee'] },
+    user_context: { user_id: 'U00001', tenant_id: tenantId, role_ids: ['employee'] },
     permission_policy: { approval_mode: 'always', network_policy: 'deny', write_policy: 'workspace_only' },
+    platform_rules: { revision: 1, sha256: platformRulesSha256(globalRules), items: globalRules },
     skills: [], tools: [{ id: 'erp.update', version: '1.0.0' }], data_scopes: [], knowledge_context: [],
     input: { message: 'Perform the approved action safely.', file_mounts: [] },
     budget: {
-      scope_task_id: task.id,
+      scope_task_id: run.taskId,
       cumulative_limits: { max_duration_ms: null, max_tool_calls: null, max_output_bytes: null },
       reservation: { duration_ms: 30_000, tool_calls: 2, output_bytes: 4096 },
       enforcement: { duration: 'hard', tool_calls: 'hard', output_bytes: 'hard', tokens: 'unsupported', cost: 'unsupported' },

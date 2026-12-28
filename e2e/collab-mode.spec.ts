@@ -103,6 +103,12 @@ test('NC-03: the rail bell above the avatar opens notifications and a mention op
   await page.getByRole('button', { name: '通知', exact: true }).click()
   await panel.getByRole('button', { name: /指派给你/ }).click()
   await expect(page).toHaveURL(/\/c\/chats\/group\/ws-supply\/tasks\/ptask-smoke-notification$/)
+
+  // GC-S2：Agent 的回复通知打开群聊，定位到那次执行并高亮，之后地址里不再带执行参数。
+  await page.getByRole('button', { name: '通知', exact: true }).click()
+  await panel.getByRole('button', { name: /中回复了你/ }).click()
+  await expect(page.locator('.is-highlighted')).toBeInViewport()
+  await expect(page).toHaveURL(/\/c\/chats\/group\/ws-supply$/)
 })
 
 test('NC-03: on narrow screens unread notifications show on "me" and open as a full page', async ({ page }) => {
@@ -263,6 +269,27 @@ test('MODE-E2E-07: a 1:1 chat shows its sessions with topic dividers and offers 
   await expect(page.getByLabel('对话输入')).toBeVisible()
 })
 
+test('MODE-E2E-21: chats open and send in browsers without Array.at and crypto.randomUUID (Chrome 86)', async ({ page }) => {
+  await page.addInitScript(() => {
+    for (const target of [Array.prototype, String.prototype]) Reflect.deleteProperty(target, 'at')
+    Reflect.deleteProperty(Crypto.prototype, 'randomUUID')
+  })
+  const errors: string[] = []
+  page.on('pageerror', error => errors.push(error.message))
+  // 冒烟服务不创建会话：这里应答创建，只核对随后发出的提问。
+  await page.route(/\/api\/workbench\/v1\/sessions$/, async route => route.request().method() === 'POST'
+    ? route.fulfill({ status: 201, json: { data: { id: 'session-legacy-browser' } } })
+    : route.fallback())
+  await switchToCollab(page)
+  await page.getByRole('list', { name: '对话' }).getByRole('button', { name: /^dsh-work Assistant/ }).click()
+  await expect(page.getByText('公司的委外加工业务应该如何处理发料和库存扣减？')).toBeVisible()
+  await page.getByLabel('对话输入').fill('旧浏览器也能提问')
+  const started = page.waitForRequest(request => request.method() === 'POST' && request.url().endsWith('/sessions/session-legacy-browser/runs'))
+  await page.getByRole('button', { name: '发送消息' }).click()
+  expect((await started).postDataJSON()).toMatchObject({ prompt: '旧浏览器也能提问', idempotencyKey: expect.stringMatching(/^[0-9a-f-]{36}$/) })
+  expect(errors).toEqual([])
+})
+
 test('MODE-E2E-06/07: narrow screens go from the list to a full-screen chat and back', async ({ page }) => {
   await openNarrow(page, 390, 844)
   const navigation = page.getByRole('navigation', { name: '协作模式主导航' })
@@ -320,18 +347,18 @@ test('MODE-E2E-09/10: a group shows its chat timeline, the shared tabs and the g
   const viaReassigned = chat.getByTestId('group-task-card').filter({ hasText: '改派了任务' })
   await expect(viaReassigned).toContainText('负责人 周衡 → 林岚')
   await expect(viaReassigned).not.toContainText('完成说明')
-  // 冒烟夹具的空间没有 Agent 成员：按 12.8 提示先添加 Agent。
-  await expect(page.getByTestId('group-no-agent-notice')).toBeVisible()
+  // 冒烟夹具的空间没有 Agent 成员：输入区照常可用（GC-S4）。
+  await expect(chat.getByLabel('对话输入')).toBeEnabled()
 
   // D36：执行记录并入 Agent 回复——有回复的执行不再单独占一行；执行中的执行以 Agent 条目显示进度。
   const answered = chat.locator('.conversation-message--assistant', { hasText: '本月华东区共有 126 张在制订单' })
-  await expect(answered).toContainText('由 林岚 发起')
+  await expect(answered).not.toContainText('发起')
   await expect(answered.getByRole('button', { name: '查看执行详情' })).toBeVisible()
   // EX-STYLE-01：群聊是多人对话，每条消息都显示发送人，不使用一对一对话中只留气泡的样式。
   await expect(chat.getByRole('article', { name: /^我的消息，/ })).toHaveCount(0)
   const running = chat.getByTestId('group-run-entry')
   await expect(running).toHaveCount(1)
-  await expect(running).toContainText('由 林岚 发起')
+  await expect(running).not.toContainText('发起')
   await expect(running).not.toContainText(/执行中 · 已用/)
   await expect(running.getByRole('list', { name: '执行步骤' })).toBeVisible()
   await expect(running.getByTestId('run-progress-step')).toHaveCount(1)
@@ -348,6 +375,35 @@ test('MODE-E2E-09/10: a group shows its chat timeline, the shared tabs and the g
   await expect(page).toHaveURL(/info=1/)
   await expect(page.getByText('群信息', { exact: true }).last()).toBeVisible()
   await expect(page.getByText('项目简报').first()).toBeVisible()
+})
+
+test('MODE-E2E-09: the group composer stops the own run while it is empty and still sends otherwise', async ({ page }) => {
+  // 冒烟会话的员工不是夹具执行的发起人：改为以发起人身份查看。
+  await page.route('**/api/workbench/v1/session', async (route) => {
+    const response = await route.fetch()
+    const body = await response.json()
+    body.data.user.id = 'U10086'
+    await route.fulfill({ response, json: body })
+  })
+  await switchToCollab(page)
+  await page.goto('/c/chats/group/ws-supply')
+  const chat = page.getByRole('region', { name: '群聊' })
+  const stop = chat.getByRole('button', { name: '停止本轮执行' })
+  await stop.click()
+  const dialog = page.getByRole('dialog', { name: '停止 dsh-work Assistant 的执行？' })
+  await dialog.getByRole('button', { name: '继续等待' }).click()
+  await expect(dialog).toBeHidden()
+
+  await chat.getByLabel('对话输入').fill('大家先看看')
+  await expect(stop).toHaveCount(0)
+  await expect(chat.getByRole('button', { name: '发送消息' })).toBeEnabled()
+  await chat.getByLabel('对话输入').fill('')
+  await expect(stop).toBeVisible()
+
+  // 手机窄屏的胶囊收起时也留着停止按钮。
+  await page.setViewportSize({ width: 375, height: 812 })
+  await expect(chat.getByRole('button', { name: '展开对话输入' })).toBeVisible()
+  await expect(stop).toBeVisible()
 })
 
 test('MODE-E2E-20: the group title row holds the tabs and 新建任务; narrow screens put the tabs on their own row', async ({ page }) => {
@@ -521,24 +577,52 @@ test('MODE-E2E-11: AI colleague and group directories open the matching chats', 
   await expect(page).toHaveURL(/\/c\/chats\/group\/ws-supply\?info=1$/)
 })
 
-test('MODE-E2E-12: creating a group requires choosing an AI colleague', async ({ page }) => {
+test('MODE-E2E-12: a group can be created without an AI colleague', async ({ page }) => {
   await switchToCollab(page)
   await page.goto('/c/groups')
   await page.getByRole('button', { name: '新建群组' }).click()
   const dialog = page.getByRole('dialog', { name: '新建群组' })
   await dialog.getByLabel('群组名称').fill('MODE-12 新群组')
   const submit = dialog.getByRole('button', { name: '创建群组' })
-  // 只有一位 AI 同事时默认选中；取消选择后不能提交。
-  await expect(submit).toBeEnabled()
+  // 只有一位 AI 同事时默认选中；取消选择后仍可创建（GC-S4）。
   const agent = dialog.getByRole('checkbox', { name: /dsh-work Assistant/ })
   await expect(agent).toBeChecked()
   // Element Plus 复选框的原生 input 不可见，点击其可见标签切换。
   await dialog.getByRole('region', { name: 'AI 同事' }).getByText('dsh-work Assistant', { exact: true }).click()
   await expect(agent).not.toBeChecked()
-  await expect(dialog.getByText('至少选择一位 AI 同事')).toBeVisible()
-  await expect(submit).toBeDisabled()
-  await dialog.getByRole('button', { name: '取消' }).click()
+  await expect(submit).toBeEnabled()
+  // 冒烟服务不实现创建：核对提交内容后关闭。
+  await page.route('**/api/workbench/v1/workspaces', route => route.request().method() === 'POST' ? route.abort() : route.fallback())
+  const request = page.waitForRequest(item => item.method() === 'POST' && item.url().endsWith('/workspaces'))
+  await submit.click()
+  expect((await request).postDataJSON()).toMatchObject({ name: 'MODE-12 新群组', agentIds: [] })
+})
+
+test('MODE-E2E-25: any member adds and removes the group knowledge bases; joining colleagues who cannot see them are flagged first', async ({ page }) => {
+  await switchToCollab(page)
+  await page.goto('/c/chats/group/ws-supply?info=1')
+  const section = page.getByTestId('group-knowledge')
+  await section.getByRole('button', { name: '添加知识库' }).click()
+  const dialog = page.getByRole('dialog', { name: '添加知识库' })
+  // 有成员看不到的知识库不能选。
+  const unavailable = dialog.locator('.el-checkbox', { hasText: '部分成员无权访问' }).first()
+  await expect(unavailable).toHaveClass(/is-disabled/)
+  await dialog.getByText('计划组工作手册', { exact: true }).click()
+  await dialog.getByRole('button', { name: '添加', exact: true }).click()
   await expect(dialog).toBeHidden()
+  await expect(section.getByRole('listitem')).toHaveText(['计划组工作手册'])
+
+  await page.getByRole('button', { name: '添加成员', exact: true }).first().click()
+  const members = page.getByRole('dialog', { name: '添加成员' })
+  await members.getByRole('region', { name: '同事', exact: true }).getByText('赵宁', { exact: true }).click()
+  await expect(members.getByTestId('knowledge-pause-notice')).toHaveText('「计划组工作手册」因部分成员无权访问，加入后将暂停检索')
+  await expect(members.getByRole('button', { name: '添加 1 位' })).toBeEnabled()
+  await members.getByRole('button', { name: '取消' }).click()
+
+  await section.getByRole('listitem').hover()
+  await section.getByRole('button', { name: '移除 计划组工作手册' }).click()
+  await page.getByRole('dialog', { name: '移除“计划组工作手册”？' }).getByRole('button', { name: '移除' }).click()
+  await expect(section.getByRole('listitem')).toHaveCount(0)
 })
 
 test('MODE-E2E-14: the new-group picker selects AI colleagues and colleagues together', async ({ page }) => {

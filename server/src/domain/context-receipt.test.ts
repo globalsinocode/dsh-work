@@ -5,6 +5,14 @@ import { buildContextReceipt } from './context-receipt.ts'
 
 const hex = (char: string) => char.repeat(64)
 
+test('上下文回执：企业规则只给条数、字数与摘要，不含正文', () => {
+  const receipt = buildContextReceipt({
+    attemptId: 'attempt-1', manifestSha256: null, activatedSkills: new Set(),
+    manifest: { platform_rules: { revision: 3, sha256: hex('a'), items: [{ id: 'r1', content: '规则甲' }, { id: 'r2', content: '规则乙丙' }] } },
+  })
+  assert.deepEqual(receipt.items, [{ kind: 'platform_rules', label: null, detail: '2 条', size: 7, hash: 'aaaaaaaaaaaa', delivery: 'prompt', loaded: null }])
+})
+
 test('上下文回执：按来源投影类型、大小、短摘要与投递方式，不含正文与私人名称', () => {
   const receipt = buildContextReceipt({
     attemptId: 'attempt-1',
@@ -20,6 +28,7 @@ test('上下文回执：按来源投影类型、大小、短摘要与投递方�
       },
       input: {
         message: '机密问题正文',
+        quoted_message: { role: 'user', sender: '周启明', sent_at: '2026-12-26T06:05:00.000Z', content: '引用正文', truncated: true },
         conversation_history: [{ role: 'user', content: '一二三' }, { role: 'assistant', content: '四五' }],
         conversation_summary: { content: '摘要', covered_message_count: 8, sha256: hex('c') },
         file_mounts: [{ source_name: '员工私人文件.pdf', media_type: 'application/pdf', content: 'abcd', content_sha256: `sha256:${hex('d')}` }],
@@ -39,6 +48,7 @@ test('上下文回执：按来源投影类型、大小、短摘要与投递方�
   assert.equal(receipt.manifestHash, 'aaaaaaaaaaaa')
   const byKind = (kind: string) => receipt.items.filter(item => item.kind === kind)
   assert.deepEqual(byKind('message')[0], { kind: 'message', label: null, detail: null, size: 6, hash: null, delivery: 'prompt', loaded: null })
+  assert.deepEqual(byKind('quote')[0], { kind: 'quote', label: null, detail: '只含开头部分', size: 4, hash: null, delivery: 'prompt', loaded: null })
   assert.deepEqual(byKind('history')[0]?.detail, '2 条')
   assert.equal(byKind('history')[0]?.size, 5)
   assert.equal(byKind('summary')[0]?.detail, '覆盖 8 条消息')

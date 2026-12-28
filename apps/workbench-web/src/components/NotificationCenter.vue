@@ -331,6 +331,10 @@ onBeforeUnmount(() => {
   font-size: var(--dsh-font-size-title);
   font-weight: 700;
 }
+/* GC-S2：Agent 的回复、等你确认、执行没有完成。 */
+.notification-item__glyph--agent_replied { color: #16825d; background: #eaf8f2; }
+.notification-item__glyph--agent_waiting { color: #2447aa; background: #edf2ff; }
+.notification-item__glyph--agent_run_failed { color: var(--dsh-color-danger); background: var(--dsh-color-danger-soft); }
 .notification-item__glyph--mention { color: #2447aa; background: #edf2ff; }
 .notification-item__glyph--task_assigned,
 .notification-item__glyph--task_completed { color: #16825d; background: #eaf8f2; }

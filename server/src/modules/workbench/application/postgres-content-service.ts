@@ -13,10 +13,11 @@ import { insertTeamWorkspaceRows } from './team-workspace-rows.ts'
 import { BaselineFileSafetyScanner, type FileSafetyScannerPort } from './file-safety-scanner.ts'
 import { extractDocumentOffThread } from './document-extraction-runner.ts'
 import {
-  BINARY_TEXT_TYPES, CONTAINER_EXTRACTOR_VERSION,
+  BINARY_TEXT_TYPES, CONTAINER_EXTRACTOR_VERSION, extractionFailureSuggestion,
   type ArtifactTextExtraction, type ArtifactTextExtractorPort, type BinaryTextType,
 } from './container-artifact-text-extractor.ts'
 import {
+  SERVICE_EXTRACTOR_VERSION,
   TEXT_EXTRACTOR_VERSIONS,
   withTextPreview,
   type ArtifactTextPreviewState,
@@ -29,7 +30,7 @@ import { PostgresWorkspaceService, readableWorkspacePredicate, type WorkspaceTyp
 import { RuntimeInputFiles, type PreparedRuntimeFile } from './runtime-input-files.ts'
 import { workspaceStateConflict } from './workspace-state-conflict-error.ts'
 import { recordWorkspaceActivity } from './workspace-activity-writer.ts'
-import { invalidRequest, stateConflict } from '../../../domain/request-errors.ts'
+import { invalidRequest, RequestError, stateConflict } from '../../../domain/request-errors.ts'
 import type { ObjectStorage } from '../../../domain/object-storage.ts'
 import { assertRealWorkspaceDirectory } from '../../../infrastructure/storage/workspace-directory.ts'
 import { formatMonthDayTimeZh } from '../../../domain/date-format.ts'
@@ -194,8 +195,39 @@ interface ArtifactInputText {
   sheetCount?: number | null
 }
 
+type UploadExtraction =
+  | { ok: true; text: ArtifactInputText }
+  | { ok: false; extractorVersion: string; detectedType: string; code: string; message: string; suggestion?: string }
+
+interface WorkspaceFileVersionUpload {
+  workspaceId: string
+  logicalFileId: string
+  name: string
+  mimeType: string
+  bytes: Buffer
+  note: string | null
+  actorUserId: string
+}
+
+/** An upload that was checked, parsed and stored, ready to be recorded. */
+interface PreparedUpload {
+  workspaceId: string
+  sessionId: string | null
+  name: string
+  mimeType: string
+  bytes: Buffer
+  actorUserId: string
+  fileId: string
+  extension: string
+  sha256: string
+  storageKey: string
+  extraction: UploadExtraction
+}
+
 /** Most binary artifacts one extraction container parses at once (startup backfill). */
 const BACKFILL_BATCH_FILES = 10
+/** Publishing counts against the run's own time limit: files without text by then get it from the startup backfill. */
+const PUBLISH_EXTRACTION_BUDGET_MS = 60_000
 
 export type { PreparedRuntimeFile }
 
@@ -206,6 +238,9 @@ export class PostgresContentService {
   private readonly scanner: FileSafetyScannerPort
   private readonly workspaces: PostgresWorkspaceService
   private readonly artifactTextExtractor: ArtifactTextExtractorPort | null
+  private readonly uploadTextExtractor: ArtifactTextExtractorPort | null
+  /** The last version upload of each shared file in progress, by workspace and file. */
+  private readonly versionUploads = new Map<string, Promise<void>>()
   private readonly runtimeInputs: RuntimeInputFiles
 
   constructor(
@@ -214,8 +249,12 @@ export class PostgresContentService {
     authorization: PostgresAuthorizationService,
     scanner: FileSafetyScannerPort = new BaselineFileSafetyScanner(),
     workspaces = new PostgresWorkspaceService(database),
-    /** `artifactTextExtractor`: container extraction of binary artifacts (2b-3); without it they get no text. */
-    options: { artifactTextExtractor?: ArtifactTextExtractorPort } = {},
+    /**
+     * Container extraction of Office and PDF files. `artifactTextExtractor` is for artifacts: without it
+     * they get no text. `uploadTextExtractor` is for uploads and has its own slots: without it such
+     * uploads are refused as temporarily unavailable.
+     */
+    options: { artifactTextExtractor?: ArtifactTextExtractorPort; uploadTextExtractor?: ArtifactTextExtractorPort } = {},
   ) {
     this.database = database
     this.storage = storage
@@ -223,6 +262,7 @@ export class PostgresContentService {
     this.scanner = scanner
     this.workspaces = workspaces
     this.artifactTextExtractor = options.artifactTextExtractor ?? null
+    this.uploadTextExtractor = options.uploadTextExtractor ?? null
     this.runtimeInputs = new RuntimeInputFiles(database, storage, authorization)
   }
 
@@ -569,7 +609,7 @@ export class PostgresContentService {
                or exists (
                  select 1 from file_extractions fe_ref
                   where fe_ref.tenant_id = ${tenantId} and fe_ref.file_id = va."fileId"
-                    and fe_ref.status = 'succeeded' and fe_ref.extractor_version = 'm4-basic-v1'
+                    and fe_ref.status = 'succeeded' and fe_ref.extractor_version = any(${TEXT_EXTRACTOR_VERSIONS})
                )
              )) as "canReference"
         from visible_artifacts va
@@ -765,39 +805,29 @@ export class PostgresContentService {
     // 非成员不得新建共享文件（AC-08「直接调用写 API 也被拒绝」）。
     await this.assertCanWriteWorkspaceFiles(workspaceId, actorUserId)
 
-    // 首次上传采用与 uploadWorkspaceFileVersion 相同的 pending 版本模式：对象 +
-    // 逻辑文件 + pending 版本在空间锁内同一事务落库，解析结果只翻转 parse_status。
-    // 此前「先写对象和解析、再开事务建逻辑文件」有两个洞：解析失败会留下不可见的
-    // 孤儿对象；归档/撤权落在两次写入之间时对象已持久化但接口报错（评审 M2）。
-    const prepared = await this.prepareObjectWrite({
-      workspaceId, sessionId: null, name, mimeType, bytes, actorUserId,
-    })
+    // 先解析、后落库：解析可能排队一两分钟，或因解析容器不可用而根本没有进行，后者不留下任何记录。
+    // 对象、解析结果、逻辑文件、版本与动态在空间锁内同一事务写入，权限在锁内复核（评审 M2）。
+    const prepared = await this.prepareUpload({ workspaceId, sessionId: null, name, mimeType, bytes, actorUserId })
     const logicalFileId = `wfile-${randomUUID()}`
+    const parsed = prepared.extraction.ok
     await this.database.begin(async (transaction) => {
       // 与上传新版本/移除同口径：事务内先取空间行锁并复核「空间活跃 + 仍是成员 + 非只读」。
       await this.lockActiveWorkspaceForFileWrite(transaction, workspaceId, actorUserId)
-      await transaction`
-        insert into file_objects (
-          id, tenant_id, workspace_id, session_id, storage_key, original_name, mime_type,
-          size_bytes, sha256, scan_status, uploaded_by
-        ) values (
-          ${prepared.fileId}, ${tenantId}, ${workspaceId}, null, ${prepared.storageKey},
-          ${name}, ${mimeType || 'application/octet-stream'},
-          ${bytes.length}, ${prepared.sha256}, 'clean', ${actorUserId}
-        )
-      `
+      await this.insertUpload(transaction, prepared)
+      // 解析失败的版本保留记录与对象（列表按 TW-05 展示失败状态），latest_version_no 不前移。
       await transaction`
         insert into workspace_files (
           id, tenant_id, workspace_id, name, status, latest_version_no, created_by
         ) values (
-          ${logicalFileId}, ${tenantId}, ${workspaceId}, ${name}, 'active', 0, ${actorUserId}
+          ${logicalFileId}, ${tenantId}, ${workspaceId}, ${name}, 'active', ${parsed ? 1 : 0}, ${actorUserId}
         )
       `
       await transaction`
         insert into workspace_file_versions (
           id, tenant_id, logical_file_id, version_no, file_object_id, note, parse_status, created_by
         ) values (
-          ${`wfv-${randomUUID()}`}, ${tenantId}, ${logicalFileId}, 1, ${prepared.fileId}, null, 'pending', ${actorUserId}
+          ${`wfv-${randomUUID()}`}, ${tenantId}, ${logicalFileId}, 1, ${prepared.fileId}, null,
+          ${parsed ? 'succeeded' : 'failed'}, ${actorUserId}
         )
       `
       // 同事务写入动态：新增共享文件（v1）是一条团队动态。safe_metadata 只放
@@ -813,39 +843,8 @@ export class PostgresContentService {
         metadata: { logicalFileId, versionNo: 1 },
       })
     })
-
-    try {
-      const extraction = await this.extractInto(prepared.fileId, name, bytes, prepared.extension)
-      await this.database.begin(async (transaction) => {
-        await transaction`
-          update workspace_file_versions set parse_status = 'succeeded'
-           where tenant_id = ${tenantId} and logical_file_id = ${logicalFileId} and version_no = 1
-        `
-        await transaction`
-          update workspace_files
-             set latest_version_no = greatest(latest_version_no, 1), updated_at = now()
-           where tenant_id = ${tenantId} and id = ${logicalFileId} and status = 'active'
-        `
-      })
-      return {
-        id: prepared.fileId,
-        name,
-        size: formatSize(bytes.length),
-        type: prepared.extension.slice(1).toUpperCase(),
-        uploadedBy: await this.userDisplayName(actorUserId),
-        uploadedAt: '刚刚',
-        extractionStatus: extraction,
-        logicalFileId,
-        versionNo: 1,
-      }
-    } catch (error) {
-      // 失败版本保留记录与对象（列表按 TW-05 展示失败状态），latest_version_no 不前移。
-      await this.database`
-        update workspace_file_versions set parse_status = 'failed'
-         where tenant_id = ${tenantId} and logical_file_id = ${logicalFileId} and version_no = 1
-      `
-      throw error
-    }
+    assertUploadParsed(prepared.extraction)
+    return { ...await this.uploadedFile(prepared), logicalFileId, versionNo: 1 }
   }
 
   /**
@@ -1064,23 +1063,31 @@ export class PostgresContentService {
    * advances after the extraction succeeded, so a failed version never breaks
    * the previous one (AC-13).
    */
-  async uploadWorkspaceFileVersion(input: {
-    workspaceId: string
-    logicalFileId: string
-    name: string
-    mimeType: string
-    bytes: Buffer
-    note: string | null
-    actorUserId: string
-  }): Promise<UploadedWorkspaceFileVersion> {
+  async uploadWorkspaceFileVersion(input: WorkspaceFileVersionUpload): Promise<UploadedWorkspaceFileVersion> {
+    // 同一文件的版本按上传先后落库：先传的大文件解析得慢，不能反而成为更新的版本。解析仍可同时进行。
+    const key = `${input.workspaceId}/${input.logicalFileId}`
+    const earlier = this.versionUploads.get(key)
+    let finish: () => void = () => undefined
+    const finished = new Promise<void>(resolve => { finish = resolve })
+    this.versionUploads.set(key, finished)
+    try {
+      return await this.appendWorkspaceFileVersion(input, earlier)
+    } finally {
+      // 失败的一次也要等更早的结束，后面的上传才不会越过它们。
+      void Promise.resolve(earlier).then(finish)
+      void finished.then(() => { if (this.versionUploads.get(key) === finished) this.versionUploads.delete(key) })
+    }
+  }
+
+  private async appendWorkspaceFileVersion(input: WorkspaceFileVersionUpload, earlier: Promise<void> | undefined): Promise<UploadedWorkspaceFileVersion> {
     const access = await this.workspaces.resolveAccessibleWorkspace(input.workspaceId, input.actorUserId)
     if (access.type === 'personal') throw requestInvalid('仅支持团队工作空间上传文件版本')
     // 上传是执行轨动作，必须确认仍是成员，不能只靠「空间可访问」（符合性评审 F1）。
     await this.assertCanWriteWorkspaceFiles(input.workspaceId, input.actorUserId)
 
-    // 先在事务外完成校验、安全扫描与落盘：版本行只引用不可变对象，对象写入失败
-    // 不会分配版本号。
-    const prepared = await this.prepareObjectWrite({
+    // 先在事务外完成校验、安全扫描、解析与落盘：版本行只引用不可变对象，对象写入失败或
+    // 解析容器不可用时不会分配版本号。
+    const prepared = await this.prepareUpload({
       workspaceId: input.workspaceId,
       sessionId: null,
       name: input.name,
@@ -1088,6 +1095,7 @@ export class PostgresContentService {
       bytes: input.bytes,
       actorUserId: input.actorUserId,
     })
+    await earlier
 
     let versionNo = 0
     try {
@@ -1110,23 +1118,20 @@ export class PostgresContentService {
            where tenant_id = ${tenantId} and logical_file_id = ${input.logicalFileId}
         `
         versionNo = next?.next ?? 1
-        await transaction`
-          insert into file_objects (
-            id, tenant_id, workspace_id, session_id, storage_key, original_name, mime_type,
-            size_bytes, sha256, scan_status, uploaded_by
-          ) values (
-            ${prepared.fileId}, ${tenantId}, ${input.workspaceId}, null, ${prepared.storageKey},
-            ${input.name}, ${input.mimeType || 'application/octet-stream'},
-            ${input.bytes.length}, ${prepared.sha256}, 'clean', ${input.actorUserId}
-          )
-        `
+        await this.insertUpload(transaction, prepared)
         await transaction`
           insert into workspace_file_versions (
             id, tenant_id, logical_file_id, version_no, file_object_id, note, parse_status, created_by
           ) values (
             ${`wfv-${randomUUID()}`}, ${tenantId}, ${input.logicalFileId}, ${versionNo},
-            ${prepared.fileId}, ${input.note}, 'pending', ${input.actorUserId}
+            ${prepared.fileId}, ${input.note}, ${prepared.extraction.ok ? 'succeeded' : 'failed'}, ${input.actorUserId}
           )
+        `
+        // 失败版本保留记录与对象（可追溯），但绝不让 latest_version_no 前移。
+        if (prepared.extraction.ok) await transaction`
+          update workspace_files
+             set latest_version_no = greatest(latest_version_no, ${versionNo}), updated_at = now()
+           where tenant_id = ${tenantId} and id = ${input.logicalFileId}
         `
         // 新版本对象与版本行同事务落库，动态也同事务写入：版本号由行锁内的
         // max(version_no)+1 分配，因此 (logicalFileId, versionNo) 是本次业务事件的
@@ -1147,38 +1152,8 @@ export class PostgresContentService {
       throw error
     }
 
-    try {
-      const extraction = await this.extractInto(prepared.fileId, input.name, input.bytes, prepared.extension)
-      await this.database.begin(async (transaction) => {
-        await transaction`
-          update workspace_file_versions set parse_status = 'succeeded'
-           where tenant_id = ${tenantId} and logical_file_id = ${input.logicalFileId} and version_no = ${versionNo}
-        `
-        await transaction`
-          update workspace_files
-             set latest_version_no = greatest(latest_version_no, ${versionNo}), updated_at = now()
-           where tenant_id = ${tenantId} and id = ${input.logicalFileId} and status = 'active'
-        `
-      })
-      return {
-        id: prepared.fileId,
-        logicalFileId: input.logicalFileId,
-        versionNo,
-        name: input.name,
-        type: prepared.extension.slice(1).toUpperCase(),
-        size: formatSize(input.bytes.length),
-        uploadedBy: await this.userDisplayName(input.actorUserId),
-        uploadedAt: '刚刚',
-        extractionStatus: extraction,
-      }
-    } catch (error) {
-      // 失败版本保留记录与对象（可追溯），但绝不让 latest_version_no 前移。
-      await this.database`
-        update workspace_file_versions set parse_status = 'failed'
-         where tenant_id = ${tenantId} and logical_file_id = ${input.logicalFileId} and version_no = ${versionNo}
-      `
-      throw error
-    }
+    assertUploadParsed(prepared.extraction)
+    return { ...await this.uploadedFile(prepared), logicalFileId: input.logicalFileId, versionNo }
   }
 
   /**
@@ -1359,7 +1334,7 @@ export class PostgresContentService {
     actorUserId: string
   }) {
     const { sessionId, workspaceId, name, mimeType, bytes, actorUserId } = input
-    const prepared = await this.prepareObjectWrite({ workspaceId, sessionId, name, mimeType, bytes, actorUserId })
+    const prepared = await this.prepareUpload({ workspaceId, sessionId, name, mimeType, bytes, actorUserId })
     await this.database.begin(async (transaction) => {
       const [locked] = await transaction<{ sessionStatus: string }[]>`
         select s.status as "sessionStatus"
@@ -1379,27 +1354,10 @@ export class PostgresContentService {
            and user_id = ${actorUserId}
       `
       if (!member) throw workspaceAccessDenied()
-      await transaction`
-        insert into file_objects (
-          id, tenant_id, workspace_id, session_id, storage_key, original_name, mime_type,
-          size_bytes, sha256, scan_status, uploaded_by
-        ) values (
-          ${prepared.fileId}, ${tenantId}, ${workspaceId}, ${sessionId}, ${prepared.storageKey},
-          ${name}, ${mimeType || 'application/octet-stream'},
-          ${bytes.length}, ${prepared.sha256}, 'clean', ${actorUserId}
-        )
-      `
+      await this.insertUpload(transaction, prepared)
     })
-    await this.extractInto(prepared.fileId, name, bytes, prepared.extension)
-    return {
-      id: prepared.fileId,
-      name,
-      size: formatSize(bytes.length),
-      type: prepared.extension.slice(1).toUpperCase(),
-      uploadedBy: await this.userDisplayName(actorUserId),
-      uploadedAt: '刚刚',
-      extractionStatus: 'succeeded' as const,
-    }
+    assertUploadParsed(prepared.extraction)
+    return this.uploadedFile(prepared)
   }
 
   /**
@@ -1498,8 +1456,12 @@ export class PostgresContentService {
     return this.runtimeInputs.prepareRuntimeFiles(input)
   }
 
-  listCarriedSessionFileIds(input: { sessionId: string; userId: string }): Promise<string[]> {
+  listCarriedSessionFileIds(input: { sessionId: string; userId: string; ownUploadsOnly?: boolean; beforeRunId?: string }): Promise<string[]> {
     return this.runtimeInputs.listCarriedSessionFileIds(input)
+  }
+
+  listRunInputFiles(runId: string): Promise<Array<{ id: string; name: string }>> {
+    return this.runtimeInputs.listRunInputFiles(runId)
   }
 
   readRuntimeOriginal(manifest: RuntimeManifest, fileId: string): Promise<Buffer> {
@@ -1761,7 +1723,7 @@ export class PostgresContentService {
           insert into file_extractions (
             id, tenant_id, file_id, extractor_version, detected_type, status, error_code, error_message
           ) values (
-            ${`extraction-${row.fileId}`}, ${tenantId}, ${row.fileId}, 'm4-basic-v1',
+            ${`extraction-${row.fileId}`}, ${tenantId}, ${row.fileId}, ${SERVICE_EXTRACTOR_VERSION},
             ${row.artifactType === 'csv' ? 'csv' : 'text'}, 'failed', 'ARTIFACT_TEXT_UNUSABLE',
             '成果不是有效的 UTF-8 文本、为空或超过 512000 字符，不能在后续对话中引用'
           )
@@ -1775,7 +1737,7 @@ export class PostgresContentService {
           id, tenant_id, file_id, extractor_version, detected_type, status,
           text_storage_key, text_sha256, character_count, row_count
         ) values (
-          ${`extraction-${row.fileId}`}, ${tenantId}, ${row.fileId}, 'm4-basic-v1', ${text.detectedType}, 'succeeded',
+          ${`extraction-${row.fileId}`}, ${tenantId}, ${row.fileId}, ${SERVICE_EXTRACTOR_VERSION}, ${text.detectedType}, 'succeeded',
           ${text.storageKey}, ${text.sha256}, ${text.content.length}, ${text.rowCount}
         )
         on conflict (id) do nothing
@@ -1858,9 +1820,11 @@ export class PostgresContentService {
       return type && !artifact.text ? [{ artifact, type }] : []
     })
     if (!pending.length || !this.artifactTextExtractor) return
-    let results: ArtifactTextExtraction[]
+    let results: Array<ArtifactTextExtraction | null>
     try {
-      results = await this.artifactTextExtractor.extract(pending.map(({ artifact, type }) => ({ name: artifact.name, type, bytes: artifact.bytes })))
+      results = await this.artifactTextExtractor.extract(
+        pending.map(({ artifact, type }) => ({ name: artifact.name, type, bytes: artifact.bytes })), { budgetMs: PUBLISH_EXTRACTION_BUDGET_MS },
+      )
     } catch (error) {
       console.warn(`artifact text extraction unavailable; binary artifacts are published without text: ${error instanceof Error ? error.message : String(error)}`)
       return
@@ -1896,18 +1860,19 @@ export class PostgresContentService {
   }
 
   /**
-   * Validate, scan and persist the raw bytes of a NEW object, returning the fields
-   * needed to insert its immutable `file_objects` row. The row itself is inserted
-   * by the caller (inside the version-allocation transaction for TW-07).
+   * Validates, scans and parses an upload, then stores its bytes and text. Nothing is written to the
+   * database: the caller inserts the rows with `insertUpload` in the transaction that rechecks access,
+   * because parsing may have taken minutes. Throws 503 and stores nothing when the file could not be
+   * tried; a file that cannot be read is returned as a failed extraction, to be recorded.
    */
-  private async prepareObjectWrite(input: {
+  private async prepareUpload(input: {
     workspaceId: string
     sessionId: string | null
     name: string
     mimeType: string
     bytes: Buffer
     actorUserId: string
-  }) {
+  }): Promise<PreparedUpload> {
     const { workspaceId, sessionId, name, mimeType, bytes } = input
     const extension = extname(name).toLowerCase()
     if (!allowedExtensions.has(extension)) throw invalidRequest('仅支持 PDF、DOCX、XLSX、CSV、TXT 和 Markdown 文件')
@@ -1919,52 +1884,107 @@ export class PostgresContentService {
       throw requestInvalid(`文件安全检查未通过：${scan.reason ?? '未知原因'}`)
     }
     const fileId = `file-${randomUUID()}`
-    const sha256 = createHash('sha256').update(bytes).digest('hex')
-    const storageKey = `${sessionId ? 'session-files' : 'workspace-files'}/${sessionId ?? workspaceId ?? 'unknown'}/${fileId}${extension}`
+    const extraction = await this.extractUpload(fileId, name, bytes, extension)
+    const storageKey = `${sessionId ? 'session-files' : 'workspace-files'}/${sessionId ?? workspaceId}/${fileId}${extension}`
     await this.storage.putIfAbsent(storageKey, bytes)
-    return { fileId, extension, sha256, storageKey }
+    if (extraction.ok) await this.storage.putIfAbsent(extraction.text.storageKey, Buffer.from(extraction.text.content, 'utf8'))
+    return { ...input, fileId, extension, storageKey, extraction, sha256: createHash('sha256').update(bytes).digest('hex') }
   }
 
-  /**
-   * Parse a stored object and record the outcome. A failure is a typed 422 and is
-   * kept as a failed `file_extractions` row plus a failed version row — it never
-   * overwrites or invalidates a previous version (AC-13).
-   */
-  private async extractInto(fileId: string, name: string, bytes: Buffer, extension: string) {
-    const extractionId = `extraction-${randomUUID()}`
+  private async extractUpload(fileId: string, name: string, bytes: Buffer, extension: string): Promise<UploadExtraction> {
+    const type = BINARY_TEXT_TYPES.find(candidate => `.${candidate}` === extension)
+    if (type) {
+      const failed = (code: string, message: string): UploadExtraction => ({
+        ok: false, extractorVersion: CONTAINER_EXTRACTOR_VERSION, detectedType: type, code, message, suggestion: extractionFailureSuggestion(code),
+      })
+      // PDF 头允许出现在前 1024 字节内；Office 文件是 ZIP，加密后则不是。明显不符的不必启动容器。
+      const signed = type === 'pdf' ? bytes.subarray(0, 1024).includes('%PDF-') : bytes.subarray(0, 2).toString('latin1') === 'PK'
+      if (!signed) return failed('FILE_UNREADABLE', '文件需要密码或已损坏')
+      let result: ArtifactTextExtraction | null | undefined
+      try {
+        if (!this.uploadTextExtractor) throw new Error('解析容器未配置')
+        ;[result] = await this.uploadTextExtractor.extract([{ name, type, bytes }])
+      } catch (error) {
+        console.warn(`upload text extraction unavailable: ${error instanceof Error ? error.message : String(error)}`)
+      }
+      if (!result) throw new RequestError(503, 'FILE_EXTRACTION_UNAVAILABLE', '暂时无法解析文件', '请稍后重试。')
+      return result.ok ? { ok: true, text: binaryArtifactText(fileId, result) } : failed(result.code, result.message)
+    }
     try {
-      const extraction = await extractDocumentOffThread(name, bytes)
-      const textBytes = Buffer.from(extraction.text, 'utf8')
-      const textSha256 = createHash('sha256').update(textBytes).digest('hex')
-      const textStorageKey = `extractions/${fileId}/m4-basic-v1.txt`
-      await this.storage.putIfAbsent(textStorageKey, textBytes)
-      await this.database`
+      const result = await extractDocumentOffThread(name, bytes)
+      return {
+        ok: true,
+        text: {
+          extractorVersion: SERVICE_EXTRACTOR_VERSION,
+          content: result.text,
+          sha256: createHash('sha256').update(result.text).digest('hex'),
+          storageKey: `extractions/${fileId}/${SERVICE_EXTRACTOR_VERSION}.txt`,
+          detectedType: result.detectedType,
+          rowCount: result.rowCount,
+          sheetCount: result.detectedType === 'csv' ? 1 : null,
+        },
+      }
+    } catch (cause) {
+      const error = cause instanceof Error ? cause : new Error('未知解析错误')
+      const code = 'code' in error && typeof error.code === 'string' ? error.code : 'FILE_EXTRACTION_FAILED'
+      return {
+        ok: false, extractorVersion: SERVICE_EXTRACTOR_VERSION, detectedType: detectedType(extension), code,
+        message: `文件解析失败（${code}）：${error.message}`,
+      }
+    }
+  }
+
+  /** The immutable object and its parse outcome; a failure is kept as a failed extraction (AC-13). */
+  private async insertUpload(transaction: DatabaseTransaction, upload: PreparedUpload) {
+    await transaction`
+      insert into file_objects (
+        id, tenant_id, workspace_id, session_id, storage_key, original_name, mime_type,
+        size_bytes, sha256, scan_status, uploaded_by
+      ) values (
+        ${upload.fileId}, ${tenantId}, ${upload.workspaceId}, ${upload.sessionId}, ${upload.storageKey},
+        ${upload.name}, ${upload.mimeType || 'application/octet-stream'},
+        ${upload.bytes.length}, ${upload.sha256}, 'clean', ${upload.actorUserId}
+      )
+    `
+    const extractionId = `extraction-${randomUUID()}`
+    if (upload.extraction.ok) {
+      const { text } = upload.extraction
+      await transaction`
         insert into file_extractions (
           id, tenant_id, file_id, extractor_version, detected_type, status,
           text_storage_key, text_sha256, character_count, page_count, sheet_count, row_count
         ) values (
-          ${extractionId}, ${tenantId}, ${fileId}, 'm4-basic-v1', ${extraction.detectedType}, 'succeeded',
-          ${textStorageKey}, ${textSha256}, ${extraction.text.length}, ${extraction.pageCount},
-          ${extraction.sheetCount}, ${extraction.rowCount}
+          ${extractionId}, ${tenantId}, ${upload.fileId}, ${text.extractorVersion}, ${text.detectedType}, 'succeeded',
+          ${text.storageKey}, ${text.sha256}, ${text.content.length}, ${text.pageCount ?? null},
+          ${text.sheetCount ?? null}, ${text.rowCount}
         )
       `
-      return 'succeeded' as const
-    } catch (cause) {
-      const error = cause instanceof Error ? cause : new Error('未知解析错误')
-      const code = 'code' in error && typeof error.code === 'string' ? error.code : 'FILE_EXTRACTION_FAILED'
-      await this.database`
-        insert into file_extractions (
-          id, tenant_id, file_id, extractor_version, detected_type, status, error_code, error_message
-        ) values (
-          ${extractionId}, ${tenantId}, ${fileId}, 'm4-basic-v1', ${detectedType(extension)}, 'failed',
-          ${code}, ${error.message.slice(0, 500)}
-        )
-      `
-      // 类型化 422：解析失败属请求输入问题，不能靠文案分类落到 500。
-      throw requestInvalid(`文件解析失败（${code}）：${error.message}`)
+      return
+    }
+    const { extraction } = upload
+    await transaction`
+      insert into file_extractions (
+        id, tenant_id, file_id, extractor_version, detected_type, status, error_code, error_message
+      ) values (
+        ${extractionId}, ${tenantId}, ${upload.fileId}, ${extraction.extractorVersion}, ${extraction.detectedType}, 'failed',
+        ${extraction.code}, ${extraction.message.slice(0, 500)}
+      )
+    `
+  }
+
+  private async uploadedFile(upload: PreparedUpload) {
+    return {
+      id: upload.fileId,
+      name: upload.name,
+      size: formatSize(upload.bytes.length),
+      type: upload.extension.slice(1).toUpperCase(),
+      uploadedBy: await this.userDisplayName(upload.actorUserId),
+      uploadedAt: '刚刚',
+      extractionStatus: 'succeeded' as const,
     }
   }
 
+  /** 个人空间的文件与会话附件。解析可能耗时一两分钟，落库时重新确认空间与会话仍可写。 */
   private async storeInputFile(input: {
     workspaceId: string
     sessionId: string | null
@@ -1973,28 +1993,25 @@ export class PostgresContentService {
     bytes: Buffer
     actorUserId: string
   }) {
-    const { workspaceId, sessionId, name, mimeType, bytes, actorUserId } = input
-    const prepared = await this.prepareObjectWrite(input)
-    await this.database`
-      insert into file_objects (
-        id, tenant_id, workspace_id, session_id, storage_key, original_name, mime_type,
-        size_bytes, sha256, scan_status, uploaded_by
-      ) values (
-        ${prepared.fileId}, ${tenantId}, ${workspaceId}, ${sessionId}, ${prepared.storageKey},
-        ${name}, ${mimeType || 'application/octet-stream'},
-        ${bytes.length}, ${prepared.sha256}, 'clean', ${actorUserId}
-      )
-    `
-    await this.extractInto(prepared.fileId, name, bytes, prepared.extension)
-    return {
-      id: prepared.fileId,
-      name,
-      size: formatSize(bytes.length),
-      type: prepared.extension.slice(1).toUpperCase(),
-      uploadedBy: await this.userDisplayName(actorUserId),
-      uploadedAt: '刚刚',
-      extractionStatus: 'succeeded' as const,
-    }
+    const prepared = await this.prepareUpload(input)
+    await this.database.begin(async (transaction) => {
+      const [workspace] = await transaction<{ status: string }[]>`
+        select status from workspaces where tenant_id = ${tenantId} and id = ${input.workspaceId} for update
+      `
+      if (workspace?.status !== 'active') throw authorizationDenied('工作空间不存在或不可访问')
+      if (input.sessionId) {
+        const [session] = await transaction<{ id: string }[]>`
+          select id from sessions
+           where tenant_id = ${tenantId} and id = ${input.sessionId}
+             and status = 'active' and created_by = ${input.actorUserId}
+           for update
+        `
+        if (!session) throw authorizationDenied('Session 不存在或不可访问')
+      }
+      await this.insertUpload(transaction, prepared)
+    })
+    assertUploadParsed(prepared.extraction)
+    return this.uploadedFile(prepared)
   }
 
   async readFile(fileId: string, actorUserId: string) {
@@ -2206,13 +2223,18 @@ function artifactInputText(type: Artifact['type'], bytes: Buffer, fileId: string
   content = content.replaceAll('\r\n', '\n').replaceAll('\r', '\n')
   if (!content.trim() || content.length > 512_000) return null
   return {
-    extractorVersion: 'm4-basic-v1',
+    extractorVersion: SERVICE_EXTRACTOR_VERSION,
     content,
     sha256: createHash('sha256').update(content).digest('hex'),
-    storageKey: `extractions/${fileId}/m4-basic-v1.txt`,
+    storageKey: `extractions/${fileId}/${SERVICE_EXTRACTOR_VERSION}.txt`,
     detectedType: type === 'csv' ? 'csv' : 'text',
     rowCount: content.split('\n').length,
   }
+}
+
+/** 类型化 422：文件读不出来是请求内容的问题，在失败记录落库之后抛出。 */
+function assertUploadParsed(extraction: UploadExtraction) {
+  if (!extraction.ok) throw requestInvalid(extraction.message, extraction.suggestion)
 }
 
 function binaryArtifactText(fileId: string, extraction: Extract<ArtifactTextExtraction, { ok: true }>): ArtifactInputText {

@@ -34,7 +34,7 @@
 | --- | --- |
 | 每个 Attempt 创建目录、准备输入和 Skill 文件、启动 Worker 并新建 ACP Session；Adapter 在 `run.started` 中上报 `prepare_ms`、`worker_spawn_ms`、`worker_init_ms`、`session_ready_ms`，在终态事件中上报 `elapsed_ms`、`execution_ms`、`first_output_ms`、Token 与工具调用数；Worker 启动时限与执行时限分开 | [Runtime Adapter](../../server/src/modules/runtime/dsh-acp-runtime-adapter.ts) |
 | 排队等待取 Attempt 创建到领取（`run_attempts.created_at` → `started_at`）；`pnpm report:run-timings` 汇总各阶段 p50/p95 与失败率；终态事件另报成果收集耗时与 Worker 结束时的 RSS、CPU 时间 | [汇总脚本](../../scripts/runtime/run-timings.ts) |
-| 执行过程中通过 ACP `tool_call`/`tool_call_update` 转发实时工具步骤（`tool.started`/`tool.completed`，2026-10-17 交付）并展示逐步进度（2026-10-28 交付），Attempt 结束时按会话日志对账补齐（成功、失败原因、未收到结果）；真实 DSH 下的实时步骤待 P2 确认 | 同上；测试目录 EX-TOOL-01 |
+| 执行过程中通过 ACP `tool_call`/`tool_call_update` 转发实时工具步骤（`tool.started`/`tool.completed`，2026-10-17 交付）并展示逐步进度（2026-10-28 交付），Attempt 结束时按会话日志对账补齐（成功、失败原因、未收到结果）；真实 DSH 下的实时步骤 P2 未单独留证，2026-12-25 结项 | 同上；测试目录 EX-TOOL-01 |
 | 员工会话每轮携带首条消息原文、较早对话的摘要与最近消息原文，合计不超过 64000 字符；摘要由后台 `session-summary` 运行生成，缺失时退回保留首条的裁剪。管理会话仍为最近 12 条、24000 字符 | [对话上下文](../../server/src/domain/conversation-context.ts)、[摘要运行](../../server/src/modules/run/orchestration/session-summary-entry.ts) |
 | 超时中断的 Attempt 把已生成的部分回答落库，重试时带入；员工可在对话中“继续修改”上一轮成果，同名输出登记为下一版本 | 测试目录 EX-ARTIFACT-01 |
 | PF-04 持久化审批（真实 Agent 审批当前固定为 `never`，2026-11-23 起不属于 PF-07，不得开放发布，见 [PF-07 验收手册](../development/pf07-platform-acceptance.md)）：Worker 在审批前保存有界检查点（待执行参数、已完成工具结果、输出工作文件、未提交的部分回答），释放 Worker；批准后以 `new-attempt-context-v1` 策略新建 Attempt，从检查点上下文继续 | [持久化等待服务](../../server/src/modules/run/postgres-persistent-wait-service.ts) |
@@ -46,7 +46,7 @@
 | 编号 | 阶段 | 依赖 | 状态 |
 | --- | --- | --- | --- |
 | EX-00 | 测量基线与 DSH 能力核实 | 无 | 并发 1 基线已采集；DSH 能力核实已完成（2026-10-17，见第 4 节）；1/3/5 并发与 50 排队的容量对比待在目标硬件上测量 |
-| EX-01 | 执行过程可见 | EX-00 的能力核实 | 已交付：工具步骤实时显示并在结束时对账补齐；长时间无输出提示；真实 DSH 下的实时步骤待 P2 确认 |
+| EX-01 | 执行过程可见 | EX-00 的能力核实 | 已交付：工具步骤实时显示并在结束时对账补齐；长时间无输出提示；真实 DSH 下的实时步骤 P2 未单独留证，2026-12-25 结项 |
 | EX-02 | 跨轮上下文 | 无 | 对话摘要与继续修改成果已通过本地真实 DSH 验收；兜底裁剪保留既有 P1 证据；“继续”语义区分已交付 |
 | EX-04 | 按瓶颈优化执行开销 | EX-00 的测量结论 | 并发 1 结论：平台可控阶段约 1%，暂无可做的平台改动（见第 7 节）；容量相关改动待容量测量 |
 
@@ -70,14 +70,14 @@ EX-00、EX-01 已交付部分与 EX-02 可以并行；EX-04 在 EX-00 给出结�
 
 ### DSH 能力核实（2026-10-17，DSH `0.1.2-rc.1` / `76fda72979`，`official-acp-profile`）
 
-逐项读取锁定版本源码（`packages/acp/acp/src/updates.ts`、`session.ts`、`index.ts`，`packages/core/agent-loop/src/tool-calls.ts`），并以按该源码形状构造的 Mock ACP Worker 验证适配器。真实链路一栏待 P2 填写。
+逐项读取锁定版本源码（`packages/acp/acp/src/updates.ts`、`session.ts`、`index.ts`，`packages/core/agent-loop/src/tool-calls.ts`），并以按该源码形状构造的 Mock ACP Worker 验证适配器。真实链路一栏标“未留证”的，P2 已于 2026-12-25 结项，不再填写。
 
 | 能力 | 上游声明 | 适配器可调用 | 真实链路已验证 |
 | --- | --- | --- | --- |
-| 工具开始实时通知：`session/update` 的 `tool_call`（`status: in_progress`，`title` 为工具名，`rawInput` 为参数） | 是：每个持久化的 `tool/call` 事件发出一次 | 是：转为 `tool.started`，不转发参数 | 待 P2 |
-| 工具结果实时通知：`tool_call_update`（`completed`/`failed`，`content` 为结果） | 是：每个持久化的 `tool/result` 事件发出一次 | 是：转为带 `live: true` 的 `tool.completed`，不转发结果 | 待 P2 |
-| 调用标识稳定：`toolCallId` | 是：等于模型工具调用块 ID，与会话日志 `tool/call.callId` 相同；开始与结果共用 | 是：实时事件与结束时会话日志对账按同一 ID 去重 | 待 P2 |
-| 通知顺序 | 是：回答、工具开始、工具结果共用一条发送队列，按持久化顺序发出 | 是 | 待 P2 |
+| 工具开始实时通知：`session/update` 的 `tool_call`（`status: in_progress`，`title` 为工具名，`rawInput` 为参数） | 是：每个持久化的 `tool/call` 事件发出一次 | 是：转为 `tool.started`，不转发参数 | 未留证 |
+| 工具结果实时通知：`tool_call_update`（`completed`/`failed`，`content` 为结果） | 是：每个持久化的 `tool/result` 事件发出一次 | 是：转为带 `live: true` 的 `tool.completed`，不转发结果 | 未留证 |
+| 调用标识稳定：`toolCallId` | 是：等于模型工具调用块 ID，与会话日志 `tool/call.callId` 相同；开始与结果共用 | 是：实时事件与结束时会话日志对账按同一 ID 去重 | 未留证 |
+| 通知顺序 | 是：回答、工具开始、工具结果共用一条发送队列，按持久化顺序发出 | 是 | 未留证 |
 | 回答逐字流式输出 | 否：回答在一条助手消息提交后整条发出（`agent_message_chunk`），没有 token 级增量 | —— 不可做；与基线中“首次输出 = 执行结束”一致 | 基线已证实 |
 | 开发兼容版本 `0.1.1-rc.2`（`legacy-acp-demo`） | 未核实（源码未连接） | 无实时通知时退回结束时补齐，行为与改动前一致 | —— |
 
@@ -183,7 +183,7 @@ EX-00、EX-01 已交付部分与 EX-02 可以并行；EX-04 在 EX-00 给出结�
 1. **真实 DSH 验收：** EX-ARTIFACT-01（两轮修改同一成果）与 EX-TOOL-01（工具失败可见）已在本地通过并留证（见第 8 节）；目标部署环境另行回归。
 2. **EX-00 后续：** 并发 1 基线与 DSH 能力核实表已完成（见第 4 节）；容量对比与资源峰值按第 7 节“待测量”在目标硬件上执行。
 3. **EX-02 后续：** EX-CONTEXT-01 已通过本地真实 DSH 验收（见第 8 节）；“继续”语义区分已交付（组件与单元测试）；其他身份和部署环境按对应流程回归。
-4. **EX-01 实时步骤：** 代码已交付；用 `pnpm probe:tool` 确认真实链路收到 `tool_call`/`tool_call_update`，并按 EX-TOOL-01 第 6 条在员工端确认执行中出现“正在调用”，补齐能力核实表的“真实链路已验证”一栏。
+4. **EX-01 实时步骤：** 代码已交付；真实链路核实已于 2026-12-25 结项，未单独留证。需要时可用 `pnpm probe:tool` 确认真实链路收到 `tool_call`/`tool_call_update`，并按 EX-TOOL-01 第 6 条在员工端确认执行中出现“正在调用”。
 5. **EX-04：** 并发 1 下暂无平台改动；容量测量后若排队成为最大阶段，再按第 7 节预算调整容量与准入。
 
 ## 10. 外部参考

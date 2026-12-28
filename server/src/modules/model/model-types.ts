@@ -10,7 +10,6 @@ export type ProviderType = 'openai-completions' | 'openai-responses' | 'anthropi
 /** Provider 信任级别：内部部署 / 外部厂商（数据防护方案 D4、5.5）。 */
 export type ProviderTrustLevel = 'internal' | 'external'
 
-export const providerTypes: readonly ProviderType[] = ['openai-completions', 'openai-responses', 'anthropic-messages']
 /** 首批只开放 OpenAI Chat Completions 兼容协议；其余类型待探针覆盖后开放。 */
 export const creatableProviderTypes: readonly ProviderType[] = ['openai-completions']
 export const providerTrustLevels: readonly ProviderTrustLevel[] = ['internal', 'external']
@@ -33,6 +32,8 @@ export interface ProviderModel {
   displayName: string
   capabilities: string[]
   status: ModelStatus
+  /** 指定使用该模型的 Agent 名称；停用时提示影响范围，不为空时不能删除。 */
+  agentNames: string[]
 }
 
 export interface ModelProvider {
@@ -78,6 +79,34 @@ export interface ModelRouteSnapshot {
   credentialBackend: CredentialBackend
   credentialExternalRef: string
   resolvedAt: string
+}
+
+/** Agent 可选的模型：只含选择所需字段，不含服务地址与凭据。 */
+export interface AgentModelOption {
+  id: string
+  name: string
+  modelKey: string
+  providerName: string
+  /** 已启用且已录入 API Key，可用于运行。 */
+  available: boolean
+  webSearch: boolean
+  imageInput: boolean
+}
+
+export interface AgentModelSetting {
+  agentId: string
+  /** null 表示跟随平台默认。 */
+  modelId: string | null
+  /** 平台默认路由当前指向的模型；没有启用的默认路由时为 null。 */
+  defaultModel: AgentModelOption | null
+  /** 可用的模型，以及当前已指定但不可用的模型。 */
+  options: AgentModelOption[]
+}
+
+export interface SetAgentModelInput {
+  agentId: string
+  modelId: string | null
+  actor: string
 }
 
 export interface CreateProviderInput {
@@ -144,4 +173,20 @@ export interface UpdateModelRouteInput {
   providerModelId: string
   enabled: boolean
   actor: string
+}
+
+/**
+ * 模型能否指定给 Agent：模型与 Provider 已启用、接入协议可执行、平台已保存厂商密钥。
+ * 旧的 DSH 受管引用由模型网关拒绝，不能新指定。
+ */
+export function isSelectableModel(target: {
+  modelStatus: ModelStatus
+  providerStatus: ProviderStatus
+  providerType: ProviderType
+  credentialBackend: CredentialBackend | null
+  credentialStatus: CredentialStatus | null
+}): boolean {
+  return target.modelStatus === 'active' && target.providerStatus === 'active'
+    && target.providerType === 'openai-completions'
+    && target.credentialBackend === 'postgres-encrypted' && target.credentialStatus === 'configured'
 }

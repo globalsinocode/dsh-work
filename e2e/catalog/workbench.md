@@ -179,6 +179,7 @@ P1/P2 的执行结果须单独记录数据库、身份、Runtime/DSH 版本和�
 5. 回复的身份行统一显示发送时间：个人对话不再标“由某人发起”（团队对话保留）；本轮目标已达成时名称旁显示“目标已达成”标记（见 EX-STYLE-01），用时见回答上方的步骤摘要。回复底部只在有用量时显示 Token，不重复同事名称。
 6. 员工停止本轮后只留一行“本轮执行已由某人停止”，不再另用“目标未达成”的警示卡片重复说明；停止时若有写入外部系统的操作效果未知，另行提醒先核对再重新发送。失败说明先给通俗的原因与下一步（不出现 Worker、Attempt 等内部用语），运行编号与错误码收进默认收起的“技术详情”；停止确认框说明“停止后这一轮不会继续执行，已有对话和结果会保留”。
 7. 成果的预览、下载与继续修改在同一张卡片内，键盘切换时各按钮的焦点框完整可见，正在预览的卡片有选中样式。
+8. 执行中后端重启，代理对运行事件流返回 502：恢复后自动重连，不刷新页面也能看到回答或失败说明，不停在执行中。
 
 **验收：** 刷新后历史轮次的停止、失败说明仍在；执行中名称与回复一致；失败说明完整可见；加载失败可重试成功。
 
@@ -268,7 +269,7 @@ P1/P2 的执行结果须单独记录数据库、身份、Runtime/DSH 版本和�
 
 **优先级：** P1 · **角色：** 员工 · **运行层级：** 一次性 PostgreSQL、合成 Runtime（不调用模型）与测试用解析器替身（不启动容器）、真实 HTTP 接口与浏览器；组件与接口测试<br>
 **前置数据：** `personalWorkbenchFixture` 一次性库；合成 Runtime 对含 `P1-办公成果` 的 prompt 经真实成果发布流程登记 xlsx（两个工作表）、docx、pptx、无法解析的 pdf 与 png，解析文本由测试替身给出<br>
-**spec：** `e2e/personal-integration/artifact-preview.spec.ts`、`apps/workbench-web/src/components/conversation/conversation-components.test.ts`、`apps/workbench-web/src/components/ArtifactContentDialog.test.ts`、`apps/workbench-web/src/components/ArtifactCard.test.ts`、`apps/workbench-web/src/utils/artifact-preview.test.ts`、`server/src/infrastructure/postgres/m3-orchestration.integration.test.ts`
+**spec：** `e2e/personal-integration/artifact-preview.spec.ts`、`apps/workbench-web/src/components/conversation/conversation-components.test.ts`、`apps/workbench-web/src/components/ArtifactContentDialog.test.ts`、`apps/workbench-web/src/utils/artifact-preview.test.ts`、`server/src/infrastructure/postgres/m3-orchestration.integration.test.ts`
 
 1. 对话回复下，点击表格、文档、演示稿成果在右栏（EX-ARTIFACT-08）显示解析文本，顶部说明不含版式等内容；表格按工作表以表格显示并可切换工作表，演示稿按页列出文字与备注。
 2. 解析失败的成果（如无法读取的 PDF）在成果卡旁说明原因并提示下载，右栏同样说明；尚未解析的说明正文暂未生成。
@@ -379,6 +380,8 @@ P1/P2 的执行结果须单独记录数据库、身份、Runtime/DSH 版本和�
 3. 问通用问题（如润色一段文字）：不推荐，回复中也不提及“属于通用问题”之类的判断。
 
 **验收：** 留存 Run/Attempt 与推荐记录；记录推荐是否相关、是否过度推荐的人工结论。P1 绿灯不能替代本层。
+
+**2026-12-25 结论：** 本机真实 DSH（deepseek-v4-pro）共 15 组问题：专门问题推荐相关，通用问题不推荐，追问不重复推荐。发现一处缺陷：想把固定做法做成 Skill 时助手自己动手、未推荐 Skill 创建专家；已修复，3 组复测均推荐。“去聊天”的跳转与预填以 REC-01 为准，未在真实环境点击。
 
 ## 向员工提问
 

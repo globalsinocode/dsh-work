@@ -200,6 +200,22 @@ export interface AgentUserQuestion {
   questions: AgentUserQuestionItem[]
 }
 
+/** 群聊提问卡片上对一个问题的作答（GC-S3）；没有补充说明时 `note` 为空字符串。 */
+export interface QuestionResponse {
+  id: string
+  selected: string[]
+  note: string
+}
+
+/** 群聊里的提问卡片（GC-S3）：全体成员可见，只受理第一份回答。 */
+export interface GroupQuestion extends AgentUserQuestion {
+  /** 原提问者，不一定是那次执行的发起人。 */
+  askedUserId: string
+  askedUserName: string
+  /** `text`：原提问者直接回复这条提问时的正文开头；在卡片上作答时为 null。 */
+  answer: { userId: string; userName: string; responses: QuestionResponse[]; text: string | null } | null
+}
+
 /** 计划卡片（功能规则 2.6）：挂在该 Run 最后一条回复下，员工确认或提出修改意见后作为下一条消息发出。 */
 export interface AgentPlan {
   id: string
@@ -512,6 +528,7 @@ export type WorkspaceActivityKind =
   | 'workspace_archived'
   | 'workspace_restored'
   | 'brief_updated'
+  | 'auto_reply_changed'
   | 'project_task_created'
   | 'project_task_completed'
   | 'project_task_reassigned'
@@ -914,6 +931,8 @@ export interface ConversationTarget {
   muted: boolean
   /** D38：群组中有 @ 本人的未读提醒（不受静音影响）；单聊恒为 false。 */
   mentioned?: boolean
+  /** GC-S2：群组中有本人未读的 Agent 执行结果通知；没有未读消息时，打开群组也据此标记已读。 */
+  agentNotice?: boolean
   /** 对话删除：与这位 AI 同事有运行在途的对话，暂不能删除全部对话。 */
   hasActiveRun?: boolean
 }
@@ -937,6 +956,59 @@ export interface AgentConversation {
   continueSessionId: string | null
 }
 
+/** 群里推荐的一位 AI 同事（GC-S4）：只含本人能点的，以及已经交出的那一位。 */
+export interface GroupRecommendation {
+  id: string
+  agentId: string
+  name: string
+  /** `handoff` 交给它；`chat` 去单聊，只给提问者；已交出时为 null。 */
+  action: 'handoff' | 'chat' | null
+  /** 去单聊时预填的完整问题。 */
+  suggestedPrompt?: string
+  handedOffBy: { userId: string; userName: string } | null
+}
+
+/** 群助手自动回复的档位（GC-S5）：关闭、没人回应时、立即。 */
+export type GroupAutoReplyMode = 'off' | 'idle' | 'now'
+
+export interface GroupAutoReplySettings {
+  mode: GroupAutoReplyMode
+  /** “立即”档答不上时可请的同事。 */
+  helper: { userId: string; name: string } | null
+}
+
+/** 自动回复的依据：知识库文档或项目简报。 */
+export type AutoReplySource = { kind: 'knowledge'; knowledgeBaseId: string; documentId: string; title: string; fileName: string } | { kind: 'brief' }
+
+export interface TimelineAutoReply {
+  id: string
+  sources: AutoReplySource[]
+  /** 可以请来协助的同事，只有提问者能点。 */
+  helper: { userId: string; name: string } | null
+  /** 已经请过同事：全体可见。 */
+  asked: { askerName: string; helperName: string } | null
+}
+
+/** 输入区上方的提示，只有提问者自己看得到。 */
+export interface AutoReplyPrompt {
+  text: string
+  searching: boolean
+}
+
+export interface WorkspaceTimelinePage {
+  workspaceId: string
+  items: WorkspaceTimelineItem[]
+  nextCursor: string | null
+  autoReplyPrompt?: AutoReplyPrompt | null
+}
+
+/** 群聊里的引用（GC-S2）：回复的消息，或 Agent 所答的问题。原消息不可用时 text 为 null。 */
+export interface TimelineMessageQuote {
+  messageId: string
+  senderName: string
+  text: string | null
+}
+
 /** 群聊时间线的一项（S5d，GET /workspaces/:id/timeline）。 */
 export type WorkspaceTimelineItem =
   | {
@@ -946,10 +1018,30 @@ export type WorkspaceTimelineItem =
       attachments?: string[] | null
       /** D38：该发言 @ 并登记了提醒的同事。 */
       mentionedUserIds?: string[]
+      /** GC-S2：用户发言回复的消息。 */
+      replyTo?: TimelineMessageQuote | null
+      /** GC-S2：Agent 回复所答的问题。 */
+      question?: TimelineMessageQuote | null
+      /** GC-S2：Agent 回复对应的 Agent 成员；已移出时为 null。 */
+      agentMemberId?: string | null
+      /** GC-S2：Agent 回复那次执行用的附件；回复它时带上。 */
+      files?: Array<{ id: string; name: string }> | null
+      /** GC-S3：这次执行向原提问者提出的问题，挂在最后一条回复上。 */
+      userQuestion?: GroupQuestion
+      /** GC-S4：这次执行推荐的 AI 同事，挂在最后一条回复上。 */
+      recommendations?: GroupRecommendation[]
+      /** GC-S5：群助手的自动回复；其他消息没有。 */
+      autoReply?: TimelineAutoReply | null
     }
   | {
       kind: 'run'; id: string; at: string; sessionId: string; sessionTitle: string; runId: string
       status: string; requesterName: string; agentName: string | null; stoppedByName: string | null
+      /** GC-S2：这次执行所答的问题。 */
+      question?: TimelineMessageQuote | null
+      /** GC-S3、GC-S4：没有写回复的执行带提问卡片、推荐与对应的 Agent 成员。 */
+      userQuestion?: GroupQuestion
+      recommendations?: GroupRecommendation[]
+      agentMemberId?: string | null
     }
   | {
       kind: 'task'; id: string; at: string
@@ -1010,6 +1102,7 @@ export interface WorkbenchAgent {
   examplePrompts: string[]
   /** 当前启用版本开启了“可创建 Skill”（功能规则 5.6）；旧服务端缺省。 */
   canCreateSkills?: boolean
+  canRecommendAgents?: boolean
 }
 
 
@@ -1091,6 +1184,8 @@ export interface Automation {
   confirmedConfigRevision: string
   revision: number
   status: AutomationStatus
+  /** 平台自动暂停的原因；手动暂停时为 null。 */
+  pauseReason?: 'authorization_denied' | 'subject_invalid' | 'data_policy_blocked' | null
   createdAt: string
   updatedAt: string
   /** 仅列表接口返回；从未执行为 null。 */
@@ -1179,6 +1274,7 @@ export interface UserNotification {
     | 'mention' | 'task_assigned' | 'task_completed' | 'workspace_member_added'
     | 'task_schedule_stopped' | 'automation_failed' | 'skill_review_result'
     | 'dingtalk_bound_by_admin' | 'dingtalk_binding_revoked' | 'dingtalk_bind_reminder'
+    | 'agent_replied' | 'agent_waiting' | 'agent_run_failed'
   createdAt: string
   read: boolean
   visible: boolean
@@ -1188,17 +1284,10 @@ export interface UserNotification {
   /** 事件代码（NC-S3）：`state`、`reason`、`outcome`、`result`。 */
   detail: Record<string, string> | null
   target: {
-    type: 'message' | 'project_task' | 'workspace' | 'automation' | 'skill_submission' | 'dingtalk_binding'
+    type: 'message' | 'project_task' | 'workspace' | 'automation' | 'skill_submission' | 'dingtalk_binding' | 'run'
     id: string
     sessionId: string | null
   } | null
-}
-
-export interface MentionSummary {
-  workspaceId: string
-  sessionId: string
-  count: number
-  latestAt: string
 }
 
 /** 一次执行没有加载的个人授权应用（MCP 员工个人授权 UA-S1c），列在该 Run 的回答下方。 */

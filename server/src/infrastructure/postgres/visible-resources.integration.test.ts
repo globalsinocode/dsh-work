@@ -44,7 +44,7 @@ before(async () => {
     values ('kbg-vr-buy', ${tenantId}, 'kb-vr-buy', 'dept-vr-buy', false, ${ADMIN}, 'admin')
   `
   await save('agent', AGENT, { departments: [{ id: 'dept-vr-scm', includeDescendants: true }] })
-  // 迁移 0172 预置的规划助手对全体员工可见；本用例只核对上面设置的授权。
+  // 迁移 0172 预置的群助手对全体员工可见；本用例只核对上面设置的授权。
   await database`delete from resource_visibility_grants where tenant_id = ${tenantId} and resource_id = 'agent-project-planner'`
   await save('skill', SKILL, { userIds: [EMPLOYEE] })
   await save('knowledge_base', 'kb-vr-handbook', { all: true })

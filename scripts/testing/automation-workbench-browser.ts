@@ -10,6 +10,7 @@ import { randomUUID } from 'node:crypto'
 import { personalWorkbenchFixture, testTenant } from '../../server/src/infrastructure/postgres/personal-workbench-test-fixture.ts'
 import { PersonalBrowserRuntime } from '../../server/src/infrastructure/postgres/personal-browser-runtime.ts'
 import { envelope } from '../../server/src/http/router.ts'
+import { nextSlotUtc } from '../../server/src/domain/execution-schedule.ts'
 
 const ownerUserId = 'U00001'
 const runtime = new PersonalBrowserRuntime()
@@ -100,6 +101,27 @@ fixture.router.post('/api/workbench/v1/test/automations/:automationId/missed', a
     })
   })
   return envelope('workbench', { recorded: true }, 'postgres')
+})
+
+/** 停用任务所属 Agent，再按真实受理链路连续处理几个定时时间点。 */
+fixture.router.post('/api/workbench/v1/test/automations/:automationId/deny-slots', async (_request, context) => {
+  const automationId = context.params['automationId'] ?? ''
+  const { agentId } = await fixture.automationService.getMine(ownerUserId, automationId)
+  await fixture.db.client`update agents set status = 'disabled' where tenant_id = ${testTenant} and id = ${agentId}`
+  for (let count = 0; count < 3; count += 1) {
+    const task = await fixture.automationService.getMine(ownerUserId, automationId)
+    const slot = new Date(task.nextSlotUtc!)
+    await fixture.automationService.processScheduledSlot(
+      automationId, slot, task.nextSlotUtc!, nextSlotUtc(task.schedule, slot)!.toISOString(),
+    )
+  }
+  return envelope('workbench', { denied: 3 }, 'postgres')
+})
+
+fixture.router.post('/api/workbench/v1/test/automations/:automationId/restore-agent', async (_request, context) => {
+  const { agentId } = await fixture.automationService.getMine(ownerUserId, context.params['automationId'] ?? '')
+  await fixture.db.client`update agents set status = 'published' where tenant_id = ${testTenant} and id = ${agentId}`
+  return envelope('workbench', { restored: true }, 'postgres')
 })
 
 fixture.router.post('/api/workbench/v1/test/automation/revoke-owner', async () => {

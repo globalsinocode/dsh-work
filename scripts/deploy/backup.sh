@@ -8,6 +8,8 @@ umask 077
 script_directory=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=launchd-job.sh
 source "${script_directory}/launchd-job.sh"
+# shellcheck source=release-drain.sh
+source "${script_directory}/release-drain.sh"
 
 [[ -r "${runtime_env}" ]] || { echo "missing ${runtime_env}" >&2; exit 1; }
 set -a
@@ -61,6 +63,9 @@ cleanup() {
 trap cleanup EXIT
 # Wait for the server to exit before dumping: its shutdown still writes to the database and data root.
 stop_launchd_job "${service_target}"
+# A killed release may have left scheduling paused; do not store that in the backup.
+resume_runtime "${DSH_WORK_NODE_BIN:-node}" "${release_dir}/server/dist/infrastructure/postgres/runtime-drain.js" \
+  "${deploy_root}/automation/state/release-drain" 10 || true
 
 endpoint_compose=$("${release_dir}/scripts/deploy/render-endpoint-compose.sh" "${deploy_root}" "${release_dir}")
 docker compose --env-file "${runtime_env}" -f "${compose_file}" -f "${endpoint_compose}" exec -T postgres \

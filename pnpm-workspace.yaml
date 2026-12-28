@@ -6,3 +6,5 @@ packages:
 confirmModulesPurge: false
 allowBuilds:
   esbuild: true
+patchedDependencies:
+  postgres@3.4.9: patches/postgres@3.4.9.patch

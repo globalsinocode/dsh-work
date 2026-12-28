@@ -11,22 +11,29 @@ import type {
   ModelRoute,
   ModelRouteSnapshot,
   ProviderStatus,
+  SetAgentModelInput,
   SetProviderApiKeyInput,
   SetProviderModelStatusInput,
   UpdateModelRouteInput,
   UpdateProviderInput,
 } from './model-types.ts'
+import { isSelectableModel } from './model-types.ts'
 import { invalidRequest, notFound, stateConflict } from '../../domain/request-errors.ts'
-import { modelInUse, noEnabledRoute, routeCredentialMissing, routeTargetDisabled } from './model-route-errors.ts'
+import { agentModelNotSelectable, modelInUse, modelInUseByAgents, noEnabledRoute, routeCredentialMissing, routeTargetDisabled } from './model-route-errors.ts'
 
 const clone = <T>(value: T): T => structuredClone(value)
 
 export class MemoryModelGovernanceRepository implements ModelGovernanceRepository {
   private readonly providers: ModelProvider[] = [createSeedProvider()]
   private readonly routes: ModelRoute[] = [createSeedRoute()]
+  /** agentId → 模型 id。替身没有 Agent 数据，名称用 id 代替。 */
+  private readonly agentModels = new Map<string, string>()
 
   async listProviders() {
-    return clone(this.providers)
+    return clone(this.providers).map((provider) => ({
+      ...provider,
+      models: provider.models.map((model) => ({ ...model, agentNames: this.agentsUsing(model.id) })),
+    }))
   }
 
   async createProvider(_tenantId: string, input: CreateProviderInput) {
@@ -89,6 +96,7 @@ export class MemoryModelGovernanceRepository implements ModelGovernanceRepositor
       displayName: input.displayName,
       capabilities: [...new Set(input.capabilities)],
       status: 'active',
+      agentNames: [],
     })
     provider.updatedAt = new Date().toISOString()
     return clone(provider)
@@ -105,6 +113,8 @@ export class MemoryModelGovernanceRepository implements ModelGovernanceRepositor
     const { provider, model } = this.requireModel(input.modelId)
     const routes = this.routes.filter((route) => route.providerModelId === model.id)
     if (routes.length) throw modelInUse(model.displayName, routes.map((route) => route.name))
+    const agents = this.agentsUsing(model.id)
+    if (agents.length) throw modelInUseByAgents(model.displayName, agents)
     provider.models = provider.models.filter((item) => item.id !== model.id)
     provider.updatedAt = new Date().toISOString()
     return clone(provider)
@@ -189,6 +199,36 @@ export class MemoryModelGovernanceRepository implements ModelGovernanceRepositor
     }
   }
 
+  /** 冒烟不执行 Agent 指定的模型，只保存设置。 */
+  async resolveAgentModel() {
+    return null
+  }
+
+  async hasExternalAgentModel() {
+    return [...this.agentModels.values()].some((modelId) => this.requireModel(modelId).provider.trustLevel === 'external')
+  }
+
+  async getAgentModelId(_tenantId: string, agentId: string) {
+    return this.agentModels.get(agentId) ?? null
+  }
+
+  async setAgentModel(_tenantId: string, input: SetAgentModelInput) {
+    if (input.modelId === null) {
+      this.agentModels.delete(input.agentId)
+      return
+    }
+    const { provider, model } = this.requireModel(input.modelId)
+    if (!isSelectableModel({
+      modelStatus: model.status, providerStatus: provider.status, providerType: provider.providerType,
+      credentialBackend: provider.credential?.backend ?? null, credentialStatus: provider.credential?.status ?? null,
+    })) throw agentModelNotSelectable()
+    this.agentModels.set(input.agentId, model.id)
+  }
+
+  private agentsUsing(modelId: string) {
+    return [...this.agentModels].filter(([, id]) => id === modelId).map(([agentId]) => agentId)
+  }
+
   private disableDefaultRoutes(exceptRouteId?: string) {
     for (const route of this.routes) {
       if (route.purpose === 'default' && route.id !== exceptRouteId) route.enabled = false
@@ -263,6 +303,7 @@ function createSeedProvider(): ModelProvider {
       displayName: 'DeepSeek V4 Pro',
       capabilities: ['text', 'thinking', 'tool-calling'],
       status: 'active',
+      agentNames: [],
     }],
     updatedAt: timestamp,
   }

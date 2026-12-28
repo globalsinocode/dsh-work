@@ -27,7 +27,9 @@ RUN set -eux; \
       'Acquire::Retries "10";' \
       'APT::Install-Recommends "false";' \
       > /etc/apt/apt.conf.d/99dsh-work-snapshot; \
-    packages='ca-certificates curl fontconfig fonts-liberation2 fonts-noto-cjk libreoffice-calc-nogui libreoffice-impress-nogui libreoffice-writer-nogui pandoc poppler-utils'; \
+    packages='ca-certificates curl fontconfig fonts-liberation2 fonts-noto-cjk libreoffice-calc-nogui libreoffice-impress-nogui libreoffice-writer-nogui pandoc poppler-data poppler-utils'; \
+    # poppler-data holds the predefined CJK encodings: without it pdftotext returns nothing for PDFs
+    # that name GBK-EUC-H and similar encodings instead of embedding a ToUnicode map.
     # snapshot.debian.org resets connections under load and apt's own retries are immediate, so
     # each fetch is retried with backoff. Separate loops: the base image's docker-clean hook empties
     # the package cache on every `apt-get update`, while a repeated download-only run keeps what it
@@ -67,7 +69,7 @@ RUN ln -s soffice /usr/local/bin/libreoffice
 
 LABEL org.opencontainers.image.title="dsh-work execution" \
       org.opencontainers.image.description="Toolchain for dsh-work per-Attempt execution containers" \
-      ai.dsh-work.execution.toolchain="bash rg soffice pdftoppm pdftotext pandoc python3 pandas openpyxl python-docx python-pptx"
+      ai.dsh-work.execution.toolchain="bash rg soffice pdftoppm pdftotext pandoc python3 pandas openpyxl python-docx python-pptx rapidocr"
 
 # The platform always sets the user, workdir and entrypoint; these defaults only serve manual checks.
 ENV HOME=/home/exec LANG=C.UTF-8

@@ -205,7 +205,7 @@ onMounted(() => {
 
 <style scoped>
 :global(body:has(.setup-page)) { min-width: 320px; }
-.setup-page { min-height: 100dvh; padding: 32px 24px 48px; background: var(--dsh-color-canvas); }
+.setup-page { min-height: 100vh; min-height: 100dvh; padding: 32px 24px 48px; background: var(--dsh-color-canvas); }
 .setup-layout { max-width: 880px; margin: 0 auto; display: grid; gap: 24px; }
 .setup-header { display: grid; gap: 24px; }
 .setup-title { margin: 0; font-size: var(--dsh-font-size-page-title); font-weight: 650; letter-spacing: -.02em; color: var(--dsh-color-ink); }

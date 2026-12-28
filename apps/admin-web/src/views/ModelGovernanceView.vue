@@ -34,9 +34,9 @@ const providerTypeOptions: { value: ProviderType; label: string; disabled: boole
 
 const providerForm = reactive({ key: '', name: '', providerType: 'openai-completions' as ProviderType, trustLevel: '' as ProviderTrustLevel | '', baseUrl: '', apiKey: '' })
 const providerEditForm = reactive({ name: '', baseUrl: '', trustLevel: 'external' as ProviderTrustLevel })
-// 厂商的 /models 接口不返回模型能力，默认全选平台已知能力，由管理员按厂商文档取消不具备的项。
-const ALL_MODEL_CAPABILITIES = ['text', 'thinking', 'tool-calling']
-const modelForm = reactive({ modelKey: '', displayName: '', capabilities: [...ALL_MODEL_CAPABILITIES] })
+// 厂商的 /models 接口不返回模型能力，默认选中常见能力，由管理员按厂商文档调整；图片理解不默认选中，误选会让看图的请求被厂商拒绝。
+const DEFAULT_MODEL_CAPABILITIES = ['text', 'thinking', 'tool-calling']
+const modelForm = reactive({ modelKey: '', displayName: '', capabilities: [...DEFAULT_MODEL_CAPABILITIES] })
 // 厂商模型目录：只是输入建议；拉取失败或厂商不支持时仍可手动输入。
 const catalogKeys = ref<string[]>([])
 const catalogLoading = ref(false)
@@ -127,7 +127,7 @@ function openProviderEditDialog(provider: ModelProvider) {
 
 function openModelDialog(provider: ModelProvider) {
   selectedProvider.value = provider
-  Object.assign(modelForm, { modelKey: '', displayName: '', capabilities: [...ALL_MODEL_CAPABILITIES] })
+  Object.assign(modelForm, { modelKey: '', displayName: '', capabilities: [...DEFAULT_MODEL_CAPABILITIES] })
   autoDisplayName = ''
   modelDialogOpen.value = true
   void loadModelCatalog()
@@ -263,6 +263,10 @@ async function deleteModel(model: ProviderModel) {
     ElMessage.error(`模型“${model.displayName}”正被模型路由${using.map((route) => `“${route.name}”`).join('、')}使用，不能删除；请先把这些路由改为指向其他模型`)
     return
   }
+  if (model.agentNames.length) {
+    ElMessage.error(`模型“${model.displayName}”正被 Agent${model.agentNames.map((name) => `“${name}”`).join('、')}使用，不能删除；请先让这些 Agent 改用其他模型`)
+    return
+  }
   try {
     await ElMessageBox.confirm(`删除后该模型从 Provider 中移除，不能恢复；已完成的运行记录不受影响。如需再用，可重新添加。`, `删除 ${model.displayName}（${model.modelKey}）`, { type: 'warning', confirmButtonText: '删除', confirmButtonClass: 'el-button--danger' })
   } catch {
@@ -277,11 +281,21 @@ async function deleteModel(model: ProviderModel) {
   }
 }
 
+/** 停用模型时，指定使用它的 Agent 不会改用默认模型，新运行会失败。 */
+function agentImpact(models: ProviderModel[]) {
+  const names = [...new Set(models.flatMap(model => model.agentNames))]
+  return names.length ? [`${names.map(name => `“${name}”`).join('、')}指定使用${models.length > 1 ? '其中的' : '该'}模型，停用后它们的新运行会失败。`] : []
+}
+
 async function toggleModel(model: ProviderModel) {
   const status = model.status === 'active' ? 'disabled' : 'active'
   try {
-    if (status === 'disabled' && enabledRoute.value?.providerModelId === model.id) {
-      await ElMessageBox.confirm('当前启用的默认路由指向该模型。停用后没有可用的默认路由，新运行会被拒绝；已启动的运行不受影响。', `停用 ${model.displayName}`, { type: 'warning' })
+    const impact = [
+      ...(enabledRoute.value?.providerModelId === model.id ? ['当前启用的默认路由指向该模型，停用后没有可用的默认路由，新运行会被拒绝。'] : []),
+      ...agentImpact([model]),
+    ]
+    if (status === 'disabled' && impact.length) {
+      await ElMessageBox.confirm(`${impact.join('')}已启动的运行不受影响。`, `停用 ${model.displayName}`, { type: 'warning' })
     }
     await adminApi.setProviderModelStatus({ modelId: model.id, status })
     ElMessage.success(status === 'active' ? '模型已启用' : '模型已停用')
@@ -359,7 +373,7 @@ async function toggleProvider(provider: ModelProvider) {
   const status = provider.status === 'active' ? 'disabled' : 'active'
   try {
     if (status === 'disabled') {
-      await ElMessageBox.confirm('停用后，指向该 Provider 的默认路由不可用；没有可用的默认路由时，新运行会被拒绝。已启动的运行使用启动时固定的路由，不受影响。', `停用 ${provider.name}`, { type: 'warning' })
+      await ElMessageBox.confirm(`停用后，指向该 Provider 的默认路由不可用；没有可用的默认路由时，新运行会被拒绝。${agentImpact(provider.models).join('')}已启动的运行使用启动时固定的路由，不受影响。`, `停用 ${provider.name}`, { type: 'warning' })
     }
     await adminApi.setModelProviderStatus({ providerId: provider.id, status })
     ElMessage.success(status === 'active' ? 'Provider 已启用' : 'Provider 已停用')
@@ -406,12 +420,12 @@ onMounted(() => void load())
 <template>
   <div class="ops-page model-governance-page">
     <div class="page-heading-row">
-      <p class="page-note">登记 Provider、可用模型、平台默认路由和密钥引用；Agent 不单独配置模型。</p>
+      <p class="page-note">登记 Provider、可用模型、平台默认路由和密钥引用。</p>
       <el-button :icon="Refresh" :loading="loading" @click="load">刷新</el-button>
     </div>
 
     <el-alert v-if="error" type="error" :closable="false" show-icon :title="error" />
-    <el-alert class="route-effect-notice" type="info" :closable="false" show-icon title="默认路由决定新运行使用的模型，经平台模型网关调用" description="每次运行开始时固定当时启用的默认路由；更换默认路由只影响之后新建的运行，员工重新执行即使用新路由。模型请求经平台模型网关、用这里录入的厂商密钥转发，执行环境不持有厂商密钥；密钥缺失或无效（包括显示“需录入 API Key”的旧引用）时运行会失败并提示管理员处理。没有可用的默认路由（未启用、Provider 或模型已停用）时，新运行会被拒绝。厂商密钥以平台主密钥加密保存，不能读取、回显或导出。联网搜索只在默认路由为 DeepSeek 官方或 DeepSeek 模型时可用；经第三方平台接入的 DeepSeek 模型须支持 DeepSeek 搜索接口，否则搜索会失败。" />
+    <el-alert class="route-effect-notice" type="info" :closable="false" show-icon title="默认路由决定新运行使用的模型（Agent 单独指定的除外），经平台模型网关调用" description="每次运行开始时固定当时启用的默认路由；更换默认路由只影响之后新建的运行，员工重新执行即使用新路由。模型请求经平台模型网关、用这里录入的厂商密钥转发，执行环境不持有厂商密钥；密钥缺失或无效（包括显示“需录入 API Key”的旧引用）时运行会失败并提示管理员处理。没有可用的默认路由（未启用、Provider 或模型已停用）时，新运行会被拒绝。厂商密钥以平台主密钥加密保存，不能读取、回显或导出。联网搜索只在默认路由为 DeepSeek 官方或 DeepSeek 模型时可用；经第三方平台接入的 DeepSeek 模型须支持 DeepSeek 搜索接口，否则搜索会失败。" />
 
     <el-alert v-if="defaultRouteIssue" class="route-issue-alert" type="error" :closable="false" show-icon title="默认路由当前不可用，员工发送消息和新运行都会失败">
       <p>{{ defaultRouteIssue }}。请在“模型路由”中编辑默认路由，改为指向已启用且已录入 API Key 的模型，或把另一条可用路由设为默认。</p>
@@ -466,7 +480,7 @@ onMounted(() => void load())
     </el-dialog>
 
     <el-dialog v-model="capabilityDialogOpen" :title="`编辑能力：${editingModel?.displayName ?? ''}（${editingModel?.modelKey ?? ''}）`" width="520px" destroy-on-close>
-      <el-form label-position="top"><el-form-item label="能力"><el-select v-model="capabilityForm.capabilities" class="capability-select" multiple allow-create filterable aria-label="编辑能力"><el-option label="文本" value="text" /><el-option label="深度思考" value="thinking" /><el-option label="工具调用" value="tool-calling" /></el-select><div class="catalog-hint">按厂商文档勾选该模型实际具备的能力。修改只影响之后新建的运行，已开始的运行不变。</div></el-form-item></el-form>
+      <el-form label-position="top"><el-form-item label="能力"><el-select v-model="capabilityForm.capabilities" class="capability-select" multiple allow-create filterable aria-label="编辑能力"><el-option label="文本" value="text" /><el-option label="深度思考" value="thinking" /><el-option label="工具调用" value="tool-calling" /><el-option label="图片理解" value="vision" /></el-select><div class="catalog-hint">按厂商文档勾选该模型实际具备的能力。修改只影响之后新建的运行，已开始的运行不变。</div></el-form-item></el-form>
       <template #footer><el-button @click="capabilityDialogOpen = false">取消</el-button><el-button type="primary" @click="saveCapabilities">保存能力</el-button></template>
     </el-dialog>
     <el-dialog v-model="modelDialogOpen" :title="`为 ${selectedProvider?.name ?? ''} 添加模型`" width="600px" destroy-on-close>
@@ -476,7 +490,7 @@ onMounted(() => void load())
           <el-button :icon="Refresh" :loading="catalogLoading" :disabled="!selectedProvider || !usableCredential(selectedProvider)" aria-label="重新获取模型列表" @click="loadModelCatalog" />
         </div>
         <div class="catalog-hint" role="status">{{ catalogLoading ? '正在从厂商获取模型列表…' : catalogMessage }}</div>
-      </el-form-item><el-form-item label="模型名称" required><el-input v-model="modelForm.displayName" placeholder="例如：DeepSeek V4 Pro" /></el-form-item></div><el-form-item label="能力"><el-select v-model="modelForm.capabilities" multiple allow-create filterable aria-label="能力"><el-option label="文本" value="text" /><el-option label="深度思考" value="thinking" /><el-option label="工具调用" value="tool-calling" /></el-select><div class="catalog-hint">默认全选。厂商接口不提供模型能力，请按厂商文档取消该模型不具备的能力（例如不支持深度思考）；Agent 声明的能力要求按这里的勾选校验，添加后可在模型卡片上“编辑能力”。</div></el-form-item></el-form>
+      </el-form-item><el-form-item label="模型名称" required><el-input v-model="modelForm.displayName" placeholder="例如：DeepSeek V4 Pro" /></el-form-item></div><el-form-item label="能力"><el-select v-model="modelForm.capabilities" multiple allow-create filterable aria-label="能力"><el-option label="文本" value="text" /><el-option label="深度思考" value="thinking" /><el-option label="工具调用" value="tool-calling" /><el-option label="图片理解" value="vision" /></el-select><div class="catalog-hint">厂商接口不提供模型能力，请按厂商文档核对，模型支持图片时加选“图片理解”；Agent 声明的能力要求按这里的勾选校验，添加后可在模型卡片上“编辑能力”。</div></el-form-item></el-form>
       <template #footer><el-button @click="modelDialogOpen = false">取消</el-button><el-button type="primary" @click="createModel">添加模型</el-button></template>
     </el-dialog>
 

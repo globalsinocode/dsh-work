@@ -1,6 +1,7 @@
 import { isIP } from 'node:net'
 import { domainToUnicode } from 'node:url'
 
+import { withoutLinks } from '../../domain/user-question-answer.ts'
 import { isPublicAddress } from '../../infrastructure/network-address.ts'
 import type { RuntimeManifest } from './runtime-types.ts'
 
@@ -133,16 +134,39 @@ export function urlsInText(text: string): string[] {
   return urls
 }
 
-/** 员工本轮消息与近期历史中员工的消息（对话摘要由模型生成，不算来源），加上本 Attempt 的搜索结果网址。 */
+/** 员工本轮消息、它引用的员工消息与近期历史中员工的消息（对话摘要由模型生成，不算来源），加上本 Attempt 的搜索结果网址。 */
 function allowedSources(input: WebFetchCheckInput): Set<string> {
-  const texts = [
-    input.manifest.input.message,
-    ...(input.manifest.input.conversation_history ?? []).filter(item => item.role === 'user').map(item => item.content),
-  ]
-  const sources = new Set<string>()
-  for (const raw of [...texts.flatMap(text => urlsInText(text)), ...input.searchResultUrls]) {
+  return normalizedUrls([...employeeUrls(input.manifest), ...input.searchResultUrls])
+}
+
+function employeeUrls(manifest: Pick<RuntimeManifest, 'input'>): string[] {
+  const quoted = manifest.input.quoted_message
+  return [
+    manifest.input.message,
+    ...(quoted && !('unavailable' in quoted) && quoted.role === 'user' ? [quoted.content] : []),
+    ...(manifest.input.conversation_history ?? []).filter(item => item.role === 'user').map(item => item.content),
+  ].flatMap(urlsInText)
+}
+
+function normalizedUrls(urls: string[]): Set<string> {
+  return new Set(urls.flatMap((raw) => {
     const parsed = parseFetchUrl(raw)
-    if (parsed) sources.add(normalizeUrl(parsed))
+    return parsed ? [normalizeUrl(parsed)] : []
+  }))
+}
+
+/**
+ * 断开 `text` 里员工没有说过的网址。Agent 写好、由员工发出的文字（群里推荐时预填进单聊的问题，GC-S4）会成为员工消息，
+ * 而 `web_fetch` 把员工消息里的网址当作员工给出的：不断开的话，Agent 受附件或网页内容诱导写进去的网址也会放行。
+ */
+export function withoutUnmentionedLinks(text: string, manifest: Pick<RuntimeManifest, 'input'>): string {
+  const mentioned = normalizedUrls(employeeUrls(manifest))
+  let result = ''
+  let end = 0
+  for (const match of text.matchAll(URL_PATTERN)) {
+    const known = [...normalizedUrls(urlsInText(match[0]))].some(url => mentioned.has(url))
+    result += withoutLinks(text.slice(end, match.index)) + (known ? match[0] : withoutLinks(match[0]))
+    end = match.index + match[0].length
   }
-  return sources
+  return result + withoutLinks(text.slice(end))
 }

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { carriesGlobalRules } from '../../../domain/agent-global-rules.ts'
 
 import { assertRuntimeModelRequirements } from '../../runtime/execution-capabilities.ts'
 import type { RuntimeManifest } from '../../runtime/runtime-types.ts'
@@ -11,11 +12,11 @@ import { invalidRequest } from '../../../domain/request-errors.ts'
 import type { JsonObject, RunRecord } from '../run-types.ts'
 import type { AttemptBudget } from './attempt-budget.ts'
 import type { AttemptScheduler } from './attempt-scheduler.ts'
-import { removeProxiedWebFetch, removeUnsupportedWebSearch, toCapabilityReference, toRuntimeManifestSkill, toRuntimeModelRoute } from './manifest-helpers.ts'
+import { removeProxiedWebFetch, removeUnsupportedImageReading, removeUnsupportedWebSearch, toCapabilityReference, toRuntimeManifestSkill, toRuntimeModelRoute } from './manifest-helpers.ts'
 import { dshHomeProxyConfigured } from '../../runtime/dsh-home-proxy.ts'
 import type { ModelRouteSnapshot } from '../../model/model-types.ts'
 import type { KnowledgeResolution } from '../../knowledge/knowledge-provider.ts'
-import { tenantId, runtimeId, type OrchestrationDependencies } from './orchestration-dependencies.ts'
+import { tenantId, runtimeId, type OrchestrationDependencies, type RunInputPolicyPort } from './orchestration-dependencies.ts'
 
 /**
  * D2 截断方案 A：执行前检索已截断、但 `knowledge.scope.truncated` 事件未能确认落库时的固定失败码。
@@ -92,10 +93,19 @@ export class AttemptDispatcher {
      */
     personalConversation?: boolean
     /**
+     * 团队空间会话（群聊与任务对话）中由员工发起的执行：带上群组、发问人与项目简报（功能规则 3.4、3.9）。
+     * 发问人不一定是本次操作者：重试沿用原来的发问人，`asker` 是上次执行固定的名称，优先于 `askerUserId`。
+     */
+    groupConversation?: { askerUserId: string; asker?: string }
+    /** GC-S3：回答 Agent 的提问时，提问那次执行用过、现在已不可用的附件名称。 */
+    unavailableFiles?: string[]
+    /**
      * 审核报告 2.4.4：员工发消息（POST /runs）时为 true，知识检索与 Attempt 创建在返回 202 之后进行。
      * 不需要知识检索的运行不受影响，仍同步创建 Attempt。
      */
     knowledgeInBackground?: boolean
+    /** 调用方已在 `runInBackground` 中：期间 Run 可能被停止，只在它仍“无 Attempt 的 queued”时创建 Attempt。 */
+    requireUndispatched?: boolean
   }) {
     const runtimePolicy = await this.deps.operations?.getRuntimePolicy(runtimeId)
     const disabledTools = new Set(runtimePolicy?.disabledTools ?? [])
@@ -124,7 +134,7 @@ export class AttemptDispatcher {
           maxToolCalls: 20,
           timeoutSeconds: 300,
         }
-    const route = await this.deps.models.resolveDefaultRoute(agent.modelRequirements)
+    const route = await this.deps.models.resolveAgentRoute(agent.agentId, agent.modelRequirements)
     await assertRuntimeModelRequirements(this.deps.runtime, agent.modelRequirements, route)
     // Whose grants bound the run is the one thing entry points choose: employees run within
     // their own access, release trials within the Agent's own grants.
@@ -138,19 +148,6 @@ export class AttemptDispatcher {
           additionalSkillReferences: input.additionalSkillReferences,
         }))
     const effectiveDataScopes = authorization?.dataScopes ?? (trial ? [] : ['enterprise:authorized'])
-    // 企业知识（功能规则第 11 节）：一期只在个人空间的员工对话中检索，且只检索会话所选、
-    // 员工当前可见的知识库。团队空间、定时任务、主动任务、验证运行与系统运行都不调用（2.1）。
-    const knowledgeProvider = this.deps.knowledge
-    const knowledgeRequest = knowledgeProvider && !input.purpose && input.personalConversation === true && run.sessionId
-      ? {
-          sessionId: run.sessionId,
-          userId: input.userId,
-          agentVersionId: input.agentVersionId,
-          // 功能规则第 11 节：先只用本次提问检索，没有结果时再带上一条提问。
-          query: input.prompt.trim(),
-          fallbackQuery: knowledgeQuery(input.prompt, input.history),
-        }
-      : null
     // Experience is retrieved per person, workspace or organization. Runs without a
     // workspace (release trials) get none by design: validation checks SOUL.md, skills,
     // tools and access, not experience that differs per employee.
@@ -172,6 +169,37 @@ export class AttemptDispatcher {
     // 项目空间 S1：任务线程的员工交互执行固定当时的项目简报版本。
     const thread = run.sessionId && !input.purpose && this.deps.projectTasks
       ? await this.deps.projectTasks.resolveTaskThread(run.sessionId)
+      : null
+    // 群聊没有任务线程：简报另取，不能借用 thread，否则会按任务对话装配“标记完成”等。
+    const group = run.sessionId && !input.purpose ? input.groupConversation : undefined
+    const origin = group ? await this.deps.conversations.getRunOrigin(run.id) : null
+    const groupContext = group ? await this.deps.projectTasks?.resolveGroupContext({
+      workspaceId: input.workspaceId, askerUserId: group.askerUserId, agentVersionId: input.agentVersionId,
+      // 别人在提问卡片上代答时写明代答人；原提问者自己作答不写（GC-S3）。
+      answererUserId: origin && origin.answererId !== origin.askerId ? origin.answererId : null,
+    }) : null
+    // 引用从本次执行的提问读取原文（GC-S2）：首次执行、本人重试与他人重试同一来源。
+    const quoted = group ? await this.deps.conversations.getRunQuotedMessage(run.id) : null
+    const projectContext = thread ? thread.projectContext
+      : group ? await this.deps.projectTasks?.resolveProjectContext(input.workspaceId) : null
+    // 群聊中可以提问、推荐和检索知识，任务对话不行（功能规则 2.4、2.5、第 11 节）；两者都带群组上下文，按会话区分。
+    const groupDiscussion = Boolean(group) && await this.deps.conversations.isGroupDiscussion(run.sessionId!)
+    // 企业知识（功能规则第 11 节）：个人对话检索会话所选、员工当前可见的知识库；群聊检索群里添加、在职成员都能看的
+    // （GC-S4）。任务对话、定时任务、主动任务、验证运行与系统运行都不调用。
+    const knowledgeProvider = this.deps.knowledge
+    const agentNames = groupContext ? [groupContext.self, ...groupContext.agents] : []
+    const knowledgeRequest = knowledgeProvider && !input.purpose && (input.personalConversation === true || groupDiscussion) && run.sessionId
+      ? {
+          sessionId: run.sessionId,
+          ...(groupDiscussion ? { workspaceId: input.workspaceId } : {}),
+          userId: input.userId,
+          agentVersionId: input.agentVersionId,
+          // 功能规则第 11 节：先只用本次提问检索，没有结果时再带上一条提问；群聊里只取发问人自己的上一条。
+          query: withoutMentions(input.prompt, agentNames) || input.prompt.trim(),
+          fallbackQuery: groupContext
+            ? await groupKnowledgeQuery(this.deps.inputPolicy, input.prompt, input.history, { sender: group?.asker ?? groupContext.asker, agentNames })
+            : knowledgeQuery(input.prompt, input.history),
+        }
       : null
     const attemptId = input.attemptId ?? `attempt-${randomUUID()}`
     const limits = {
@@ -209,6 +237,8 @@ export class AttemptDispatcher {
         ? agentRecommendationToolNames({
             enabled: agent.agentRecommendationEnabled,
             personalConversation: input.personalConversation === true,
+            groupDiscussion,
+            agentId: agent.agentId,
           })
         : []),
       ...(!input.purpose
@@ -221,6 +251,7 @@ export class AttemptDispatcher {
         ? askUserToolNames({
             enabled: agent.askUserEnabled,
             personalConversation: input.personalConversation === true,
+            groupDiscussion,
           })
         : []),
       ...(!input.purpose
@@ -242,6 +273,7 @@ export class AttemptDispatcher {
     }
     const unavailableTools = [
       ...removeUnsupportedWebSearch(toolNames, route),
+      ...removeUnsupportedImageReading(toolNames, route),
       ...removeProxiedWebFetch(toolNames, toolNames.includes('web_fetch') && await dshHomeProxyConfigured()),
     ]
     // 执行隔离 2b-4：有解析文本的输入照常挂文本；装配了 bash 时另挂原始文件。二进制成果没有解析文本，
@@ -261,6 +293,8 @@ export class AttemptDispatcher {
         )
       : null
     const budget = await this.budget.manifest(run, limits)
+    // 全局规则（方案 4.3）：只读一次，知识检索前后两次组装用同一份快照；读取失败时派发失败，不当作没有规则。
+    const platformRules = carriesGlobalRules(input.purpose) ? await this.deps.globalRules?.snapshot() : null
     // 知识检索结果只影响 Manifest 的知识字段、知识检索工具与引用快照；其余部分在检索前就已确定。
     if (input.selectedSkillReference && (input.purpose || !run.sessionId)) {
       throw invalidRequest('selectedSkillReference 只允许员工 Session 运行')
@@ -280,6 +314,7 @@ export class AttemptDispatcher {
         system_prompt: agent.systemPrompt,
         skill_instructions: skillInstructions.map(toRuntimeManifestSkill),
       },
+      ...(platformRules ? { platform_rules: platformRules } : {}),
       user_context: {
         user_id: input.userId,
         tenant_id: tenantId,
@@ -305,10 +340,11 @@ export class AttemptDispatcher {
       } : {}),
       tools: [
         ...toolNames,
-        // 功能规则第 11 节（KO9）：个人对话中执行前检索为 ok 时装配，范围与执行前检索相同。
+        // 功能规则第 11 节（KO9）：执行前检索为 ok 时装配，范围与执行前检索相同。
         ...(!input.purpose
           ? knowledgeSearchToolNames({
               personalConversation: input.personalConversation === true,
+              groupDiscussion,
               knowledgeStatus: knowledge?.status,
             }).filter(name => !disabledTools.has(name))
           : []),
@@ -326,6 +362,7 @@ export class AttemptDispatcher {
       // D2 截断方案 A：执行前检索展开超过 20 个知识库时，把截断状态固定在 Manifest 顶层（不放进 knowledge_context），
       // 只影响回答页脚；本 Attempt 之前的 Manifest 不受影响。
       ...(knowledge?.truncated === true ? { knowledge_truncated: true } : {}),
+      ...(knowledge?.groupPaused && groupContext ? { knowledge_group_paused: true as const } : {}),
       ...(memoryContext.length ? { memory_context: memoryContext.map(memory => ({
         memoryVersionId: memory.memoryVersionId,
         title: memory.title,
@@ -335,13 +372,17 @@ export class AttemptDispatcher {
         contentDigest: memory.contentDigest,
         excerpt: memory.excerpt,
       })) } : {}),
-      ...(thread?.projectContext ? { project_context: thread.projectContext } : {}),
+      ...(thread ? { project_task_thread: true as const } : {}),
+      ...(groupContext ? { group_context: { ...groupContext, asker: group?.asker ?? groupContext.asker } } : {}),
+      ...(projectContext ? { project_context: projectContext } : {}),
       input: {
         message: (input.message ?? input.prompt).trim(),
         file_mounts: preparedFiles.flatMap(file => file.mount ? [file.mount] : []),
         ...(originalMounts.length ? { original_mounts: originalMounts } : {}),
         ...(input.history?.length ? { conversation_history: input.history } : {}),
         ...(input.history?.length && input.conversationSummary ? { conversation_summary: input.conversationSummary } : {}),
+        ...(quoted ? { quoted_message: quoted } : {}),
+        ...(groupContext && input.unavailableFiles?.length ? { unavailable_files: input.unavailableFiles } : {}),
       },
       budget,
       limits,
@@ -376,14 +417,14 @@ export class AttemptDispatcher {
     }
     if (!knowledgeRequest || !input.knowledgeInBackground) {
       const knowledge = await resolveKnowledge()
-      await this.submit(run, buildManifest(knowledge), route, sources(knowledge))
+      await this.submit(run, buildManifest(knowledge), route, sources(knowledge), { requireUndispatched: input.requireUndispatched })
       return
     }
     // 审核报告 2.4.4：员工对话的知识检索（最坏一次检索超时）不再卡在 202 之前。能在检索前发现的问题
     // （执行身份、Runtime 可用性、Manifest 校验）仍在这里同步拒绝；检索与 Attempt 创建转入后台，
     // 期间 Run 停在“无 Attempt 的 queued”，失败时收敛为 failed，被取消时不再创建 Attempt。
     await this.preflight(buildManifest(null), route)
-    this.dispatchInBackground(run, async () => {
+    this.runInBackground(run, async () => {
       const knowledge = await resolveKnowledge()
       await this.submit(run, buildManifest(knowledge), route, sources(knowledge), { requireUndispatched: true })
     })
@@ -492,11 +533,11 @@ export class AttemptDispatcher {
   }
 
   /**
-   * Runs the tail of a dispatch after the HTTP request has been answered. A failure fails the
+   * Runs a dispatch, or its tail, after the HTTP request has been answered. A failure fails the
    * still-undispatched Run (the same convergence as failUndispatchedRun); a Run that was cancelled
    * or otherwise left "queued without an Attempt" meanwhile is left as it is.
    */
-  private dispatchInBackground(run: RunRecord, work: () => Promise<void>) {
+  runInBackground(run: RunRecord, work: () => Promise<void>) {
     const task = (async () => {
       try {
         await work()
@@ -538,21 +579,42 @@ export class AttemptDispatcher {
   }
 }
 
+/** 群聊提问里的“@某 Agent”不是问题的一部分，检索时去掉；“交给它”的原问题 @ 的是另一个 Agent。先去长的名称。 */
+function withoutMentions(text: string, agentNames: string[]): string {
+  return [...agentNames].sort((a, b) => b.length - a.length)
+    .reduce((rest, name) => rest.replaceAll(`@${name}`, ' '), text).trim()
+}
+
 /** 上一条员工提问的末尾最多 500 字（4.3）。 */
 const previousQuestionChars = 500
 
 /**
  * 补充检索的查询词（功能规则第 11 节）：同一会话中员工的上一条提问加本次提问，让“那第二条呢”这类追问
- * 也能检索到。只在本次提问没有结果时使用；由平台拼接，不调用模型改写。
+ * 也能检索到。只在本次提问没有结果时使用；由平台拼接，不调用模型改写。群聊传入 `group`，只取这个人的上一条，
+ * 并去掉 @ 的 Agent：重试或“交给它”时，历史里的原问题不算上一条。
  */
 export function knowledgeQuery(
   prompt: string,
   history: RuntimeManifest['input']['conversation_history'] | undefined,
+  group?: { sender: string; agentNames: string[] },
 ): string {
-  const current = prompt.trim()
+  const agentNames = group?.agentNames ?? []
+  const current = withoutMentions(prompt, agentNames) || prompt.trim()
   const previous = [...(history ?? [])].reverse()
-    .find(message => message.role === 'user' && message.content.trim() && message.content.trim() !== current)
-    ?.content.trim()
+    .filter(message => message.role === 'user' && (!group || message.sender === group.sender))
+    .map(message => withoutMentions(message.content, agentNames))
+    .find(content => content && content !== current)
   if (!previous) return current
   return `${previous.length > previousQuestionChars ? previous.slice(-previousQuestionChars) : previous}\n${current}`
+}
+
+/** 群聊的补充检索词：上一条可能是没检查过的讨论消息，检索不经过模型网关的遮盖，含密钥时只用本次提问。 */
+export async function groupKnowledgeQuery(
+  inputPolicy: Pick<RunInputPolicyPort, 'containsSecrets'> | undefined,
+  prompt: string,
+  history: RuntimeManifest['input']['conversation_history'] | undefined,
+  group: { sender: string; agentNames: string[] },
+): Promise<string> {
+  const query = knowledgeQuery(prompt, history, group)
+  return await inputPolicy?.containsSecrets(query) ? knowledgeQuery(prompt, undefined, group) : query
 }

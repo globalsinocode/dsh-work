@@ -62,7 +62,8 @@ export default defineConfig({
     __DSH_WORK_DSH_PROTOCOL_VERSION__: JSON.stringify(runtimeLock.protocolVersion ?? '—'),
   },
   // 源码映射只供服务端还原错误堆栈：不在产物中引用，发布时移出前端目录（错误记录方案 6.4）。
-  build: { sourcemap: 'hidden', rollupOptions: { output: { manualChunks } } },
+  // Chrome 86 起可用（Vite 默认从 107 起），缺少的方法由 ui-core 的 legacy-browser 补上；其余为 Vite 默认值。
+  build: { target: ['chrome86', 'edge86', 'firefox104', 'safari16'], sourcemap: 'hidden', rollupOptions: { output: { manualChunks } } },
   resolve: {
     alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) },
   },

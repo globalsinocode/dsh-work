@@ -97,5 +97,5 @@ onMounted(() => { if (phase.value === 'checking') void dingtalkLogin() })
 </template>
 
 <style scoped>
-.dingtalk-checking { min-height: 100dvh; display: grid; place-items: center; color: var(--dsh-color-muted); background: var(--dsh-color-canvas); }
+.dingtalk-checking { min-height: 100vh; min-height: 100dvh; display: grid; place-items: center; color: var(--dsh-color-muted); background: var(--dsh-color-canvas); }
 </style>

@@ -334,7 +334,7 @@ export class PostgresTaskRepository implements TaskRepository {
   async acceptOperation(input: RegisterTaskOperationInput, tx?: DatabaseTransaction): Promise<{ operation: TaskOperationRecord; created: boolean }> {
     const normalized = normalizeOperationInput(input)
     const operationId = input.operationId ?? `operation-${randomUUID()}`
-    const body = async (sql: DatabaseTransaction) => {
+    const insert = async (sql: DatabaseTransaction) => {
       const [created] = await sql<OperationRow[]>`
         insert into task_operations (
           id, tenant_id, task_id, run_id, attempt_id, operation_key,
@@ -352,6 +352,10 @@ export class PostgresTaskRepository implements TaskRepository {
                   error_code as "errorCode", created_at as "createdAt", updated_at as "updatedAt",
                   resolved_at as "resolvedAt"
       `
+      return created
+    }
+    const body = async (sql: DatabaseTransaction) => {
+      const created = await insert(sql)
       if (created) return { operation: mapOperation(created), created: true }
       const [existing] = await sql<OperationRow[]>`
         select id, tenant_id as "tenantId", task_id as "taskId", run_id as "runId",
@@ -368,6 +372,18 @@ export class PostgresTaskRepository implements TaskRepository {
       if (existing.actionType !== normalized.actionType || existing.actionRef !== normalized.actionRef
         || existing.parameterDigest !== normalized.parameterDigest) {
         throw new TaskContractConflictError('相同操作键对应的动作或参数不一致')
+      }
+      // `failed` 只表示确认没有写入（不确定的记为 unknown），重试的新 Attempt 可以重新执行。
+      // 旧记录保留，只让出操作键；同一 Attempt 内仍不重复执行。
+      if (existing.status === 'failed' && existing.attemptId && normalized.attemptId
+        && existing.attemptId !== normalized.attemptId) {
+        await sql`
+          update task_operations set operation_key = ${`${existing.operationKey}#${existing.attemptId}`}
+           where tenant_id = ${normalized.tenantId} and id = ${existing.id}
+        `
+        const reaccepted = await insert(sql)
+        if (!reaccepted) throw new Error('重新登记外部操作失败')
+        return { operation: mapOperation(reaccepted), created: true }
       }
       return { operation: mapOperation(existing), created: false }
     }

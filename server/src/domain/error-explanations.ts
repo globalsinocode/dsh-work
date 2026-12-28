@@ -22,12 +22,6 @@ export interface ErrorExplanationLink {
  */
 export type ErrorLayer = 'platform' | 'model_tool' | 'policy'
 
-export const ERROR_LAYER_LABELS: Record<ErrorLayer, string> = {
-  platform: '平台原因',
-  model_tool: '模型或工具原因',
-  policy: '权限、审批或人为操作',
-}
-
 export interface ErrorExplanation {
   /** 说明所对应的键（错误码、`failure:<类型>` 或 `kind:<类型>`）。 */
   key: string
@@ -50,6 +44,9 @@ const CONFIG = { label: '平台配置', path: '/platform-config' }
 const CONNECTORS = { label: 'MCP 连接器', path: '/connectors' }
 const DATA_PROTECTION = { label: '数据防护', path: '/data-protection' }
 const SKILLS = { label: 'Skill 管理', path: '/skills' }
+
+/** 见 domain/restart-retry.ts。 */
+const RESTART_AUTO_RETRY = '定时任务、Agent 主动任务与项目任务的定时执行会在重启后自动重试一次（从头执行）；员工停止过、之后已成功执行过、原运行有过或可能有过外部操作、或受理已超过 2 小时的不重试。'
 
 type Entry = Omit<ErrorExplanation, 'key' | 'links' | 'health' | 'layer' | 'autoRetry'> & {
   links?: ErrorExplanationLink[]; health?: boolean; layer?: ErrorLayer; autoRetry?: string
@@ -134,12 +131,13 @@ const ENTRIES: Record<string, Entry> = {
     cause: '运行进行中平台服务重启（升级或进程异常退出），运行无法从中断处继续。',
     advice: '对照同一时间的服务进程异常；升级时选择空闲时段。员工对话需员工自行重新发起。',
     links: [HEALTH],
-    autoRetry: '定时任务、Agent 主动任务与项目任务的定时执行会在重启后自动重试一次（从头执行）；原运行有过外部操作、或受理已超过 2 小时的不重试。',
+    autoRetry: RESTART_AUTO_RETRY,
   },
   SERVICE_SHUTDOWN: {
     name: '服务关闭中断',
     cause: '运行进行中执行服务正在关闭，已生成的内容会保留。',
     advice: '一般无需处理；升级时选择空闲时段。',
+    autoRetry: RESTART_AUTO_RETRY,
   },
   AUTHORIZATION_REVOKED: {
     name: '执行授权已撤销',
@@ -161,13 +159,13 @@ const ENTRIES: Record<string, Entry> = {
   MODEL_UPSTREAM_UNAVAILABLE: {
     name: '模型服务暂时不可用',
     cause: '连接模型厂商失败、超时或厂商服务端出错。',
-    advice: '查看模型厂商状态；持续失败时更换默认模型路由。',
+    advice: '查看模型厂商状态；持续失败时更换默认模型路由，或该 Agent 指定的模型。',
     links: [MODELS],
   },
   MODEL_ROUTE_UNAVAILABLE: {
     name: '模型路由不可用',
     cause: '请求的模型与本次运行固定的模型路由不符，或运行创建于路由生效之前。',
-    advice: '检查模型治理中的默认路由；重新执行会按当前路由运行。',
+    advice: '检查模型治理中的默认路由，或该 Agent 指定的模型；重新执行会按当前设置运行。',
     links: [MODELS],
   },
   MODEL_CREDENTIAL_INVALID: {
@@ -179,7 +177,7 @@ const ENTRIES: Record<string, Entry> = {
   MODEL_QUOTA_EXHAUSTED: {
     name: '模型厂商额度已用尽',
     cause: '模型厂商返回额度或余额不足。',
-    advice: '充值或更换默认模型路由。',
+    advice: '充值，或更换默认模型路由、该 Agent 指定的模型。',
     links: [MODELS],
   },
   MODEL_RATE_LIMITED: {
@@ -297,6 +295,12 @@ const ENTRIES: Record<string, Entry> = {
     advice: '检查 DSH 配置与数据库连接。',
     links: [HEALTH], health: true,
   },
+  FILE_EXTRACTION_UNAVAILABLE: {
+    name: '文件解析不可用',
+    cause: '员工上传的 PDF、Word 或表格没能开始解析：Docker 或执行镜像不可用，或同时上传较多、排队超过 60 秒。文件没有保存。',
+    advice: '在系统健康中检查执行镜像与 Docker，恢复后自动可用；偶尔出现多为排队，员工重试即可。',
+    links: [HEALTH], health: true,
+  },
   DATA_POLICY_UNAVAILABLE: {
     name: '数据防护不可用',
     cause: '发往模型前的数据防护检查无法完成（规则未能加载或检查服务异常），为避免泄露，本轮没有发送给模型。',
@@ -305,8 +309,8 @@ const ENTRIES: Record<string, Entry> = {
   },
   MODEL_ROUTE_NOT_READY: {
     name: '模型路由未就绪',
-    cause: '默认模型路由尚未配置完成，或所需的模型密钥未录入、未通过校验。',
-    advice: '在模型治理中完成默认路由与密钥配置后重试。',
+    cause: '默认模型路由尚未配置完成，或该 Agent 指定的模型已停用，或所需的模型密钥未录入、未通过校验。',
+    advice: '在模型治理中完成默认路由、模型与密钥配置，或为该 Agent 改用其他模型后重试。',
     links: [MODELS],
   },
   MCP_DISCOVERY_UNAVAILABLE: {

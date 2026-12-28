@@ -91,6 +91,7 @@ function assemblyLabel(tool: BuiltinTool) {
     workspace: '项目空间运行装配',
     'execution-container': '执行容器可用时装配',
     'personal-conversation': '个人对话装配（Agent 开启后）',
+    'employee-conversation': '个人对话与群聊装配（Agent 开启后）',
   }[tool.assembly]
 }
 
@@ -123,7 +124,11 @@ function inspect(runtime: RuntimeDefinition) {
   drawerOpen.value = true
 }
 
+/** 打开时的调度状态：没改就不提交，避免把发版期间临时的“排空”写回去。 */
+let openedSchedulingStatus: RuntimeDefinition['schedulingStatus'] = 'accepting'
+
 function openConfiguration(runtime: RuntimeDefinition) {
+  openedSchedulingStatus = runtime.schedulingStatus
   configuringRuntime.value = runtime
   configurationForm.schedulingStatus = runtime.schedulingStatus
   configurationForm.disabledTools = [...runtime.disabledTools]
@@ -194,7 +199,7 @@ async function saveConfiguration() {
   try {
     const result = await contentStore.updateRuntimeConfiguration({
       runtimeId: configuringRuntime.value.id,
-      schedulingStatus: configurationForm.schedulingStatus,
+      ...(configurationForm.schedulingStatus === openedSchedulingStatus ? {} : { schedulingStatus: configurationForm.schedulingStatus }),
       disabledTools: [...configurationForm.disabledTools],
       disabledBuiltinSkills: [...configurationForm.disabledBuiltinSkills],
     })

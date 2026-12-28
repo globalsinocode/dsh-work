@@ -119,7 +119,7 @@ function recheckActiveRun(target: ConversationTarget) {
             <el-dropdown-item command="group">
               <span class="collab-target-list__menu-copy">
                 <strong>新建群组</strong>
-                <small>至少选择一个 AI 同事，创建后可邀请同事</small>
+                <small>与同事和 AI 同事一起讨论</small>
               </span>
             </el-dropdown-item>
           </el-dropdown-menu>
