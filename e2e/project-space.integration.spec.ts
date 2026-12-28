@@ -208,7 +208,7 @@ test.describe('PS-E2E-04 归档空间写入口', () => {
 test.describe('PS-E2E-07 任务对话（项目空间 S3）', () => {
   test.use({ extraHTTPHeaders: { 'x-test-user-id': 'U00002' } })
 
-  async function createTask(page: import('@playwright/test').Page, workspaceId: string, title: string, assignee: RegExp | string) {
+  async function createTask(page: import('@playwright/test').Page, workspaceId: string, title: string, assignee: RegExp | string, waitForTask = true) {
     await page.goto(`/c/chats/group/${workspaceId}?tab=tasks`)
     await page.getByRole('button', { name: '新建任务', exact: true }).click()
     const dialog = page.getByRole('dialog', { name: '新建任务' })
@@ -218,7 +218,7 @@ test.describe('PS-E2E-07 任务对话（项目空间 S3）', () => {
     await dialog.getByRole('button', { name: '保存', exact: true }).click()
     await expect(dialog).toBeHidden()
     // 任务对话读完任务信息才能发言，在这之前点发送只会提示稍候。
-    const taskLoaded = page.waitForResponse(response => /\/project-tasks\?.*sessionId=/.test(response.url()))
+    const taskLoaded = waitForTask && page.waitForResponse(response => /\/project-tasks\?.*sessionId=/.test(response.url()))
     await page.getByTestId('project-task-row').filter({ hasText: title }).getByTestId('project-task-open').click()
     await expect(page).toHaveURL(new RegExp(`/c/chats/group/${workspaceId}/tasks/[^/]+/thread/session-`))
     await expect(page.getByTestId('project-task-detail')).toContainText(title)
@@ -281,7 +281,7 @@ test.describe('PS-E2E-07 任务对话（项目空间 S3）', () => {
     })
     const title = uniqueTitle('PS-E2E-07a 员工任务')
     try {
-      await createTask(page, seed.workspaceId, title, '周衡')
+      await createTask(page, seed.workspaceId, title, '周衡', false)
       const input = page.getByPlaceholder('更新进度或写评论…')
       await input.fill('任务信息读完再发送')
       const send = page.getByRole('button', { name: '发送消息', exact: true })

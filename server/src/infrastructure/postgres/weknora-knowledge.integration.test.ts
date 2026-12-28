@@ -1342,6 +1342,15 @@ test('群里添加父库：展开的子库也须全体成员都能看；检索�
   assert.deepEqual(searchedBases(), [['kb-ext-gt-a']])
   await assert.rejects(provider.searchForTool({ ...tool, knowledgeBaseNames: ['群子库B'] }), toolError('TOOL_PRECONDITION_FAILED'))
 
+  // 又单独添加了子库：同一个库只检索一次，按名称检索不会当成同名库。
+  await workspaceKnowledge.add(EMPLOYEE, ws.id, 'kb-gt-a')
+  double.reset()
+  await askInGroup(ws, '群父库制度')
+  assert.deepEqual(searchedBases()[0], ['kb-ext-gt-root', 'kb-ext-gt-a'])
+  double.reset()
+  await provider.searchForTool({ ...tool, knowledgeBaseNames: ['群子库A'] })
+  assert.deepEqual(searchedBases(), [['kb-ext-gt-a']])
+
   const revoking = fakeWeKnoraConnection({
     searchTimeoutMs: 1000,
     async search() {

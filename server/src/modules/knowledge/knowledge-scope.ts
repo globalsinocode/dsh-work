@@ -98,10 +98,13 @@ export async function expandKnowledgeScope(
      order by root_order, depth, created_at, id
   `
   for (const row of rows) includedCounts.set(row.rootId, (includedCounts.get(row.rootId) ?? 0) + 1)
-  const bases = rows.slice(0, maxSessionKnowledgeBases).map(({ rootId, id, externalId, name, depth, parentId }) => ({
+  // 群里可以同时添加上级库和它的子库（个人对话保存时已归一化）：同一个库只算一次，保留先出现的。
+  const seen = new Set<string>()
+  const unique = rows.filter(row => !seen.has(row.id) && seen.add(row.id))
+  const bases = unique.slice(0, maxSessionKnowledgeBases).map(({ rootId, id, externalId, name, depth, parentId }) => ({
     rootId, id, externalId, name, depth, parentId,
   }))
-  return { bases, total: rows.length, truncated: rows.length > maxSessionKnowledgeBases, includedCounts }
+  return { bases, total: unique.length, truncated: unique.length > maxSessionKnowledgeBases, includedCounts }
 }
 
 /**
