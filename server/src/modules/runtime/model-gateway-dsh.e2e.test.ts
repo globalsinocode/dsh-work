@@ -248,15 +248,42 @@ describe('受控 DSH 经平台模型网关执行（MR-S2 P1）', { skip, timeout
   }
 
   it('路由生效：上游收到路由模型与平台密钥，共享 settings.yaml 的同名路由不覆盖', async () => {
+    upstreamBodies.length = 0
     const { result, requests: seen, records } = await run('run-p1-ok', 'answer')
     assert.equal(result.status, 'completed', result.errorMessage ?? undefined)
     assert.ok(seen.length >= 1)
+    assert.equal(JSON.parse(upstreamBodies[0]!).reasoning_effort, 'high')
     assert.ok(seen.every(item => item.path === '/chat/completions' && item.model === 'deepseek-v4-pro'))
     assert.ok(seen.every(item => item.authorization === `Bearer ${VENDOR_SECRET}`), '上游只收到平台密钥')
     assert.equal(records.at(-1)?.outcome, 'succeeded')
     assert.equal(records.at(-1)?.inputTokens, 120)
     assert.equal(records.at(-1)?.cacheReadTokens, 64)
   })
+
+  for (const [id, effort, relay] of [
+    ['enhancement-1', 'medium', false], ['prediction-1', 'low', false],
+    ['enhancement-2', 'medium', true], ['prediction-2', 'low', true],
+  ] as const) {
+    it(`提示词系统运行经 DSH 和网关向${relay ? '中转' : '官方'}路由透传 reasoning_effort=${effort}`, async () => {
+      behaviour = 'answer'
+      upstreamBodies.length = 0
+      const input = manifest(`run-p1-${id}`)
+      if (relay) input.model_route = { ...route, base_url: upstreamBase, model_key: 'deepseek-flash' }
+      input.purpose = 'prompt-enhancement'
+      input.prompt_enhancement_target = { enhancement_id: id, reasoning_effort: effort }
+      input.workspace_id = ''
+      input.session_id = null
+      input.agent_version_id = null
+      input.permission_policy.write_policy = 'deny'
+      const result = await (await adapter.execute(input)).done
+      assert.equal(result.status, 'completed', result.errorMessage ?? undefined)
+      assert.ok(upstreamBodies.length > 0)
+      const request = JSON.parse(upstreamBodies[0]!)
+      assert.equal(request.model, input.model_route!.model_key)
+      assert.equal(request.thinking?.type, 'enabled')
+      assert.equal(request.reasoning_effort, effort)
+    })
+  }
 
   it('外部厂商：上游收不到原值，回答中的占位符已还原（DLP-S2）', async () => {
     upstreamBodies.length = 0

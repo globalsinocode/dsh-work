@@ -271,7 +271,32 @@ const prediction = usePromptPrediction(
     || enhancing.value || !!enhancementResult.value || !!props.blockedReason
     || props.submitting || props.running || props.stopping,
 )
-const { suggestion, composing } = prediction
+const { suggestion, showUnavailable, composing } = prediction
+
+// 空框直接使用原生 placeholder；有草稿时，透明前缀只负责让补全跟随原文换行。
+// 镜像不接收点击或选区，也不参与表单、输入法及撤销栈。
+const previewRef = ref<HTMLDivElement>()
+function syncPreview() {
+  const field = inputRef.value
+  const preview = previewRef.value
+  if (!field || !preview) return
+  const style = getComputedStyle(field)
+  preview.style.font = style.font
+  preview.style.lineHeight = style.lineHeight
+  preview.style.padding = style.padding
+  preview.style.width = field.clientWidth + 'px'
+  preview.scrollTop = field.scrollTop
+  preview.scrollLeft = field.scrollLeft
+}
+
+watch(previewRef, (preview, _, onCleanup) => {
+  if (!preview || !inputRef.value) return
+  syncPreview()
+  if (typeof ResizeObserver === 'undefined') return
+  const observer = new ResizeObserver(syncPreview)
+  observer.observe(inputRef.value)
+  onCleanup(() => observer.disconnect())
+}, { flush: 'post' })
 
 watch(filteredMentions, () => { mentionIndex.value = 0 })
 const hasMemberMentions = computed(() => props.mentionOptions.some(option => option.kind === 'member'))
@@ -927,47 +952,37 @@ defineExpose({
         {{ prompt.trim() || '发消息…' }}
       </button>
 
-      <div v-if="suggestion" class="composer__prediction" @pointerdown.prevent>
-        <button
-          type="button"
-          class="composer__accept"
-          tabindex="-1"
-          :aria-label="`采纳预测：${suggestion}`"
-          aria-keyshortcuts="Tab"
-          @click="prediction.accept"
-        >
-          <span aria-live="polite">{{ suggestion }}</span>
-          <kbd v-if="!narrow">Tab</kbd>
-          <span v-else>采纳</span>
-        </button>
-        <button type="button" tabindex="-1" aria-label="忽略预测" aria-keyshortcuts="Escape" title="忽略预测 (Esc)" @click="prediction.dismiss">
-          <el-icon><Close /></el-icon>
-        </button>
-      </div>
+      <span v-if="showUnavailable" class="composer__prediction-status" role="status">提示词预测暂不可用</span>
 
-      <textarea
-        ref="inputRef"
-        v-model="prompt"
-        class="composer__input"
-        :rows="inputRows"
-        aria-label="对话输入"
-        :placeholder="
-          placeholder
-            || (compact
-              ? '继续提问，可 @ 提及 Agent 或引用对话文件…'
-              : '今天想完成什么？可 @ 提及 Agent，或从左下角上传本地文件')
-        "
-        @keydown="onKeydown"
-        @focus="prediction.focus"
-        @blur="prediction.blur"
-        @compositionstart="composing = true"
-        @compositionend="composing = false; prediction.syncCaret()"
-        @selectionchange="prediction.syncCaret"
-        @select="prediction.syncCaret"
-        @input="onCaretChange"
-        @keyup="onKeyup"
-        @click="onCaretChange"
-      ></textarea>
+      <div class="composer__editor">
+        <textarea
+          ref="inputRef"
+          v-model="prompt"
+          class="composer__input"
+          :rows="inputRows"
+          aria-label="对话输入"
+          :aria-keyshortcuts="suggestion ? 'Tab Escape' : undefined"
+          :aria-description="suggestion ? `预测：${suggestion}。按 Tab 采纳，按 Esc 忽略。` : undefined"
+          @scroll="syncPreview"
+          :placeholder="
+            (!prompt && suggestion) || placeholder
+              || (compact
+                ? '继续提问，可 @ 提及 Agent 或引用对话文件…'
+                : '今天想完成什么？可 @ 提及 Agent，或从左下角上传本地文件')
+          "
+          @keydown="onKeydown"
+          @focus="prediction.focus"
+          @blur="prediction.blur"
+          @compositionstart="composing = true"
+          @compositionend="composing = false; prediction.syncCaret()"
+          @selectionchange="prediction.syncCaret"
+          @select="prediction.syncCaret"
+          @input="onCaretChange"
+          @keyup="onKeyup"
+          @click="onCaretChange"
+        ></textarea>
+        <div v-if="prompt && suggestion" ref="previewRef" class="composer__preview" aria-hidden="true"><span>{{ prompt }}</span><span class="composer__suffix">{{ suggestion }}</span></div>
+      </div>
 
       <div v-if="enhancementResult" class="composer__enhance-result" role="status">
         <span>增强结果已生成</span>
@@ -1373,7 +1388,24 @@ defineExpose({
   padding: 15px 15px 7px;
 }
 
-.composer__input::placeholder {
+.composer__editor {
+  position: relative;
+}
+
+.composer__preview {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  color: transparent;
+}
+
+.composer__input::placeholder,
+.composer__suffix {
+  opacity: 1;
   color: #969a96;
 }
 
@@ -1384,7 +1416,7 @@ defineExpose({
   padding: 13px 13px 0;
 }
 
-.composer__files + .composer__input {
+.composer__files + .composer__editor .composer__input {
   padding-top: 8px;
 }
 
@@ -1392,7 +1424,7 @@ defineExpose({
   padding: 11px 11px 0;
 }
 
-.composer--compact .composer__files + .composer__input {
+.composer--compact .composer__files + .composer__editor .composer__input {
   padding-top: 7px;
 }
 
@@ -1436,7 +1468,7 @@ defineExpose({
   background: #d9efe5;
 }
 
-.composer__skill-reference + .composer__input {
+.composer__skill-reference + .composer__editor .composer__input {
   padding-top: 8px;
 }
 
@@ -1613,49 +1645,11 @@ defineExpose({
   font-size: var(--dsh-font-size-micro);
 }
 
-.composer__prediction {
-  display: flex;
-  align-items: center;
-  margin: 8px 8px 0;
-  border-radius: 8px;
+.composer__prediction-status {
+  display: block;
+  margin: 8px 15px 0;
   color: var(--dsh-color-muted);
-  background: var(--dsh-color-canvas);
   font-size: var(--dsh-font-size-caption);
-}
-
-.composer__prediction button {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  min-width: 34px;
-  min-height: 34px;
-  padding: 5px 8px;
-  border: 0;
-  border-radius: inherit;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  cursor: pointer;
-}
-
-.composer__prediction button:hover {
-  color: var(--dsh-color-text);
-  background: rgb(55 92 79 / 6%);
-}
-
-.composer__accept { flex: 1; }
-.composer__accept span:first-child {
-  flex: 1;
-  text-align: left;
-  overflow-wrap: anywhere;
-  white-space: pre-wrap;
-}
-.composer__accept kbd {
-  padding: 1px 5px;
-  border: 1px solid currentColor;
-  border-radius: 4px;
-  font: inherit;
 }
 
 .composer__enhance-result {
@@ -1919,7 +1913,7 @@ defineExpose({
     border-radius: 28px;
   }
 
-  .composer--pill .composer__input,
+  .composer--pill .composer__editor,
   .composer--pill .composer__leading-actions > :not(.composer__upload),
   .composer--pill .composer__blocked,
   .composer--pill .composer__collapse {
@@ -1940,7 +1934,7 @@ defineExpose({
     border-radius: 28px;
   }
 
-  .composer--voice .composer__input,
+  .composer--voice .composer__editor,
   .composer--voice .composer__leading-actions > :not(.composer__upload) {
     display: none;
   }

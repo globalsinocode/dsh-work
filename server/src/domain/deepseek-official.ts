@@ -2,7 +2,7 @@
  * 判定 Provider 是否为 DeepSeek 官方（按 base_url 主机名，模型路由方案 4.3、数据防护方案 D12 补充）。
  *
  * MR-S1 之后 provider_type 只表示接入协议，不能区分厂商；DeepSeek 官方专有的行为按此判定：
- * pi-ai 模型条目设置 `compat.thinkingFormat: deepseek`（DLP-S0 验证）。
+ * 只有官方路由默认启用推理并声明官方容量。提示词增强和预测也可以为中转的 DeepSeek 模型指定思考档位。
  */
 export const DEEPSEEK_OFFICIAL_HOST = 'api.deepseek.com'
 
@@ -24,6 +24,11 @@ export function isDeepSeekOfficialBaseUrl(baseUrl: string): boolean {
  * 使用该路由 Provider 的平台加密密钥；中转站须转发此接口，否则搜索请求由上游报错。
  */
 export function supportsDeepSeekWebSearch(route: { baseUrl: string; modelKey: string }): boolean {
+  return isDeepSeekRoute(route)
+}
+
+/** 兼容公司中转站的 DeepSeek 模型名称。 */
+export function isDeepSeekRoute(route: { baseUrl: string; modelKey: string }): boolean {
   if (isDeepSeekOfficialBaseUrl(route.baseUrl)) return true
   try {
     new URL(route.baseUrl)

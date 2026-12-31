@@ -185,6 +185,13 @@ describe('Runtime Manifest Schema / compiler boundary', () => {
     manifest.permission_policy = { approval_mode: 'never', network_policy: 'deny', write_policy: 'deny' }
     manifest.agent_configuration = { system_prompt: '你是提问改写助手，只输出改写后的提问，不回答提问本身。', skill_instructions: [] }
     assertBothAccept(manifest, 'prompt-enhancement run')
+    manifest.prompt_enhancement_target.reasoning_effort = 'medium'
+    assertBothAccept(manifest, 'manual enhancement')
+    manifest.prompt_enhancement_target.reasoning_effort = 'low'
+    assertBothAccept(manifest, 'prompt prediction')
+    const invalidEffort = structuredClone(manifest)
+    Object.assign(invalidEffort.prompt_enhancement_target!, { reasoning_effort: 'max' })
+    assertBothReject(invalidEffort, /reasoning_effort|allowed values/, 'unsupported reasoning effort')
 
     const withTools = structuredClone(manifest)
     withTools.tools = [{ id: 'read', version: '1.0.0' }]

@@ -293,6 +293,7 @@ test('提示词增强的 assistant.completed 不把正文写入 run_events', asy
   })
   const recorder = new RunEventRecorder(deps, permissive<AttemptBudget>())
   recorder.record(promptRun, event(1, 'assistant.completed', '这是不能出现在事件日志里的增强正文'), 'prompt-enhancement')
+  recorder.record(promptRun, event(2, 'assistant.delta', '部分增强正文'), 'prompt-enhancement')
   await recorder.flush(promptRun.id)
   assert.equal(stored[0]?.displayMessage, '提示词增强结果已生成')
   assert.doesNotMatch(JSON.stringify(stored), /增强正文/)

@@ -101,13 +101,14 @@ describe('每 Attempt patch 生成器（模型路由方案 4.4）', () => {
     })
   })
 
-  it('非 DeepSeek 官方的路由不设置 DeepSeek 思考格式、推理档位与容量', async () => {
+  it('其他模型的提示词请求和中转 DeepSeek 的普通对话不设置推理档位与容量', async () => {
     await withDirectory(async (directory) => {
       const patchPath = join(directory, 'attempt.patch.yml')
       await prepareAttemptProcess(base, {
         connections: [],
         modelRoute: {
           route: { ...deepSeekRoute, provider_key: 'acme-llm', base_url: 'https://llm.acme.example/v1', model_key: 'acme-large' },
+          reasoningEffort: 'low',
           gatewayBaseUrl: 'http://127.0.0.1:48123/',
           token: 't',
           settingsPath: join(directory, 'settings.yaml'), imagesHome: join(directory, 'images'),
@@ -117,6 +118,15 @@ describe('每 Attempt patch 生成器（模型路由方案 4.4）', () => {
       const providers = (entries.find(entry => entry.id === 'llm-pi-ai')?.config as { providers: Record<string, { models: unknown }> }).providers
       assert.deepEqual(providers['dshw-acme-llm']?.models, [{ id: 'acme-large' }])
       assert.equal(Object.hasOwn(providers['dshw-acme-llm'] ?? {}, 'reasoning'), false)
+      await prepareAttemptProcess(base, {
+        connections: [],
+        modelRoute: {
+          route: { ...deepSeekRoute, base_url: 'https://relay.example/v1', model_key: 'deepseek-flash' },
+          gatewayBaseUrl: 'http://127.0.0.1:48123', token: 't',
+          settingsPath: join(directory, 'settings.yaml'), imagesHome: join(directory, 'images'),
+        },
+      }, patchPath)
+      assert.doesNotMatch(await readFile(patchPath, 'utf8'), /reasoning:|reasoningEfforts:|contextWindow:|thinkingFormat:/)
     })
   })
 

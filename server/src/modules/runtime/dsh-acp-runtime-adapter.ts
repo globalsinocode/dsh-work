@@ -1373,6 +1373,7 @@ export class DshAcpRuntimeAdapter implements AgentRuntimePort {
     record.modelGatewayTokenIssued = true
     return {
       route,
+      reasoningEffort: record.manifest.prompt_enhancement_target?.reasoning_effort,
       gatewayBaseUrl: gateway.baseUrl,
       token,
       settingsPath: join(record.snapshot.attemptDirectory, 'dsh-settings.yaml'),

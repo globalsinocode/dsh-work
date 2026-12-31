@@ -1,4 +1,7 @@
 import { randomUUID } from 'node:crypto'
+import { isAuthorizationDenial } from '../../../domain/authorization-errors.ts'
+import { notFound } from '../../../domain/request-errors.ts'
+import { parsePredictions, PROMPT_PREDICTION_SYSTEM_PROMPT } from '../../prompt-enhancement/prompt-prediction.ts'
 
 import { sha256 } from '../../runtime/canonical-json.ts'
 import type { RuntimeManifest } from '../../runtime/runtime-types.ts'
@@ -9,6 +12,8 @@ import type { AttemptDispatcher } from './attempt-dispatcher.ts'
 import { runtimeId, tenantId, type OrchestrationDependencies } from './orchestration-dependencies.ts'
 
 const enhancementLimits = { timeout_seconds: 60, max_output_bytes: 131_072, max_tool_calls: 0 }
+const predictionLimits = { timeout_seconds: 25, max_output_bytes: 8192, max_tool_calls: 0 }
+type PredictionContext = (sourceRunId: string, userId: string) => Promise<string | null>
 
 /**
  * 提示词增强系统运行（功能规则第 2.5 节）：无 Session、无工具、无技能，固定系统提示词；
@@ -26,12 +31,29 @@ export class PromptEnhancementEntry {
   private readonly dispatcher: AttemptDispatcher
   private readonly budget: AttemptBudget
   private readonly service: PromptEnhancementService
+  private readonly loadContext?: PredictionContext
 
-  constructor(deps: OrchestrationDependencies, dispatcher: AttemptDispatcher, budget: AttemptBudget, service: PromptEnhancementService) {
+  constructor(deps: OrchestrationDependencies, dispatcher: AttemptDispatcher, budget: AttemptBudget, service: PromptEnhancementService, loadContext?: PredictionContext) {
     this.deps = deps
     this.dispatcher = dispatcher
     this.budget = budget
     this.service = service
+    this.loadContext = loadContext
+  }
+
+  async predict(input: { userId: string; workspaceId: string; sourceRunId: string; create: boolean }) {
+    const context = await this.loadContext?.(input.sourceRunId, input.userId)
+    if (!context) throw notFound('没有可用于预测的当前回复')
+    const { record, created } = await this.service.prediction({ ...input, context })
+    if (created) {
+      try {
+        await this.start({ enhancementId: record.id, userId: input.userId, workspaceId: input.workspaceId, draft: context })
+      } catch (error) {
+        await this.service.fail({ id: record.id, code: 'PROMPT_PREDICTION_START_FAILED' })
+        throw error
+      }
+    }
+    return { status: record.status, suggestions: parsePredictions(record.enhancedText ?? '[]') }
   }
 
   async start(input: {
@@ -71,7 +93,12 @@ export class PromptEnhancementEntry {
   }
 
   async assertCurrent(runId: string): Promise<boolean> {
-    return this.service.assertCurrent(runId)
+    try {
+      return await this.service.assertCurrent(runId, this.loadContext)
+    } catch (error) {
+      if (isAuthorizationDenial(error)) return false
+      throw error
+    }
   }
 
   private async dispatch(run: RunRecord, input: {
@@ -84,15 +111,18 @@ export class PromptEnhancementEntry {
   }) {
     const route = await this.deps.models.resolveDefaultRoute()
     const runtimePolicy = await this.deps.operations?.getRuntimePolicy(runtimeId)
+    const prediction = input.enhancementId.startsWith('prediction-')
+    const defaults = prediction ? predictionLimits : enhancementLimits
     const limits = {
-      ...enhancementLimits,
-      timeout_seconds: Math.min(enhancementLimits.timeout_seconds, runtimePolicy?.timeoutSeconds ?? enhancementLimits.timeout_seconds),
+      ...defaults,
+      timeout_seconds: Math.min(defaults.timeout_seconds, runtimePolicy?.timeoutSeconds ?? defaults.timeout_seconds),
     }
     const manifest: RuntimeManifest = {
       manifest_version: '1.0',
       purpose: 'prompt-enhancement',
       prompt_enhancement_target: {
         enhancement_id: input.enhancementId,
+        reasoning_effort: prediction ? 'low' : 'medium',
         ...(input.agentVersionId ? { agent_version_id: input.agentVersionId } : {}),
         ...(input.skillVersionId ? { skill_version_id: input.skillVersionId } : {}),
       },
@@ -103,7 +133,7 @@ export class PromptEnhancementEntry {
       workspace_id: '',
       agent_version_id: null,
       timezone: this.deps.timezone,
-      agent_configuration: { system_prompt: PROMPT_ENHANCEMENT_SYSTEM_PROMPT, skill_instructions: [] },
+      agent_configuration: { system_prompt: prediction ? PROMPT_PREDICTION_SYSTEM_PROMPT : PROMPT_ENHANCEMENT_SYSTEM_PROMPT, skill_instructions: [] },
       user_context: { user_id: input.userId, tenant_id: tenantId, role_ids: [] },
       principal_context: await this.dispatcher.principalContextForRun(run, `principal-system-${tenantId}`, 1),
       permission_policy: { approval_mode: 'never', network_policy: 'deny', write_policy: 'deny' },

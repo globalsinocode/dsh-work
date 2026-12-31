@@ -1,93 +1,87 @@
 import type { ChatMessage } from '@/types/domain'
 
-export type PredictionMessage = Pick<ChatMessage, 'id' | 'role' | 'content' | 'notSentToModel'>
+export type PredictionMessage = Pick<ChatMessage, 'id' | 'role' | 'content' | 'notSentToModel' | 'runId'>
 
-// 只用当前对话最后一轮。群聊的最后一条可能是同事发言，不把它当成 AI 回答。
 export function predictionHistory(messages: readonly PredictionMessage[] = []) {
   const last = messages.at(-1)
-  const question = last?.role === 'assistant' ? messages.at(-2) : last
+  const assistant = last?.role === 'assistant' && !last.notSentToModel && !!last.content.trim()
   return {
-    id: last?.id,
-    question: question?.role === 'user' && !question.notSentToModel ? question.content.slice(0, 512) : '',
-    reply: last?.role === 'assistant' ? last.content.slice(0, 512).trim() : '',
+    runId: assistant ? last.runId : null,
+    // 之前的轮次被移除时，即使当前回复没变，也要废弃依赖旧上下文的候选。
+    revision: messages.slice(-6).map(message => message.id).join('\n'),
+    reply: assistant ? last.content : '',
+    hasMessages: !!last,
   }
 }
 
-type History = ReturnType<typeof predictionHistory>
+const endpoint = '/api/workbench/v1/prompt-predictions'
 
-function followUp({ reply, question }: History) {
-  if (!reply) return ''
-  if (!/[\u4e00-\u9fff]/.test(reply)) return 'Summarize the key points and suggest next steps.'
-  // 先匹配回答，问题只补充回答省略的主题。历史文本本身不拼入追问。
-  for (const text of [reply, question]) {
-    if (/报错|故障|缺陷|异常|失败|bug\b/i.test(text)) return '请给出排查步骤和验证修复的方法。'
-    if (/延期|逾期|风险|延误/.test(text)) return '请按影响程度列出风险和对应的应对措施。'
-    if (/库存|出库|入库|发料/.test(text)) return '请举例说明每一步的库存变化。'
-    if (/订单|交付|排期/.test(text)) return '请按交付日期整理订单，并标出需要跟进的事项。'
-    if (/方案|对比|比较/.test(text)) return '请用表格对比各方案的成本、收益和风险。'
-    if (/代码|实现|接口|测试/.test(text)) return '请补充测试用例，覆盖正常流程和边界情况。'
-    if (/计划|任务|会议|待办/.test(text)) return '请把待办事项整理成表格，列出负责人和截止时间。'
-    if (/数据|趋势|指标|同比|环比/.test(text)) return '请解释主要变化的原因，并注明数据依据。'
-  }
-  return '请总结上面的要点，并列出下一步建议。'
-}
-
-// 在用户已开始输入的短语上续写。只补到词组边界，不复制整条历史指令、链接或 @ 提及。
-function completePhrase(draft: string, history: History) {
-  const prefix = draft.slice(-24).match(/\p{L}{2,}$/u)?.[0]
-  if (!prefix) return ''
-  for (let size = prefix.length; size >= 2; size--) {
-    const fragment = prefix.slice(-size)
-    for (const text of [history.question, history.reply]) {
-      const start = text.lastIndexOf(fragment)
-      if (start < 0) continue
-      const rest = text.slice(start + size)
-      const suffix = rest.match(/^[\p{L}]{1,16}(?=$|[\s，。！？、：；,.!?:;])/u)?.[0]
-      if (suffix) return suffix
+/** 一轮只发起一次生成。轮询只读取该轮的结果，输入内容始终留在浏览器。 */
+export async function loadPredictions(runId: string, signal: AbortSignal): Promise<string[]> {
+  let response = await fetch(endpoint, {
+    method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ runId }), signal,
+  })
+  while (response.ok && !signal.aborted) {
+    const { data } = await response.json()
+    if (data?.status === 'succeeded' && Array.isArray(data.suggestions)) {
+      return data.suggestions.filter((item: unknown) => typeof item === 'string' && item.length <= 80 && !/[@＠\r\n]/.test(item)).slice(0, 4)
     }
+    if (data?.status !== 'pending' && data?.status !== 'running') break
+    await new Promise(resolve => setTimeout(resolve, 900))
+    if (signal.aborted) break
+    response = await fetch(`${endpoint}/${encodeURIComponent(runId)}`, { credentials: 'include', cache: 'no-store', signal })
   }
-  return ''
+  if (response.status === 403 || response.status === 404) return []
+  throw new Error('提示词预测暂不可用')
 }
 
-/** 只返回待追加部分。没有把握时不提示，也不为草稿启动 Run。 */
-export function predictPrompt(prompt: string, history: History) {
-  const draft = prompt.slice(-256)
-  const next = followUp(history)
-  if (!prompt) return next
-  if (!draft.trim() || /[\r\n]$/.test(draft) || /@[^\s]*$/.test(draft)) return ''
+// 新会话尚无预测依据，仅在用户主动输入时保留通用写作补全。已有会话不使用此列表。
+const starters = [
+  '总结以下内容，并列出关键结论。',
+  '分析以下内容，指出主要问题并给出改进建议。',
+  '整理以下内容，提取重点和待办事项。',
+  '将结果整理成表格，并注明数据来源。',
+  '写一封邮件，说明背景、进展和下一步安排。',
+  '写一份报告，包含背景、分析和结论。',
+  '检查这段代码，指出潜在问题并给出修改建议。',
+  '列出具体步骤和验收标准。',
+  '继续展开说明，并给出具体示例。',
+  '补充边界情况和对应的测试用例。',
+  '并给出具体的改进建议。',
+  'Summarize the key points and suggest next steps.',
+  'Please review this code and suggest improvements.',
+]
 
-  const topic = history.reply ? '上面的内容' : '以下内容'
-  const requests = [
-    next.startsWith('请') ? next.slice(1) : '',
-    `总结${topic}，并列出关键结论。`,
-    `分析${topic}，指出主要问题并给出改进建议。`,
-    `整理${topic}，提取重点和待办事项。`,
-    '将结果整理成表格，并注明数据来源。',
-    '写一封邮件，说明背景、进展和下一步安排。',
-    '写一份报告，包含背景、分析和结论。',
-    '检查这段代码，指出潜在问题并给出修改建议。',
-    '列出具体步骤和验收标准。',
-    '继续展开说明，并给出具体示例。',
-    '补充边界情况和对应的测试用例。',
-  ]
-  const candidates = [
-    ...requests.flatMap(text => text ? [text, `请${text}`, `帮我${text}`] : []),
-    '并给出具体的改进建议。',
-    'Summarize the key points and suggest next steps.',
-    'Please review this code and suggest improvements.',
-  ]
-  // 保留最长的重合部分，支持逐字输入、不同开头和多行草稿。
+/** 只追加与已输入部分重合的候选，不改写草稿，也不补入不匹配的追问。 */
+export function predictPrompt(prompt: string, history: ReturnType<typeof predictionHistory>, suggestions: readonly string[] = []) {
+  const draft = prompt.slice(-256)
+  if (!prompt) return history.runId ? suggestions[0] ?? '' : ''
+  if (!draft.trim() || /[\r\n]$/.test(draft) || /@[^\s]*$/.test(draft)) return ''
+  // 在已有会话中，匹配当前输入的整行，避免把“不要总结”误判成“总结”。
+  if (history.hasMessages) {
+    if (!history.runId) return ''
+    const line = draft.slice(draft.lastIndexOf('\n') + 1).trimStart().replace(/^(?:@\S+\s+)+/, '')
+    if (line.length < 2) return ''
+    const exact = suggestions.find(item => item.startsWith(line))
+    if (exact) return exact.slice(line.length)
+    const prefix = line.replace(/^(请|帮我)/, '')
+    if (prefix.length < 2) return ''
+    const match = suggestions.map(item => item.replace(/^(请|帮我)/, '')).find(item => item.startsWith(prefix))
+    return match?.slice(prefix.length) ?? ''
+  }
   let matched = 1
   let result = ''
-  for (const candidate of candidates) {
-    for (let size = Math.min(draft.length, candidate.length); size > matched; size--) {
-      if (draft.endsWith(candidate.slice(0, size))) {
+  for (const body of starters) {
+    const forms = /\p{Script=Han}/u.test(body) ? [body, `请${body}`, `帮我${body}`] : [body]
+    for (const form of forms) {
+      for (let size = Math.min(draft.length, form.length); size > matched; size--) {
+        if (!draft.endsWith(form.slice(0, size))) continue
         matched = size
-        result = candidate.slice(size)
+        result = form.slice(size)
         break
       }
     }
   }
-  if (matched > 1) return result
-  return completePhrase(draft, history)
+  return result
 }

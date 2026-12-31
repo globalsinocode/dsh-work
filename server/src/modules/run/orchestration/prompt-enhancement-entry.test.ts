@@ -7,8 +7,9 @@ import type { AttemptBudget } from './attempt-budget.ts'
 import type { AttemptDispatcher } from './attempt-dispatcher.ts'
 import type { OrchestrationDependencies } from './orchestration-dependencies.ts'
 import { PromptEnhancementEntry, PROMPT_ENHANCEMENT_SYSTEM_PROMPT } from './prompt-enhancement-entry.ts'
+import { PROMPT_PREDICTION_SYSTEM_PROMPT } from '../../prompt-enhancement/prompt-prediction.ts'
 
-test('提示词增强入口：无 Session/Agent/工具，固定系统提示词与 60 秒限额', async () => {
+test('增强和预测分别使用中、低思考程度和独立的系统提示词与时限', async () => {
   let submitted: RuntimeManifest | undefined
   let marked = ''
   const run = {
@@ -38,7 +39,7 @@ test('提示词增强入口：无 Session/Agent/工具，固定系统提示词�
 
   assert.equal(marked, 'enh-1')
   assert.equal(submitted?.purpose, 'prompt-enhancement')
-  assert.deepEqual(submitted?.prompt_enhancement_target, { enhancement_id: 'enh-1' })
+  assert.deepEqual(submitted?.prompt_enhancement_target, { enhancement_id: 'enh-1', reasoning_effort: 'medium' })
   assert.equal(submitted?.session_id, null)
   assert.equal(submitted?.workspace_id, '')
   assert.equal(submitted?.agent_version_id, null)
@@ -48,6 +49,11 @@ test('提示词增强入口：无 Session/Agent/工具，固定系统提示词�
   assert.equal(submitted?.limits.timeout_seconds, 60)
   assert.equal(submitted?.limits.max_tool_calls, 0)
   assert.equal(submitted?.input.message, '帮我写周报')
+
+  await entry.start({ enhancementId: 'prediction-1', userId: 'U00001', workspaceId: 'ws-personal-U00001', draft: '本周进展' })
+  assert.deepEqual(submitted?.prompt_enhancement_target, { enhancement_id: 'prediction-1', reasoning_effort: 'low' })
+  assert.equal(submitted?.agent_configuration.system_prompt, PROMPT_PREDICTION_SYSTEM_PROMPT)
+  assert.equal(submitted?.limits.timeout_seconds, 25)
 })
 
 test('提示词增强入口：系统运行启动失败时收敛业务记录并释放槽位', async () => {
