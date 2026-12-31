@@ -1,5 +1,5 @@
-import { computed, nextTick, ref, watch, type Ref } from 'vue'
-import { predictionHistory, predictPrompt, type PredictionMessage } from '@/utils/promptPrediction'
+import { computed, nextTick, onScopeDispose, ref, watch, type Ref } from 'vue'
+import { loadPredictions, predictionHistory, predictPrompt, type PredictionMessage } from '@/utils/promptPrediction'
 
 export function usePromptPrediction(
   input: Ref<HTMLTextAreaElement | undefined>,
@@ -25,6 +25,7 @@ export function usePromptPrediction(
   }
 
   function focus() {
+    if (unavailable.value && Date.now() >= retryAfter) reset()
     focused.value = true
     syncCaret()
   }
@@ -41,21 +42,59 @@ export function usePromptPrediction(
 
   // 清空后等新回复再给追问。忽略后，移动光标或重新聚焦都不重复打扰。
   watch(prompt, value => { dismissed.value = !value }, { flush: 'sync' })
-  watch([scope, () => history.value.id], () => { dismissed.value = false })
+  // 流式回复和最终回复可能共用消息 ID。相同内容的轮询刷新则保留忽略状态。
+  const context = [scope, () => history.value.revision, () => history.value.runId, () => history.value.reply]
+  const unavailable = ref(false)
+  let retryAfter = 0
+  let controller: AbortController | undefined
+  let candidates: Promise<string[]> | undefined
+  function reset() {
+    controller?.abort()
+    unavailable.value = false
+    controller = undefined
+    candidates = undefined
+  }
+  onScopeDispose(reset)
+  watch(context, () => {
+    reset()
+    dismissed.value = false
+  })
+  function forRun(runId: string) {
+    if (!candidates) {
+      const request = new AbortController()
+      controller = request
+      const timeout = setTimeout(() => request.abort(), 30_000)
+      candidates = loadPredictions(runId, request.signal).catch(() => {
+        if (controller === request) {
+          unavailable.value = true
+          retryAfter = Date.now() + 60_000
+        }
+        return []
+      }).finally(() => clearTimeout(timeout))
+    }
+    return candidates
+  }
   const eligible = computed(() => focused.value && atEnd.value && !composing.value && !dismissed.value && !blocked())
-  watch([eligible, prompt, scope, history], (_, __, onCleanup) => {
+  watch([eligible, prompt, ...context], (_, __, onCleanup) => {
     suggestion.value = ''
     if (!eligible.value) return
-    const timer = setTimeout(() => {
-      if (!eligible.value || !isAtEnd() || input.value?.value !== prompt.value) return
+    let stale = false
+    const current = () => !stale && eligible.value && isAtEnd() && input.value?.value === prompt.value
+    const timer = setTimeout(async () => {
+      if (!current()) return
       try {
-        suggestion.value = predictPrompt(prompt.value, history.value)
+        const { runId } = history.value
+        const items = runId ? await forRun(runId) : []
+        if (current()) suggestion.value = predictPrompt(prompt.value, history.value, items)
       } catch {
         // 预测不可用时，保留原生编辑和发送。
         suggestion.value = ''
       }
     }, 150)
-    onCleanup(() => clearTimeout(timer))
+    onCleanup(() => {
+      stale = true
+      clearTimeout(timer)
+    })
   })
 
   function accept() {
@@ -91,5 +130,6 @@ export function usePromptPrediction(
     return false
   }
 
-  return { suggestion, composing, syncCaret, focus, blur, accept, dismiss, handleKey }
+  const showUnavailable = computed(() => unavailable.value && eligible.value && !prompt.value)
+  return { suggestion, showUnavailable, composing, syncCaret, focus, blur, dismiss, handleKey }
 }

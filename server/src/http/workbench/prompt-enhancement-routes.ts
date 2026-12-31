@@ -7,7 +7,7 @@ import { envelope, httpResult, readJsonBody, requireRequestIdentity, routeValida
 
 const basePath = '/api/workbench/v1'
 
-/** 提示词增强三条接口（方案 6.8）：只允许本人；原文不进入本接口的记录表。 */
+/** 增强与预测只允许本人访问，预测上下文由服务端读取。 */
 export function registerPromptEnhancementRoutes(
   router: Router,
   service: PromptEnhancementService | undefined,
@@ -20,6 +20,23 @@ export function registerPromptEnhancementRoutes(
     await authorization?.authorizeWorkbench({ userId: identity.userId, ...sessionAuthorizationContext(identity) })
     return { userId: identity.userId, workspaceId: personalWorkspaceIdFor(identity.userId) }
   }
+
+  // 浏览器只传已完成的 Run 编号。每次读取都复核当前会话权限和消息版本。
+  router.post(`${basePath}/prompt-predictions`, async (request, context) => {
+    if (!entry) throw dependencyUnavailable('提示词预测暂不可用')
+    const identity = await contextOf(context)
+    const body = await readJsonBody<{ runId?: unknown } | null>(request)
+    if (typeof body?.runId !== 'string' || !body.runId.trim() || body.runId.length > 160 || Object.keys(body).length !== 1) {
+      throw routeValidationFailed('只接受当前回复的 runId')
+    }
+    return httpResult(202, envelope('workbench', await entry.predict({ ...identity, sourceRunId: body.runId, create: true })))
+  })
+
+  router.get(`${basePath}/prompt-predictions/:runId`, async (_request, context) => {
+    if (!entry) throw dependencyUnavailable('提示词预测暂不可用')
+    const identity = await contextOf(context)
+    return envelope('workbench', await entry.predict({ ...identity, sourceRunId: context.params['runId'] ?? '', create: false }))
+  })
 
   router.post(`${basePath}/prompt-enhancements`, async (request, context) => {
     if (!service || !entry) throw dependencyUnavailable('提示词增强暂不可用')

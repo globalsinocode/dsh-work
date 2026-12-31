@@ -1808,6 +1808,13 @@ export class PostgresConversationRepository {
     return rows.reverse()
   }
 
+  async predictionMessages(sessionId: string) {
+    const recent = await this.loadSessionMessages(sessionId, { limit: 6 })
+    return recent.map(({ role, content, runId, notSentToModel }) => ({
+      role, runId, notSentToModel, content: role === 'assistant' ? stripCitationFooters(content) : content,
+    }))
+  }
+
   /**
    * 消息行的统一查询（作者、触发 Run 发起人与执行 Agent 归因），供单会话分页与
    * 任务列表批量装载共用；where 只追加过滤条件，租户与角色边界固定在这里。

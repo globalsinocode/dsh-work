@@ -131,7 +131,7 @@ export class RunEventRecorder {
       attemptId: event.attempt_id,
       sequence: event.sequence,
       eventType: event.event_type,
-      displayMessage: purpose === 'prompt-enhancement' && event.event_type === 'assistant.completed'
+      displayMessage: purpose === 'prompt-enhancement' && (event.event_type === 'assistant.completed' || event.event_type === 'assistant.delta')
         ? '提示词增强结果已生成'
         : event.display_message,
       safeMetadata: { ...(JSON.parse(JSON.stringify(event.safe_metadata)) as JsonObject), ...(markedLate ? { late: true } : {}) },

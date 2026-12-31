@@ -869,6 +869,7 @@
       "required": ["enhancement_id"],
       "properties": {
         "enhancement_id": { "type": "string" },
+        "reasoning_effort": { "enum": ["low", "medium"] },
         "agent_version_id": { "type": "string" },
         "skill_version_id": { "type": "string" }
       },

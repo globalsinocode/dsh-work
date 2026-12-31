@@ -12,6 +12,7 @@ import { dirname, join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, it, test } from 'node:test'
+import { parse as parseYaml } from 'yaml'
 import { DataProtectionService, MemoryDataProtectionStore } from '../data-protection/data-protection-service.ts'
 import { PlaceholderRestorer, maskTexts } from '../data-protection/data-protection-masking.ts'
 import { AcpJsonRpcClient, buildAcpChildEnvironment } from './acp-json-rpc-client.ts'
@@ -3571,6 +3572,27 @@ describe('模型路由生效与模型网关（MR-S2 / DLP-S1）', () => {
   }
 
   const routed = (runId: string, message: string): RuntimeManifest => ({ ...manifest(runId, 'attempt-1', message), model_route_id: route.route_id, model_route: route })
+
+  for (const effort of ['medium', 'low'] as const) {
+    it(`提示词系统运行将 ${effort} 写入独立的 DeepSeek 路由和协议映射`, async () => {
+      const { adapter } = await setup()
+      const input: RuntimeManifest = {
+        ...routed(`run-prompt-${effort}`, '[gateway-call] 生产计划'),
+        purpose: 'prompt-enhancement',
+        prompt_enhancement_target: { enhancement_id: effort === 'low' ? 'prediction-1' : 'enhancement-1', reasoning_effort: effort },
+        session_id: null, workspace_id: '', agent_version_id: null,
+        agent_configuration: { system_prompt: '请根据输入内容整理出下一条提问，只输出提问正文。', skill_instructions: [] },
+        permission_policy: { approval_mode: 'never', network_policy: 'deny', write_policy: 'deny' },
+        skills: [], tools: [], data_scopes: [],
+      }
+      const result = await (await adapter.execute(input)).done
+      assert.equal(result.status, 'completed', result.errorMessage ?? undefined)
+      const patch = parseYaml(await readFile(join(result.attemptDirectory, 'attempt.cordis.patch.yml'), 'utf8'))
+      const provider = patch.find((entry: { id: string }) => entry.id === 'llm-pi-ai').config.providers['dshw-deepseek-official']
+      assert.equal(provider.reasoning, effort)
+      assert.equal(provider.models[0].reasoningEfforts[effort], effort)
+    })
+  }
 
   it('正式执行经网关调用路由中的模型，DSH 只持有令牌，终态后令牌失效', async () => {
     const { adapter, log, upstream, revoked } = await setup()

@@ -73,6 +73,16 @@ export class PersonalBrowserRuntime implements AgentRuntimePort {
             resolve(structuredClone(snapshot))
             return
           }
+          if (manifest.prompt_enhancement_target?.enhancement_id.startsWith('prediction-')) {
+            const turns = JSON.parse(manifest.input.message) as Array<{ role: string; content: string }>
+            const matched = turns.at(-2)?.content === '核对华南仓的批次差异' && turns.at(-1)?.role === 'assistant'
+            emit('assistant.completed', JSON.stringify(matched ? ['请列出华南仓需要复核的批次。'] : []))
+            snapshot.status = 'completed'
+            snapshot.endedAt = new Date().toISOString()
+            emit('run.completed', 'P1 合成预测完成')
+            resolve(structuredClone(snapshot))
+            return
+          }
           // B-05/AC-20/22/24 夹具：保持一个真实 running Attempt，用于观察
           // 重叠跳过、暂停后新触发拒绝及交互车道保留。
           if (manifest.input.message.includes('P1-保持运行')) {

@@ -72,7 +72,12 @@ export interface RuntimeManifest {
   /** EX-02: the Session and last message a `session-summary` run summarizes. */
   summary_target?: { session_id: string; covered_through_message_id: string }
   /** 提示词增强系统运行的目标业务记录与可选对象。 */
-  prompt_enhancement_target?: { enhancement_id: string; agent_version_id?: string; skill_version_id?: string }
+  prompt_enhancement_target?: {
+    enhancement_id: string
+    reasoning_effort?: 'low' | 'medium'
+    agent_version_id?: string
+    skill_version_id?: string
+  }
   installation_source?: string
   /** 管理端安装助手选择的根包分类；只能由平台写入，不交给模型生成。 */
   installation_category?: string

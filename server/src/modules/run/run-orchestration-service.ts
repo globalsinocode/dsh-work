@@ -37,6 +37,7 @@ import { answerNoteMaxChars } from '../../domain/user-question-answer.ts'
 import type { ClientTerminal } from '../../domain/usage-analytics.ts'
 import { SessionSummaryEntry } from './orchestration/session-summary-entry.ts'
 import { PromptEnhancementEntry } from './orchestration/prompt-enhancement-entry.ts'
+import { predictionInput } from '../prompt-enhancement/prompt-prediction.ts'
 import type { PromptEnhancementService } from '../prompt-enhancement/postgres-prompt-enhancement-service.ts'
 import { GroupAutoReplyEntry } from './orchestration/group-auto-reply-entry.ts'
 import { ExecutionAuthorizationGate } from './orchestration/execution-authorization-gate.ts'
@@ -161,7 +162,13 @@ export class RunOrchestrationService {
     this.groupQuestions = new GroupQuestionQueue(this.deps, this.dispatcher, run => this.dispatchGroupQuestion(run))
     this.deps.sessionSummaries = new SessionSummaryEntry(this.deps, this.dispatcher, budget)
     if (options?.promptEnhancementService) {
-      this.promptEnhancements = new PromptEnhancementEntry(this.deps, this.dispatcher, budget, options.promptEnhancementService)
+      this.promptEnhancements = new PromptEnhancementEntry(this.deps, this.dispatcher, budget, options.promptEnhancementService,
+        async (sourceRunId, userId) => {
+          const source = await this.deps.runs.getRun(tenantId, sourceRunId)
+          if (!source?.sessionId || source.status !== 'succeeded') return null
+          await this.requireSessionAccess(source.sessionId, userId, 'write')
+          return predictionInput(await this.deps.conversations.predictionMessages(source.sessionId), sourceRunId)
+        })
       this.deps.promptEnhancements = this.promptEnhancements
     }
     this.autoReplyRecords = options?.autoReplies

@@ -254,8 +254,11 @@ export function compileRuntimeManifest(input: RuntimeManifest): CompiledRuntimeM
   }
   if (input.purpose === 'prompt-enhancement') {
     const target = input.prompt_enhancement_target!
-    if (!target || Object.keys(target).some(key => !['enhancement_id', 'agent_version_id', 'skill_version_id'].includes(key))) {
+    if (!target || Object.keys(target).some(key => !['enhancement_id', 'reasoning_effort', 'agent_version_id', 'skill_version_id'].includes(key))) {
       throw new TypeError('prompt_enhancement_target is invalid')
+    }
+    if (target.reasoning_effort !== undefined && target.reasoning_effort !== 'low' && target.reasoning_effort !== 'medium') {
+      throw new TypeError('prompt_enhancement_target.reasoning_effort is invalid')
     }
     assertId('prompt_enhancement_target.enhancement_id', target.enhancement_id)
     if (target.agent_version_id !== undefined) assertId('prompt_enhancement_target.agent_version_id', target.agent_version_id)

@@ -108,6 +108,7 @@ describe('每 Attempt patch 生成器（模型路由方案 4.4）', () => {
         connections: [],
         modelRoute: {
           route: { ...deepSeekRoute, provider_key: 'acme-llm', base_url: 'https://llm.acme.example/v1', model_key: 'acme-large' },
+          reasoningEffort: 'low',
           gatewayBaseUrl: 'http://127.0.0.1:48123/',
           token: 't',
           settingsPath: join(directory, 'settings.yaml'), imagesHome: join(directory, 'images'),

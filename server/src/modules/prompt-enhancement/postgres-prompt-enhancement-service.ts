@@ -3,9 +3,12 @@ import { createHmac, randomUUID } from 'node:crypto'
 import type { DatabaseClient } from '../../infrastructure/postgres/database.ts'
 import { stateConflict, notFound, invalidRequest } from '../../domain/request-errors.ts'
 import type { PromptEnhancementStatus } from './prompt-enhancement-state.ts'
+import { parsePredictions } from './prompt-prediction.ts'
 
 const tenantId = 'tenant-dsh-work'
 const quotaLimit = 20
+const predictionQuota = 60
+const predictionPrefix = 'prediction:'
 const queueTimeoutSeconds = 90
 const terminalPropagationGraceSeconds = 30
 
@@ -45,6 +48,46 @@ export class PromptEnhancementService {
     this.digestKey = digestKey
   }
 
+  // 预测复用系统运行的终态、清理和审计。独立限流，不占用员工手动增强的槽位或配额。
+  async prediction(input: {
+    userId: string; workspaceId: string; sourceRunId: string; context: string; create: boolean
+  }) {
+    const { userId, workspaceId, sourceRunId, context } = input
+    const digest = this.digest(sourceRunId, context)
+    const requestId = `${predictionPrefix}${sourceRunId}:${digest}`
+    return this.database.begin(async transaction => {
+      if (input.create) {
+        await transaction`select pg_advisory_xact_lock(hashtext(${`prompt-prediction:${userId}`}))`
+        // 短暂故障不能锁住这轮预测七天。保留旧终态与计费事实，一分钟后允许重新申请。
+        await transaction`
+          update prompt_enhancements set request_id = 'prediction:closed:' || id
+           where tenant_id = ${tenantId} and user_id = ${userId} and request_id = ${requestId}
+             and id like 'prediction-%' and status in ('failed', 'cancelled')
+             and finished_at < now() - interval '1 minute'
+        `
+      }
+      const [existing] = await transaction<Row[]>`
+        select ${this.columns()} from prompt_enhancements
+         where tenant_id = ${tenantId} and user_id = ${userId} and workspace_id = ${workspaceId}
+           and request_id = ${requestId} and id like 'prediction-%'
+      `
+      if (existing) return { record: this.view(existing), created: false }
+      if (!input.create) throw notFound('预测不存在或会话已更新')
+      const [quota] = await transaction<{ total: number; active: number }[]>`
+        select count(*)::int as total, count(*) filter (where status in ('pending','running'))::int as active
+          from prompt_enhancements where tenant_id = ${tenantId} and user_id = ${userId}
+           and id like 'prediction-%' and created_at > now() - interval '1 hour'
+      `
+      if (!quota || quota.total >= predictionQuota || quota.active >= 2) throw stateConflict('预测请求过于频繁，请稍后再试')
+      const [row] = await transaction<Row[]>`
+        insert into prompt_enhancements (id, tenant_id, user_id, workspace_id, request_id, request_digest, draft_chars, status)
+          values (${`prediction-${randomUUID()}`}, ${tenantId}, ${userId}, ${workspaceId}, ${requestId}, ${digest}, ${context.length}, 'pending')
+          returning ${this.columns()}
+      `
+      return { record: this.view(row!), created: true }
+    })
+  }
+
   async create(input: {
     userId: string
     workspaceId: string
@@ -58,6 +101,7 @@ export class PromptEnhancementService {
     const draft = input.draft.trim()
     if (!draft || draft.length > 20_000) throw invalidRequest('提示词必须为 1～20000 个字符')
     if (!input.requestId.trim()) throw invalidRequest('requestId 不能为空')
+    if (input.requestId.startsWith(predictionPrefix)) throw invalidRequest('requestId 前缀保留')
     const digest = this.digest(input.requestId, draft)
     return this.database.begin(async transaction => {
       await transaction`select pg_advisory_xact_lock(hashtext(${`prompt-enhancement:${input.userId}`}))`
@@ -72,6 +116,7 @@ export class PromptEnhancementService {
       const [quota] = await transaction<{ count: number }[]>`
         select count(*)::int as count from prompt_enhancements
          where tenant_id = ${tenantId} and user_id = ${input.userId} and created_at > now() - interval '1 hour'
+           and id not like 'prediction-%'
       `
       if ((quota?.count ?? 0) >= quotaLimit) throw stateConflict('提示词增强请求过于频繁，请稍后再试')
       const id = `enhancement-${randomUUID()}`
@@ -126,6 +171,7 @@ export class PromptEnhancementService {
   }
 
   async get(input: { userId: string; workspaceId: string; id: string }): Promise<PromptEnhancementRecord> {
+    if (input.id.startsWith('prediction-')) throw notFound('提示词增强不存在')
     const [row] = await this.database<Row[]>`
       select ${this.columns()} from prompt_enhancements
        where tenant_id = ${tenantId} and user_id = ${input.userId} and workspace_id = ${input.workspaceId} and id = ${input.id}
@@ -135,11 +181,16 @@ export class PromptEnhancementService {
   }
 
   /** 授权复核：只有仍为 running 且绑定该 Run 的记录可继续执行。 */
-  async assertCurrent(runId: string): Promise<boolean> {
-    const [row] = await this.database<{ status: string }[]>`
-      select status from prompt_enhancements where tenant_id = ${tenantId} and run_id = ${runId}
+  async assertCurrent(runId: string, loadContext?: (sourceRunId: string, userId: string) => Promise<string | null>): Promise<boolean> {
+    const [row] = await this.database<Pick<Row, 'id' | 'status' | 'requestId' | 'userId' | 'requestDigest'>[]>`
+      select id, status, request_id as "requestId", user_id as "userId", request_digest as "requestDigest"
+        from prompt_enhancements where tenant_id = ${tenantId} and run_id = ${runId}
     `
-    return row?.status === 'running'
+    if (row?.status !== 'running') return false
+    if (!row.id.startsWith('prediction-')) return true
+    const sourceRunId = row.requestId.slice(predictionPrefix.length, row.requestId.lastIndexOf(':'))
+    const context = await loadContext?.(sourceRunId, row.userId)
+    return Boolean(context && this.digest(sourceRunId, context) === row.requestDigest)
   }
 
   /** 系统 Run 终结：按 run_id 幂等收敛业务记录并释放槽位。 */
@@ -154,7 +205,7 @@ export class PromptEnhancementService {
       if (!text) await this.fail({ id: row.id, code: 'PROMPT_ENHANCEMENT_EMPTY_OUTPUT' })
       else {
         try {
-          await this.complete({ id: row.id, text })
+          await this.complete({ id: row.id, text: row.id.startsWith('prediction-') ? JSON.stringify(parsePredictions(text)) : text })
         } catch {
           await this.fail({ id: row.id, code: 'PROMPT_ENHANCEMENT_OUTPUT_INVALID' })
         }

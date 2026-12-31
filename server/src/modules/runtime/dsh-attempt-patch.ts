@@ -48,6 +48,7 @@ export function dshRouteName(providerKey: string): string {
 
 export interface AttemptModelRoutePatch {
   route: RuntimeModelRoute
+  reasoningEffort?: 'low' | 'medium'
   /** 平台模型网关的根地址（如 `http://127.0.0.1:PORT`），pi-ai 与联网搜索都指向它。 */
   gatewayBaseUrl: string
   /** 本 Attempt 的短期令牌；只进入进程环境变量，不写入 patch 文件。 */
@@ -120,6 +121,10 @@ function modelRouteRows(input: AttemptModelRoutePatch): string[] {
   const gateway = gatewayRoot(input.gatewayBaseUrl)
   const routeName = dshRouteName(route.provider_key)
   const deepSeek = isDeepSeekOfficialBaseUrl(route.base_url)
+  // DeepSeek 接受 medium 并按 high 执行。仅为请求中档的 Attempt 声明该别名。
+  const efforts = input.reasoningEffort === 'medium'
+    ? { ...DEEPSEEK_ROUTE_DEFAULTS.reasoningEfforts, medium: 'medium' }
+    : DEEPSEEK_ROUTE_DEFAULTS.reasoningEfforts
   const q = (value: string) => JSON.stringify(value)
   return [
     // 每个 Attempt 指向独立的设置文件，共享 settings.yaml 中的同名路由不能覆盖平台路由。
@@ -148,7 +153,7 @@ function modelRouteRows(input: AttemptModelRoutePatch): string[] {
     `          maxRetries: ${MODEL_ROUTE_RETRY_POLICY.maxRetries}`,
     `          retryableCodes: [${MODEL_ROUTE_RETRY_POLICY.retryableCodes.map(q).join(', ')}]`,
     // 路由级默认档位：请求未点名档位时使用（pi-ai 取 `options.reasoningEffort ?? profile.reasoning`）。
-    ...(deepSeek ? [`        reasoning: ${q(DEEPSEEK_ROUTE_DEFAULTS.reasoning)}`] : []),
+    ...(deepSeek ? [`        reasoning: ${q(input.reasoningEffort ?? DEEPSEEK_ROUTE_DEFAULTS.reasoning)}`] : []),
     '        models:',
     `          - id: ${q(route.model_key)}`,
     // DSH 把未声明的模型当作只接受文本，read_image 会被拒绝。
@@ -157,7 +162,7 @@ function modelRouteRows(input: AttemptModelRoutePatch): string[] {
       `            contextWindow: ${DEEPSEEK_ROUTE_DEFAULTS.contextWindow}`,
       `            maxTokens: ${DEEPSEEK_ROUTE_DEFAULTS.maxTokens}`,
       '            reasoningEfforts:',
-      ...Object.entries(DEEPSEEK_ROUTE_DEFAULTS.reasoningEfforts)
+      ...Object.entries(efforts)
         .map(([level, wire]) => `              ${level}:${wire === null ? '' : ` ${q(wire)}`}`),
       '            compat:',
       '              thinkingFormat: deepseek',

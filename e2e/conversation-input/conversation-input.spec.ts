@@ -1,6 +1,6 @@
 import { expect, test, type APIRequestContext } from '@playwright/test'
 
-import { openAgentChat } from '../personal-integration/agent-chat.ts'
+import { nextRunId, openAgentChat, send } from '../personal-integration/agent-chat.ts'
 
 interface EnhancementRecord {
   id: string
@@ -8,6 +8,25 @@ interface EnhancementRecord {
   enhancedText: string | null
   failureCode: string | null
 }
+
+test('EX-PREDICT-01 P1: 用服务端本轮问答生成候选，其他用户不能查询', async ({ page }) => {
+  await openAgentChat(page)
+  const run = nextRunId(page)
+  await send(page, '核对华南仓的批次差异')
+  const runId = await run
+  await expect(page.getByText(/受控测试运行已完成/).first()).toBeVisible()
+  const input = page.getByLabel('对话输入', { exact: true })
+  await input.focus()
+  const suggestion = page.locator('.composer__suffix')
+  await expect(input).toHaveAttribute('placeholder', '请列出华南仓需要复核的批次。', { timeout: 15_000 })
+  await input.fill('请列出')
+  await expect(suggestion).toContainText('华南仓需要复核的批次。')
+  await input.press('Tab')
+  await expect(input).toHaveValue('请列出华南仓需要复核的批次。')
+  const other = await page.request.get(`/api/workbench/v1/prompt-predictions/${runId}`, { headers: { 'x-test-user-id': 'U00002' } })
+  expect([403, 404]).toContain(other.status())
+  expect(await other.text()).not.toContain('华南仓')
+})
 
 async function createEnhancement(request: APIRequestContext, draft: string, options: { userId?: string; requestId?: string } = {}) {
   const response = await request.post('/api/workbench/v1/prompt-enhancements', {

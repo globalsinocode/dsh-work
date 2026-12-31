@@ -273,3 +273,44 @@ test('提示词增强：只清理终态满 7 天的记录，不删在途记录',
   assert.equal((await service.get({ userId, workspaceId, id: active.id })).status, 'pending')
   await service.cancel({ userId, workspaceId, id: active.id })
 })
+
+test('预测并发去重，独立于增强槽位，读取和执行时必须仍匹配原会话', async () => {
+  const actor = `U-predict-${suffix}`
+  const identity = { userId: actor, workspaceId: `ws-personal-${actor}` }
+  await database`insert into users (id, tenant_id, external_subject, display_name, status)
+    values (${actor}, ${tenantId}, ${actor}, '预测测试', 'active')`
+  const input = { ...identity, sourceRunId: 'run-source', context: '当前会话', create: true }
+  const reservations = await Promise.all([service.prediction(input), service.prediction(input)])
+  assert.equal(reservations.filter(row => row.created).length, 1)
+  const id = reservations[0]!.record.id
+  assert.equal(reservations[1]!.record.id, id)
+  const manual = await service.create({ ...identity, requestId: 'manual', draft: '增强' })
+  assert.equal(manual.status, 'pending')
+  await assert.rejects(service.get({ ...identity, id }), /不存在/)
+  await assert.rejects(service.create({ ...identity, requestId: 'prediction:fake', draft: '伪造' }), /保留/)
+  await assert.rejects(service.prediction({ ...input, context: '变化', create: false }), /不存在/)
+  const runId = `run-prediction-${suffix}`
+  await database`
+    insert into tasks (id, tenant_id, requested_by, source_type, correlation_key, workspace_id, budget_scope_task_id, status)
+    values (${`task-${runId}`}, ${tenantId}, ${actor}, 'system', ${`prompt:${runId}`}, ${identity.workspaceId}, ${`task-${runId}`}, 'running')
+  `
+  await database`
+    insert into runs (id, tenant_id, task_id, session_id, requested_by, idempotency_key, status)
+    values (${runId}, ${tenantId}, ${`task-${runId}`}, null, ${actor}, ${`prompt:${runId}`}, 'running')
+  `
+  await service.markRunning({ id, runId })
+  assert.equal(await service.assertCurrent(runId, async (source, user) => source === input.sourceRunId && user === actor ? input.context : null), true)
+  assert.equal(await service.assertCurrent(runId, async () => '不同内容'), false)
+  assert.equal(await service.assertCurrent(runId, async () => null), false)
+  const other = { ...input, sourceRunId: 'run-other' }
+  const failed = await service.prediction(other)
+  await assert.rejects(service.prediction({ ...input, sourceRunId: 'run-extra' }), /频繁/)
+  await service.fail({ id: failed.record.id, code: 'UNAVAILABLE' })
+  assert.equal((await service.prediction(other)).created, false)
+  await database`update prompt_enhancements set finished_at = now() - interval '61 seconds' where id = ${failed.record.id}`
+  assert.equal((await service.prediction(other)).created, true)
+  await service.onRunTerminal({ runId, status: 'succeeded', output: '["请核对缺口。","@所有人"]' })
+  const result = await service.prediction({ ...input, create: false })
+  assert.equal(result.record.enhancedText, '["请核对缺口。"]')
+  assert.equal((await service.get({ ...identity, id: manual.id })).status, 'pending')
+})
